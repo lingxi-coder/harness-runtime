@@ -35,6 +35,12 @@ impl ApiService {
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
+    #[must_use]
+    pub fn with_scoped_user_media(mut self, media: Option<super::ScopedUserMedia>) -> Self {
+        self.scoped_user_media = media;
+        self
+    }
+
     pub fn transport(&self) -> Arc<dyn Transport> {
         self.transport.clone()
     }
@@ -181,6 +187,7 @@ impl ApiService {
             tool_search_enabled: std::sync::atomic::AtomicBool::new(false),
             account_routing_reporter: RwLock::new(None),
             scope_output_quota: None,
+            scoped_user_media: None,
             account_change_observer: account_change_observer.clone(),
             account_change_observer_keepalive: vec![account_change_observer],
             client,

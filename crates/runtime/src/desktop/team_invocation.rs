@@ -48,6 +48,7 @@ pub struct TeamInvocationProfile {
     quota: Arc<llm_runtime::ScopeOutputQuota>,
     policy_cache: super::settings_watch::ManagedPolicySnapshotCache,
     selected_model: Option<Arc<super::team_process::TeamProcessModel>>,
+    pub(crate) request_media: Option<llm_runtime::ScopedUserMedia>,
     pub(crate) read_tools: Option<Arc<super::team_process::read_tools::TeamReadTools>>,
 }
 
@@ -165,6 +166,7 @@ impl TeamInvocationProfile {
             quota,
             policy_cache: Default::default(),
             selected_model: None,
+            request_media: None,
             read_tools: None,
         })
     }

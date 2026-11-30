@@ -1897,8 +1897,15 @@ pub async fn build_with_credential_stack(
     // Keep the concrete session service shared with compaction/recap. Their
     // forked summary call must use the same resolved provider route and live
     // credential as the parent turn (Claude Code's single API pipeline).
-    let api_service =
-        Arc::new(service_built.with_scope_output_quota(cfg.scope_output_quota.clone()));
+    let api_service = Arc::new(
+        service_built
+            .with_scope_output_quota(cfg.scope_output_quota.clone())
+            .with_scoped_user_media(
+                cfg.team_invocation
+                    .as_ref()
+                    .and_then(|profile| profile.request_media.clone()),
+            ),
+    );
     let provider_adapter = Arc::new(
         ProviderApiAdapter::new(api_service.clone())
             .with_route_refusal_api_text_facts(interactive_session)

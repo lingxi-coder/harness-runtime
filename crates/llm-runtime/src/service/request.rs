@@ -836,6 +836,27 @@ impl ApiService {
         drop(projection_cache);
         req.input = input;
         req.execution.request_content_source_ids = request_content_source_ids;
+        // Attach only to the specific Chat row that authorized this input. Auxiliary
+        // calls and future Bot runs have no access to the attachment bytes.
+        if matches!(query_source, PromptCacheQuerySource::Named(source)
+            if query_source_category(Some(source)) == Some(QuerySourceCategory::Main))
+        {
+            if let Some((id, media)) = &self.scoped_user_media {
+                if let Some(index) = req
+                    .execution
+                    .request_content_source_ids
+                    .iter()
+                    .position(|sources| sources.iter().any(|source| source.contains(id)))
+                {
+                    let message = &mut req.input.messages[index];
+                    if message.role == lingxi_llm_client::protocol::MessageRole::User {
+                        message.content.extend(media.iter().cloned());
+                        req.execution.request_content_source_ids[index]
+                            .extend(media.iter().map(|_| std::iter::once(*id).collect()));
+                    }
+                }
+            }
+        }
         req.execution.input_protocol = Some(family);
         req.execution.prompt_projection_profile =
             self.client().prompt_cache_profile(model, profile);

@@ -203,6 +203,55 @@ impl InputFiles {
             bytes,
         })
     }
+    /// Request-only media for the addressed message. The transcript and
+    /// journal retain the attachment descriptors but never the media bytes.
+    pub(super) fn request_media(
+        &self,
+        batch: &ChatInputBatch,
+    ) -> Result<Option<llm_runtime::ScopedUserMedia>, TeamProcessError> {
+        use base64::Engine as _;
+        use lingxi_llm_client::protocol::{ContentBlock, VideoSource};
+
+        let Some(source) = batch
+            .messages
+            .iter()
+            .find(|source| source.message_id == batch.current_message_id)
+        else {
+            return Err(TeamProcessError::Protocol);
+        };
+        let mut blocks = Vec::new();
+        for file in &batch.files {
+            if !matches!(file.mime.as_str(), "audio/wav" | "video/mp4") {
+                continue;
+            }
+            if file.message_id != source.message_id {
+                return Err(TeamProcessError::Protocol);
+            }
+            let bytes = self.of(batch, file).ok_or(TeamProcessError::Protocol)?;
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            blocks.push(if file.mime == "audio/wav" {
+                ContentBlock::Audio {
+                    format: "wav".into(),
+                    data,
+                }
+            } else {
+                ContentBlock::Video {
+                    source: VideoSource::Base64 {
+                        media_type: file.mime.clone(),
+                        data,
+                    },
+                }
+            });
+        }
+        Ok((!blocks.is_empty()).then(|| {
+            let id = MessageId::from_uuid(uuid(&format!(
+                "{}:{}:{}",
+                batch.batch_id, source.message_id, source.change_id
+            )));
+            (id, blocks.into())
+        }))
+    }
+
     fn of<'a>(&'a self, batch: &ChatInputBatch, file: &ChatInputFile) -> Option<&'a [u8]> {
         (self.batch_id == batch.batch_id)
             .then(|| self.bytes.get(&file.attachment_id).map(Vec::as_slice))
@@ -246,6 +295,9 @@ fn file_blocks(
         blocks.push(text(format!(
             "<shared_chat_file>\n{label}\n</shared_chat_file>"
         )));
+        if matches!(file.mime.as_str(), "audio/wav" | "video/mp4") {
+            continue;
+        }
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         blocks.push(if file.mime == "application/pdf" {
             ContentBlock::Document {

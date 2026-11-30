@@ -98,6 +98,12 @@ pub async fn with_mod_request_effort<T>(
         .await
 }
 
+/// Wire blocks scoped to one admitted user row in a private Team worker.
+pub type ScopedUserMedia = (
+    lingxi_core::types::MessageId,
+    Arc<[lingxi_llm_client::protocol::ContentBlock]>,
+);
+
 /// Execute model calls with host routing, admission, retries and accounting.
 pub struct ApiService {
     anthropic: anthropic::State,
@@ -105,6 +111,7 @@ pub struct ApiService {
     tool_search_enabled: std::sync::atomic::AtomicBool,
     account_routing_reporter: RwLock<Option<Arc<dyn crate::accounts::AccountRoutingReporter>>>,
     scope_output_quota: Option<Arc<crate::ScopeOutputQuota>>,
+    scoped_user_media: Option<ScopedUserMedia>,
     account_change_observer: Arc<ApiServiceAccountObserver>,
     account_change_observer_keepalive: Vec<Arc<dyn lingxi_core::host::auth::AccountChangeObserver>>,
     effort_settings_source: Option<EffortSettingsSource>,

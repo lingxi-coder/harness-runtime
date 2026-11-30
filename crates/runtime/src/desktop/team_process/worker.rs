@@ -327,6 +327,11 @@ async fn run(
     }
     // From here on the batch is as the journal keeps it: file facts without bytes.
     let files = super::chat_session::InputFiles::take(&mut batch)?;
+    if let Some(media) = files.request_media(&batch)? {
+        let mut media_profile = profile.clone();
+        media_profile.request_media = Some(media);
+        cfg.team_invocation = Some(media_profile);
+    }
     interaction.authorize().await?;
     let path = session::jsonl::session_path(
         &cfg.lingxi_home,

@@ -1,5 +1,57 @@
 use super::*;
 
+#[test]
+fn scoped_team_media_reaches_only_the_authorized_source_in_the_main_request() {
+    use lingxi_core::types::MessageId;
+    use lingxi_llm_client::protocol::{ContentBlock, VideoSource};
+
+    let source = MessageId::new();
+    let media = vec![
+        ContentBlock::Audio {
+            format: "wav".into(),
+            data: "UklGRg==".into(),
+        },
+        ContentBlock::Video {
+            source: VideoSource::Base64 {
+                data: "ZnR5cA==".into(),
+                media_type: "video/mp4".into(),
+            },
+        },
+    ];
+    let service = make_adapter_for_protocol_with_transport(
+        ProtocolFamily::GeminiGenerateContent,
+        ProviderId::Gemini,
+        "https://generativelanguage.googleapis.com",
+        "fixture",
+        "gemini-fixture",
+        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+    )
+    .with_scoped_user_media(Some((source, media.into())));
+    for (query_source, current, expected) in [
+        (Some("sdk"), source, 2),
+        (None, source, 0),
+        (Some("sdk"), MessageId::new(), 0),
+    ] {
+        let mut request = MessagesCreateRequest::new(
+            "gemini-fixture",
+            None,
+            None,
+            vec![ConversationMessage::user(current, "Attachment".into())],
+            vec![],
+        );
+        request.opts.query_source = query_source.map(str::to_owned);
+        let request = service.build_main_message_request(request, false).unwrap().0;
+        let count = request
+            .input
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter(|block| matches!(block, ContentBlock::Audio { .. } | ContentBlock::Video { .. }))
+            .count();
+        assert_eq!(count, expected);
+    }
+}
+
 #[tokio::test]
 async fn token_count_projects_deferred_system_through_real_service_paths() {
     use lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput;

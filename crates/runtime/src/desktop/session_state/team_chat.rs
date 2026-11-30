@@ -80,7 +80,14 @@ pub enum ChatAuthor {
 pub const CHAT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const CHAT_FILES: usize = 5;
 pub const CHAT_FILES_BYTES: u64 = 20 * 1024 * 1024;
-const CHAT_FILE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "application/pdf", "text/plain"];
+const CHAT_FILE_TYPES: [&str; 6] = [
+    "image/png",
+    "image/jpeg",
+    "application/pdf",
+    "text/plain",
+    "audio/wav",
+    "video/mp4",
+];
 fn file_facts(attachment_id: &str, name: &str, mime: &str, byte_length: u64, sha256: &str) -> bool {
     id(attachment_id)
         && !name.is_empty()
