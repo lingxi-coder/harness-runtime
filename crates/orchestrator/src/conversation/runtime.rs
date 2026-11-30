@@ -187,6 +187,8 @@ pub(crate) struct TranscriptStore {
     /// history rather than on the message. Entries are removed on use, so a
     /// denial stamps exactly one line.
     pub(crate) tool_denial_kinds: Mutex<std::collections::HashMap<String, String>>,
+    pub(crate) plan_classifier_history:
+        std::sync::Mutex<super::native_classifier_context::PlanClassifierHistory>,
     /// Every tool call refused by the permission layer this session, in order —
     /// the `permission_denials` array of the stream-json `result` frame.
     ///
@@ -342,6 +344,7 @@ impl TranscriptStore {
             storage_append_lock: Mutex::new(()),
             last_jsonl_uuid: Arc::new(Mutex::new(None)),
             tool_denial_kinds: Mutex::new(std::collections::HashMap::new()),
+            plan_classifier_history: std::sync::Mutex::new(Default::default()),
             permission_denials: std::sync::Arc::new(Mutex::new(Vec::new())),
             tool_frames: Mutex::new(None),
             tool_use_results: Mutex::new(std::collections::HashMap::new()),
@@ -386,6 +389,10 @@ impl TranscriptStore {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.tool_denial_kinds.lock().await.clear();
+        *self
+            .plan_classifier_history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
         *self.tool_frames.lock().await = None;
         self.tool_use_results.lock().await.clear();
         self.tool_use_mcp_meta.lock().await.clear();

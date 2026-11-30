@@ -2278,6 +2278,36 @@ impl ModelRuntime {
             None
         };
         let request_auth = selected_auth(entry, captured_credential.as_ref());
+        let plan_classifier_fallback = if (request_auth == AuthStrategy::ApiKey
+            && resolved_route.provider_id == ProviderId::AnthropicFirstParty
+            && effective_protocol == ProtocolFamily::AnthropicMessages
+            || effective_protocol == ProtocolFamily::FoundryClaude)
+            && request
+                .execution
+                .native_anthropic_request_context
+                .as_ref()
+                .and_then(|context| context.server_classifier.as_ref())
+                .is_some_and(|classifier| {
+                    classifier
+                        .classifier_context()
+                        .string_at("/permission_mode")
+                        .as_deref()
+                        == Some("plan")
+                }) {
+            request
+                .execution
+                .thinking_recovery_scope
+                .as_ref()
+                .map(|scope| {
+                    scope.plan_classifier_fallback(
+                        prompt_cache_scope.clone(),
+                        request.execution.selected_account.clone(),
+                        prompt_cache_account_epoch_before.unwrap_or_default(),
+                    )
+                })
+        } else {
+            None
+        };
         let mut selected_profile = entry.profile.clone();
         selected_profile.auth = request_auth;
         let native_tbc_first_party_h3 =
@@ -2614,6 +2644,15 @@ impl ModelRuntime {
                 }
             }
         }
+        if plan_classifier_fallback
+            .as_ref()
+            .is_some_and(crate::thinking_scope::PlanClassifierFallback::is_active)
+        {
+            let request = owned.get_or_insert_with(|| request.clone());
+            if let Some(context) = request.execution.native_anthropic_request_context.as_mut() {
+                context.server_classifier = None;
+            }
+        }
         let request = owned.as_ref().unwrap_or(request);
 
         validate_capabilities(request, resolved_route.capabilities)?;
@@ -2747,6 +2786,7 @@ impl ModelRuntime {
                 .unwrap_or_default(),
             native_thinking_binding_controls_attempt,
             thinking_recovery_scope: request.execution.thinking_recovery_scope.clone(),
+            plan_classifier_fallback,
             authenticator,
             fast_account_binding: None,
             host_failure,
@@ -3583,6 +3623,7 @@ pub struct PreparedLlmCall {
     /// Captured conversation-local state for actual request dispatch and
     /// Native tool-change refusal observations.
     pub(crate) thinking_recovery_scope: Option<crate::thinking_scope::ThinkingRecoveryScope>,
+    pub(crate) plan_classifier_fallback: Option<crate::thinking_scope::PlanClassifierFallback>,
     pub(crate) authenticator: Arc<crate::execution::HostAuthenticator>,
     pub(crate) fast_account_binding: Option<crate::model::fast_admission::Binding>,
     /// Native Fast admission captured before SDK validation and credential work.

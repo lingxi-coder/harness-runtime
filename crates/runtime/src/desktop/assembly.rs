@@ -3334,6 +3334,7 @@ pub async fn build_with_credential_stack(
             bypass_disabled,
             persistent_bypass_consent,
             auto_mode_disabled,
+            auto_mode_during_plan,
             classify_all_shell,
             classifier_auto_mode_settings,
             mut additional_working_dirs,
@@ -3557,6 +3558,7 @@ pub async fn build_with_credential_stack(
         // (the concrete handle is only reachable pre-coercion); it is filled once
         // the orchestrator exists (below).
         let enforcing = permission::PolicyPermissionGate::new(policy, perms);
+        enforcing.update_auto_mode_during_plan(auto_mode_during_plan);
         enforcing.set_classifier_auto_mode_settings(classifier_auto_mode_settings);
         enforcing.set_classifier_host_capabilities(
             lingxi_core::host::permission_gate::PermissionClassifierHostCapabilities {
@@ -8148,6 +8150,7 @@ pub async fn build_with_credential_stack(
             .with_permission_gate(settings_permission_gate)
             .with_classifier_auto_mode_sources(
                 cfg.setting_source_scope.0,
+                cfg.setting_source_scope.1,
                 cfg.flag_settings.is_some(),
                 cfg.flag_settings_source.clone(),
             )

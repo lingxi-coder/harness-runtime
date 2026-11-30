@@ -528,7 +528,10 @@ impl ResponseAccumulator {
         event: HistoryEvent,
     ) -> Result<ResponseAccumulatorUpdate, (Vec<ContentBlock>, LlmError)> {
         match event {
-            HistoryEvent::WebSearch { .. } | HistoryEvent::NativeStreamFrame { .. } => {} // Presentation observations never alter model content.
+            HistoryEvent::WebSearch { .. }
+            | HistoryEvent::NativeStreamFrame { .. }
+            | HistoryEvent::NativeAutoClassifierStarted { .. }
+            | HistoryEvent::NativeAutoClassifierReview { .. } => {}
             HistoryEvent::ResponseObserved {
                 model: observed,
                 response_id,

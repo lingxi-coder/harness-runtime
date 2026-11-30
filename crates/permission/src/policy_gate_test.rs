@@ -1195,9 +1195,8 @@ mod tests {
 
     #[tokio::test]
     async fn plan_mode_gate_keeps_allow_rule_without_prompting() {
-        // An explicit allow rule wins over the plan backstop, no prompt.
         let policy = policy_with(
-            r#"{ "permissions": { "allow": ["Edit"] } }"#,
+            r#"{ "permissions": { "allow": ["Bash"] } }"#,
             PermissionMode::Default,
         );
         let inner = RecordingInner::new(PermissionDecision::Deny {
@@ -1205,7 +1204,8 @@ mod tests {
         });
         let gate = PolicyPermissionGate::new(policy, inner.clone());
         assert_eq!(
-            gate.check_in_plan_mode("Edit", &json!({})).await,
+            gate.check_in_plan_mode("Bash", &json!({ "command": "npm -v" }))
+                .await,
             PermissionDecision::Allow
         );
         assert_eq!(
@@ -4640,6 +4640,81 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             surrogate.pattern.as_ref().unwrap().string_units(""),
             Some(expected_pattern)
         );
+    }
+
+    struct PlanSideClassifier(AtomicUsize);
+
+    #[async_trait]
+    impl crate::classifier::LoopPermissionClassifier for PlanSideClassifier {
+        async fn classify(
+            &self,
+            _tool: &str,
+            _input: &Utf16JsonProjection,
+            _host_context: &[crate::host_context::HostContextRecord],
+            _deny_rules: &[Utf16JsonProjection],
+        ) -> AutoModeClassifierVerdict {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            AutoModeClassifierVerdict::Allow {
+                score: crate::classifier::RULE_MATCH_SCORE,
+                reason: "fixture approved".to_owned(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_auto_uses_hosted_review_after_rules_and_restores_previous_mode() {
+        let policy = policy_with_roots(
+            r#"{ "permissions": { "allow": ["Bash(npm -v)"] } }"#,
+            PermissionMode::AcceptEdits,
+        );
+        let gate =
+            PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
+        let side = Arc::new(PlanSideClassifier(AtomicUsize::new(0)));
+        assert!(gate.loop_classifier_handle().set(side.clone()).is_ok());
+        gate.set_permission_mode("plan").await.unwrap();
+        assert!(gate.permission_policy_snapshot().unwrap().active_auto_mode);
+        let flagged = PermissionCheckContext {
+            native_auto_classifier_verdict: Some(NativeAutoClassifierVerdict::Flagged {
+                explanation: Some("Fixture verdict.".to_owned()),
+            }),
+            ..Default::default()
+        };
+        let saved = json!({"command":"pwd; ls -a; node -v; npm -v"});
+        assert!(matches!(
+            gate.resolve_detailed_or_abort("Bash", &saved, &flagged)
+                .await
+                .unwrap(),
+            PermissionResolution::Allow { .. }
+        ));
+        let unknown = json!({"command":"npm --version"});
+        let denied = gate
+            .resolve_detailed_or_abort("Bash", &unknown, &flagged)
+            .await
+            .unwrap();
+        let PermissionResolution::Deny { reason, .. } = denied else {
+            panic!("{denied:?}");
+        };
+        assert_eq!(
+            reason.string_at(""),
+            Some(native_auto_block_message("Bash", "Fixture verdict.").as_str())
+        );
+        assert_eq!(side.0.load(Ordering::Relaxed), 0);
+
+        assert!(matches!(
+            gate.resolve_detailed_or_abort("Bash", &unknown, &PermissionCheckContext::default())
+                .await
+                .unwrap(),
+            PermissionResolution::Allow {
+                classifier_approved: true,
+                ..
+            }
+        ));
+        assert_eq!(side.0.load(Ordering::Relaxed), 1);
+        gate.update_auto_mode_during_plan(false);
+        assert!(!gate.permission_policy_snapshot().unwrap().active_auto_mode);
+        assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
+        gate.commit_plan_exit(false);
+        assert_eq!(gate.permission_mode().as_deref(), Some("acceptEdits"));
     }
 
     #[tokio::test]

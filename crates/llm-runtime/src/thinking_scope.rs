@@ -3,6 +3,28 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+#[derive(PartialEq, Eq, Hash)]
+struct PlanClassifierCredential {
+    credential: crate::CredentialScope,
+    account: Option<crate::accounts::AccountResourceScope>,
+    epoch: u64,
+}
+
+/// A deployment's explicit fallback to side classification. Each conversation
+/// and captured route/auth generation owns its own latch.
+#[derive(Clone, Default)]
+pub(crate) struct PlanClassifierFallback(Arc<std::sync::atomic::AtomicBool>);
+
+impl PlanClassifierFallback {
+    pub(crate) fn is_active(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn activate(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// A context-beta refusal belongs to one physical provider connection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Context1mRouteKey {
@@ -26,6 +48,7 @@ struct State {
     native_tool_search: NativeToolSearchState,
     native_thinking_binding_controls: NativeThinkingBindingControlsRoutes,
     context_1m_refused_models: HashSet<Context1mRouteKey>,
+    plan_classifier_fallbacks: HashMap<PlanClassifierCredential, PlanClassifierFallback>,
     recorder: Option<Arc<RecoveryRecorder>>,
 }
 
@@ -375,6 +398,26 @@ impl ThinkingRecoveryScope {
             .clone()
     }
 
+    pub(crate) fn plan_classifier_fallback(
+        &self,
+        credential: crate::CredentialScope,
+        account: Option<crate::accounts::AccountResourceScope>,
+        legacy_epoch: u64,
+    ) -> PlanClassifierFallback {
+        let epoch = if account.is_some() { 0 } else { legacy_epoch };
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .plan_classifier_fallbacks
+            .entry(PlanClassifierCredential {
+                credential,
+                account,
+                epoch,
+            })
+            .or_default()
+            .clone()
+    }
+
     /// SDK display rejection belongs to this conversation, independently of
     /// signature stripping and the lifetime of a shared API service.
     pub fn beta_rejections(
@@ -510,6 +553,7 @@ impl ThinkingRecoveryScope {
         // retain the old handle, just as their captured `nt` does.
         state.native_thinking_binding_controls = Default::default();
         state.context_1m_refused_models.clear();
+        state.plan_classifier_fallbacks.clear();
     }
 
     /// Snapshot of rejected historical block ranges.

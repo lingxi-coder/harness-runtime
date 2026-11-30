@@ -101,6 +101,64 @@ pub struct PermissionPersistenceSuggestion {
     pub destination: PermissionUpdateDestination,
 }
 
+/// One policy-provided allow update and the rules it adds together.
+#[derive(Debug, Clone)]
+pub struct PermissionPersistenceRuleSet {
+    pub update: Utf16JsonProjection,
+    pub rules: Vec<PermissionRule>,
+    pub destination: PermissionUpdateDestination,
+}
+
+/// Parse a single allow-rule update for the prompted tool, retaining its bytes.
+/// A matching-action approval cannot grant directories or change session mode.
+pub fn permission_persistence_rule_set(
+    prompted_tool_name: &str,
+    suggestions: &Utf16JsonProjection,
+) -> Option<PermissionPersistenceRuleSet> {
+    let root = suggestions.at_pointer("")?;
+    if root.array_len()? != 1 {
+        return None;
+    }
+    let update = root.get_index(0)?;
+    if exact_text(update.get_property("type")?)? != "addRules"
+        || exact_text(update.get_property("behavior")?)? != "allow"
+    {
+        return None;
+    }
+    let destination = match exact_text(update.get_property("destination")?)?.as_str() {
+        "session" => PermissionUpdateDestination::Session,
+        "localSettings" => PermissionUpdateDestination::LocalSettings,
+        _ => return None,
+    };
+    let values = update.get_property("rules")?;
+    let count = values.array_len()?;
+    if count == 0 {
+        return None;
+    }
+    let tool_name = normalize_legacy_tool_name(prompted_tool_name);
+    let rules = (0..count)
+        .map(|index| {
+            let value = rule_value_from_wire(values.get_index(index)?)?;
+            if value.tool_name != tool_name
+                || (value.rule_content.is_some()
+                    && value.rule_content_text().is_none_or(str::is_empty))
+            {
+                return None;
+            }
+            Some(PermissionRule {
+                value,
+                behavior: PermissionBehavior::Allow,
+                source: PermissionRuleSource::Session,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(PermissionPersistenceRuleSet {
+        update: suggestions.subprojection("/0").ok()?,
+        rules,
+        destination,
+    })
+}
+
 /// Build the `ToolUseConfirm` persistence row from raw
 /// `permission_suggestions` metadata.
 ///
@@ -114,29 +172,14 @@ pub fn permission_persistence_suggestion(
     prompted_tool_name: &str,
     suggestions: &Utf16JsonProjection,
 ) -> Option<PermissionPersistenceSuggestion> {
-    let root = suggestions.at_pointer("")?;
-    if root.array_len()? != 1 {
-        return None;
-    }
-    let update_view = root.get_index(0)?;
-    let update_type = exact_text(update_view.get_property("type")?)?;
-    let behavior = exact_text(update_view.get_property("behavior")?)?;
-    if update_type != "addRules" || behavior != "allow" {
-        return None;
-    }
-    let destination = match exact_text(update_view.get_property("destination")?)?.as_str() {
-        "session" => PermissionUpdateDestination::Session,
-        "localSettings" => PermissionUpdateDestination::LocalSettings,
-        _ => return None,
-    };
-    let rules = update_view.get_property("rules")?;
-    if rules.array_len()? != 1 {
-        return None;
-    }
-    let value = rule_value_from_wire(rules.get_index(0)?)?;
-    if value.tool_name != normalize_legacy_tool_name(prompted_tool_name)
-        || !safe_permission_label_piece(&value.tool_name)
-    {
+    let PermissionPersistenceRuleSet {
+        update,
+        mut rules,
+        destination,
+    } = permission_persistence_rule_set(prompted_tool_name, suggestions)?;
+    let rule = rules.pop()?;
+    let value = &rule.value;
+    if !rules.is_empty() || !safe_permission_label_piece(&value.tool_name) {
         return None;
     }
     let target = match value.rule_content.as_ref() {
@@ -151,14 +194,38 @@ pub fn permission_persistence_suggestion(
     };
     Some(PermissionPersistenceSuggestion {
         label: format!("Yes, and don't ask again for {target}"),
-        update: suggestions.subprojection("/0").ok()?,
-        rule: PermissionRule {
-            value,
-            behavior: PermissionBehavior::Allow,
-            source: PermissionRuleSource::Session,
-        },
+        update,
+        rule,
         destination,
     })
+}
+
+pub(crate) fn bash_permission_suggestions(
+    tool_name: &str,
+    contents: impl IntoIterator<Item = String>,
+) -> Option<Utf16JsonProjection> {
+    let contents: indexmap::IndexSet<_> = contents.into_iter().collect();
+    if contents.is_empty() {
+        return None;
+    }
+    let rules = contents
+        .into_iter()
+        .map(|content| {
+            Utf16JsonProjection::object(vec![
+                ("toolName".into(), tool_name.into()),
+                ("ruleContent".into(), content.into()),
+            ])
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let update = Utf16JsonProjection::object(vec![
+        ("type".into(), "addRules".into()),
+        ("rules".into(), Utf16JsonProjection::array(rules).ok()?),
+        ("behavior".into(), "allow".into()),
+        ("destination".into(), "localSettings".into()),
+    ])
+    .ok()?;
+    Utf16JsonProjection::array(vec![update]).ok()
 }
 
 fn exact_text(value: JsonValueView<'_>) -> Option<String> {
@@ -326,7 +393,7 @@ fn subcommand_shape_re() -> &'static regex::Regex {
 /// the rule_content to persist: a `<prefix> *` wildcard (`t9r`) when a static
 /// 2-token prefix can be derived (heredoc `MOg`, multiline first-line, or the
 /// general `$ro` case), else the EXACT full command (`YYn`, no wildcard).
-fn bash_suggestion_content(command: &str) -> String {
+pub(crate) fn bash_suggestion_content(command: &str) -> String {
     // Heredoc (`MOg`): a prefix taken from the text BEFORE `<<`.
     if let Some(prefix) = heredoc_prefix(command) {
         return format!("{prefix} *");

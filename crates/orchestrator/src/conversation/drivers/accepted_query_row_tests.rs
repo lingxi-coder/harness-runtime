@@ -281,6 +281,7 @@ async fn accepted_assistant_row_is_w1_current_row_but_not_prequery_history() {
             query_history: prequery.clone().into(),
             assistant_message: accepted_row.clone(),
             same_turn_tool_uses: Vec::new(),
+            native_auto_classifier_verdict: None,
             refusal_call_boundary: None,
         },
     )

@@ -231,6 +231,10 @@ pub enum HistoryEvent {
         /// Host-owned snapshot of the prepared request's thinking.display.
         thinking_display: Option<String>,
     },
+    /// Opens a hosted Plan classifier attempt with the exact request context.
+    NativeAutoClassifierStarted { payload: JsonPayload },
+    /// Preserves the hosted classifier's safeguard array for this attempt.
+    NativeAutoClassifierReview { payload: JsonPayload },
     /// SDK-decoded server routing event, admitted outside provider input.
     ServerFallback {
         event: Box<lingxi_llm_client::providers::anthropic::fallback_response::ServerFallbackEvent>,
@@ -337,6 +341,12 @@ impl<'de> Deserialize<'de> for HistoryEvent {
                 event: required_field(event.payload, "payload")?,
                 thinking_display: event.thinking_display,
             }),
+            "native_auto_classifier_started" => Ok(Self::NativeAutoClassifierStarted {
+                payload: required_field(event.payload, "payload")?,
+            }),
+            "native_auto_classifier_review" => Ok(Self::NativeAutoClassifierReview {
+                payload: required_field(event.payload, "payload")?,
+            }),
             "server_fallback" => Ok(Self::ServerFallback {
                 event: Box::new(required_field(event.event, "event")?),
                 profile: required_field(event.profile, "profile")?,
@@ -383,6 +393,8 @@ impl<'de> Deserialize<'de> for HistoryEvent {
                 other,
                 &[
                     "native_stream_frame",
+                    "native_auto_classifier_started",
+                    "native_auto_classifier_review",
                     "server_fallback",
                     "response_observed",
                     "cost_quote_observed",

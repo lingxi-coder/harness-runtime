@@ -1079,22 +1079,6 @@ impl ConversationOrchestrator {
         self.screen_mod_persisted_attachments(&mut snapshot).await;
         let tool_result_reminder_suffixes =
             self.tool_result_reminder_suffixes_for_snapshot(&snapshot);
-        // Native's server classifier is attached only to the selected
-        // first-party Anthropic or Foundry Claude route. Resolve provider
-        // identity instead of inferring eligibility from the model string.
-        let native_anthropic_request_context = if native_request_route {
-            super::super::native_classifier_context::request_context(
-                self.perms.permission_policy_snapshot(),
-                native_classifier_route && !self.prompt_runtime.host_environment_probes_disabled,
-                mid_conversation_tool_changes_route,
-                mid_conversation_tool_changes_feature_gate,
-                inline_tools_feature_gate,
-                &self.config.query_source,
-            )
-            .await
-        } else {
-            None
-        };
         let mut thinking_resumption_host_facts = self
             .native_policy_host_facts_provider
             .as_ref()
@@ -1152,6 +1136,32 @@ impl ConversationOrchestrator {
                 user_cancel,
             )
             .await?;
+        // Native's server classifier is attached only to the selected
+        // first-party Anthropic or Foundry Claude route. Resolve provider
+        // identity instead of inferring eligibility from the model string.
+        let native_anthropic_request_context = if native_request_route {
+            let followup = if native_classifier_route {
+                self.transcript
+                    .plan_classifier_history
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .followup(&snapshot)
+            } else {
+                Default::default()
+            };
+            super::super::native_classifier_context::request_context(
+                self.perms.permission_policy_snapshot(),
+                native_classifier_route && !self.prompt_runtime.host_environment_probes_disabled,
+                mid_conversation_tool_changes_route,
+                mid_conversation_tool_changes_feature_gate,
+                inline_tools_feature_gate,
+                &self.config.query_source,
+                &followup,
+            )
+            .await
+        } else {
+            None
+        };
         self.record_context_projection(system, &snapshot, &wire_tools)
             .await;
 

@@ -635,6 +635,7 @@ impl<'a> StreamingToolExecutor<'a> {
                 resumable: None,
             },
             same_turn_tool_uses: Vec::new(),
+            native_auto_classifier_verdict: None,
             refusal_call_boundary: None,
         };
         self.add_tool_with_context_owned(id, name, input, provider_id, assistant_id, facts)

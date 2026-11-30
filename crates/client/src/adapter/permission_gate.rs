@@ -52,13 +52,14 @@ use crate::protocol::permission::{
 };
 use async_trait::async_trait;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
+use permission::allow_suggestion::{permission_persistence_rule_set, PermissionPersistenceRuleSet};
+use permission::filesystem::{file_tool_kind, FileToolKind};
 use permission::gate::{
     AutoModePrompt, PermissionCheckContext, PermissionDecision, PermissionGate, PermissionOutcome,
     PermissionResponse, PromptWorker,
 };
 use permission::{
-    persist_permission_update, PermissionPaths, PermissionRule, PermissionUpdate,
-    PermissionUpdateDestination,
+    persist_permission_rule_set, PermissionPaths, PermissionRule, PermissionUpdateDestination,
 };
 use tokio::sync::{oneshot, Mutex};
 
@@ -92,7 +93,7 @@ pub trait PermissionRequestSink: Send + Sync {
 struct ParkedRequest {
     _activity: Option<session::jsonl::activity::ActivityAction>,
     /// Resolves the awaiting `check()` future.
-    sender: oneshot::Sender<PermissionResponse>,
+    sender: oneshot::Sender<(PermissionResponse, Vec<Utf16JsonProjection>)>,
     /// The tool input of the call, captured at `check()` time.
     input: Utf16JsonProjection,
     /// Canonical tool name captured with the request; resolution never trusts
@@ -104,6 +105,7 @@ struct ParkedRequest {
     /// malicious client, but that response must be downgraded to AllowOnce.
     suppress_always_allow_rule: bool,
     auto_mode_prompt: Option<AutoModePrompt>,
+    suggested_rule_set: Option<PermissionPersistenceRuleSet>,
 }
 
 #[derive(Clone)]
@@ -365,6 +367,7 @@ impl AdapterPermissionGate {
             tool_name,
             suppress_always_allow_rule,
             auto_mode_prompt,
+            suggested_rule_set,
             ..
         }) = parked
         else {
@@ -373,6 +376,15 @@ impl AdapterPermissionGate {
 
         let allow_always =
             matches!(response, PermissionResponseDto::AllowAlways) && !suppress_always_allow_rule;
+        let persistence_enabled = self.persistence_enabled.load(Ordering::Acquire);
+        let permission_updates = if allow_always && persistence_enabled {
+            suggested_rule_set
+                .iter()
+                .map(|set| set.update.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mapped = match response {
             PermissionResponseDto::AllowOnce => PermissionResponse::AllowOnce,
             PermissionResponseDto::AllowAlways if suppress_always_allow_rule => {
@@ -408,41 +420,40 @@ impl AdapterPermissionGate {
         // not optimistically dequeue (Android), the permission card is then
         // stuck on screen until connection-teardown `drain()`. Emit the same
         // terminal event the guard would have.
-        if sender.send(mapped).is_err() {
+        if sender.send((mapped, permission_updates)).is_err() {
             self.emit_resolution(request_id, PermissionResolutionDto::Cancelled)
                 .await;
             return false;
         }
 
         if allow_always {
-            // NARROW the persisted grant to the specific command / path / domain
-            // the call used (claude-code `ruleSuggestions`), not a tool-wide allow.
-            // Exact lone-surrogate command/path/url text can be approved for
-            // this call but cannot be represented in the UTF-8 permission
-            // rule format. In that case the policy returns None and we skip
-            // only the persistent rule; the user's current AllowAlways still
-            // resolves this parked request as approved.
-            if let Some(rule) = permission::allow_suggestion(&tool_name, &input) {
-                self.session_allow_rules.lock().await.push(rule.clone());
-                // (3c) Durably record the choice to settings.local.json when a
-                // persist target is wired. Best-effort: a write failure must not
-                // fail the resolve (the session rule above still skips re-prompts).
-                // Skip a degenerate empty tool name (a missing request id resolves
-                // `tool_name = ""`) so we never persist `allow: [""]`.
-                if let Some(paths) = self.persist_paths.as_ref().filter(|_| {
-                    !tool_name.is_empty() && self.persistence_enabled.load(Ordering::Acquire)
-                }) {
-                    let update = PermissionUpdate {
-                        rule,
-                        destination: PermissionUpdateDestination::LocalSettings,
-                    };
-                    if let Err(e) = persist_permission_update(&update, paths).await {
-                        tracing::warn!(
-                            tool = %tool_name,
-                            error_kind = std::any::type_name_of_val(&e),
-                            "failed to persist AllowAlways permission rule"
-                        );
-                    }
+            let (rules, destination) = if let Some(set) = suggested_rule_set {
+                // The outer policy applies the exact update before another tool
+                // runs. Its rule walk can compose the grant with read-only parts.
+                (set.rules, set.destination)
+            } else {
+                let rule = permission::allow_suggestion(&tool_name, &input);
+                if let Some(rule) = &rule {
+                    self.session_allow_rules.lock().await.push(rule.clone());
+                }
+                (
+                    rule.into_iter().collect(),
+                    PermissionUpdateDestination::LocalSettings,
+                )
+            };
+            if let Some(paths) = self
+                .persist_paths
+                .as_ref()
+                .filter(|_| persistence_enabled && !tool_name.is_empty())
+            {
+                if let Err(error) =
+                    persist_permission_rule_set(&rules, true, destination, paths).await
+                {
+                    tracing::warn!(
+                        tool = %tool_name,
+                        error_kind = std::any::type_name_of_val(&error),
+                        "failed to persist AllowAlways permission rules"
+                    );
                 }
             }
         }
@@ -533,12 +544,24 @@ impl AdapterPermissionGate {
         &self,
         name: &str,
         input: &Utf16JsonProjection,
-        worker: Option<PromptWorker>,
-        background_owned: bool,
-        suppress_always_allow_rule: bool,
-        auto_mode_prompt: Option<AutoModePrompt>,
+        ctx: &PermissionCheckContext,
         allow_cached_grant: bool,
     ) -> PermissionOutcome {
+        let worker = ctx.worker.clone();
+        let background_owned = ctx.background_owned;
+        let auto_mode_prompt = ctx.auto_mode_prompt;
+        let suggested_rule_set = ctx
+            .permission_suggestions
+            .as_ref()
+            .and_then(|suggestions| permission_persistence_rule_set(name, suggestions));
+        let requires_suggestion = ctx.permission_suggestions.is_some()
+            || (ctx.mode_override.as_deref() == Some("plan")
+                && (matches!(name, "Bash" | "Shell")
+                    || file_tool_kind(name) == FileToolKind::Editor));
+        let suppress_always_allow_rule = ctx.suppress_always_allow_rule
+            || (requires_suggestion
+                && (suggested_rule_set.is_none()
+                    || !self.persistence_enabled.load(Ordering::Acquire)));
         // Capture the owner before the first await: a queued rule lookup must
         // not attach a call from a completed turn to its replacement turn.
         let mut owner = if background_owned {
@@ -638,6 +661,7 @@ impl AdapterPermissionGate {
                     owner: owner.clone(),
                     suppress_always_allow_rule,
                     auto_mode_prompt,
+                    suggested_rule_set,
                 },
             );
         }
@@ -686,7 +710,7 @@ impl AdapterPermissionGate {
         // another parked/resolving request contends the same map); an early
         // disarm would leave that window uncovered by both the timeout
         // eviction (never reached) and the guard (already disarmed) alike.
-        let response = match timeout_result {
+        let (response, permission_updates) = match timeout_result {
             Ok(Ok(response)) => {
                 // A normal `resolve()` already removed the entry before
                 // sending on `tx`.
@@ -722,7 +746,7 @@ impl AdapterPermissionGate {
             PermissionResponse::AllowOnce | PermissionResponse::AllowAlways => {
                 PermissionOutcome::Allow {
                     updated_input: None,
-                    permission_updates: Vec::new(),
+                    permission_updates,
                     decision_classification: None,
                 }
             }
@@ -766,10 +790,11 @@ impl PermissionGate for AdapterPermissionGate {
         input: &Utf16JsonProjection,
         worker: Option<PromptWorker>,
     ) -> PermissionDecision {
-        match self
-            .check_with_context_impl(name, input, worker, false, false, None, true)
-            .await
-        {
+        let ctx = PermissionCheckContext {
+            worker,
+            ..Default::default()
+        };
+        match self.check_with_context_impl(name, input, &ctx, true).await {
             PermissionOutcome::Allow { .. } | PermissionOutcome::AllowAuto { .. } => {
                 PermissionDecision::Allow
             }
@@ -787,10 +812,7 @@ impl PermissionGate for AdapterPermissionGate {
             .check_with_context_impl(
                 name,
                 input,
-                ctx.worker.clone(),
-                ctx.background_owned,
-                ctx.suppress_always_allow_rule,
-                ctx.auto_mode_prompt,
+                ctx,
                 // A grant cached by this transport cannot override an Ask
                 // established by the outer policy, hook, or tool ceiling.
                 ctx.decision_reason_type
@@ -1282,6 +1304,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[tokio::test]
+    async fn entering_plan_reuses_the_previous_approval_in_memory_and_on_disk() {
+        let tmp =
+            std::env::temp_dir().join(format!("lx-plan-permissions-{}", uuid::Uuid::new_v4()));
+        let paths = PermissionPaths {
+            lingxi_home: tmp.join("home"),
+            cwd: tmp.join("project"),
+        };
+        std::fs::create_dir_all(&paths.cwd).unwrap();
+        let roots = permission::FsRoots {
+            cwd: paths.cwd.clone(),
+            home: None,
+            lingxi_home: paths.lingxi_home.clone(),
+        };
+        let sink = MockRequestSink::arc();
+        let adapter =
+            Arc::new(AdapterPermissionGate::new(sink.clone()).with_persist(paths.clone()));
+        let gate = Arc::new(permission::PolicyPermissionGate::new(
+            Arc::new(
+                permission::PermissionPolicy::new(permission::PermissionMode::AcceptEdits)
+                    .with_roots(roots.clone()),
+            ),
+            adapter.clone(),
+        ));
+        let input = source_fixture(&json!({"command": "pwd; ls -a; node -v; npm -v"}));
+        let approve = {
+            let gate = gate.clone();
+            let input = input.clone();
+            tokio::spawn(async move {
+                gate.check_with_context("Bash", &input, &PermissionCheckContext::default())
+                    .await
+            })
+        };
+        wait_for_pending(&adapter, 1).await;
+        let request = sink.last().await;
+        assert!(!request.suppress_always_allow_rule);
+        assert!(
+            adapter
+                .resolve(
+                    request.request_id,
+                    PermissionResponseDto::AllowAlways,
+                    "Bash"
+                )
+                .await
+        );
+        assert!(
+            matches!(approve.await.unwrap(), PermissionOutcome::Allow { permission_updates, .. }
+            if permission_updates.len() == 1 && permission_updates[0].to_json_string().unwrap()
+                == r#"{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm -v"}],"behavior":"allow","destination":"localSettings"}"#)
+        );
+
+        let written =
+            std::fs::read_to_string(paths.cwd.join(".lingxi/settings.local.json")).unwrap();
+        assert_eq!(
+            written,
+            "{\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(npm -v)\"\n    ]\n  }\n}\n"
+        );
+        let rules = permission::loader::permission_rules_from_settings_json(
+            &written,
+            permission::PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Local),
+        )
+        .unwrap();
+        let reopened =
+            permission::PermissionPolicy::from_rules(permission::PermissionMode::Plan, rules)
+                .with_roots(roots);
+        gate.set_permission_mode("plan").await.unwrap();
+        for command in ["pwd; ls -a; node -v; npm -v", "npm -v"] {
+            let input = source_fixture(&json!({"command": command}));
+            let decision = tokio::time::timeout(Duration::from_secs(1), gate.check("Bash", &input))
+                .await
+                .unwrap();
+            assert_eq!(decision, PermissionDecision::Allow);
+            assert!(matches!(
+                reopened.authorize("Bash", &input),
+                permission::PermissionResult::Allow { .. }
+            ));
+        }
+        let unrelated = source_fixture(&json!({"command": "npm --version"}));
+        assert!(matches!(
+            reopened.authorize("Bash", &unrelated),
+            permission::PermissionResult::Ask { .. }
+        ));
+        assert_eq!(sink.requests().await.len(), 1);
+        gate.exit_plan_mode().await.unwrap();
+        assert_eq!(gate.permission_mode().as_deref(), Some("acceptEdits"));
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
     /// `gate_denies_on_user_deny` — `Deny` resolves to `PermissionDecision::Deny`.
     #[tokio::test]
     async fn gate_denies_on_user_deny() {
@@ -1666,6 +1776,7 @@ mod tests {
                 owner: None,
                 suppress_always_allow_rule: false,
                 auto_mode_prompt: None,
+                suggested_rule_set: None,
             },
         );
 
@@ -1705,6 +1816,7 @@ mod tests {
                 owner: None,
                 suppress_always_allow_rule: false,
                 auto_mode_prompt: None,
+                suggested_rule_set: None,
             },
         );
 

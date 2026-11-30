@@ -1213,6 +1213,7 @@ impl StreamingTurnDriver<'_> {
                 query_history: Arc::clone(request_history),
                 assistant_message: assistant_message.clone(),
                 same_turn_tool_uses: prior_tool_uses.clone(),
+                native_auto_classifier_verdict: None,
                 refusal_call_boundary: None,
             };
             if refuse_tools {
