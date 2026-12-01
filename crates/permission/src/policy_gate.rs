@@ -62,7 +62,7 @@ use crate::result::{
 use crate::rule::{PermissionBehavior, PermissionRule, PermissionRuleSource, PermissionRuleValue};
 use async_trait::async_trait;
 use lingxi_core::host::permission_gate as core_permission;
-use lingxi_core::host::permission_gate::PermissionRequestSource;
+use lingxi_core::host::permission_gate::{NativeAutoClassifierVerdict, PermissionRequestSource};
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 #[cfg(test)]
 use serde_json::Value;
@@ -768,10 +768,10 @@ pub struct PolicyPermissionGate {
     /// Native `prePlanMode`. Access while holding `mode_override`, so repeated
     /// Plan entry cannot overwrite the return mode or race a live selection.
     pre_plan_mode: std::sync::Mutex<Option<PermissionMode>>,
-    /// Native's session AutoMode latch. Auto sets it, Plan preserves it, and
-    /// leaving Auto/Plan clears it. This distinguishes a Plan session entered
-    /// directly from a Plan session reached from Auto.
+    /// Session AutoMode intent. Plan leaves the visible permission mode and
+    /// the return mode independent of classifier admission.
     active_auto_mode: std::sync::atomic::AtomicBool,
+    auto_mode_during_plan: std::sync::atomic::AtomicBool,
     /// Native `HIo` / `needsAutoModeExitAttachment` latch. Set by the live
     /// permission-mode transition that leaves Auto, except Auto<->Plan, and
     /// consumed by the next staged main-model policy batch.
@@ -862,6 +862,7 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         ctx: &PermissionCheckContext,
+        mode: PermissionMode,
     ) -> PermissionOutcome {
         let direct_mcp = ctx.request_source
             == Some(lingxi_core::host::permission_gate::PermissionRequestSource::DirectMcp);
@@ -879,6 +880,13 @@ impl PolicyPermissionGate {
         // 2.1.263 Ge: only the actual prompt wait counts; policy/classifier
         // work happens before this boundary. Drop also covers cancellation.
         let _pause = ctx.pause_observer.as_ref().map(|observer| observer.begin());
+        let plan_context = (mode == PermissionMode::Plan
+            && ctx.mode_override.as_deref() != Some("plan"))
+        .then(|| PermissionCheckContext {
+            mode_override: Some("plan".to_owned()),
+            ..ctx.clone()
+        });
+        let ctx = plan_context.as_ref().unwrap_or(ctx);
         match self.inner.check_with_context(name, input, ctx).await {
             PermissionOutcome::Allow {
                 updated_input,
@@ -1040,8 +1048,8 @@ impl PolicyPermissionGate {
     pub fn new(policy: Arc<PermissionPolicy>, inner: Arc<dyn PermissionGate>) -> Self {
         inner.set_permission_persistence_enabled(!policy.allow_managed_permission_rules_only);
         let auto_mode_disabled_from_settings = policy.auto_mode_disabled;
-        let active_auto_mode =
-            policy.mode == PermissionMode::Auto && !auto_mode_disabled_from_settings;
+        let active_auto_mode = matches!(policy.mode, PermissionMode::Auto | PermissionMode::Plan)
+            && !auto_mode_disabled_from_settings;
         Self {
             cwd_provider: None,
             live_state: std::sync::RwLock::new(LivePermissionState::from_policy(&policy)),
@@ -1053,6 +1061,7 @@ impl PolicyPermissionGate {
             mode_override: std::sync::RwLock::new(None),
             pre_plan_mode: std::sync::Mutex::new(None),
             active_auto_mode: std::sync::atomic::AtomicBool::new(active_auto_mode),
+            auto_mode_during_plan: std::sync::atomic::AtomicBool::new(true),
             needs_native_auto_mode_exit_attachment: std::sync::atomic::AtomicBool::new(false),
             native_auto_mode_circuit_broken: std::sync::atomic::AtomicBool::new(false),
             mcp_mode_overrides: std::sync::RwLock::new(std::collections::HashMap::new()),
@@ -1310,6 +1319,23 @@ impl PolicyPermissionGate {
         }
     }
 
+    fn plan_auto_is_active(&self) -> bool {
+        self.active_auto_mode
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .auto_mode_during_plan
+                .load(std::sync::atomic::Ordering::Acquire)
+            && !self.policy.restricted
+            && crate::classifier::is_classifier_permissions_enabled()
+            && self.auto_mode_denial_reason().is_none()
+            && (self.loop_classifier.get().is_some()
+                || *self
+                    .pre_plan_mode
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    == Some(PermissionMode::Auto))
+    }
+
     fn auto_prompt_for_ask(
         &self,
         mode: PermissionMode,
@@ -1455,6 +1481,7 @@ impl PolicyPermissionGate {
         mode_override: &mut Option<PermissionMode>,
     ) {
         let previous_mode = mode_override.unwrap_or(self.policy.mode);
+        let was_plan_auto = previous_mode == PermissionMode::Plan && self.plan_auto_is_active();
         if previous_mode != mode {
             let mut pre_plan = self
                 .pre_plan_mode
@@ -1484,10 +1511,7 @@ impl PolicyPermissionGate {
         let was_active = self
             .active_auto_mode
             .load(std::sync::atomic::Ordering::Acquire);
-        if previous_mode == PermissionMode::Plan
-            && !matches!(mode, PermissionMode::Plan | PermissionMode::Auto)
-            && was_active
-        {
+        if was_plan_auto && !matches!(mode, PermissionMode::Plan | PermissionMode::Auto) {
             self.needs_native_auto_mode_exit_attachment
                 .store(true, std::sync::atomic::Ordering::Release);
         }
@@ -1497,7 +1521,11 @@ impl PolicyPermissionGate {
         self.active_auto_mode.store(
             match mode {
                 PermissionMode::Auto => !native_auto_mode_circuit_broken,
-                PermissionMode::Plan => was_active,
+                PermissionMode::Plan if previous_mode == PermissionMode::Plan => was_active,
+                PermissionMode::Plan => {
+                    previous_mode != PermissionMode::BypassPermissions
+                        && !native_auto_mode_circuit_broken
+                }
                 _ => false,
             },
             std::sync::atomic::Ordering::Release,
@@ -1811,6 +1839,11 @@ impl PolicyPermissionGate {
         phase: PermissionCheckPhase,
     ) -> PermissionResult {
         let policy = self.live_policy_with_layers(folded);
+        let policy = if mode == PermissionMode::Plan && self.plan_auto_is_active() {
+            policy.with_apply_auto_mode_restrictions(true)
+        } else {
+            policy
+        };
         if folded.bash_command_clamps.is_empty() {
             return policy.authorize_with_mode_and_phase(name, input, mode, phase);
         }
@@ -2264,7 +2297,10 @@ impl PolicyPermissionGate {
                     prompt_ctx.suppress_always_allow_rule = true;
                     prompt_ctx.auto_mode_prompt = None;
                     return Ok(
-                        match self.check_prompt_transport(name, input, &prompt_ctx).await {
+                        match self
+                            .check_prompt_transport(name, input, &prompt_ctx, mode)
+                            .await
+                        {
                             PermissionOutcome::Allow {
                                 updated_input,
                                 decision_classification,
@@ -2349,6 +2385,7 @@ impl PolicyPermissionGate {
                         name,
                         input,
                         ctx.is_non_interactive_session,
+                        ctx.native_auto_classifier_verdict.as_ref(),
                         accept_edits_fast_path,
                     )
                     .await?
@@ -2422,7 +2459,7 @@ impl PolicyPermissionGate {
                     }
                     let outcome = self
                         .consume_auto_outcome(
-                            self.check_prompt_transport(name, input, &ctx2).await,
+                            self.check_prompt_transport(name, input, &ctx2, mode).await,
                             &ctx2,
                         )
                         .await;
@@ -2465,6 +2502,7 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         is_non_interactive_session: bool,
+        native_verdict: Option<&NativeAutoClassifierVerdict>,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<PermissionResolution, PermissionAbort> {
         match result {
@@ -2513,6 +2551,7 @@ impl PolicyPermissionGate {
                         name,
                         input,
                         is_non_interactive_session,
+                        native_verdict,
                         accept_edits_fast_path,
                     )
                     .await?
@@ -2524,6 +2563,7 @@ impl PolicyPermissionGate {
                             name,
                             input,
                             is_non_interactive_session,
+                            native_verdict,
                             accept_edits_fast_path,
                         ))
                         .await;
@@ -2562,9 +2602,17 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         is_non_interactive_session: bool,
+        native_verdict: Option<&NativeAutoClassifierVerdict>,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<AutoModeClassifierResult, PermissionAbort> {
-        if mode != PermissionMode::Auto
+        let plan_auto = mode == PermissionMode::Plan
+            && self.loop_classifier.get().is_some()
+            && self.plan_auto_is_active()
+            && self.effective_mode() == mode;
+        if (mode != PermissionMode::Auto && !plan_auto)
+            || (plan_auto
+                && crate::filesystem::file_tool_kind(name)
+                    == crate::filesystem::FileToolKind::Editor)
             || !crate::classifier::is_classifier_permissions_enabled()
             || !reason_allows_classifier(reason)
         {
@@ -2590,7 +2638,7 @@ impl PolicyPermissionGate {
         // dontAsk too, and inside Auto for calls that had already resolved to
         // Allow or Deny. Behind `&dyn Fn()` it runs only where `dKo` runs it:
         // an Auto-mode `ask` that the classifier is about to judge.
-        if accept_edits_fast_path() {
+        if mode == PermissionMode::Auto && accept_edits_fast_path() {
             self.record_auto_mode_non_deny(mode);
             tracing::debug!(
                 target: "permission",
@@ -2681,7 +2729,10 @@ impl PolicyPermissionGate {
             classified.verdict,
             AutoModeClassifierVerdict::Deny { hard: true, .. }
         );
-        if !already_allowed && !hard_denied {
+        let hosted = native_verdict.filter(|_| !hard_denied && plan_auto);
+        if let Some(verdict) = hosted {
+            classified.verdict = native_auto_verdict(name, verdict);
+        } else if (!already_allowed || plan_auto) && !hard_denied {
             if let Some(classifier) = self.loop_classifier.get() {
                 let deny_rules = {
                     let live = self.live_state.read().unwrap_or_else(|e| e.into_inner());
@@ -2691,6 +2742,9 @@ impl PolicyPermissionGate {
                     .classify(name, input, &host_context, &deny_rules)
                     .await;
                 classified.host_context_is_inert_for_this_verdict = false;
+                if plan_auto && (self.effective_mode() != mode || !self.plan_auto_is_active()) {
+                    return Ok(AutoModeClassifierResult::NoDecision);
+                }
             }
         }
         if !host_context.is_empty() {
@@ -2753,9 +2807,11 @@ impl PolicyPermissionGate {
                             score,
                             reason: reason.clone().into(),
                         },
-                        explanation: Some(
-                            format!("Auto mode classifier blocked action: {reason}").into(),
-                        ),
+                        explanation: Some(if plan_auto && !hard_denied {
+                            native_auto_block_message(name, &reason).into()
+                        } else {
+                            format!("Auto mode classifier blocked action: {reason}").into()
+                        }),
                         metadata: PermissionMetadata::default(),
                     },
                 ))
@@ -2858,7 +2914,9 @@ impl PolicyPermissionGate {
     }
 
     fn record_auto_mode_non_deny(&self, mode: PermissionMode) {
-        if mode == PermissionMode::Auto {
+        if mode == PermissionMode::Auto
+            || (mode == PermissionMode::Plan && self.plan_auto_is_active())
+        {
             self.policy
                 .denial_tracking
                 .lock()
@@ -3520,6 +3578,7 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
+            ctx.native_auto_classifier_verdict.as_ref(),
             &|| self.accept_edits_fast_path(name, input, &folded),
         )
         .await
@@ -3582,7 +3641,7 @@ impl PermissionGate for PolicyPermissionGate {
         // to the same transport that `decide_outcome_with_context` would reach.
         let outcome = self
             .consume_auto_outcome(
-                self.check_prompt_transport(name, input, &prompt_context)
+                self.check_prompt_transport(name, input, &prompt_context, mode)
                     .await,
                 &prompt_context,
             )
@@ -3731,8 +3790,16 @@ impl PermissionGate for PolicyPermissionGate {
         input: &Utf16JsonProjection,
         ctx: &PermissionCheckContext,
     ) -> PermissionOutcome {
+        let mode = ctx
+            .mode_override
+            .as_deref()
+            .and_then(parse_settable_mode)
+            .unwrap_or_else(|| self.effective_mode_for_tool(name));
         let outcome = self
-            .consume_auto_outcome(self.check_prompt_transport(name, input, ctx).await, ctx)
+            .consume_auto_outcome(
+                self.check_prompt_transport(name, input, ctx, mode).await,
+                ctx,
+            )
             .await;
         match &outcome {
             PermissionOutcome::Allow {
@@ -3914,9 +3981,15 @@ impl PermissionGate for PolicyPermissionGate {
                 let evaluation =
                     hook_allow_preflight_tool_check_evaluation(name, &result, mode, ctx);
                 let resolution = self
-                    .resolve_with_mode(PermissionMode::Default, result, name, input, true, &|| {
-                        false
-                    })
+                    .resolve_with_mode(
+                        PermissionMode::Default,
+                        result,
+                        name,
+                        input,
+                        true,
+                        None,
+                        &|| false,
+                    )
                     .await?;
                 Ok(core_permission::HookAllowModCoreEvaluation {
                     resolution,
@@ -4059,6 +4132,7 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
+            ctx.native_auto_classifier_verdict.as_ref(),
             // `dKo` guards the acceptEdits simulation with `!zn`, i.e. NOT in
             // plan mode. This surface is plan mode by construction.
             &|| false,
@@ -4076,7 +4150,7 @@ impl PermissionGate for PolicyPermissionGate {
         // fire PermissionRequest / PermissionDenied before the prompt resolves.
         let (mode, result) = self.effective_authorize(name, input);
         match self
-            .resolve_with_mode(mode, result, name, input, false, &|| {
+            .resolve_with_mode(mode, result, name, input, false, None, &|| {
                 self.accept_edits_fast_path(name, input, &FoldedPermissionContext::default())
             })
             .await
@@ -4117,6 +4191,7 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
+            ctx.native_auto_classifier_verdict.as_ref(),
             &|| self.accept_edits_fast_path(name, input, &folded),
         )
         .await
@@ -4330,6 +4405,11 @@ impl PermissionGate for PolicyPermissionGate {
         self.update_auto_mode_disabled_from_settings(disabled);
     }
 
+    fn update_auto_mode_during_plan(&self, enabled: bool) {
+        self.auto_mode_during_plan
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
     fn update_classifier_auto_mode_settings(
         &self,
         settings: Option<core_permission::PermissionClassifierAutoModeSettings>,
@@ -4513,9 +4593,12 @@ impl PermissionGate for PolicyPermissionGate {
             .read()
             .unwrap_or_else(|error| error.into_inner());
         let effective_mode = mode_override.unwrap_or(self.policy.mode);
-        let active_auto_mode = self
-            .active_auto_mode
-            .load(std::sync::atomic::Ordering::Acquire);
+        let active_auto_mode = if effective_mode == PermissionMode::Plan {
+            self.plan_auto_is_active()
+        } else {
+            self.active_auto_mode
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
         let denial_tracking = self
             .policy
             .denial_tracking
@@ -4620,6 +4703,44 @@ fn deny_reason_string(reason: &PermissionDecisionReason, tool_name: &str) -> Utf
         _ => format!("Permission to use {tool_name} has been denied."),
     };
     text.into()
+}
+
+fn native_auto_verdict(
+    name: &str,
+    verdict: &NativeAutoClassifierVerdict,
+) -> AutoModeClassifierVerdict {
+    const SERVER: &str = "The server-side auto mode classifier";
+    const READ_ONLY: &str = "Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.";
+    let score = crate::classifier::RULE_MATCH_SCORE;
+    match verdict {
+        NativeAutoClassifierVerdict::Allow => AutoModeClassifierVerdict::Allow {
+            score,
+            reason: "Server-side classifier approved".to_owned(),
+        },
+        NativeAutoClassifierVerdict::Flagged { explanation } => AutoModeClassifierVerdict::Deny {
+            score,
+            reason: explanation.as_deref().unwrap_or("Flagged by safeguard").to_owned(),
+            hard: false,
+        },
+        NativeAutoClassifierVerdict::NoVerdict { reason } => AutoModeClassifierVerdict::NoVerdict {
+            reason: "Classifier unavailable".to_owned(),
+            message: format!(
+                "{SERVER} gave no verdict ({reason}), so auto mode cannot determine the safety of {name}. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. {READ_ONLY}"
+            ),
+        },
+        NativeAutoClassifierVerdict::Skipped => AutoModeClassifierVerdict::NoVerdict {
+            reason: "Classifier unavailable".to_owned(),
+            message: format!(
+                "{name} did not run yet. {SERVER} expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run."
+            ),
+        },
+    }
+}
+
+fn native_auto_block_message(name: &str, reason: &str) -> String {
+    format!(
+        "Permission for this action was denied by the Claude Code auto mode classifier. Reason: {reason}. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed. To allow this type of action in the future, the user can add a permission rule for {name} to their settings."
+    )
 }
 
 /// Shared guidance appended to certain permission denials (`messages.ts:226`),

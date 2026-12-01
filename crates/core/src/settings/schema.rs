@@ -952,6 +952,9 @@ pub struct SettingsJson {
         deserialize_with = "deserialize_auto_compact_window"
     )]
     pub auto_compact_window: Option<crate::host::auto_compact::AutoCompactWindow>,
+    /// Exact automatic compaction trigger per provider-qualified model reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_token_limits: Option<BTreeMap<String, std::num::NonZeroU64>>,
     /// Settings-owned environment values. Hosts install the merged map before
     /// creating a child process; changing settings never mutates Tokio's process.
     #[serde(default, skip_serializing_if = "Option::is_none")]

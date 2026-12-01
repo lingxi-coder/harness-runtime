@@ -193,6 +193,8 @@ pub fn catalog_from_profiles(profiles: Vec<wire::ProviderProfile>) -> BuiltinCat
         // first; the picker keeps catalog order). GPT-5.6 left this list in
         // d3b14318.
         const CHATGPT_SIGN_IN_MODELS: &[&str] = &[
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
             "gpt-6-astra",
             "gpt-6.1-sol",
             "gpt-6-sol",

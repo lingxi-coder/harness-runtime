@@ -1719,6 +1719,7 @@ pub struct SettingsWatcher {
 #[derive(Clone)]
 struct ClassifierAutoModeRefresh {
     include_user_settings: bool,
+    include_local_settings: bool,
     flag_settings_configured: bool,
     flag_settings_source: Option<String>,
 }
@@ -1788,11 +1789,13 @@ impl SettingsWatcher {
     pub fn with_classifier_auto_mode_sources(
         mut self,
         include_user_settings: bool,
+        include_local_settings: bool,
         flag_settings_configured: bool,
         flag_settings_source: Option<String>,
     ) -> Self {
         self.classifier_auto_mode_refresh = Some(ClassifierAutoModeRefresh {
             include_user_settings,
+            include_local_settings,
             flag_settings_configured,
             flag_settings_source,
         });
@@ -2002,18 +2005,25 @@ async fn handle_event_with_settings_refresh(
         }
         if matches!(
             source,
-            ConfigChangeSource::UserSettings | ConfigChangeSource::PolicySettings
+            ConfigChangeSource::UserSettings
+                | ConfigChangeSource::LocalSettings
+                | ConfigChangeSource::PolicySettings
         ) {
             if let (Some(gate), Some(refresh)) = (permission_gate, classifier_auto_mode_refresh) {
-                let settings = super::permission_config::reload_classifier_auto_mode_settings(
-                    &paths.user_settings,
-                    refresh.include_user_settings,
-                    refresh.flag_settings_configured,
-                    refresh.flag_settings_source.as_deref(),
-                    &managed_snapshot,
-                )
-                .await;
+                let (settings, plan_auto) =
+                    super::permission_config::reload_classifier_auto_mode_settings(
+                        &paths.user_settings,
+                        refresh
+                            .include_local_settings
+                            .then_some(paths.local_settings.as_path()),
+                        refresh.include_user_settings,
+                        refresh.flag_settings_configured,
+                        refresh.flag_settings_source.as_deref(),
+                        &managed_snapshot,
+                    )
+                    .await;
                 gate.update_classifier_auto_mode_settings(settings);
+                gate.update_auto_mode_during_plan(plan_auto);
             }
         }
     }
@@ -2614,6 +2624,7 @@ mod tests {
         let gate = ClassifierSettingsGate::default();
         let refresh = ClassifierAutoModeRefresh {
             include_user_settings: true,
+            include_local_settings: true,
             flag_settings_configured: false,
             flag_settings_source: None,
         };

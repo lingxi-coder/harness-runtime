@@ -13,9 +13,11 @@ use crate::sse::accumulator::BlockAccumulator;
 use crate::sse::event_router::{dispatch_event_with_metadata, RouterAction};
 use crate::streaming_executor::StreamingToolExecutor;
 use futures::stream::{BoxStream, StreamExt};
+use lingxi_core::host::permission_gate::NativeAutoClassifierVerdict;
 use lingxi_core::host::{OutputStream, ServerFallbackTombstoneMessage};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId, ToolUseId};
+use lingxi_llm_client::protocol::JsonPayload;
 use llm_runtime::{ExecutionUsage as LlmUsage, HistoryEvent, LlmError};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -317,6 +319,8 @@ pub(crate) struct StreamToolSettlement {
     /// results form one query-user batch for the same provider response.
     pub(crate) assistant_responses: HashMap<MessageId, ToolResponseGroup>,
     pub(crate) counted_tool_response_users: HashSet<ToolResponseGroup>,
+    pub(crate) native_classifier_calls:
+        HashMap<ToolUseId, crate::conversation::native_classifier_context::PlanClassifierToolReview>,
     pub(crate) query_rows: Vec<(ConversationMessage, Option<ToolUseId>)>,
     pub(crate) journal: Vec<StreamEventJournalEntry>,
     pub(crate) journal_cursor: usize,
@@ -666,14 +670,14 @@ fn supersedes_ids_for_retained_rows(rows: &[CompletedAssistantRow]) -> Vec<Messa
 }
 
 fn replace_stream_blocks_for_row(
-    turn: &mut PumpedTurn,
+    blocks: &mut Vec<ContentBlock>,
     assistant_block_indices: &mut Vec<(u32, bool)>,
     assistant_block_row_ids: &mut Vec<MessageId>,
     row_id: MessageId,
     content: &[ContentBlock],
 ) {
     update_accepted_stream_blocks_for_row(
-        turn,
+        blocks,
         assistant_block_indices,
         assistant_block_row_ids,
         row_id,
@@ -683,48 +687,51 @@ fn replace_stream_blocks_for_row(
 }
 
 fn update_accepted_stream_blocks_for_row(
-    turn: &mut PumpedTurn,
+    blocks: &mut Vec<ContentBlock>,
     assistant_block_indices: &mut Vec<(u32, bool)>,
     assistant_block_row_ids: &mut Vec<MessageId>,
     row_id: MessageId,
     content: &[ContentBlock],
     new_row_order: Option<(u32, bool)>,
 ) {
-    let mut blocks = Vec::new();
-    let mut indices = Vec::new();
-    let mut row_ids = Vec::new();
-    let mut source_order = None;
-    for ((block, index), current_row_id) in std::mem::take(&mut turn.assistant_blocks)
-        .into_iter()
-        .zip(std::mem::take(assistant_block_indices))
-        .zip(std::mem::take(assistant_block_row_ids))
-    {
-        if current_row_id == row_id {
-            source_order.get_or_insert(index);
-        } else {
-            blocks.push(block);
-            indices.push(index);
-            row_ids.push(current_row_id);
-        }
-    }
-    if let Some(index) = source_order.or(new_row_order) {
-        let position = indices.partition_point(|existing| existing <= &index);
-        // ToolUse blocks remain in the canonical row and the source dispatch
-        // index. This list tracks the non-tool blocks, including Text added by
-        // session.append to an originally tool-only row.
-        for (offset, block) in content
+    let Some(order) = new_row_order.or_else(|| {
+        assistant_block_row_ids
             .iter()
-            .filter(|block| !matches!(block, ContentBlock::ToolUse { .. }))
-            .enumerate()
-        {
-            blocks.insert(position + offset, block.clone());
-            indices.insert(position + offset, index);
-            row_ids.insert(position + offset, row_id);
-        }
+            .position(|id| *id == row_id)
+            .map(|pos| assistant_block_indices[pos])
+    }) else {
+        return;
+    };
+    let end = assistant_block_indices.partition_point(|key| key <= &order);
+    let start = assistant_block_indices[..end].partition_point(|key| key < &order);
+    let mut replace = end..end;
+    if let Some(offset) = assistant_block_row_ids[start..end]
+        .iter()
+        .position(|id| *id == row_id)
+    {
+        let first = start + offset;
+        let count = assistant_block_row_ids[first..end]
+            .iter()
+            .take_while(|id| **id == row_id)
+            .count();
+        // A row's blocks are contiguous. Its replacement follows any other
+        // rows sharing its source order, just as a newly accepted row does.
+        blocks[first..end].rotate_left(count);
+        assistant_block_row_ids[first..end].rotate_left(count);
+        replace.start = end - count;
     }
-    turn.assistant_blocks = blocks;
-    *assistant_block_indices = indices;
-    *assistant_block_row_ids = row_ids;
+
+    // ToolUse stays in the canonical row and dispatch index. Accepted text
+    // added by session.append, including on a tool-only row, belongs here.
+    let projected = content
+        .iter()
+        .filter(|block| !matches!(block, ContentBlock::ToolUse { .. }));
+    let new_len = projected.clone().count();
+    blocks.splice(replace.clone(), projected.cloned());
+    if replace.len() != new_len {
+        assistant_block_indices.splice(replace.clone(), std::iter::repeat_n(order, new_len));
+        assistant_block_row_ids.splice(replace, std::iter::repeat_n(row_id, new_len));
+    }
 }
 
 /// Apply native J as soon as the next eligible completed assistant text row is
@@ -796,13 +803,12 @@ async fn finish_pending_server_stitch(
             candidate.supersedes_row_ids = supersedes_row_ids;
         }
     }
-    let candidate_content = turn.assistant_rows[candidate_position].content.clone();
     replace_stream_blocks_for_row(
-        turn,
+        &mut turn.assistant_blocks,
         assistant_block_indices,
         assistant_block_row_ids,
         candidate_id,
-        &candidate_content,
+        &turn.assistant_rows[candidate_position].content,
     );
 
     let retained_ids: HashSet<MessageId> = stitch.retained_row_ids.iter().copied().collect();
@@ -897,7 +903,6 @@ async fn sync_message_delta_to_rows(
     persist_unlinked_rows: bool,
 ) {
     let mut tool_parents = Vec::new();
-    let mut rewritten_rows = Vec::new();
     for row in &mut turn.assistant_rows {
         row.stop_reason.clone_from(&turn.stop_reason);
         if update_stop_details {
@@ -929,15 +934,12 @@ async fn sync_message_delta_to_rows(
             row.persisted_link = Some(link);
         }
         row.session_append_dispatched = true;
-        rewritten_rows.push((row.row_id, row.content.clone()));
-    }
-    for (row_id, content) in rewritten_rows {
         replace_stream_blocks_for_row(
-            turn,
+            &mut turn.assistant_blocks,
             assistant_block_indices,
             assistant_block_row_ids,
-            row_id,
-            &content,
+            row.row_id,
+            &row.content,
         );
     }
     turn.assistant_tool_parent_uuids.extend(tool_parents);
@@ -1669,6 +1671,188 @@ pub(crate) struct ExecutorPump<'a, 'e> {
     pub(crate) settlement: Option<&'a mut StreamToolSettlement>,
 }
 
+#[derive(Default)]
+struct NativeAutoClassifierReviews {
+    attempt: Option<Arc<crate::conversation::native_classifier_context::PlanClassifierAttempt>>,
+    available: Vec<JsonPayload>,
+}
+
+impl NativeAutoClassifierReviews {
+    fn observe(&mut self, safeguards: &JsonPayload) {
+        let mut records = (0..safeguards.array_len("").unwrap_or_default())
+            .filter_map(|index| safeguards.array_item(index))
+            .filter(|record| record.string_at("/type").as_deref() == Some("dangerous_tool_use"));
+        let Some(record) = records.next() else {
+            return;
+        };
+        if records.next().is_some() {
+            return;
+        }
+        if record.string_at("/status/type").as_deref() == Some("available") {
+            self.available.push(record);
+        }
+    }
+
+    fn verdict(&self, id: &str) -> Option<NativeAutoClassifierVerdict> {
+        use NativeAutoClassifierVerdict as Verdict;
+        if self.available.is_empty() {
+            // A response-level missing or unavailable classifier falls back
+            // to the session's side classifier.
+            return None;
+        }
+        let path = format!(
+            "/status/tool_uses/{}",
+            id.replace('~', "~0").replace('/', "~1")
+        );
+        let mut verdict = Verdict::NoVerdict {
+            reason: "the server returned none for this action".to_owned(),
+        };
+        for record in &self.available {
+            let Some(call) = record.payload_at(&path) else {
+                continue;
+            };
+            match (
+                call.string_at("/type").as_deref(),
+                call.string_at("/outcome").as_deref(),
+            ) {
+                (Some("evaluated"), Some("flagged")) => {
+                    return Some(Verdict::Flagged {
+                        explanation: call.string_at("/explanation"),
+                    })
+                }
+                (Some("evaluated"), Some("not_flagged")) => verdict = Verdict::Allow,
+                (Some("skipped"), _) if !matches!(verdict, Verdict::Allow) => {
+                    verdict = Verdict::Skipped
+                }
+                (Some("unavailable"), _) if matches!(verdict, Verdict::NoVerdict { .. }) => {
+                    verdict = Verdict::NoVerdict {
+                        reason: "the server could not evaluate this action".to_owned(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        Some(verdict)
+    }
+}
+
+type PendingNativeReview = (
+    ObservedToolUse,
+    MessageId,
+    crate::turn_loop::ToolUseDispatchFacts,
+);
+
+#[cfg(test)]
+#[test]
+fn hosted_plan_safeguard_keeps_a_flag_across_partial_results() {
+    use NativeAutoClassifierVerdict as Verdict;
+    let mut reviews = NativeAutoClassifierReviews::default();
+    assert!(reviews.verdict("toolu_fixture").is_none());
+    for frame in [
+        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"toolu_fixture":{"type":"evaluated","outcome":"flagged","explanation":"Fixture verdict."},"other":{"type":"skipped"}}}}]"#,
+        r#"[{"type":"dangerous_tool_use","status":{"type":"unavailable"}}]"#,
+        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"toolu_fixture":{"type":"evaluated","outcome":"not_flagged"}}}}]"#,
+    ] {
+        reviews.observe(&JsonPayload::parse(frame).unwrap());
+    }
+    assert_eq!(
+        reviews.verdict("toolu_fixture"),
+        Some(Verdict::Flagged {
+            explanation: Some("Fixture verdict.".to_owned())
+        })
+    );
+    assert_eq!(reviews.verdict("other"), Some(Verdict::Skipped));
+    assert!(matches!(
+        reviews.verdict("wrong"),
+        Some(Verdict::NoVerdict { .. })
+    ));
+}
+
+async fn dispatch_native_reviewed_tools(
+    pump: Option<&mut ExecutorPump<'_, '_>>,
+    turn: &PumpedTurn,
+    reviews: Option<&NativeAutoClassifierReviews>,
+    pending: Vec<PendingNativeReview>,
+) -> Result<(), OrchestratorError> {
+    let (Some(pump), Some(reviews)) = (pump, reviews) else {
+        return Ok(());
+    };
+    if let Some(attempt) = &reviews.attempt {
+        let mut history = pump
+            .executor
+            .orchestrator()
+            .transcript
+            .plan_classifier_history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        history.record_assistant(pump.assistant_id, attempt);
+        for row in &turn.assistant_rows {
+            history.record_assistant(row.row_id, attempt);
+        }
+    }
+    let refused = turn.stop_reason.as_deref() == Some("refusal");
+    for (call, row, mut facts) in pending {
+        if !turn
+            .tool_uses
+            .iter()
+            .any(|tool| tool.id == call.id && tool.name == call.name && tool.input == call.input)
+        {
+            continue;
+        }
+        let mut verdict = reviews.verdict(call.provider_id.as_deref().unwrap_or(call.id.as_str()));
+        if matches!(verdict, Some(NativeAutoClassifierVerdict::Skipped))
+            && (call.name != "Bash"
+                || reviews.attempt.as_ref().is_none_or(|attempt| !attempt.bash_prescreen_retry))
+        {
+            verdict = Some(NativeAutoClassifierVerdict::NoVerdict {
+                reason: "it skipped this action".to_owned(),
+            });
+        }
+        if let (Some(attempt), Some(settlement)) =
+            (&reviews.attempt, pump.settlement.as_deref_mut())
+        {
+            use crate::conversation::native_classifier_context::PlanClassifierToolReview;
+            settlement.native_classifier_calls.insert(
+                call.id.clone(),
+                PlanClassifierToolReview {
+                    attempt: Arc::clone(attempt),
+                    evaluated: matches!(
+                        &verdict,
+                        Some(NativeAutoClassifierVerdict::Allow | NativeAutoClassifierVerdict::Flagged { .. })
+                    ),
+                    bash_prescreen_skipped: call.name == "Bash"
+                        && matches!(&verdict, Some(NativeAutoClassifierVerdict::Skipped)),
+                },
+            );
+        }
+        facts.native_auto_classifier_verdict = verdict;
+        if refused {
+            pump.executor
+                .add_refused_tool_with_context_owned(
+                    call.id,
+                    call.name,
+                    call.input,
+                    call.provider_id,
+                    row,
+                    facts,
+                )
+                .await?;
+        } else {
+            pump.executor
+                .add_tool_with_context_owned(
+                    call.id,
+                    call.name,
+                    call.input,
+                    call.provider_id,
+                    row,
+                    facts,
+                )
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn poll_ready_stream_tool_results(pump: &mut Option<ExecutorPump<'_, '_>>) {
     let Some(pump) = pump.as_mut() else {
         return;
@@ -1793,6 +1977,8 @@ async fn pump_stream_inner(
     let mut observed_block_indices = HashSet::new();
     let mut companion_blocks = HashMap::new();
     let mut admitted_tool_ids = HashSet::new();
+    let mut native_classifier_reviews = None::<NativeAutoClassifierReviews>;
+    let mut pending_native_review = Vec::new();
     let mut completed_reconciled = false;
 
     macro_rules! stop_on_transcript_error {
@@ -2038,6 +2224,20 @@ async fn pump_stream_inner(
             // A valid final tool snapshot supersedes a truncated JSON delta.
             pending_tool_json_error = None;
             turn.tool_input_issues.clear();
+            continue;
+        }
+        if let HistoryEvent::NativeAutoClassifierStarted { payload } = &event {
+            native_classifier_reviews = Some(NativeAutoClassifierReviews {
+                attempt: crate::conversation::native_classifier_context::PlanClassifierAttempt::from_wire(payload)
+                    .map(Arc::new),
+                ..Default::default()
+            });
+            continue;
+        }
+        if let HistoryEvent::NativeAutoClassifierReview { payload } = &event {
+            if let Some(reviews) = native_classifier_reviews.as_mut() {
+                reviews.observe(payload);
+            }
             continue;
         }
         if let HistoryEvent::NativeStreamFrame {
@@ -2692,41 +2892,36 @@ async fn pump_stream_inner(
                         suppress_live_text = false;
                     }
                 }
+                let row_index = turn
+                    .assistant_rows
+                    .iter()
+                    .rposition(|row| row.row_id == row_id);
                 if let Some(p) = pump.as_mut() {
-                    let accepted_content = if let Some(row) = turn
-                        .assistant_rows
-                        .iter_mut()
-                        .find(|row| row.row_id == row_id)
-                    {
+                    if let Some(index) = row_index {
+                        let row = &mut turn.assistant_rows[index];
                         p.executor.append_assistant_row(row).await;
-                        Some((row.session_append_dispatched, row.content.clone()))
-                    } else {
-                        None
-                    };
-                    if let Some((accepted, content)) = accepted_content {
-                        if accepted {
+                        if row.session_append_dispatched {
                             turn.note_accepted_assistant_row();
                         }
                         update_accepted_stream_blocks_for_row(
-                            &mut turn,
+                            &mut turn.assistant_blocks,
                             &mut assistant_block_indices,
                             &mut assistant_block_row_ids,
                             row_id,
-                            &content,
+                            &turn.assistant_rows[index].content,
                             Some(key),
                         );
                     }
                     if let Some(settlement) = p.settlement.as_deref_mut() {
-                        if let Some(row) =
-                            turn.assistant_rows.iter().find(|row| row.row_id == row_id)
-                        {
-                            settlement.record_assistant_response(row);
+                        if let Some(index) = row_index {
+                            settlement.record_assistant_response(&turn.assistant_rows[index]);
                         } else {
                             settlement.record_assistant_row(row_id);
                         }
                     }
                 }
-                if let Some(row) = turn.assistant_rows.iter().find(|row| row.row_id == row_id) {
+                if let Some(index) = row_index {
+                    let row = &turn.assistant_rows[index];
                     output
                         .emit_accepted_assistant_row(
                             &row.row_id,
@@ -2785,14 +2980,20 @@ async fn pump_stream_inner(
                     if row.session_append_dispatched {
                         turn.note_accepted_assistant_row();
                     }
-                    update_accepted_stream_blocks_for_row(
-                        &mut turn,
-                        &mut assistant_block_indices,
-                        &mut assistant_block_row_ids,
-                        row_id,
-                        &row.content,
-                        Some(llm_runtime::stream_content_order(api_block_index)),
-                    );
+                    if row
+                        .content
+                        .iter()
+                        .any(|block| !matches!(block, ContentBlock::ToolUse { .. }))
+                    {
+                        update_accepted_stream_blocks_for_row(
+                            &mut turn.assistant_blocks,
+                            &mut assistant_block_indices,
+                            &mut assistant_block_row_ids,
+                            row_id,
+                            &row.content,
+                            Some(llm_runtime::stream_content_order(api_block_index)),
+                        );
+                    }
                     if let Some(settlement) = p.settlement.as_deref_mut() {
                         settlement.record_assistant_response(&row);
                     }
@@ -2844,9 +3045,24 @@ async fn pump_stream_inner(
                         // same assistantMessage; a recovered/full response row
                         // builds that list in the driver's full-row path.
                         same_turn_tool_uses: Vec::new(),
+                        native_auto_classifier_verdict: None,
                         refusal_call_boundary: None,
                     };
-                    if let Err(error) = p
+                    if native_classifier_reviews.is_some() {
+                        // The tool block closes before the server returns its
+                        // review. Keep the exact source input and row until the
+                        // terminal response settles the verdict.
+                        pending_native_review.push((
+                            ObservedToolUse {
+                                id: id.clone(),
+                                name: name.clone(),
+                                input: input.clone(),
+                                provider_id: provider_id.clone(),
+                            },
+                            row_id,
+                            dispatch_facts,
+                        ));
+                    } else if let Err(error) = p
                         .executor
                         .add_tool_with_context_owned(
                             id.clone(),
@@ -2993,6 +3209,15 @@ async fn pump_stream_inner(
                     )
                     .await
                 );
+                stop_on_transcript_error!(
+                    dispatch_native_reviewed_tools(
+                        pump.as_mut(),
+                        &turn,
+                        native_classifier_reviews.as_ref(),
+                        pending_native_review,
+                    )
+                    .await
+                );
                 poll_ready_stream_tool_results(&mut pump).await;
                 if completed_reconciled {
                     order_completed_rows(&mut turn, &current_row_by_api_index);
@@ -3034,6 +3259,15 @@ async fn pump_stream_inner(
                 &mut current_row_by_api_index,
                 &mut pending_server_stitch,
                 &mut pump,
+            )
+            .await
+        );
+        stop_on_transcript_error!(
+            dispatch_native_reviewed_tools(
+                pump.as_mut(),
+                &turn,
+                native_classifier_reviews.as_ref(),
+                pending_native_review,
             )
             .await
         );
@@ -3123,6 +3357,74 @@ mod tests {
 
     fn boxed(events: Vec<HistoryEvent>) -> BoxStream<'static, Result<HistoryEvent, LlmError>> {
         stream::iter(events.into_iter().map(Ok)).boxed()
+    }
+
+    #[test]
+    fn accepted_block_replacement_preserves_equal_order_siblings_and_companions() {
+        let text = |s: &str| ContentBlock::Text {
+            text: s.to_owned(),
+            citations: None,
+        };
+        let tool = ContentBlock::ToolUse {
+            id: ToolUseId::from("tool"),
+            name: "Read".into(),
+            input: Utf16JsonProjection::parse("{}").unwrap(),
+            provider_id: None,
+        };
+        let prefix = MessageId::new();
+        let row = MessageId::new();
+        let sibling = MessageId::new();
+        let companion = MessageId::new();
+        let key = (1, false);
+        let mut blocks = vec![text("prefix"), text("old"), text("peer"), text("companion")];
+        let mut ids = vec![prefix, row, sibling, companion];
+        let mut orders = vec![(0, false), key, key, (1, true)];
+
+        update_accepted_stream_blocks_for_row(
+            &mut blocks,
+            &mut orders,
+            &mut ids,
+            row,
+            &[text("first"), tool.clone(), text("second")],
+            Some(key),
+        );
+        assert_eq!(
+            blocks,
+            [
+                text("prefix"),
+                text("peer"),
+                text("first"),
+                text("second"),
+                text("companion")
+            ]
+        );
+        assert_eq!(ids, [prefix, sibling, row, row, companion]);
+        assert_eq!(orders, [(0, false), key, key, key, (1, true)]);
+
+        replace_stream_blocks_for_row(&mut blocks, &mut orders, &mut ids, row, &[tool]);
+        assert_eq!(blocks, [text("prefix"), text("peer"), text("companion")]);
+        assert_eq!(ids, [prefix, sibling, companion]);
+        assert_eq!(orders, [(0, false), key, (1, true)]);
+
+        update_accepted_stream_blocks_for_row(
+            &mut blocks,
+            &mut orders,
+            &mut ids,
+            row,
+            &[text("hook-added")],
+            Some(key),
+        );
+        assert_eq!(
+            blocks,
+            [
+                text("prefix"),
+                text("peer"),
+                text("hook-added"),
+                text("companion")
+            ]
+        );
+        assert_eq!(ids, [prefix, sibling, row, companion]);
+        assert_eq!(orders, [(0, false), key, key, (1, true)]);
     }
 
     fn final_response(

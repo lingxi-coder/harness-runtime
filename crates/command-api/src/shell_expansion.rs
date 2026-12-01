@@ -390,6 +390,29 @@ pub async fn execute_shell_commands_in_prompt(
     Ok(source_from_units(result))
 }
 
+/// Replace inline and fenced shell commands with the coordinator's read-only
+/// notice. This path has no runner or permission gate.
+pub fn disable_coordinator_skill_shell(text: &Ujp) -> Ujp {
+    let source = text.string_units("").expect("skill body is a root string");
+    let mut commands = extract_block_commands(&source);
+    commands.extend(extract_inline_commands(&source));
+    commands.sort_by_key(|command| command.start);
+    let replacement = "[shell command not executed: read-only skill load on the coordinator — delegate to a worker to run it]"
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    let mut result = Vec::with_capacity(source.len());
+    let mut offset = 0;
+    for command in commands {
+        if command.start >= offset {
+            result.extend_from_slice(&source[offset..command.start]);
+            result.extend_from_slice(&replacement);
+            offset = command.end;
+        }
+    }
+    result.extend_from_slice(&source[offset..]);
+    source_from_units(result)
+}
+
 fn replace_first_units(haystack: &[u16], needle: &[u16], replacement: &[u16]) -> Vec<u16> {
     if needle.is_empty() {
         return haystack.to_vec();

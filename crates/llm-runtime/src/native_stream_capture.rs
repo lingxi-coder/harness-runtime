@@ -25,15 +25,28 @@ pub(crate) fn requested() -> bool {
 /// One physical request owns this queue. The body keeps its own clone after
 /// dispatch leaves the task-local scope; no response source is globally kept.
 #[derive(Clone, Default)]
-pub(crate) struct AttemptCapture(Arc<Mutex<Vec<wire::JsonPayload>>>);
+pub(crate) struct AttemptCapture {
+    frames: Arc<Mutex<Vec<wire::JsonPayload>>>,
+    classifier_only: bool,
+}
 
 impl AttemptCapture {
+    pub(crate) fn classifier_only() -> Self {
+        Self {
+            classifier_only: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) async fn scope<F: Future>(capture: Option<&Self>, future: F) -> F::Output {
         PHYSICAL_ATTEMPT.scope(capture.cloned(), future).await
     }
 
     fn push(&self, payload: wire::JsonPayload) {
-        self.0
+        if self.classifier_only && payload.payload_at("/delta/safeguard_results").is_none() {
+            return;
+        }
+        self.frames
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(payload);
@@ -42,7 +55,7 @@ impl AttemptCapture {
     pub(crate) fn prepend_to(&self, batch: &mut sdk::StreamBatch) {
         let sources = std::mem::take(
             &mut *self
-                .0
+                .frames
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
@@ -249,7 +262,7 @@ mod tests {
     }
     fn sources(capture: &AttemptCapture) -> Vec<String> {
         capture
-            .0
+            .frames
             .lock()
             .unwrap()
             .iter()

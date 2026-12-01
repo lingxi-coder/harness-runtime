@@ -86,6 +86,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn coordinator_skill_load_suppresses_shell_fork_and_context_modifiers() {
+        struct Coordinator;
+        impl lingxi_core::host::coordinator_mode::CoordinatorModeHandle for Coordinator {
+            fn is_enabled(&self) -> bool {
+                true
+            }
+        }
+        let mut context = shell_test_ctx(dummy_out());
+        context.coordinator_mode = Some(Arc::new(Coordinator));
+        let mut desc = prompt_desc("verify");
+        desc.context = Some("fork".into());
+        desc.allowed_tools = vec!["Bash".into()];
+        desc.model = Some("opus".into());
+        desc.body = "Before !`do-not-run` after \n```!\ndo-not-run-either\n```".into();
+        let tool = SkillTool::with_loader(context, Arc::new(FixedLoader(Some(desc))));
+        let result = tool.call(source_json!({"skill": "verify"}), fresh_ctx(), fresh_tx()).await.unwrap();
+        assert_eq!(result.data.string_at("/model_content"), Some(
+            "Loaded skill instructions (read-only): verify. Nothing was executed; delegate execution to a worker."
+        ));
+        assert!(result.context_modifier.is_none());
+        assert!(result.data.at_pointer("/allowedTools").is_none());
+        let [message] = result.new_messages.as_slice() else { panic!("expected one instruction message"); };
+        assert!(matches!(message, ConversationMessage::User { is_meta: true, origin: None, .. }));
+        let text = message.text_content();
+        assert_eq!(text.matches("shell command not executed").count(), 2);
+        assert!(!text.contains("do-not-run"));
+    }
+
+    #[tokio::test]
     async fn side_rejects_fork_before_shell_and_keeps_inline_broad_grants() {
         let mut context = shell_test_ctx(dummy_out());
         context.side_chat = true;

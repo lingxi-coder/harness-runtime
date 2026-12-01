@@ -7,6 +7,33 @@ use crate::settings::tracer::Source;
 use crate::types::utf16_json::Utf16JsonProjection;
 use serde::{Deserialize, Serialize};
 
+/// Default Messages API trigger for models with published threshold compaction.
+#[must_use]
+pub fn anthropic_recommended_token_limit(model: &str) -> Option<u64> {
+    // https://platform.claude.com/docs/en/build-with-claude/compaction
+    let model = model.trim_end_matches("[1m]");
+    matches!(
+        model,
+        "claude-fable-5"
+            | "claude-fable-5-1"
+            | "claude-fable-5-2"
+            | "claude-mythos-5"
+            | "claude-mythos-5-1"
+            | "claude-mythos-5-2"
+            | "claude-mythos-preview"
+            | "claude-opus-4-6"
+            | "claude-opus-4-7"
+            | "claude-opus-4-8"
+            | "claude-opus-5"
+            | "claude-opus-5-5"
+            | "claude-sonnet-4-6"
+            | "claude-sonnet-5"
+            | "claude-sonnet-5-5"
+            | "claude-haiku-5-5"
+    )
+    .then_some(150_000)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParsedAutoCompactSize {
     InRange(u64),
@@ -194,6 +221,8 @@ pub struct AutoCompactSettingsLayer {
     pub enabled: Option<bool>,
     pub window: Option<AutoCompactWindow>,
     pub model_windows: Vec<(String, AutoCompactWindow)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_limits: Option<std::collections::BTreeMap<String, std::num::NonZeroU64>>,
 }
 
 impl AutoCompactSettingsLayer {
@@ -234,6 +263,10 @@ impl AutoCompactSettingsLayer {
                 .ok()
                 .and_then(window),
             model_windows,
+            token_limits: projection
+                .subprojection("/compactTokenLimits")
+                .ok()
+                .and_then(|value| serde_json::from_str(&value.to_json_string().ok()?).ok()),
         }
     }
 }
@@ -252,6 +285,18 @@ impl AutoCompactSettings {
             .rev()
             .find_map(|layer| layer.enabled)
             .unwrap_or(true)
+    }
+
+    /// Provider-scoped settings are owned by the user or managed policy.
+    #[must_use]
+    pub fn token_limit_for(&self, qualified_model: &str) -> Option<u64> {
+        self.layers
+            .iter()
+            .rev()
+            .filter(|layer| matches!(layer.source, Source::User | Source::Managed))
+            .find_map(|layer| layer.token_limits.as_ref())
+            .and_then(|limits| limits.get(qualified_model))
+            .map(|limit| limit.get())
     }
 
     /// TZr: exact canonical keys win aliases within one tier; higher global
@@ -304,6 +349,7 @@ impl AutoCompactSettings {
                     enabled: None,
                     window: None,
                     model_windows: Vec::new(),
+                    token_limits: None,
                 },
             );
             &mut self.layers[index]
@@ -340,6 +386,30 @@ pub struct AutoCompactCommandSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_token_limits_use_exact_provider_model_and_managed_scope() {
+        let user = layer(
+            Source::User,
+            r#"{"compactTokenLimits":{"one/shared":42000,"two/shared":65000}}"#,
+        );
+        let project = layer(
+            Source::Project,
+            r#"{"compactTokenLimits":{"one/shared":12000}}"#,
+        );
+        let mut settings = AutoCompactSettings {
+            layers: vec![user, project],
+        };
+        assert_eq!(settings.token_limit_for("one/shared"), Some(42_000));
+        assert_eq!(settings.token_limit_for("two/shared"), Some(65_000));
+        assert_eq!(settings.token_limit_for("three/shared"), None);
+        settings.layers.push(layer(
+            Source::Managed,
+            r#"{"compactTokenLimits":{"one/shared":51000}}"#,
+        ));
+        assert_eq!(settings.token_limit_for("one/shared"), Some(51_000));
+        assert_eq!(settings.token_limit_for("two/shared"), None);
+    }
 
     fn layer(source: Source, json: &str) -> AutoCompactSettingsLayer {
         AutoCompactSettingsLayer::from_projection(

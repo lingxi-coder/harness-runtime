@@ -57,7 +57,12 @@ async fn checked_mcp_prompts_keep_input_rewrites_but_never_apply_updates_or_auto
             permission_updates,
             ..
         } = gate
-            .check_prompt_transport("mcp__server__write", &input, &direct)
+            .check_prompt_transport(
+                "mcp__server__write",
+                &input,
+                &direct,
+                PermissionMode::Default,
+            )
             .await
         else {
             panic!("direct approval")
@@ -72,6 +77,7 @@ async fn checked_mcp_prompts_keep_input_rewrites_but_never_apply_updates_or_auto
                 "mcp__server__write",
                 &input,
                 &PermissionCheckContext::default(),
+                PermissionMode::Default,
             )
             .await;
         if auto {
@@ -86,7 +92,7 @@ async fn checked_mcp_prompts_keep_input_rewrites_but_never_apply_updates_or_auto
             let blocked =
                 PolicyPermissionGate::new(Arc::new(PermissionPolicy::new(mode)), prompt.clone());
             assert!(
-                matches!(blocked.check_prompt_transport("mcp__server__write", &input, &direct).await, PermissionOutcome::Deny { reason } if reason.string_at("") == Some("nobody can be asked in this permission mode."))
+                matches!(blocked.check_prompt_transport("mcp__server__write", &input, &direct, mode).await, PermissionOutcome::Deny { reason } if reason.string_at("") == Some("nobody can be asked in this permission mode."))
             );
         }
         assert_eq!(

@@ -649,6 +649,9 @@ impl PoolSubagentSpawner {
                 return def;
             }
         }
+        if subagent_type == "worker" && self.is_coordinator_mode() {
+            return crate::builtins::coordinator_worker_definition();
+        }
         // 2. Built-in by exact type.
         if let Some(def) = self.builtins.get(subagent_type).cloned() {
             return def;
@@ -992,6 +995,22 @@ impl PoolSubagentSpawner {
             handback_restore_start: None,
         }
     }
+    fn is_coordinator_mode(&self) -> bool {
+        self.coordinator_mode.get().is_some_and(|mode| mode.is_enabled())
+    }
+
+    pub(super) async fn active_agent_definitions(&self) -> Vec<AgentDefinition> {
+        let mut defs: Vec<_> = if self.is_coordinator_mode() {
+            vec![crate::builtins::coordinator_worker_definition()]
+        } else {
+            self.builtins.values().cloned().collect()
+        };
+        if let Some(catalog) = self.agent_catalog.get() {
+            defs.extend(catalog.read().await.iter().cloned());
+        }
+        defs
+    }
+
     /// Resolve the full subagent catalog (built-ins overlaid by the file
     /// catalog, claude-code later-wins precedence) with the origin metadata
     /// needed by the model-facing `agent.offer` pass.
@@ -999,11 +1018,7 @@ impl PoolSubagentSpawner {
         // Snapshot built-ins + any wired catalog into one slice, then run the
         // shared merge. Built-ins are listed first; the shared fn applies
         // later-wins precedence so a same-named catalog entry overrides them.
-        let mut defs: Vec<AgentDefinition> = self.builtins.values().cloned().collect();
-        if let Some(catalog) = self.agent_catalog.get() {
-            defs.extend(catalog.read().await.iter().cloned());
-        }
-        crate::agent_listing_candidates(&defs)
+        crate::agent_listing_candidates(&self.active_agent_definitions().await)
     }
 
     /// Render-only view retained for callers that do not own Mod filtering.

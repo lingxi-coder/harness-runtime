@@ -3,10 +3,12 @@
 
 use lingxi_core::host::permission_gate::{PermissionPolicyRuleFact, PermissionPolicySnapshot};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
+use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId};
 use lingxi_llm_client::protocol::JsonPayload;
 use lingxi_llm_client::{NativeAnthropicRequestContext, NativeAnthropicServerClassifierContext};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 const GIT_COMMAND_TIMEOUT: Duration = Duration::from_millis(300);
@@ -19,6 +21,196 @@ const NATIVE_CLASSIFIER_PATH_MAX_UNITS: usize = 1024;
 const NATIVE_CLASSIFIER_IDENTITY_MAX_UNITS: usize = 200;
 const NATIVE_CLASSIFIER_DIRECTORY_LIMIT: usize = 16;
 
+const PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES: usize = 256_000;
+const PLAN_CLASSIFIER_TOOL_ID_MAX_UNITS: usize = 200;
+const PLAN_CLASSIFIER_TOOL_IDS_PER_ATTEMPT: usize = 64;
+const PLAN_CLASSIFIER_REFUSED_CALL_LIMIT: usize = 1024;
+
+/// Facts from the physical request that included the classifier safeguard.
+pub(crate) struct PlanClassifierAttempt {
+    id: MessageId,
+    context: Utf16JsonProjection,
+    pub(crate) bash_prescreen_retry: bool,
+}
+
+impl PlanClassifierAttempt {
+    pub(crate) fn from_wire(payload: &JsonPayload) -> Option<Self> {
+        let projection = Utf16JsonProjection::parse(payload.as_json_source()).ok()?;
+        let context = object_projection(vec![
+            ("git_state".to_owned(), projection.subprojection("/git_state").ok()?),
+            ("live_cwd".to_owned(), projection.subprojection("/live_cwd").ok()?),
+            ("platform".to_owned(), projection.subprojection("/platform").ok()?),
+        ]);
+        Some(Self {
+            id: MessageId::new(),
+            context,
+            bash_prescreen_retry: payload
+                .string_at("/classifier_facts/bashPrescreenRetry")
+                .as_deref() == Some("true")
+                && payload.string_at("/classifier_facts/skipBashPrescreen").as_deref() != Some("true"),
+        })
+    }
+}
+
+pub(crate) struct PlanClassifierToolReview {
+    pub(crate) attempt: Arc<PlanClassifierAttempt>,
+    pub(crate) evaluated: bool,
+    pub(crate) bash_prescreen_skipped: bool,
+}
+
+struct PlanClassifierResult {
+    attempt: Option<Arc<PlanClassifierAttempt>>,
+    classifier_denied: bool,
+}
+
+/// Retain provenance against accepted conversation rows. The next request
+/// filters it through its current history so a discarded row cannot appear
+/// in a retry, compacted history or replaced branch.
+#[derive(Default)]
+pub(crate) struct PlanClassifierHistory {
+    assistant_rows: HashMap<MessageId, MessageId>,
+    results: HashMap<MessageId, PlanClassifierResult>,
+    bash_prescreen_refused: HashSet<MessageId>,
+}
+
+impl PlanClassifierHistory {
+    pub(crate) fn record_assistant(
+        &mut self,
+        row: MessageId,
+        attempt: &PlanClassifierAttempt,
+    ) {
+        self.assistant_rows.insert(row, attempt.id);
+    }
+
+    pub(crate) fn record_result(
+        &mut self,
+        row: MessageId,
+        review: PlanClassifierToolReview,
+        is_error: bool,
+        denial_kind: Option<&str>,
+    ) {
+        if is_error
+            && denial_kind == Some("automode-unavailable")
+            && review.bash_prescreen_skipped
+            && review.attempt.bash_prescreen_retry
+        {
+            self.bash_prescreen_refused.insert(review.attempt.id);
+        }
+        let classifier_denied = is_error && denial_kind == Some("automode-blocked");
+        if review.evaluated || classifier_denied {
+            self.results.insert(
+                row,
+                PlanClassifierResult {
+                    attempt: review.evaluated.then_some(review.attempt),
+                    classifier_denied,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn followup(&self, messages: &[ConversationMessage]) -> PlanClassifierFollowup {
+        let mut followup = PlanClassifierFollowup::default();
+        let mut groups = HashMap::new();
+        let mut denied = HashSet::new();
+        let mut assistant_tool_ids = Vec::new();
+        for message in messages {
+            match message {
+                ConversationMessage::Assistant { id, content, .. } => {
+                    if let Some(attempt) = self.assistant_rows.get(id) {
+                        followup.skip_bash_prescreen = self.bash_prescreen_refused.contains(attempt);
+                    }
+                    assistant_tool_ids.extend(content.iter().filter_map(|block| match block {
+                        ContentBlock::ToolUse { id, provider_id, .. } => {
+                            Some(provider_id.as_deref().unwrap_or(id.as_str()))
+                        }
+                        _ => None,
+                    }));
+                }
+                ConversationMessage::User { id, content, .. } => {
+                    let mut calls = content.iter().filter_map(|block| match block {
+                        ContentBlock::ToolResult {
+                            tool_use_id, provider_tool_use_id, is_error, ..
+                        } => Some((
+                            provider_tool_use_id.as_deref().unwrap_or(tool_use_id.as_str()),
+                            *is_error == Some(true),
+                        )),
+                        _ => None,
+                    });
+                    let Some((call, is_error)) = calls.next() else { continue };
+                    if let Some((second, _)) = calls.next() {
+                        denied.remove(call);
+                        denied.remove(second);
+                        for (other, _) in calls {
+                            denied.remove(other);
+                        }
+                        continue;
+                    }
+                    let result = self.results.get(id);
+                    if is_error && result.is_some_and(|result| result.classifier_denied) {
+                        denied.insert(call);
+                    } else {
+                        denied.remove(call);
+                    }
+                    let Some(attempt) = result.and_then(|result| result.attempt.as_ref()) else {
+                        continue;
+                    };
+                    if call.encode_utf16().count() > PLAN_CLASSIFIER_TOOL_ID_MAX_UNITS {
+                        continue;
+                    }
+                    let entry = groups.entry(attempt.id).or_insert_with(|| {
+                        let index = followup.prior.len();
+                        followup.prior.push((Arc::clone(attempt), Vec::new()));
+                        index
+                    });
+                    let ids = &mut followup.prior[*entry].1;
+                    if ids.len() < PLAN_CLASSIFIER_TOOL_IDS_PER_ATTEMPT && !ids.iter().any(|known| known == call) {
+                        ids.push(call.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        followup.refused_calls = assistant_tool_ids
+            .into_iter()
+            .filter(|id| denied.contains(id))
+            .map(str::to_owned)
+            .collect();
+        followup
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PlanClassifierFollowup {
+    prior: Vec<(Arc<PlanClassifierAttempt>, Vec<String>)>,
+    refused_calls: Vec<String>,
+    skip_bash_prescreen: bool,
+}
+
+impl PlanClassifierFollowup {
+    fn prior_turn_context(&self, base_bytes: usize) -> Option<String> {
+        let mut count = self.prior.len();
+        if count == 0 {
+            return Some(String::new());
+        }
+        // The service sheds the oldest half of physical requests until the
+        // remaining classifier context fits its byte budget.
+        while count > 0 {
+            let retained = &self.prior[self.prior.len() - count..];
+            let groups = retained.iter().map(|(attempt, tool_use_ids)| {
+                let ids = serde_json::to_string(tool_use_ids).ok()?;
+                let context = attempt.context.to_json_string().ok()?;
+                Some(format!(r#"{{"tool_use_ids":{ids},"context":{context}}}"#))
+            }).collect::<Option<Vec<_>>>()?;
+            let prior = format!(r#","prior_turn_context":[{}]"#, groups.join(","));
+            if base_bytes + prior.len() <= PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES {
+                return Some(prior);
+            }
+            count /= 2;
+        }
+        Some(r#","shed":["prior_turn_context"]"#.to_owned())
+    }
+}
+
 /// Build Native request facts independently from the optional server-classifier
 /// context. AutoMode permission state controls AFK and classifier admission;
 /// the MCTC route and process-local feature snapshot remain separate facts for
@@ -30,6 +222,7 @@ pub(crate) async fn request_context(
     mid_conversation_tool_changes_feature_gate: bool,
     inline_tools_feature_gate: bool,
     query_source: &str,
+    followup: &PlanClassifierFollowup,
 ) -> Option<NativeAnthropicRequestContext> {
     let mut request_context = NativeAnthropicRequestContext {
         // The selected provider route has been admitted by the caller. The
@@ -49,8 +242,11 @@ pub(crate) async fn request_context(
         telemetry::flag_bool("tengu_fizzy_bonbon", false),
     );
 
-    if server_classifier_route && classifier_session_admitted(&snapshot) {
-        request_context.server_classifier = server_classifier_context(&snapshot).await;
+    let server_classifier_enabled = std::env::var("CLAUDE_CODE_AUTO_MODE_SERVER")
+        .ok()
+        .is_none_or(|value| lingxi_core::host::env::is_env_truthy(Some(&value)));
+    if server_classifier_route && server_classifier_enabled && classifier_session_admitted(&snapshot) {
+        request_context.server_classifier = server_classifier_context(&snapshot, followup).await;
     }
     Some(request_context)
 }
@@ -82,18 +278,16 @@ fn afk_query_source_allowed(query_source: &str) -> bool {
 }
 
 fn classifier_session_admitted(snapshot: &PermissionPolicySnapshot) -> bool {
-    if !snapshot.active_auto_mode
-        || snapshot.native_auto_mode_circuit_broken
-        || !matches!(snapshot.permission_mode.as_str(), "auto" | "plan")
-    {
-        return false;
-    }
-    snapshot.permission_mode != "auto"
-        || (!snapshot.auto_mode_disabled && !snapshot.denial_circuit_broken)
+    snapshot.active_auto_mode
+        && !snapshot.auto_mode_disabled
+        && !snapshot.denial_circuit_broken
+        && !snapshot.native_auto_mode_circuit_broken
+        && matches!(snapshot.permission_mode.as_str(), "auto" | "plan")
 }
 
 async fn server_classifier_context(
     snapshot: &PermissionPolicySnapshot,
+    followup: &PlanClassifierFollowup,
 ) -> Option<NativeAnthropicServerClassifierContext> {
     let auto_mode = snapshot.classifier_auto_mode_settings.as_ref()?;
     let cwd = snapshot.working_directory.as_deref()?;
@@ -111,10 +305,11 @@ async fn server_classifier_context(
     };
     let context = classifier_projection(&snapshot, auto_mode, cwd, identity)?;
     let git = git.value.unwrap_or_else(|| pending_git_state_value(cwd));
-    // Native's ip() wraps the independently bounded D8o context with sibling
-    // git data. Keep Git outside D8o's byte budget and on the wire's `git` key.
-    let projection = classifier_safeguard_payload(context, git);
-    let source = projection.to_json_string().ok()?;
+    let source = if snapshot.permission_mode == "plan" {
+        plan_classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?
+    } else {
+        classifier_safeguard_payload(context, git).to_json_string().ok()?
+    };
     let payload = JsonPayload::parse(&source).ok()?;
     NativeAnthropicServerClassifierContext::new(payload).ok()
 }
@@ -319,7 +514,11 @@ fn classifier_projection_pass(
         ),
         (
             "platform".to_owned(),
-            string_projection(super::node_platform_name(std::env::consts::OS)),
+            string_projection(if snapshot.permission_mode == "plan" {
+                std::env::consts::OS
+            } else {
+                super::node_platform_name(std::env::consts::OS)
+            }),
         ),
         (
             "live_cwd".to_owned(),
@@ -678,6 +877,33 @@ fn append_object_field(
     Utf16JsonProjection::parse(&source).expect("appended classifier object field forms valid JSON")
 }
 
+fn plan_classifier_wire_context(
+    context: Utf16JsonProjection,
+    git: Utf16JsonProjection,
+    classify_all_shell: bool,
+    followup: &PlanClassifierFollowup,
+) -> Option<String> {
+    let context = context.to_json_string().ok()?;
+    let git = git.to_json_string().ok()?;
+    let fields = context.strip_prefix('{')?.strip_suffix('}')?;
+    let classifier_facts = if classify_all_shell {
+        ""
+    } else if followup.skip_bash_prescreen {
+        r#","classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"}"#
+    } else {
+        r#","classifier_facts":{"bashPrescreenRetry":"true"}"#
+    };
+    let refused_calls = if followup.refused_calls.len() <= PLAN_CLASSIFIER_REFUSED_CALL_LIMIT {
+        format!(r#","refused_calls":{}"#, serde_json::to_string(&followup.refused_calls).ok()?)
+    } else {
+        String::new()
+    };
+    let separator = if fields.is_empty() { "" } else { "," };
+    let prefix = format!(r#"{{"v":1{separator}{fields},"git_state":{git}"#);
+    let prior = followup.prior_turn_context(prefix.len() + classifier_facts.len() + 1)?;
+    Some(format!("{prefix}{prior}{classifier_facts}{refused_calls}}}"))
+}
+
 fn classifier_safeguard_payload(
     context: Utf16JsonProjection,
     git: Utf16JsonProjection,
@@ -882,37 +1108,7 @@ async fn git_state(cwd: &Path, diskless: bool) -> GitState {
         GitCommandResult::Timeout => (None, Some("timeout")),
         GitCommandResult::SpawnError | GitCommandResult::NonZero => (None, Some("error")),
     };
-    let remote_names = match git_command(&root, &["remote"]).await {
-        GitCommandResult::Output(value) => value
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
-    };
-    let mut remotes = Vec::new();
-    let mut origin_remote = None;
-    for name in remote_names {
-        let fetch_urls = git_config_values(&root, &format!("remote.{name}.url")).await;
-        let push_urls = git_config_values(&root, &format!("remote.{name}.pushurl")).await;
-        if name == "origin" {
-            origin_remote = fetch_urls
-                .first()
-                .and_then(|url| remote_visibility_entry(&name, url));
-        }
-        for url in fetch_urls.iter().chain(push_urls.iter()) {
-            if let Some(entry) = remote_visibility_entry(&name, url) {
-                remotes.push(entry);
-            }
-        }
-    }
-    remotes.sort_by(|left, right| {
-        left.name
-            .cmp(&right.name)
-            .then_with(|| left.remote.cmp(&right.remote))
-    });
-    let mut seen_remotes = HashSet::new();
-    remotes.retain(|remote| seen_remotes.insert((remote.host.clone(), remote.remote.clone())));
+    let (origin_remote, remotes) = git_remote_visibility(&root).await;
     let branch_remote = if let Some(branch) = branch.as_deref() {
         git_config_value(
             &root,
@@ -956,15 +1152,60 @@ async fn git_config_value(cwd: &Path, arguments: &[&str]) -> Option<String> {
     }
 }
 
-async fn git_config_values(cwd: &Path, key: &str) -> Vec<String> {
-    match git_command(cwd, &["config", "--null", "--get-all", key]).await {
-        GitCommandResult::Output(value) => value
-            .split('\0')
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
+async fn git_remote_visibility(
+    cwd: &Path,
+) -> (Option<RemoteVisibilityEntry>, Vec<RemoteVisibilityEntry>) {
+    let GitCommandResult::Output(names) = git_command(cwd, &["remote"]).await else {
+        return (None, Vec::new());
+    };
+    if names.is_empty() {
+        return (None, Vec::new());
     }
+    let arguments = [
+        "config",
+        "--null",
+        "--get-regexp",
+        r"^remote\..*\.(url|pushurl)$",
+    ];
+    let GitCommandResult::Output(config) = git_command(cwd, &arguments).await else {
+        return (None, Vec::new());
+    };
+    // Git separates keys from values with LF and terminates records with NUL.
+    // Preserve the config order within each key and the case of remote names.
+    let mut urls_by_key = HashMap::<&str, Vec<&str>>::new();
+    for (key, url) in config
+        .split_terminator('\0')
+        .filter_map(|record| record.split_once('\n'))
+    {
+        if !url.is_empty() {
+            urls_by_key.entry(key).or_default().push(url);
+        }
+    }
+    let urls_for = |key: &str| urls_by_key.get(key).map(Vec::as_slice).unwrap_or_default();
+    let mut remotes = Vec::new();
+    let mut origin_remote = None;
+    for name in names.lines().filter(|line| !line.is_empty()) {
+        let fetch_urls = urls_for(&format!("remote.{name}.url"));
+        let push_urls = urls_for(&format!("remote.{name}.pushurl"));
+        if name == "origin" {
+            origin_remote = fetch_urls
+                .first()
+                .and_then(|url| remote_visibility_entry(name, url));
+        }
+        for url in fetch_urls.iter().chain(push_urls) {
+            if let Some(entry) = remote_visibility_entry(name, url) {
+                remotes.push(entry);
+            }
+        }
+    }
+    remotes.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.remote.cmp(&right.remote))
+    });
+    let mut seen_remotes = HashSet::new();
+    remotes.retain(|remote| seen_remotes.insert((remote.host.clone(), remote.remote.clone())));
+    (origin_remote, remotes)
 }
 
 #[derive(Clone)]
@@ -1249,7 +1490,7 @@ mod tests {
             .map(|needle| source.find(needle).expect("field is present"))
             .collect();
         assert!(positions.windows(2).all(|window| window[0] < window[1]));
-        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread")
+        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread", &PlanClassifierFollowup::default())
             .await
             .unwrap();
         assert!(context.server_classifier.is_some());
@@ -1257,6 +1498,29 @@ mod tests {
         assert!(context.mid_conversation_tool_changes);
         assert!(context.mid_conversation_tool_changes_feature_gate);
         assert!(!context.inline_tools_feature_gate);
+    }
+
+    #[test]
+    fn plan_classifier_followup_preserves_wire_order_and_tool_ids() {
+        let payload = JsonPayload::parse(
+            r#"{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos","classifier_facts":{"bashPrescreenRetry":"true"}}"#,
+        ).unwrap();
+        let attempt = Arc::new(PlanClassifierAttempt::from_wire(&payload).unwrap());
+        let followup = PlanClassifierFollowup {
+            prior: vec![(attempt, vec!["toolu_first".into(), "toolu_second".into()])],
+            refused_calls: vec!["toolu_second".into()],
+            skip_bash_prescreen: true,
+        };
+        let actual = plan_classifier_wire_context(
+            Utf16JsonProjection::parse(r#"{"permission_mode":"plan"}"#).unwrap(),
+            Utf16JsonProjection::parse(r#"{"error":"not_a_repo","cwd":"/current"}"#).unwrap(),
+            false,
+            &followup,
+        ).unwrap();
+        assert_eq!(
+            actual,
+            r#"{"v":1,"permission_mode":"plan","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"},"refused_calls":["toolu_second"]}"#,
+        );
     }
 
     #[tokio::test]
@@ -1267,6 +1531,7 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let mut snapshot = admitted_plan_snapshot(&cwd, &home);
+        snapshot.permission_mode = "auto".to_owned();
         snapshot.classifier_host_capabilities.diskless = true;
 
         let request_context = request_context(
@@ -1276,6 +1541,7 @@ mod tests {
             false,
             false,
             "repl_main_thread",
+            &PlanClassifierFollowup::default(),
         )
         .await
         .unwrap();
@@ -1328,7 +1594,7 @@ mod tests {
         let mut snapshot = admitted_plan_snapshot(&cwd, &home);
         snapshot.active_auto_mode = false;
 
-        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread")
+        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread", &PlanClassifierFollowup::default())
             .await
             .unwrap();
 
@@ -1380,7 +1646,7 @@ mod tests {
         snapshot.permission_mode = "auto".to_owned();
         snapshot.native_auto_mode_circuit_broken = true;
 
-        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread")
+        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread", &PlanClassifierFollowup::default())
             .await
             .unwrap();
 
@@ -1665,6 +1931,76 @@ mod tests {
         assert_eq!(value["error"], "not_a_repo");
         assert!(value.get("push_remote").is_none());
         assert!(value.get("status").is_some_and(serde_json::Value::is_null));
+    }
+
+    #[tokio::test]
+    async fn batched_remote_urls_preserve_fetch_order_case_and_redaction() {
+        use std::io::Write as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path();
+        assert!(matches!(
+            git_command(cwd, &["init", "--quiet"]).await,
+            GitCommandResult::Output(_)
+        ));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(cwd.join(".git/config"))
+            .unwrap()
+            .write_all(
+                br#"
+[remote "Case.fixture"]
+    pushURL = https://push.fixture.invalid/team/shared
+    URL = https://sample@fetch.fixture.invalid/team/shared
+    url = "https://omit.fixture.invalid/team/hidden\nsecond"
+[remote "case.fixture"]
+    url = https://fetch.fixture.invalid/team/shared
+    url = https://mirror.fixture.invalid/team/other
+[remote "origin"]
+    url = ""
+    url = https://first.fixture.invalid/team/one
+    url = https://second.fixture.invalid/team/two
+"#,
+            )
+            .unwrap();
+
+        let (origin, remotes) = git_remote_visibility(cwd).await;
+        let visible: Vec<_> = remotes
+            .iter()
+            .filter(|entry| entry.host.ends_with(".fixture.invalid"))
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.host.as_str(),
+                    entry.remote.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                ("Case.fixture", "fetch.fixture.invalid", "team/shared"),
+                ("Case.fixture", "push.fixture.invalid", "team/shared"),
+                ("case.fixture", "mirror.fixture.invalid", "team/other"),
+                ("origin", "first.fixture.invalid", "team/one"),
+                ("origin", "second.fixture.invalid", "team/two"),
+            ]
+        );
+
+        // An inherited origin URL, when present, precedes repository config.
+        let GitCommandResult::Output(urls) =
+            git_command(cwd, &["config", "--null", "--get-all", "remote.origin.url"]).await
+        else {
+            panic!("expected the fixture's origin URLs");
+        };
+        let expected_origin = urls
+            .split('\0')
+            .find(|url| !url.is_empty())
+            .and_then(|url| remote_visibility_entry("origin", url));
+        assert_eq!(
+            origin.map(|entry| (entry.host, entry.remote)),
+            expected_origin.map(|entry| (entry.host, entry.remote))
+        );
     }
 
     #[test]

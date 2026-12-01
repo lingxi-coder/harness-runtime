@@ -147,6 +147,22 @@ impl lingxi_core::host::coordinator_mode::CoordinatorModeHandle for CoordinatorM
     fn is_enabled(&self) -> bool {
         CoordinatorMode::is_enabled(self)
     }
+
+    fn restore_mode(&self, persisted: Option<bool>) -> Option<String> {
+        self.match_session_mode(persisted)
+    }
+
+    fn system_prompt(
+        &self,
+        options: lingxi_core::host::coordinator_mode::CoordinatorPromptOptions,
+    ) -> Option<String> {
+        self.is_enabled().then(|| crate::prompt::render_coordinator_system_prompt(options))
+    }
+
+    fn worker_context(&self, tools: &[(&str, Option<String>)], mcp_servers: &[String]) -> Option<String> {
+        self.is_enabled().then(|| crate::prompt::current_worker_context(tools, mcp_servers))
+    }
+
 }
 
 /// Result of a mode-switch tool call.

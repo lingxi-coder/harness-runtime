@@ -83,6 +83,7 @@ fn model_supports_1m(model: &str) -> bool {
                 | "claude-opus-4-7"
                 | "claude-opus-4-8"
                 | "claude-opus-5"
+                | "claude-fable-5-2"
                 | "claude-fable-5-1"
                 | "claude-mythos-5-1"
                 | "claude-mythos-preview"
@@ -91,8 +92,7 @@ fn model_supports_1m(model: &str) -> bool {
 
 /// `true` if the model's registry entry marks it natively 1M (2.1.198 binary
 /// `Hx` @208698511: `KL(canonical)?.context?.native_1m` on the first-party
-/// path — no beta header and no `[1m]` suffix required). Fable is intentionally
-/// recognized only as `claude-fable-5-1`; the removed 5.0 id is not an alias.
+/// path — no beta header and no `[1m]` suffix required).
 /// Honors the same `CLAUDE_CODE_DISABLE_1M_CONTEXT` kill switch (`Aye()` guard
 /// inside `Hx`).
 pub fn model_native_1m(model: &str) -> bool {
@@ -109,6 +109,7 @@ pub fn model_native_1m(model: &str) -> bool {
             | "claude-opus-4-7"
             | "claude-opus-4-8"
             | "claude-opus-5"
+            | "claude-fable-5-2"
             | "claude-fable-5-1"
             | "claude-mythos-5-1"
             | "claude-mythos-preview"
@@ -125,6 +126,9 @@ pub fn model_native_1m(model: &str) -> bool {
 #[must_use]
 pub fn canonical_name(model: &str) -> String {
     let name = model.to_lowercase();
+    if name.contains("claude-fable-5-2") {
+        return "claude-fable-5-2".to_string();
+    }
     if name.contains("claude-fable-5-1") {
         return "claude-fable-5-1".to_string();
     }
@@ -305,6 +309,7 @@ fn model_max_output_tokens(model: &str) -> (u64, u64) {
             | "claude-sonnet-5"
             | "claude-sonnet-5-5"
             | "claude-haiku-5-5"
+            | "claude-fable-5-2"
             | "claude-fable-5-1"
             | "claude-mythos-5-1"
     ) {

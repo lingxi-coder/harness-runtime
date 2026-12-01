@@ -29,7 +29,7 @@ topics load offline through `Skill`, without probing private folders or a CLI.
 | [media](references/media.md) | Camera, microphone, transcription, speech, live assistance |
 | [remote-control](references/webrtc.md) | Pair your devices and continue a host session. Also accepts `webrtc` |
 | [local-app](references/local-app.md) | Publish on Desktop or Mobile, make a market listing public, share a source ZIP privately, or open a running app on a paired device |
-| [bots](references/bots.md) | Create a personal Bot, publish it to a team or friend, audience and quotas, hand over, configure Decision, diagnose missing replies, delegate |
+| [bots](references/bots.md) | Bot identity, Effort and Fast, starter skills, MCP tools, scoped session actions, Computer use, delegation and publication |
 | [devices](references/devices.md) | Computer Use, browser, Android automation, native device tools |
 | [mobile-linux](references/mobile-linux.md) | Mobile Shell/Git, guest paths, rootfs |
 | [sessions](references/sessions.md) | Resume, instruction files, config home, history, memory |

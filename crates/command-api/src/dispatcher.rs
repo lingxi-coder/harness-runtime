@@ -322,6 +322,7 @@ impl ShellPermissionGate for DenyShellPermissionGate {
 /// runtime. Dispatching only takes a read lock.
 pub struct RegistrySlashDispatcher {
     registry: Arc<RwLock<CommandRegistry>>,
+    coordinator_mode: Option<Arc<dyn lingxi_core::host::coordinator_mode::CoordinatorModeHandle>>,
     /// Foreground owner supplied by a Side Chat session, when applicable.
     expansion_owner: Option<String>,
     mod_command_interceptor: Option<Arc<dyn ModCommandRunInterceptor>>,
@@ -446,6 +447,7 @@ impl RegistrySlashDispatcher {
     pub fn new(registry: Arc<RwLock<CommandRegistry>>) -> Self {
         Self {
             registry,
+            coordinator_mode: None,
             expansion_owner: None,
             mod_command_interceptor: None,
             expansion_hooks: None,
@@ -463,6 +465,16 @@ impl RegistrySlashDispatcher {
             command_snapshot_provider: None,
             dispatch_mode: SlashDispatchMode::Generic,
         }
+    }
+
+    /// Give the dispatcher the live coordinator mode of its owning session.
+    #[must_use]
+    pub fn with_coordinator_mode(
+        mut self,
+        mode: Arc<dyn lingxi_core::host::coordinator_mode::CoordinatorModeHandle>,
+    ) -> Self {
+        self.coordinator_mode = Some(mode);
+        self
     }
 
     /// Intercept ordinary slash commands at the command-run boundary.
@@ -704,6 +716,7 @@ impl RegistrySlashDispatcher {
     pub fn clone_shared(&self) -> Self {
         Self {
             registry: self.registry.clone(),
+            coordinator_mode: self.coordinator_mode.clone(),
             expansion_owner: self.expansion_owner.clone(),
             mod_command_interceptor: self.mod_command_interceptor.clone(),
             // The `UserPromptExpansion` wiring (executor + context provider) is
@@ -937,6 +950,54 @@ impl RegistrySlashDispatcher {
         // persistence throttle while retaining the canonical registry name.
         if command.is_prompt() && command.user_invocable != Some(false) {
             self.record_skill_usage(&command.name);
+        }
+
+        if command.is_prompt()
+            && self.expansion_owner.is_none()
+            && self.coordinator_mode.as_ref().is_some_and(|mode| mode.is_enabled())
+        {
+            let is_mcp_prompt = matches!(command.kind, SlashCommandKind::Mcp { .. });
+            let name = &command.name;
+            let body = if is_mcp_prompt {
+                source_concat([
+                    PromptPart::Text("\"/"),
+                    PromptPart::Source(name),
+                    PromptPart::Text("\" is an MCP prompt and cannot run in coordinator mode: the coordinator does not load prompt content, and workers cannot invoke MCP prompts via the Skill tool."),
+                ])
+            } else if command.disable_model_invocation {
+                source_concat([
+                    PromptPart::Text("Skill \"/"),
+                    PromptPart::Source(name),
+                    PromptPart::Text("\" is user-invocable only (disable-model-invocation) and cannot run in coordinator mode: the coordinator does not load skill content, and workers cannot invoke it via the Skill tool."),
+                ])
+            } else {
+                let mut parts = vec![
+                    PromptPart::Text("Skill \"/"),
+                    PromptPart::Source(name),
+                    PromptPart::Text("\" is available for workers."),
+                ];
+                if command.loaded_from.as_deref() != Some("mcp") {
+                    if command.description.string_at("").is_some_and(|text| !text.is_empty()) {
+                        parts.extend([PromptPart::Text("\nDescription: "), PromptPart::Source(&command.description)]);
+                    }
+                    if let Some(when) = &command.when_to_use {
+                        parts.extend([PromptPart::Text("\nWhen to use: "), PromptPart::Source(when)]);
+                    }
+                }
+                parts.extend([
+                    PromptPart::Text("\n\nInstruct a worker to use this skill by including \"Use the /"),
+                    PromptPart::Source(name),
+                    PromptPart::Text(" skill\" in your Agent prompt. The worker has access to the Skill tool and will receive the skill's content and permissions when it invokes it."),
+                ]);
+                source_concat(parts)
+            };
+            let (command, body) = native_prompt_turn_projections(&command, &parsed.raw_args, &body);
+            return SlashDispatchResult::RunSkillAsTurn {
+                command,
+                body,
+                hook_messages: Vec::new(),
+                skill: None,
+            };
         }
 
         // Programmatically-registered bundled skills (e.g. `/loop`) are
@@ -2360,6 +2421,29 @@ mod tests {
                 prompt_template: "body".into(),
             },
             ..SlashCommand::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn coordinator_slash_skill_dispatches_metadata_without_expanding_the_body() {
+        struct Coordinator;
+        impl lingxi_core::host::coordinator_mode::CoordinatorModeHandle for Coordinator {
+            fn is_enabled(&self) -> bool {
+                true
+            }
+        }
+        let mut registry = CommandRegistry::new();
+        registry.register_command(headless_test_prompt("verify", false));
+        let dispatcher = RegistrySlashDispatcher::new(Arc::new(RwLock::new(registry)))
+            .with_coordinator_mode(Arc::new(Coordinator));
+        match dispatcher.dispatch("/verify auth tests".into(), CancellationToken::new()).await {
+            SlashDispatchResult::RunSkillAsTurn { command, body, hook_messages, skill } => {
+                assert!(command.string_at("").unwrap().contains("<command-args>auth tests</command-args>"));
+                assert!(body.string_at("").unwrap().contains(r#"including "Use the /verify skill""#));
+                assert!(hook_messages.is_empty());
+                assert!(skill.is_none());
+            }
+            other => panic!("unexpected coordinator slash dispatch: {other:?}"),
         }
     }
 

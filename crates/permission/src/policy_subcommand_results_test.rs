@@ -43,6 +43,72 @@ fn bash_tool_wide_rule(
     }
 }
 
+#[test]
+fn plan_bash_approval_matches_claude_code_332() {
+    // Claude Code 2.1.332 macOS arm64 SHA-256:
+    // 5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f
+    // Stream JSON with useAutoModeDuringPlan=false and a loopback provider.
+    let policy = PermissionPolicy::new(PermissionMode::Plan).with_roots(roots());
+    for (command, reason_type, decision_reason, suggestions) in [
+        (
+            "pwd; ls -a; node -v; npm -v",
+            "subcommandResults",
+            None,
+            r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm -v"}],"behavior":"allow","destination":"localSettings"}]"#,
+        ),
+        (
+            "npm -v",
+            "other",
+            Some("This command requires approval"),
+            r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm -v"}],"behavior":"allow","destination":"localSettings"}]"#,
+        ),
+        (
+            "pwd; npm -v; cargo build --locked; npm run build; npm -v",
+            "subcommandResults",
+            None,
+            r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm -v"},{"toolName":"Bash","ruleContent":"cargo build *"},{"toolName":"Bash","ruleContent":"npm run *"}],"behavior":"allow","destination":"localSettings"}]"#,
+        ),
+    ] {
+        let input = json!({"command": command});
+        for (mode, phase) in [
+            (PermissionMode::Plan, PermissionCheckPhase::Execution),
+            (PermissionMode::Plan, PermissionCheckPhase::ToolCheck),
+            (PermissionMode::Default, PermissionCheckPhase::ToolCheck),
+        ] {
+            let result = policy.authorize_with_mode_and_phase("Bash", &input, mode, phase);
+            assert_eq!(
+                result_behavior(&result),
+                PermissionBehavior::Ask,
+                "{mode:?} {command}"
+            );
+            let mut context = crate::gate::PermissionCheckContext::default();
+            crate::policy_gate::apply_ask_context(&mut context, &result);
+            assert_eq!(
+                context.decision_reason_type.as_deref(),
+                Some(reason_type),
+                "{mode:?} {command}"
+            );
+            assert_eq!(
+                context
+                    .decision_reason
+                    .as_ref()
+                    .and_then(|reason| reason.string_at("")),
+                decision_reason,
+                "{mode:?} {command}"
+            );
+            assert_eq!(
+                context
+                    .permission_suggestions
+                    .unwrap()
+                    .to_json_string()
+                    .unwrap(),
+                suggestions,
+                "{mode:?} {command}"
+            );
+        }
+    }
+}
+
 fn bare_result(behavior: PermissionBehavior) -> PermissionResult {
     let reason = PermissionDecisionReason::Other {
         reason: "test child".into(),

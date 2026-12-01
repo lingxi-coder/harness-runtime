@@ -403,6 +403,15 @@ pub trait OrchestratorApiClient: Send + Sync {
         }
     }
 
+    /// Resolved provider/model identity and its catalog-backed default trigger.
+    fn compact_route_limit(
+        &self,
+        _model: &str,
+        _profile: Option<&str>,
+    ) -> Option<(String, Option<u64>)> {
+        None
+    }
+
     /// Keep small provider windows usable; Native Claude overrides this with
     /// its exact 13k buffer, including explicitly configured 100k windows.
     fn compact_threshold(&self, model: &str, profile: Option<&str>, budget: u64) -> u64 {
@@ -1373,19 +1382,13 @@ fn strip_vertex_model_date(model: &str) -> &str {
 /// returns it too — it does not special-case detached HEAD).
 ///
 /// Uses an async subprocess so the caller's one-shot cache can resolve without
-/// blocking a runtime worker. Dropping the probe terminates its child process.
+/// blocking a runtime worker. A stalled probe leaves the branch unavailable.
 async fn git_branch_for_cwd(cwd: &std::path::Path) -> Option<String> {
-    let output = tokio::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
-        .kill_on_drop(true)
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    use crate::prompt::git_status::{git_metadata_before, GIT_PROBE_TIMEOUT};
+
+    let deadline = tokio::time::Instant::now() + GIT_PROBE_TIMEOUT;
+    let output = git_metadata_before(cwd, &["rev-parse", "--abbrev-ref", "HEAD"], deadline).await?;
+    let branch = String::from_utf8_lossy(&output).trim().to_string();
     if branch.is_empty() {
         None
     } else {

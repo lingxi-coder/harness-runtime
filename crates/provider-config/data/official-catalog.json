@@ -21,8 +21,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "connection = { protocol_profiles = { open_ai_chat = \"anthropic-chat\" } }\n# First-party Anthropic. Wire IDs are checked against the Claude API;\n# catalog metadata and prices retain their aggregator provenance.\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"anthropic\", fast = \"speed\", enabled_requires_budget = true, fast_beta = \"fast-mode-2026-02-01\" }\nfeatures = { thinking = \"supported\", mode_support = { enabled = { forced_tool_choice = \"unsupported\" } }, budget = { support = \"supported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"], requirements = [\"Fast mode requires preview access and an eligible model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://platform.claude.com/docs/en/about-claude/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"anthropic\"\nbase_url = \"https://api.anthropic.com\"\nprotocol = \"anthropic_messages\"\ndecisions = { implementation = \"structured_output\", text = true, image = true }\nauth = \"api_key\"\ncredential_env = \"ANTHROPIC_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Anthropic\"\ndescription = \"First-party Claude models over the Messages API.\"\nconsole_url = \"https://console.anthropic.com\"\napi_key_url = \"https://console.anthropic.com/settings/keys\"\ndocs_url = \"https://platform.claude.com/docs\"\ncredential_hint = \"sk-ant-\"\n# IDs/lifecycle checked 2026-09-23:\n# https://platform.claude.com/docs/en/about-claude/model-deprecations\n# Prices and descriptive metadata: models.dev via aggregator.\n# Old aggregator IDs are local aliases, never sent to the first-party endpoint.\n\nextra = { web_search = \"anthropic\" }\n\n[[model]]\nid = \"claude-sonnet-5\"\nname = \"Claude Sonnet 5\"\ndescription = \"Sonnet 5 is Anthropic's most capable Sonnet-class model, with frontier performance across coding, agents, and professional work. It supports adaptive thinking with selectable reasoning effort levels (low, medium, high, max,...\"\nrelease_date = \"2026-06-30\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.19999999999999998\ncache_write_per_million = 2.5\nsource = \"models.dev via aggregator\"\ncache_write_1h_per_million = 4\n\n[model.pricing.batch]\ninput_per_million = 1\noutput_per_million = 5\ncache_read_per_million = 0.09999999999999999\ncache_write_per_million = 1.25\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"supported\" } }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"]\nmodes = [\"adaptive\", \"disabled\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n[[model]]\nid = \"claude-opus-5-5\"\nname = \"Claude Opus 5.5\"\ndescription = \"Claude Opus 5.5 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-09-22\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.2\ncache_write_per_million = 5\ncache_write_1h_per_million = 8\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/opus-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n[[model]]\nid = \"claude-haiku-5-5\"\nname = \"Claude Haiku 5.5\"\ndescription = \"Claude Haiku 5.5 is tuned for high-volume, latency-sensitive work and supports adaptive thinking with effort controls.\"\nrelease_date = \"2026-10-07\"\nknowledge_cutoff = \"2026-06\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\ntemperature = false\n\n[model.pricing]\ninput_per_million = 0.10\noutput_per_million = 0.50\ncache_read_per_million = 0.01\ncache_write_per_million = 0.125\ncache_write_1h_per_million = 0.20\nweb_search_per_request = 0.01\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.pricing.batch]\ninput_per_million = 0.05\noutput_per_million = 0.25\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.10, output_per_million = 0.50, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.50, output_per_million = 2.50, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.05, output_per_million = 0.25, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.25, output_per_million = 1.25, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = {} }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/models/haiku-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n",
-        "sha256": "e8f4092c585aa3cf072c7c51d43f176c049b4bc75e4732ad91f84f7bced1cf95"
+        "source": "connection = { protocol_profiles = { open_ai_chat = \"anthropic-chat\" } }\n# First-party Anthropic. Wire IDs are checked against the Claude API;\n# catalog metadata and prices retain their aggregator provenance.\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"anthropic\", fast = \"speed\", enabled_requires_budget = true, fast_beta = \"fast-mode-2026-02-01\" }\nfeatures = { thinking = \"supported\", mode_support = { enabled = { forced_tool_choice = \"unsupported\" } }, budget = { support = \"supported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"], requirements = [\"Fast mode requires preview access and an eligible model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://platform.claude.com/docs/en/about-claude/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"anthropic\"\nbase_url = \"https://api.anthropic.com\"\nprotocol = \"anthropic_messages\"\nauth = \"api_key\"\ncredential_env = \"ANTHROPIC_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Anthropic\"\ndescription = \"First-party Claude models over the Messages API.\"\nconsole_url = \"https://console.anthropic.com\"\napi_key_url = \"https://console.anthropic.com/settings/keys\"\ndocs_url = \"https://platform.claude.com/docs\"\ncredential_hint = \"sk-ant-\"\n# IDs/lifecycle checked 2026-09-23:\n# https://platform.claude.com/docs/en/about-claude/model-deprecations\n# Prices and descriptive metadata: models.dev via aggregator.\n# Old aggregator IDs are local aliases, never sent to the first-party endpoint.\n\nextra = { web_search = \"anthropic\", supports_message_threads = true }\n\n[[model]]\nid = \"claude-sonnet-5\"\nname = \"Claude Sonnet 5\"\ndescription = \"Sonnet 5 is Anthropic's most capable Sonnet-class model, with frontier performance across coding, agents, and professional work. It supports adaptive thinking with selectable reasoning effort levels (low, medium, high, max,...\"\nrelease_date = \"2026-06-30\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.19999999999999998\ncache_write_per_million = 2.5\nsource = \"models.dev via aggregator\"\ncache_write_1h_per_million = 4\n\n[model.pricing.batch]\ninput_per_million = 1\noutput_per_million = 5\ncache_read_per_million = 0.09999999999999999\ncache_write_per_million = 1.25\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"supported\" } }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"]\nmodes = [\"adaptive\", \"disabled\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n[[model]]\nid = \"claude-fable-5-2\"\nname = \"Claude Fable 5.2\"\ndescription = \"Claude model for demanding reasoning and long-running agentic work.\"\nrelease_date = \"2026-11-09\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 8\noutput_per_million = 40\ncache_read_per_million = 0.20\ncache_write_per_million = 10\ncache_write_1h_per_million = 16\nsource = \"https://platform.claude.com/docs/en/about-claude/pricing\"\nverified_at = \"2026-11-18\"\n\n[model.pricing.batch]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.10\ncache_write_per_million = 5\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n\n[[model]]\nid = \"claude-opus-5-5\"\nname = \"Claude Opus 5.5\"\ndescription = \"Claude Opus 5.5 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-09-22\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.2\ncache_write_per_million = 5\ncache_write_1h_per_million = 8\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/opus-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n[[model]]\nid = \"claude-haiku-5-5\"\nname = \"Claude Haiku 5.5\"\ndescription = \"Claude Haiku 5.5 is tuned for high-volume, latency-sensitive work and supports adaptive thinking with effort controls.\"\nrelease_date = \"2026-10-07\"\nknowledge_cutoff = \"2026-06\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\ntemperature = false\n\n[model.pricing]\ninput_per_million = 0.10\noutput_per_million = 0.50\ncache_read_per_million = 0.01\ncache_write_per_million = 0.125\ncache_write_1h_per_million = 0.20\nweb_search_per_request = 0.01\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.pricing.batch]\ninput_per_million = 0.05\noutput_per_million = 0.25\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.10, output_per_million = 0.50, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.50, output_per_million = 2.50, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.05, output_per_million = 0.25, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.25, output_per_million = 1.25, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = {} }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/models/haiku-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n",
+        "sha256": "2565e12995a13b6d7449581cc41688fc0414dfe92a98ec7e01dbcbdc60db7635"
       }
     },
     {
@@ -43,8 +43,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "connection = { protocol_profiles = { open_ai_chat = \"openai-chat\" } }\nembeddings = { mode = \"enabled\", value = { api = \"open_ai\", endpoint = \"https://api.openai.com/v1/embeddings\", models_endpoint = \"https://api.openai.com/v1/models\", auth = { type = \"bearer\" }, max_inputs = 2048 } }\nretrieval = { mode = \"enabled\", value = { api = \"open_ai\", endpoint = \"https://api.openai.com/v1/vector_stores\", auth = { type = \"bearer\" } } }\nbatches = { mode = \"enabled\", value = { api = \"open_ai\", endpoint = \"https://api.openai.com/v1/batches\", files_endpoint = \"https://api.openai.com/v1/files\", auth = { type = \"bearer\" } } }\nbackground = { mode = \"enabled\", value = { endpoint = \"https://api.openai.com/v1/responses\", auth = { type = \"bearer\" } } }\naudio = { mode = \"enabled\", value = { transcriptions_endpoint = \"https://api.openai.com/v1/audio/transcriptions\", translations_endpoint = \"https://api.openai.com/v1/audio/translations\", speech_endpoint = \"https://api.openai.com/v1/audio/speech\", auth = { type = \"bearer\" } } }\n# First-party OpenAI speaks the Responses API; the Chat Completions wire is what\n# the compatible providers use, not this one.\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"open_ai_responses\", fast = \"fast\" }\nfeatures = { thinking = \"supported\", budget = { support = \"unsupported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://developers.openai.com/api/docs/guides/reasoning\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://developers.openai.com/api/docs/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"openai\"\nbase_url = \"https://api.openai.com/v1\"\nprotocol = \"open_ai_responses\"\ndecisions = { implementation = \"structured_output\", text = true, image = true }\n# The completion wire and the model directory are different things here:\n# this vendor serves one shared model list for both of its wires, in the\n# other one's shape. Left unstated, a refresh would look for a directory in\n# this wire's shape, which is not published at all.\nmodel_list = \"open_ai_chat\"\nauth = \"bearer\"\ncredential_env = \"OPENAI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"OpenAI\"\ndescription = \"First-party OpenAI models over the Responses API.\"\nconsole_url = \"https://platform.openai.com\"\napi_key_url = \"https://platform.openai.com/api-keys\"\ndocs_url = \"https://developers.openai.com/api/docs\"\ncredential_hint = \"sk-\"\n\n# OpenAI stores Responses objects and accepts their ids to continue a chain.\n# This is opt-in because several otherwise Responses-compatible endpoints\n# accept the field but ignore it.\nextra = { supports_previous_response_id = true, web_search = \"openai_responses\", code_interpreter = \"openai_responses\", remote_mcp = \"openai_responses\" }\n\n[[model]]\nid = \"gpt-6.1-sol\"\nname = \"GPT-6.1 Sol\"\ndescription = \"Near-Astra performance for complex coding, computer use, and professional work at a lower cost.\"\nfamily = \"gpt-sol\"\nknowledge_cutoff = \"2026-04-30\"\nrelease_date = \"2026-09-29\"\nlast_updated = \"2026-10-08\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\noutput_per_million = 10\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[model.pricing.batch]\ninput_per_million = 1\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\noutput_per_million = 5\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 2, cache_read_per_million = 0.1, cache_write_per_million = 2.5, output_per_million = 10 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 15 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 20 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 8, cache_read_per_million = 0.4, cache_write_per_million = 10, output_per_million = 30 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 1, cache_read_per_million = 0.05, cache_write_per_million = 1.25, output_per_million = 5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 2, cache_read_per_million = 0.1, cache_write_per_million = 2.5, output_per_million = 7.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model]]\nid = \"gpt-6.1-terra\"\nname = \"GPT-6.1 Terra\"\ndescription = \"OpenAI's fast, efficient model for visual reasoning, computer use, and writing.\"\nfamily = \"gpt-terra\"\nknowledge_cutoff = \"2026-06-01\"\nrelease_date = \"2026-10-26\"\nlast_updated = \"2026-10-26\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\noutput_per_million = 5\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-terra\"\nverified_at = \"2026-10-29\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6.1-terra\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\", \"disabled\"]\n\n[[model]]\nid = \"gpt-6-astra\"\nname = \"GPT-6 Astra\"\ndescription = \"GPT-6 Astra is OpenAI's most capable model for complex reasoning, coding, computer use, research, and document creation.\"\nfamily = \"gpt-astra\"\nknowledge_cutoff = \"2026-04-30\"\nrelease_date = \"2026-09-04\"\nlast_updated = \"2026-09-04\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 10\ncache_read_per_million = 1\ncache_write_per_million = 12.5\noutput_per_million = 50\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/guides/reasoning\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"] }\nmodes = [\"enabled\", \"disabled\"]\n\n\n[model.pricing.batch]\ninput_per_million = 5\ncache_read_per_million = 0.5\ncache_write_per_million = 6.25\noutput_per_million = 25\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 10, cache_read_per_million = 1, cache_write_per_million = 12.5, output_per_million = 50 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 20, cache_read_per_million = 2, cache_write_per_million = 25.0, output_per_million = 75.0 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 20, cache_read_per_million = 2, cache_write_per_million = 25, output_per_million = 100 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 40, cache_read_per_million = 4, cache_write_per_million = 50, output_per_million = 150.0 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 5, cache_read_per_million = 0.5, cache_write_per_million = 6.25, output_per_million = 25 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 10, output_per_million = 37.5, cache_read_per_million = 1, cache_write_per_million = 12.5 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n[[model]]\nid = \"gpt-6-luna\"\nname = \"GPT-6 Luna\"\ndescription = \"OpenAI's efficient model for focused, high-volume tasks.\"\nfamily = \"gpt-luna\"\nknowledge_cutoff = \"2026-05-18\"\nrelease_date = \"2026-09-22\"\nlast_updated = \"2026-09-22\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 0.1\ncache_read_per_million = 0.01\ncache_write_per_million = 0.125\noutput_per_million = 0.5\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 0.05\ncache_read_per_million = 0.005\ncache_write_per_million = 0.0625\noutput_per_million = 0.25\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6-luna\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\", \"disabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 0.1, cache_read_per_million = 0.01, cache_write_per_million = 0.125, output_per_million = 0.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 0.2, cache_read_per_million = 0.02, cache_write_per_million = 0.25, output_per_million = 0.75 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 0.2, cache_read_per_million = 0.02, cache_write_per_million = 0.25, output_per_million = 1.0 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 0.4, cache_read_per_million = 0.04, cache_write_per_million = 0.5, output_per_million = 1.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 0.05, cache_read_per_million = 0.005, cache_write_per_million = 0.0625, output_per_million = 0.25 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 0.1, cache_read_per_million = 0.01, cache_write_per_million = 0.125, output_per_million = 0.375 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model]]\nid = \"gpt-6-sol\"\nname = \"GPT-6 Sol\"\ndescription = \"OpenAI's model for complex coding and agentic workflows.\"\nfamily = \"gpt-sol\"\nknowledge_cutoff = \"2026-04-20\"\nrelease_date = \"2026-09-22\"\nlast_updated = \"2026-09-22\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\ncache_read_per_million = 0.2\ncache_write_per_million = 2.5\noutput_per_million = 10\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 1\ncache_read_per_million = 0.1\ncache_write_per_million = 1.25\noutput_per_million = 5\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6-sol\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\", \"disabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 2, cache_read_per_million = 0.2, cache_write_per_million = 2.5, output_per_million = 10 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 4, cache_read_per_million = 0.4, cache_write_per_million = 5, output_per_million = 15 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 4, cache_read_per_million = 0.4, cache_write_per_million = 5, output_per_million = 20 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 8, cache_read_per_million = 0.8, cache_write_per_million = 10, output_per_million = 30 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 1, cache_read_per_million = 0.1, cache_write_per_million = 1.25, output_per_million = 5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 2, cache_read_per_million = 0.2, cache_write_per_million = 2.5, output_per_million = 7.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n",
-        "sha256": "09d9dcd913fc4603ef2cc9e484b4f490a12d5c75ff509387988f02fb07295c07"
+        "source": "connection = { protocol_profiles = { open_ai_chat = \"openai-chat\" } }\nembeddings = { mode = \"enabled\", value = { api = \"open_ai\", endpoint = \"https://api.openai.com/v1/embeddings\", models_endpoint = \"https://api.openai.com/v1/models\", auth = { type = \"bearer\" }, max_inputs = 2048 } }\nretrieval = { mode = \"enabled\", value = { api = \"open_ai\", endpoint = \"https://api.openai.com/v1/vector_stores\", auth = { type = \"bearer\" } } }\nbatches = { mode = \"enabled\", value = { api = \"open_ai\", endpoint = \"https://api.openai.com/v1/batches\", files_endpoint = \"https://api.openai.com/v1/files\", auth = { type = \"bearer\" } } }\nbackground = { mode = \"enabled\", value = { endpoint = \"https://api.openai.com/v1/responses\", auth = { type = \"bearer\" } } }\naudio = { mode = \"enabled\", value = { transcriptions_endpoint = \"https://api.openai.com/v1/audio/transcriptions\", translations_endpoint = \"https://api.openai.com/v1/audio/translations\", speech_endpoint = \"https://api.openai.com/v1/audio/speech\", auth = { type = \"bearer\" } } }\n# First-party OpenAI speaks the Responses API; the Chat Completions wire is what\n# the compatible providers use, not this one.\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"open_ai_responses\", fast = \"fast\" }\nfeatures = { thinking = \"supported\", budget = { support = \"unsupported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://developers.openai.com/api/docs/guides/reasoning\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://developers.openai.com/api/docs/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"openai\"\nbase_url = \"https://api.openai.com/v1\"\nprotocol = \"open_ai_responses\"\n# The completion wire and the model directory are different things here:\n# this vendor serves one shared model list for both of its wires, in the\n# other one's shape. Left unstated, a refresh would look for a directory in\n# this wire's shape, which is not published at all.\nmodel_list = \"open_ai_chat\"\nauth = \"bearer\"\ncredential_env = \"OPENAI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"OpenAI\"\ndescription = \"First-party OpenAI models over the Responses API.\"\nconsole_url = \"https://platform.openai.com\"\napi_key_url = \"https://platform.openai.com/api-keys\"\ndocs_url = \"https://developers.openai.com/api/docs\"\ncredential_hint = \"sk-\"\n\n# OpenAI stores Responses objects and accepts their ids to continue a chain.\n# This is opt-in because several otherwise Responses-compatible endpoints\n# accept the field but ignore it.\nextra = { supports_previous_response_id = true, web_search = \"openai_responses\", code_interpreter = \"openai_responses\", remote_mcp = \"openai_responses\" }\n\n[[model]]\nid = \"gpt-6.1-sol\"\nname = \"GPT-6.1 Sol\"\ndescription = \"Near-Astra performance for complex coding, computer use, and professional work at a lower cost.\"\nfamily = \"gpt-sol\"\nknowledge_cutoff = \"2026-04-30\"\nrelease_date = \"2026-09-29\"\nlast_updated = \"2026-10-08\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\noutput_per_million = 10\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[model.pricing.batch]\ninput_per_million = 1\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\noutput_per_million = 5\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 2, cache_read_per_million = 0.1, cache_write_per_million = 2.5, output_per_million = 10 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 15 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 20 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 8, cache_read_per_million = 0.4, cache_write_per_million = 10, output_per_million = 30 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 1, cache_read_per_million = 0.05, cache_write_per_million = 1.25, output_per_million = 5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 2, cache_read_per_million = 0.1, cache_write_per_million = 2.5, output_per_million = 7.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-sol\"\nverified_at = \"2026-10-09\"\n\n[[model]]\nid = \"gpt-6.2-astra\"\nname = \"GPT-6.2 Astra\"\ndescription = \"GPT model for demanding coding, reasoning, and professional work.\"\nrelease_date = \"2026-11-17\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nfamily = \"gpt-astra\"\nknowledge_cutoff = \"2026-05-18\"\nmax_input = 922000\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 8\ncache_read_per_million = 0.4\ncache_write_per_million = 10\noutput_per_million = 40\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[model.pricing.batch]\ninput_per_million = 4\ncache_read_per_million = 0.2\ncache_write_per_million = 5\noutput_per_million = 20\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"] }\nmodes = [\"enabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 8, cache_read_per_million = 0.4, cache_write_per_million = 10, output_per_million = 40 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 16, cache_read_per_million = 0.8, cache_write_per_million = 20, output_per_million = 60 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 20 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 8, cache_read_per_million = 0.4, cache_write_per_million = 10, output_per_million = 30 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 16, cache_read_per_million = 0.8, cache_write_per_million = 20, output_per_million = 80 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 32, cache_read_per_million = 1.6, cache_write_per_million = 40, output_per_million = 120 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-astra\"\nverified_at = \"2026-11-18\"\n\n[[model]]\nid = \"gpt-6.2-sol\"\nname = \"GPT-6.2 Sol\"\ndescription = \"GPT model for everyday coding and agent workflows.\"\nrelease_date = \"2026-11-17\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nfamily = \"gpt-sol\"\nknowledge_cutoff = \"2026-06-01\"\nmax_input = 922000\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\noutput_per_million = 10\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[model.pricing.batch]\ninput_per_million = 1\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\noutput_per_million = 5\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"] }\nmodes = [\"enabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 2, cache_read_per_million = 0.1, cache_write_per_million = 2.5, output_per_million = 10 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 15 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 1, cache_read_per_million = 0.05, cache_write_per_million = 1.25, output_per_million = 5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 2, cache_read_per_million = 0.1, cache_write_per_million = 2.5, output_per_million = 7.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 4, cache_read_per_million = 0.2, cache_write_per_million = 5, output_per_million = 20 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 8, cache_read_per_million = 0.4, cache_write_per_million = 10, output_per_million = 30 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.2-sol\"\nverified_at = \"2026-11-18\"\n\n[[model]]\nid = \"gpt-6.1-terra\"\nname = \"GPT-6.1 Terra\"\ndescription = \"OpenAI's fast, efficient model for visual reasoning, computer use, and writing.\"\nfamily = \"gpt-terra\"\nknowledge_cutoff = \"2026-06-01\"\nrelease_date = \"2026-10-26\"\nlast_updated = \"2026-10-26\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\noutput_per_million = 5\nsource = \"https://developers.openai.com/api/docs/models/gpt-6.1-terra\"\nverified_at = \"2026-10-29\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6.1-terra\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\", \"disabled\"]\n\n[[model]]\nid = \"gpt-6-astra\"\nname = \"GPT-6 Astra\"\ndescription = \"GPT-6 Astra is OpenAI's most capable model for complex reasoning, coding, computer use, research, and document creation.\"\nfamily = \"gpt-astra\"\nknowledge_cutoff = \"2026-04-30\"\nrelease_date = \"2026-09-04\"\nlast_updated = \"2026-09-04\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 10\ncache_read_per_million = 1\ncache_write_per_million = 12.5\noutput_per_million = 50\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/guides/reasoning\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"] }\nmodes = [\"enabled\", \"disabled\"]\n\n\n[model.pricing.batch]\ninput_per_million = 5\ncache_read_per_million = 0.5\ncache_write_per_million = 6.25\noutput_per_million = 25\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 10, cache_read_per_million = 1, cache_write_per_million = 12.5, output_per_million = 50 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 20, cache_read_per_million = 2, cache_write_per_million = 25.0, output_per_million = 75.0 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 20, cache_read_per_million = 2, cache_write_per_million = 25, output_per_million = 100 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 40, cache_read_per_million = 4, cache_write_per_million = 50, output_per_million = 150.0 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 5, cache_read_per_million = 0.5, cache_write_per_million = 6.25, output_per_million = 25 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 10, output_per_million = 37.5, cache_read_per_million = 1, cache_write_per_million = 12.5 }\nsource = \"https://developers.openai.com/api/docs/pricing\"\nverified_at = \"2026-09-24\"\n[[model]]\nid = \"gpt-6-luna\"\nname = \"GPT-6 Luna\"\ndescription = \"OpenAI's efficient model for focused, high-volume tasks.\"\nfamily = \"gpt-luna\"\nknowledge_cutoff = \"2026-05-18\"\nrelease_date = \"2026-09-22\"\nlast_updated = \"2026-09-22\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 0.1\ncache_read_per_million = 0.01\ncache_write_per_million = 0.125\noutput_per_million = 0.5\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 0.05\ncache_read_per_million = 0.005\ncache_write_per_million = 0.0625\noutput_per_million = 0.25\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6-luna\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\", \"disabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 0.1, cache_read_per_million = 0.01, cache_write_per_million = 0.125, output_per_million = 0.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 0.2, cache_read_per_million = 0.02, cache_write_per_million = 0.25, output_per_million = 0.75 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 0.2, cache_read_per_million = 0.02, cache_write_per_million = 0.25, output_per_million = 1.0 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 0.4, cache_read_per_million = 0.04, cache_write_per_million = 0.5, output_per_million = 1.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 0.05, cache_read_per_million = 0.005, cache_write_per_million = 0.0625, output_per_million = 0.25 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 0.1, cache_read_per_million = 0.01, cache_write_per_million = 0.125, output_per_million = 0.375 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-luna\"\nverified_at = \"2026-09-24\"\n\n[[model]]\nid = \"gpt-6-sol\"\nname = \"GPT-6 Sol\"\ndescription = \"OpenAI's model for complex coding and agentic workflows.\"\nfamily = \"gpt-sol\"\nknowledge_cutoff = \"2026-04-20\"\nrelease_date = \"2026-09-22\"\nlast_updated = \"2026-09-22\"\ncontext_window = 1050000\ncontext = { sharedWindow = true }\nmax_input = 922000\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\ncache_read_per_million = 0.2\ncache_write_per_million = 2.5\noutput_per_million = 10\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 1\ncache_read_per_million = 0.1\ncache_write_per_million = 1.25\noutput_per_million = 5\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://developers.openai.com/api/docs/models/gpt-6-sol\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"none\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\nmodes = [\"enabled\", \"disabled\"]\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmax_input_tokens = 272000\nrates = { input_per_million = 2, cache_read_per_million = 0.2, cache_write_per_million = 2.5, output_per_million = 10 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nmin_input_tokens = 272001\nrates = { input_per_million = 4, cache_read_per_million = 0.4, cache_write_per_million = 5, output_per_million = 15 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmax_input_tokens = 272000\nrates = { input_per_million = 4, cache_read_per_million = 0.4, cache_write_per_million = 5, output_per_million = 20 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmin_input_tokens = 272001\nrates = { input_per_million = 8, cache_read_per_million = 0.8, cache_write_per_million = 10, output_per_million = 30 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 272000\nrates = { input_per_million = 1, cache_read_per_million = 0.1, cache_write_per_million = 1.25, output_per_million = 5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 272001\nrates = { input_per_million = 2, cache_read_per_million = 0.2, cache_write_per_million = 2.5, output_per_million = 7.5 }\nsource = \"https://developers.openai.com/api/docs/models/gpt-6-sol\"\nverified_at = \"2026-09-24\"\n\n",
+        "sha256": "774b1d62c78f7a22b6d4bae66ef840d64c03065ac7e44c1289b9d656fceb9d00"
       }
     },
     {
@@ -88,8 +88,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "connection = { protocol_profiles = { open_ai_chat = \"gemini-chat\" } }\nembeddings = { mode = \"enabled\", value = { api = \"gemini\", endpoint = \"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents\", models_endpoint = \"https://generativelanguage.googleapis.com/v1beta/models\", auth = { type = \"api_key\", header = \"x-goog-api-key\" }, max_inputs = 100 } }\ninteractions = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/interactions\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\ngemini_file_search = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/fileSearchStores\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"gemini\", fast = \"priority\", tier_response_header = \"x-gemini-service-tier\" }\nfeatures = { thinking = \"supported\", budget = { support = \"supported\", dynamic = \"supported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"], requirements = [\"Priority inference requires a supported paid usage tier and model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://ai.google.dev/gemini-api/docs/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"google\"\nbase_url = \"https://generativelanguage.googleapis.com/v1beta\"\nprotocol = \"gemini_generate_content\"\ndecisions = { implementation = \"structured_output\", text = true, image = true }\nauth = \"api_key\"\ncredential_env = \"GEMINI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Google Gemini\"\ndescription = \"First-party Gemini models over the generateContent API.\"\nconsole_url = \"https://aistudio.google.com\"\napi_key_url = \"https://aistudio.google.com/app/apikey\"\ndocs_url = \"https://ai.google.dev/api\"\ncredential_hint = \"AIza\"\n\nextra = { web_search = \"gemini\" }\n\n[[model]]\nid = \"gemini-3.8-flash\"\nname = \"Gemini 3.8 Flash\"\ndescription = \"High-efficiency Gemini model for agentic workflows, coding, and multimodal reasoning\"\nfamily = \"gemini-flash\"\nrelease_date = \"2026-09-02\"\nlast_updated = \"2026-09-02\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 0.75\noutput_per_million = 3.75\ncache_read_per_million = 0.075\nsource = \"https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"], default = \"medium\" }\n\n\n\n[[model]]\nid = \"gemini-3.1-pro-preview\"\nname = \"Gemini 3.1 Pro Preview\"\ndescription = \"Reasoning-first Gemini preview for agentic coding and complex problem solving\"\nfamily = \"gemini-pro\"\nknowledge_cutoff = \"2025-01\"\nrelease_date = \"2026-02-19\"\nlast_updated = \"2026-02-19\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 12\ncache_read_per_million = 0.2\nsource = \"models.dev\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"supported\", dynamic = \"supported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 2.0, output_per_million = 12.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 4.0, output_per_million = 18.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 3.6, output_per_million = 21.6, cache_read_per_million = 0.36 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 7.2, output_per_million = 32.4, cache_read_per_million = 0.72 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 1.0, output_per_million = 6.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 2.0, output_per_million = 9.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n",
-        "sha256": "e7b3c8b42767cf6126e43ae0b0b61bd1e2ae87b7524bfafde116bd9868810db9"
+        "source": "connection = { protocol_profiles = { open_ai_chat = \"gemini-chat\" } }\nembeddings = { mode = \"enabled\", value = { api = \"gemini\", endpoint = \"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents\", models_endpoint = \"https://generativelanguage.googleapis.com/v1beta/models\", auth = { type = \"api_key\", header = \"x-goog-api-key\" }, max_inputs = 100 } }\ninteractions = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/interactions\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\ngemini_file_search = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/fileSearchStores\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"gemini\", fast = \"priority\", tier_response_header = \"x-gemini-service-tier\" }\nfeatures = { thinking = \"supported\", budget = { support = \"supported\", dynamic = \"supported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"], requirements = [\"Priority inference requires a supported paid usage tier and model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://ai.google.dev/gemini-api/docs/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"google\"\nbase_url = \"https://generativelanguage.googleapis.com/v1beta\"\nprotocol = \"gemini_generate_content\"\nauth = \"api_key\"\ncredential_env = \"GEMINI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Google Gemini\"\ndescription = \"First-party Gemini models over the generateContent API.\"\nconsole_url = \"https://aistudio.google.com\"\napi_key_url = \"https://aistudio.google.com/app/apikey\"\ndocs_url = \"https://ai.google.dev/api\"\ncredential_hint = \"AIza\"\n\nextra = { web_search = \"gemini\" }\n\n[[model]]\nid = \"gemini-3.8-flash\"\nname = \"Gemini 3.8 Flash\"\ndescription = \"High-efficiency Gemini model for agentic workflows, coding, and multimodal reasoning\"\nfamily = \"gemini-flash\"\nrelease_date = \"2026-09-02\"\nlast_updated = \"2026-09-02\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 0.75\noutput_per_million = 3.75\ncache_read_per_million = 0.075\nsource = \"https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"], default = \"medium\" }\n\n\n\n[[model]]\nid = \"gemini-4-hydrogen\"\nname = \"Gemini 4 Hydrogen\"\ndescription = \"Gemini model for everyday coding and agent workflows.\"\nrelease_date = \"2026-11-12\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1.5\ncache_read_per_million = 0.075\noutput_per_million = 7.5\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-hydrogen\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-hydrogen\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\"] }\n\n[[model]]\nid = \"gemini-4-carbon\"\nname = \"Gemini 4 Carbon\"\ndescription = \"Gemini model for demanding reasoning and software engineering.\"\nrelease_date = \"2026-11-10\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 32768\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 4\ncache_read_per_million = 0.2\noutput_per_million = 20\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-carbon\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-carbon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nrates = { input_per_million = 2, cache_read_per_million = 0.10, output_per_million = 10 }\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-carbon\"\nverified_at = \"2026-11-18\"\nvalid_until = { local = \"2026-12-01T00:00:00\" }\n\n[[model]]\nid = \"gemini-4-argon\"\nname = \"Gemini 4 Argon\"\ndescription = \"Gemini model for complex reasoning and coding.\"\nrelease_date = \"2026-10-13\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 32768\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 4\ncache_read_per_million = 0.2\noutput_per_million = 20\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-argon\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-argon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nrates = { input_per_million = 2, cache_read_per_million = 0.10, output_per_million = 10 }\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-argon\"\nverified_at = \"2026-11-18\"\nvalid_until = { local = \"2026-12-01T00:00:00\" }\n\n[[model]]\nid = \"gemini-3.1-pro-preview\"\nname = \"Gemini 3.1 Pro Preview\"\ndescription = \"Reasoning-first Gemini preview for agentic coding and complex problem solving\"\nfamily = \"gemini-pro\"\nknowledge_cutoff = \"2025-01\"\nrelease_date = \"2026-02-19\"\nlast_updated = \"2026-02-19\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 12\ncache_read_per_million = 0.2\nsource = \"models.dev\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"supported\", dynamic = \"supported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 2.0, output_per_million = 12.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 4.0, output_per_million = 18.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 3.6, output_per_million = 21.6, cache_read_per_million = 0.36 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 7.2, output_per_million = 32.4, cache_read_per_million = 0.72 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 1.0, output_per_million = 6.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 2.0, output_per_million = 9.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n",
+        "sha256": "ea53d069d0cf2f30728bd60cf48e1af625ecbc055c845117c909d80c14d43d3a"
       }
     },
     {
@@ -199,8 +199,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"enable_thinking\", fast = \"unavailable\" }\nfeatures = { thinking = \"supported\", budget = { support = \"supported\", dynamic = \"unsupported\" }, effort = { support = \"unknown\" }, fast = \"unknown\", sources = [\"https://www.alibabacloud.com/help/en/model-studio/deep-thinking\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [] }\n\nregions = [\"china_mainland\"]\nprovider_id = \"qwen\"\nbase_url = \"https://dashscope.aliyuncs.com/compatible-mode/v1\"\nprotocol = \"open_ai_chat\"\ndecisions = { implementation = \"structured_output\", text = true, image = false }\nauth = \"bearer\"\ncredential_env = \"DASHSCOPE_API_KEY\"\nbilling_mode = \"per_token\"\ndisplay_name = \"Qwen Beijing\"\ndescription = \"Qwen models in the China (Beijing) region.\"\nconsole_url = \"https://bailian.console.aliyun.com/\"\napi_key_url = \"https://bailian.console.aliyun.com/?tab=model#/api-key\"\nconnection = { group = \"qwen-cn\", connection_id = \"chat\", order = 0, protocol_profiles = { anthropic_messages = \"qwen-anthropic\", open_ai_responses = \"qwen-search\" } }\nextra = { file_adapter = \"qwen\" }\n\n[[model]]\nid = \"qwen3.8-max\"\nname = \"Qwen3.8 Max\"\ncontext_window = 1048576\nmax_output = 131072\ninput_modalities = [\"text\", \"image\", \"video\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nattachment = true\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://www.alibabacloud.com/help/en/model-studio/deep-thinking\"]\nmodes = [\"enabled\", \"disabled\"]\nbudget = { support = \"supported\", dynamic = \"unsupported\" }\neffort = { support = \"unknown\" }\n\n[images.routes.primary]\napi = \"qwen\"\nbase_url = \"https://dashscope.aliyuncs.com/compatible-mode/v1\"\ntask_base_url = \"https://dashscope.aliyuncs.com/api/v1\"\n\n[[images.models]]\ndisplay_model = \"qwen-image-3.0-pro\"\nrequest_model = \"qwen-image-3.0-pro\"\nroute = \"primary\"\n\n[images.models.capabilities]\ntext_to_image = true\nreference_generation = true\nediting = true\nasync_generate = true\nasync_edit = true\nmax_inputs = 3\nmax_outputs = 6\n\n[[images.models]]\ndisplay_model = \"qwen-image-3.0\"\nrequest_model = \"qwen-image-3.0\"\nroute = \"primary\"\n\n[images.models.capabilities]\ntext_to_image = true\nreference_generation = true\nediting = true\nasync_generate = true\nasync_edit = true\nmax_inputs = 3\nmax_outputs = 6\n[[model]]\nid = \"qwen3.8-flash\"\nname = \"Qwen3.8 Flash\"\ncontext_window = 1048576\nmax_output = 131072\ninput_modalities = [\"text\", \"image\", \"video\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nattachment = true\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://www.alibabacloud.com/help/en/model-studio/deep-thinking\"]\nmodes = [\"enabled\", \"disabled\"]\nbudget = { support = \"supported\", dynamic = \"unsupported\" }\neffort = { support = \"unknown\" }\n\n",
-        "sha256": "fa7f2d8eb9c0d315f5b9f856fe7fe24ddce9e72b0f218f76921be9401be93121"
+        "source": "\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"enable_thinking\", fast = \"unavailable\" }\nfeatures = { thinking = \"supported\", budget = { support = \"supported\", dynamic = \"unsupported\" }, effort = { support = \"unknown\" }, fast = \"unknown\", sources = [\"https://www.alibabacloud.com/help/en/model-studio/deep-thinking\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [] }\n\nregions = [\"china_mainland\"]\nprovider_id = \"qwen\"\nbase_url = \"https://dashscope.aliyuncs.com/compatible-mode/v1\"\nprotocol = \"open_ai_chat\"\nauth = \"bearer\"\ncredential_env = \"DASHSCOPE_API_KEY\"\nbilling_mode = \"per_token\"\ndisplay_name = \"Qwen Beijing\"\ndescription = \"Qwen models in the China (Beijing) region.\"\nconsole_url = \"https://bailian.console.aliyun.com/\"\napi_key_url = \"https://bailian.console.aliyun.com/?tab=model#/api-key\"\nconnection = { group = \"qwen-cn\", connection_id = \"chat\", order = 0, protocol_profiles = { anthropic_messages = \"qwen-anthropic\", open_ai_responses = \"qwen-search\" } }\nextra = { file_adapter = \"qwen\" }\n\n[[model]]\nid = \"qwen3.8-max\"\nname = \"Qwen3.8 Max\"\ncontext_window = 1048576\nmax_output = 131072\ninput_modalities = [\"text\", \"image\", \"video\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nattachment = true\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://www.alibabacloud.com/help/en/model-studio/deep-thinking\"]\nmodes = [\"enabled\", \"disabled\"]\nbudget = { support = \"supported\", dynamic = \"unsupported\" }\neffort = { support = \"unknown\" }\n\n[[model]]\nid = \"qwen4-max\"\nname = \"Qwen4 Max\"\ndescription = \"Qwen flagship model for multimodal understanding, reasoning, and tool use.\"\nrelease_date = \"2026-11-16\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 131072\ninput_modalities = [\"text\", \"image\", \"video\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"qwen4\"\nopen_weights = false\n\n[model.features]\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://www.alibabacloud.com/help/en/model-studio/qwen4-max\"]\nmodes = [\"enabled\", \"disabled\"]\nbudget = { support = \"supported\", dynamic = \"unsupported\", min_tokens = 1, max_tokens = 262144 }\neffort = { support = \"unsupported\" }\n\n[images.routes.primary]\napi = \"qwen\"\nbase_url = \"https://dashscope.aliyuncs.com/compatible-mode/v1\"\ntask_base_url = \"https://dashscope.aliyuncs.com/api/v1\"\n\n[[images.models]]\ndisplay_model = \"qwen-image-3.0-pro\"\nrequest_model = \"qwen-image-3.0-pro\"\nroute = \"primary\"\n\n[images.models.capabilities]\ntext_to_image = true\nreference_generation = true\nediting = true\nasync_generate = true\nasync_edit = true\nmax_inputs = 3\nmax_outputs = 6\n\n[[images.models]]\ndisplay_model = \"qwen-image-3.0\"\nrequest_model = \"qwen-image-3.0\"\nroute = \"primary\"\n\n[images.models.capabilities]\ntext_to_image = true\nreference_generation = true\nediting = true\nasync_generate = true\nasync_edit = true\nmax_inputs = 3\nmax_outputs = 6\n[[model]]\nid = \"qwen3.8-flash\"\nname = \"Qwen3.8 Flash\"\ncontext_window = 1048576\nmax_output = 131072\ninput_modalities = [\"text\", \"image\", \"video\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nattachment = true\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://www.alibabacloud.com/help/en/model-studio/deep-thinking\"]\nmodes = [\"enabled\", \"disabled\"]\nbudget = { support = \"supported\", dynamic = \"unsupported\" }\neffort = { support = \"unknown\" }\n\n",
+        "sha256": "ef6ece39b541ce81c5de936543e2e36042d2f65b5af2c88133f752076a3b4686"
       }
     },
     {
@@ -265,8 +265,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "# This vendor also speaks both wires behind one key, so its second entry is a\n# connection rather than a provider.\ndeferred = { mode = \"enabled\", value = { api = \"xai_chat\", endpoint = \"https://api.x.ai/v1/chat/completions\", results_endpoint = \"https://api.x.ai/v1/chat/deferred-completion\", auth = { type = \"bearer\" } } }\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"open_ai_chat\", fast = \"priority\" }\nfeatures = { thinking = \"supported\", budget = { support = \"unsupported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://docs.x.ai/developers/model-capabilities/text/reasoning\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://docs.x.ai/developers/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"xai\"\nbase_url = \"https://api.x.ai/v1\"\nprotocol = \"open_ai_chat\"\ndecisions = { implementation = \"structured_output\", text = true, image = false }\nauth = \"api_key\"\ncredential_env = \"XAI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"xAI Grok\"\ndescription = \"First-party Grok models over an OpenAI-compatible wire.\"\nconsole_url = \"https://console.x.ai\"\napi_key_url = \"https://console.x.ai\"\ndocs_url = \"https://docs.x.ai\"\nconnection = { group = \"xai\", connection_id = \"openai\", order = 0, protocol_profiles = { open_ai_responses = \"grok-responses\", anthropic_messages = \"grok-anthropic\" } }\n# catalog provenance: derived from the aggregator slice by stripping its x-ai/ qualifier; this vendor publishes no first-party slice, and the prices are the aggregator's\n\n[extra]\nreasoning_tokens_separate = true\n\n[[model]]\nid = \"grok-4.20\"\nname = \"Grok 4.20\"\ndescription = \"Grok 4.20 is a reasoning model from SpaceXAI with industry-leading speed and agentic tool calling capabilities. It combines the lowest hallucination rate on the market with strict prompt adherance, delivering...\"\nrelease_date = \"2026-03-31\"\ncontext_window = 2000000\nmax_output = 1800000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\n\n[model.pricing]\ninput_per_million = 1.25\noutput_per_million = 2.5\ncache_read_per_million = 0.19999999999999998\nsource = \"models.dev via aggregator\"\n\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmultiplier = { factor = 2.0, buckets = [\"input\", \"output\", \"cache_read\", \"cache_write\", \"cache_write_1h\", \"reasoning\"] }\nsource = \"https://docs.x.ai/developers/pricing\"\nverified_at = \"2026-09-24\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://docs.x.ai/developers/model-capabilities/text/reasoning\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\n\n",
-        "sha256": "baf8cf80bf2eba6bd5769b0608ef6d06c63762fc005a4988af3ccdfa996d0267"
+        "source": "# This vendor also speaks both wires behind one key, so its second entry is a\n# connection rather than a provider.\ndeferred = { mode = \"enabled\", value = { api = \"xai_chat\", endpoint = \"https://api.x.ai/v1/chat/completions\", results_endpoint = \"https://api.x.ai/v1/chat/deferred-completion\", auth = { type = \"bearer\" } } }\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"open_ai_chat\", fast = \"priority\" }\nfeatures = { thinking = \"supported\", budget = { support = \"unsupported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://docs.x.ai/developers/model-capabilities/text/reasoning\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://docs.x.ai/developers/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"xai\"\nbase_url = \"https://api.x.ai/v1\"\nprotocol = \"open_ai_chat\"\nauth = \"api_key\"\ncredential_env = \"XAI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"xAI Grok\"\ndescription = \"First-party Grok models over an OpenAI-compatible wire.\"\nconsole_url = \"https://console.x.ai\"\napi_key_url = \"https://console.x.ai\"\ndocs_url = \"https://docs.x.ai\"\nconnection = { group = \"xai\", connection_id = \"openai\", order = 0, protocol_profiles = { open_ai_responses = \"grok-responses\", anthropic_messages = \"grok-anthropic\" } }\n# catalog provenance: derived from the aggregator slice by stripping its x-ai/ qualifier; this vendor publishes no first-party slice, and the prices are the aggregator's\n\n[extra]\nreasoning_tokens_separate = true\n\n[[model]]\nid = \"grok-4.20\"\nname = \"Grok 4.20\"\ndescription = \"Grok 4.20 is a reasoning model from SpaceXAI with industry-leading speed and agentic tool calling capabilities. It combines the lowest hallucination rate on the market with strict prompt adherance, delivering...\"\nrelease_date = \"2026-03-31\"\ncontext_window = 2000000\nmax_output = 1800000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\n\n[model.pricing]\ninput_per_million = 1.25\noutput_per_million = 2.5\ncache_read_per_million = 0.19999999999999998\nsource = \"models.dev via aggregator\"\n\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmultiplier = { factor = 2.0, buckets = [\"input\", \"output\", \"cache_read\", \"cache_write\", \"cache_write_1h\", \"reasoning\"] }\nsource = \"https://docs.x.ai/developers/pricing\"\nverified_at = \"2026-09-24\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://docs.x.ai/developers/model-capabilities/text/reasoning\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\n\n",
+        "sha256": "a6a69105b5c70d9b389eb403338744d5b09e6682c5314447484adbeba4ff8167"
       }
     }
   ],
@@ -313,12 +313,52 @@
     },
     {
       "providerId": "anthropic",
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "description": "Claude model for demanding reasoning and long-running agentic work.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 1,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": false
+      },
+      "inputModalities": [
+        "text",
+        "image",
+        "file"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 8,
+        "outputPerMillion": 40,
+        "cacheReadPerMillion": 0.2,
+        "cacheWritePerMillion": 10
+      }
+    },
+    {
+      "providerId": "anthropic",
       "id": "claude-opus-5-5",
       "name": "Claude Opus 5.5",
       "description": "Claude Opus 5.5 is Anthropic's model for long-running agentic coding and knowledge work.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 1,
+      "order": 2,
       "platforms": [
         "desktop",
         "android",
@@ -358,7 +398,7 @@
       "description": "Claude Haiku 5.5 is tuned for high-volume, latency-sensitive work and supports adaptive thinking with effort controls.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 2,
+      "order": 3,
       "platforms": [
         "desktop",
         "android",
@@ -397,7 +437,85 @@
       "description": "Near-Astra performance for complex coding, computer use, and professional work at a lower cost.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 3,
+      "order": 4,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1050000,
+      "maxOutputTokens": 128000,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": false
+      },
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 2,
+        "outputPerMillion": 10,
+        "cacheReadPerMillion": 0.1,
+        "cacheWritePerMillion": 2.5
+      }
+    },
+    {
+      "providerId": "openai",
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "description": "GPT model for demanding coding, reasoning, and professional work.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 5,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1050000,
+      "maxOutputTokens": 128000,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": false
+      },
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 8,
+        "outputPerMillion": 40,
+        "cacheReadPerMillion": 0.4,
+        "cacheWritePerMillion": 10
+      }
+    },
+    {
+      "providerId": "openai",
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "description": "GPT model for everyday coding and agent workflows.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 6,
       "platforms": [
         "desktop",
         "android",
@@ -436,7 +554,7 @@
       "description": "OpenAI's fast, efficient model for visual reasoning, computer use, and writing.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 4,
+      "order": 7,
       "platforms": [
         "desktop",
         "android",
@@ -475,7 +593,7 @@
       "description": "GPT-6 Astra is OpenAI's most capable model for complex reasoning, coding, computer use, research, and document creation.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 5,
+      "order": 8,
       "platforms": [
         "desktop",
         "android",
@@ -515,7 +633,7 @@
       "description": "OpenAI's efficient model for focused, high-volume tasks.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 6,
+      "order": 9,
       "platforms": [
         "desktop",
         "android",
@@ -554,7 +672,7 @@
       "description": "OpenAI's model for complex coding and agentic workflows.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 7,
+      "order": 10,
       "platforms": [
         "desktop",
         "android",
@@ -593,7 +711,7 @@
       "description": "DeepSeek V4.1 Flash model for reasoning and agentic coding",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 8,
+      "order": 11,
       "platforms": [
         "desktop",
         "android",
@@ -631,7 +749,7 @@
       "description": "DeepSeek V4 Pro snapshot with million-token context and support for thinking and non-thinking modes",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 9,
+      "order": 12,
       "platforms": [
         "desktop",
         "android",
@@ -668,7 +786,7 @@
       "description": "High-efficiency Gemini model for agentic workflows, coding, and multimodal reasoning",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 10,
+      "order": 13,
       "platforms": [
         "desktop",
         "android",
@@ -704,12 +822,135 @@
     },
     {
       "providerId": "gemini",
+      "id": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "description": "Gemini model for everyday coding and agent workflows.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 14,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1048576,
+      "maxOutputTokens": 65536,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": true
+      },
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 1.5,
+        "outputPerMillion": 7.5,
+        "cacheReadPerMillion": 0.075
+      }
+    },
+    {
+      "providerId": "gemini",
+      "id": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "description": "Gemini model for demanding reasoning and software engineering.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 15,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1048576,
+      "maxOutputTokens": 32768,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": true
+      },
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 4,
+        "outputPerMillion": 20,
+        "cacheReadPerMillion": 0.2
+      }
+    },
+    {
+      "providerId": "gemini",
+      "id": "gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "description": "Gemini model for complex reasoning and coding.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 16,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1048576,
+      "maxOutputTokens": 32768,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": true
+      },
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 4,
+        "outputPerMillion": 20,
+        "cacheReadPerMillion": 0.2
+      }
+    },
+    {
+      "providerId": "gemini",
       "id": "gemini-3.1-pro-preview",
       "name": "Gemini 3.1 Pro Preview",
       "description": "Reasoning-first Gemini preview for agentic coding and complex problem solving",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 11,
+      "order": 17,
       "platforms": [
         "desktop",
         "android",
@@ -750,7 +991,7 @@
       "description": "Multimodal Kimi model with 1M context and toggleable max-effort thinking for long-horizon agent work",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 12,
+      "order": 18,
       "platforms": [
         "desktop",
         "android",
@@ -789,7 +1030,7 @@
       "description": "Multimodal Kimi model with 1M context and toggleable max-effort thinking for long-horizon agent work",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 13,
+      "order": 19,
       "platforms": [
         "desktop",
         "android",
@@ -823,7 +1064,7 @@
       "description": "256K-context version of Kimi K3, reducing token consumption for shorter coding sessions",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 14,
+      "order": 20,
       "platforms": [
         "desktop",
         "android",
@@ -856,7 +1097,7 @@
       "description": "Flagship GLM model for long-horizon coding, agents, and complex project delivery",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 15,
+      "order": 21,
       "platforms": [
         "desktop",
         "android",
@@ -894,7 +1135,7 @@
       "description": "Native multimodal GLM model for efficient coding and long-horizon agent tasks",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 16,
+      "order": 22,
       "platforms": [
         "desktop",
         "android",
@@ -935,7 +1176,7 @@
       "description": "Fast GLM vision model for screenshots, documents, and multimodal agent tasks",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 17,
+      "order": 23,
       "platforms": [
         "desktop",
         "android",
@@ -976,7 +1217,7 @@
       "description": "Flagship GLM model for long-horizon coding, agents, and complex project delivery",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 18,
+      "order": 24,
       "platforms": [
         "desktop",
         "android",
@@ -1008,7 +1249,7 @@
       "description": "Flagship GLM model for long-horizon coding, agents, and complex project delivery",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 19,
+      "order": 25,
       "platforms": [
         "desktop",
         "android",
@@ -1040,7 +1281,7 @@
       "description": "Native multimodal GLM model for efficient coding and long-horizon agent tasks",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 20,
+      "order": 26,
       "platforms": [
         "desktop",
         "android",
@@ -1075,7 +1316,41 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 21,
+      "order": 27,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1048576,
+      "maxOutputTokens": 131072,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": false
+      },
+      "inputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": null
+    },
+    {
+      "providerId": "qwen",
+      "id": "qwen4-max",
+      "name": "Qwen4 Max",
+      "description": "Qwen flagship model for multimodal understanding, reasoning, and tool use.",
+      "status": "active",
+      "requiredCapabilities": [],
+      "order": 28,
       "platforms": [
         "desktop",
         "android",
@@ -1109,7 +1384,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 22,
+      "order": 29,
       "platforms": [
         "desktop",
         "android",
@@ -1143,7 +1418,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 23,
+      "order": 30,
       "platforms": [
         "desktop",
         "android",
@@ -1182,7 +1457,7 @@
       "description": "The Auto Router automatically selects the best model for your prompt, powered by the wisdom of the market. It routes you based on what the OpenRouter community collectively spends on...",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 24,
+      "order": 31,
       "platforms": [
         "desktop",
         "android",
@@ -1219,7 +1494,7 @@
       "description": "Grok 4.20 is a reasoning model from SpaceXAI with industry-leading speed and agentic tool calling capabilities. It combines the lowest hallucination rate on the market with strict prompt adherance, delivering...",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 25,
+      "order": 32,
       "platforms": [
         "desktop",
         "android",

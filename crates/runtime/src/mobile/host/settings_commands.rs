@@ -153,7 +153,7 @@ impl MobileEngineHandle {
         let compact_settings_changed = patch.iter().any(|(key, _)| {
             matches!(
                 key.as_str(),
-                "autoCompactEnabled" | "autoCompactWindow" | "modelSettings"
+                "autoCompactEnabled" | "autoCompactWindow" | "modelSettings" | "compactTokenLimits"
             )
         });
         match apply_patch(&context.paths, destination, patch) {
@@ -175,6 +175,7 @@ impl MobileEngineHandle {
                                 "autoCompactEnabled",
                                 "autoCompactWindow",
                                 "modelSettings",
+                                "compactTokenLimits",
                             ]);
                         }
                         Err(message) => {

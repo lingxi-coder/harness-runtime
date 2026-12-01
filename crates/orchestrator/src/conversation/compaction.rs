@@ -1336,7 +1336,6 @@ impl ConversationOrchestrator {
             });
         }
 
-        let original_source_messages = messages.clone();
         let row_codec =
             std::sync::Arc::new(std::sync::Mutex::new(SessionCompactRowCodec::default()));
         let messages_rows = row_codec.lock().unwrap().rows_for_messages(&messages);
@@ -1455,10 +1454,6 @@ impl ConversationOrchestrator {
         }
 
         let compact_output = core_result.lock().await.take();
-        let source_messages_for_estimates = compact_output
-            .as_ref()
-            .map(|(output, _)| output.source_messages.clone())
-            .unwrap_or_else(|| original_source_messages.clone());
         let event_result = parse_session_compact_event_result(&result, &row_codec.lock().unwrap())?;
         match compact_output {
             Some((mut output, last_core_value)) => {
@@ -1466,7 +1461,7 @@ impl ConversationOrchestrator {
                     apply_session_compact_result(
                         &mut output.result,
                         &event_result,
-                        &source_messages_for_estimates,
+                        &output.source_messages,
                     );
                 }
                 Ok(SessionCompactDecision::Continue {
@@ -1493,14 +1488,10 @@ impl ConversationOrchestrator {
                     compaction_model: None,
                     compaction_profile: None,
                 };
-                apply_session_compact_result(
-                    &mut replacement,
-                    &event_result,
-                    &source_messages_for_estimates,
-                );
+                apply_session_compact_result(&mut replacement, &event_result, &messages);
                 Ok(SessionCompactDecision::Continue {
                     result: replacement,
-                    source_messages: original_source_messages,
+                    source_messages: messages,
                     api_duration: std::time::Duration::ZERO,
                     core_ran: false,
                 })
@@ -3616,8 +3607,7 @@ impl ConversationOrchestrator {
         {
             let s = self.session.lock().await;
             let retained_ids = s
-                .model_context_history()
-                .iter()
+                .iter_model_context_history()
                 .map(ConversationMessage::id)
                 .collect::<std::collections::HashSet<_>>();
             drop(s);
@@ -4310,16 +4300,13 @@ impl ConversationOrchestrator {
             if !auto_compact_enabled {
                 return AutomaticCompactOutcome::NotNeeded;
             }
-            let threshold = match self.api.compact_input_budget(
+            let threshold = match self.resolve_compact_token_limit(
                 &model,
                 model_profile.as_deref(),
                 settings_window,
                 auto_compact_enabled,
             ) {
-                Ok(Some(budget)) => compactor.refresh_compact_threshold(
-                    self.api
-                        .compact_threshold(&model, model_profile.as_deref(), budget),
-                ),
+                Ok(Some(limit)) => compactor.refresh_compact_threshold(limit),
                 Ok(None) => return AutomaticCompactOutcome::NotNeeded,
                 Err(error) => {
                     tracing::warn!(%error, "cannot resolve context budget before compaction");
@@ -4327,11 +4314,27 @@ impl ConversationOrchestrator {
                 }
             };
 
-            // Threshold gate: under threshold ⇒ strict no-op. `snip_freed = 0`
-            // because we have done no snip work yet at the call site.
             let (live_context_tokens, estimate) =
                 context_usage::context_token_counts_for_compaction(&snapshot, &usage_metadata);
-            if !force_idle && !compaction::should_auto_compact(estimate, 0, threshold) {
+            // hxr includes server-cleared context in its larger-model test;
+            // reactive allowLastResort below deliberately uses retained Ff.
+            let candidate_blocking = self
+                .api
+                .compact_warning(
+                    estimate,
+                    &model,
+                    model_profile.as_deref(),
+                    settings_window,
+                    auto_compact_enabled,
+                )
+                .is_ok_and(|warning| warning.is_at_blocking_limit);
+
+            // Recover at the provider's blocking limit even when the scheduled
+            // trigger is higher (for example, a shared context window reserves output).
+            if !force_idle
+                && !candidate_blocking
+                && !compaction::should_auto_compact(estimate, 0, threshold)
+            {
                 return AutomaticCompactOutcome::NotNeeded;
             }
 
@@ -4370,18 +4373,6 @@ impl ConversationOrchestrator {
                 .lock()
                 .await
                 .clone();
-            // hxr includes server-cleared context in its larger-model test;
-            // reactive allowLastResort below deliberately uses retained Ff.
-            let candidate_blocking = self
-                .api
-                .compact_warning(
-                    estimate,
-                    &model,
-                    model_profile.as_deref(),
-                    settings_window,
-                    auto_compact_enabled,
-                )
-                .is_ok_and(|warning| warning.is_at_blocking_limit);
             if model_override.is_none()
                 && !force_idle
                 && candidate_blocking
@@ -5008,7 +4999,7 @@ impl ConversationOrchestrator {
         let (persisted, notices) = self
             .with_deferred_storage_notifications(async {
                 let append = self
-                    .append_compact_boundary_row(writer, &jmsg, exact_native)
+                    .append_compact_boundary_row(writer, jmsg, exact_native)
                     .await;
                 match append {
                     Ok(()) => {

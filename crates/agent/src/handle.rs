@@ -2208,11 +2208,7 @@ impl SubagentSpawner for PoolSubagentSpawner {
             Some(gate) => gate.native_mcp_deny_context().await,
             None => empty,
         };
-        let mut defs: Vec<AgentDefinition> = self.builtins.values().cloned().collect();
-        if let Some(catalog) = self.agent_catalog.get() {
-            defs.extend(catalog.read().await.iter().cloned());
-        }
-        crate::tools_denied_agent_types(&defs, &deny_context)
+        crate::tools_denied_agent_types(&self.active_agent_definitions().await, &deny_context)
     }
 
     /// Resolve the `required_mcp_servers` declared by `subagent_type`'s

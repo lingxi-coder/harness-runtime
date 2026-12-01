@@ -11601,6 +11601,7 @@ mod pre_tool_hook_tests {
                     per_turn_effort: None,
                 },
                 same_turn_tool_uses: vec![],
+                native_auto_classifier_verdict: None,
                 refusal_call_boundary: None,
             },
             None,

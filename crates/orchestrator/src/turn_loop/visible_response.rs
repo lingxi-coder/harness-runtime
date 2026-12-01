@@ -382,6 +382,7 @@ pub(super) fn process_visible_response<'a>(
                             query_history: request_history.into(),
                             assistant_message: assistant_msg.clone(),
                             same_turn_tool_uses,
+                            native_auto_classifier_verdict: None,
                             refusal_call_boundary: None,
                         },
                         available_tool_names.clone(),

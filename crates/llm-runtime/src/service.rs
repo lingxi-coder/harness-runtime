@@ -11057,11 +11057,30 @@ impl ApiService {
             // attempt takes the same path: the opener marks dispatch
             // immediately before whichever transport call carries it, so a
             // WebSocket send is metered exactly like an HTTP one.
-            let native_stream_capture = (retain_native_stream_frames
-                && prepared.route.protocol == crate::ProtocolFamily::AnthropicMessages
-                && prepared.route.resolved_route.provider_id
-                    == crate::ProviderId::AnthropicFirstParty)
-                .then(crate::native_stream_capture::AttemptCapture::default);
+            let first_party_messages = prepared.route.protocol == crate::ProtocolFamily::AnthropicMessages
+                && prepared.route.resolved_route.provider_id == crate::ProviderId::AnthropicFirstParty;
+            let foundry_messages = prepared.route.protocol == crate::ProtocolFamily::FoundryClaude
+                && prepared.route.resolved_route.provider_id == crate::ProviderId::FoundryClaude;
+            let hosted_plan_classifier = (first_party_messages || foundry_messages)
+                && prepared.native_anthropic_request_context.as_ref()
+                    .is_some_and(|context| context.server_classifier.is_some())
+                && prepared.provider_request.body_json.string_at("/safeguards/0/type").as_deref()
+                    == Some("dangerous_tool_use")
+                && prepared.provider_request.body_json.string_at("/safeguards/0/classifier_context/permission_mode").as_deref()
+                    == Some("plan");
+            let native_plan_classifier = if hosted_plan_classifier {
+                prepared.provider_request.body_json.payload_at("/safeguards/0/classifier_context")
+            } else {
+                None
+            };
+            let forward_native_frames = retain_native_stream_frames && first_party_messages;
+            let native_stream_capture = if forward_native_frames {
+                Some(crate::native_stream_capture::AttemptCapture::default())
+            } else if native_plan_classifier.is_some() {
+                Some(crate::native_stream_capture::AttemptCapture::classifier_only())
+            } else {
+                None
+            };
             let opened = crate::native_stream_capture::AttemptCapture::scope(native_stream_capture.as_ref(), async {
                 let responses_ws_session = conversation_lease.as_mut().expect("conversation lease").session();
                 let preparing = tokio::time::Instant::now();
@@ -11877,6 +11896,12 @@ impl ApiService {
                         response_metadata,
                     )?;
                     decoder.local_tool_search_admitted = prepared.local_tool_search_admitted;
+                    decoder.classifier_only_capture =
+                        native_plan_classifier.is_some() && !forward_native_frames;
+                    if native_plan_classifier.is_some() {
+                        decoder.plan_classifier_fallback = prepared.plan_classifier_fallback.clone();
+                    }
+                    decoder.native_plan_classifier = native_plan_classifier;
                     crate::history_projection::attach_output_budget(
                         &mut decoder.metadata,
                         prepared_output_budget_observation(&prepared, &req.input),
@@ -11899,7 +11924,7 @@ impl ApiService {
                             &response_headers,
                         ),
                     )?;
-                    if native_stream_capture.is_some() {
+                    if forward_native_frames {
                         crate::history_projection::attach_prepared_thinking_display(
                             &mut decoder.metadata,
                             &prepared.provider_request,
