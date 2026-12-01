@@ -47,14 +47,28 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
     if bootstrap.version != 3 {
         return Err(TeamProcessError::Protocol);
     }
-    if bootstrap.private_data && (!protocol::private_data_scope(&bootstrap.storage_root, &bootstrap.scope, &bootstrap.task_id)
-        || bootstrap.continuation.is_some() || bootstrap.ask_requester || bootstrap.shared_list.is_some()
-        || !bootstrap.shared_data.is_empty() || bootstrap.may_decline)
+    if bootstrap.private_data
+        && (!protocol::private_data_scope(
+            &bootstrap.storage_root,
+            &bootstrap.scope,
+            &bootstrap.task_id,
+        ) || bootstrap.continuation.is_some()
+            || bootstrap.ask_requester
+            || bootstrap.shared_list.is_some()
+            || !bootstrap.shared_data.is_empty()
+            || !bootstrap.local_apps.is_empty()
+            || !bootstrap.delegates.is_empty()
+            || bootstrap.visualizations
+            || bootstrap.may_decline)
     {
         return Err(TeamProcessError::Protocol);
     }
     let requester = if bootstrap.private_data {
-        Some(protocol::private_data_requester(&bootstrap.storage_root, &bootstrap.scope, &bootstrap.task_id)?)
+        Some(protocol::private_data_requester(
+            &bootstrap.storage_root,
+            &bootstrap.scope,
+            &bootstrap.task_id,
+        )?)
     } else {
         None
     };
@@ -160,6 +174,31 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             source: Default::default(),
         })
     });
+    super::local_app_tools::validate_offers(&bootstrap.local_apps)?;
+    let local_apps = (!bootstrap.local_apps.is_empty()).then(|| {
+        Arc::new(super::local_app_tools::TeamLocalAppTools {
+            bridge: bridge.clone(),
+            apps: bootstrap.local_apps.clone(),
+            task_id: bootstrap.task_id.clone(),
+            source: Default::default(),
+        })
+    });
+    super::delegate_tool::validate_offers(&bootstrap.delegates)?;
+    let delegate = (!bootstrap.delegates.is_empty()).then(|| {
+        Arc::new(super::delegate_tool::TeamDelegateTools {
+            bridge: bridge.clone(),
+            targets: bootstrap.delegates.clone(),
+            ask: ask.clone(),
+            task_id: bootstrap.task_id.clone(),
+            source: Default::default(),
+        })
+    });
+    let visualization = bootstrap.visualizations.then(|| {
+        Arc::new(super::visualization::Draft::new(
+            profile.scope_root(),
+            &bootstrap.task_id,
+        ))
+    });
     profile = profile.with_read_tools(Arc::new(super::read_tools::TeamReadTools {
         bridge: bridge.clone(),
         knowledge,
@@ -167,7 +206,10 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         ask: ask.clone(),
         list: list.clone(),
         data: data.clone(),
+        local_apps: local_apps.clone(),
+        delegate: delegate.clone(),
         no_reply: no_reply.clone(),
+        visualization: visualization.clone(),
     }));
     let mut cfg = DesktopConfig::default();
     cfg.default_model = format!("{}/{}", model.route().model_provider, model.model_id);
@@ -183,7 +225,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
     let task_profile = profile.clone();
     let task_cancel = cancel.child_token();
     let result = runtime.block_on(async {
-        let mut task=tokio::spawn(async move {run(cfg,&task_profile,batch,bootstrap.task_id,limits.physical_dispatches.get(),task_cancel,bridge,bootstrap.credentials,bootstrap.continuation,ledger,bootstrap.model_protocol,ask,list,data,no_reply,bootstrap.private_data).await});
+        let mut task=tokio::spawn(async move {run(cfg,&task_profile,batch,bootstrap.task_id,limits.physical_dispatches.get(),task_cancel,bridge,bootstrap.credentials,bootstrap.continuation,ledger,bootstrap.model_protocol,ask,list,data,local_apps,delegate,no_reply,visualization,bootstrap.private_data).await});
         tokio::select! {
             biased;
             _=tokio::time::sleep_until(deadline.instant.into())=>{task.abort();Err(TeamProcessError::Deadline)},
@@ -274,14 +316,22 @@ async fn run(
     ask: Option<Arc<super::ask_tool::AskRequester>>,
     list: Option<Arc<super::list_tools::TeamListTools>>,
     data: Option<Arc<super::data_tools::TeamDataTools>>,
+    local_apps: Option<Arc<super::local_app_tools::TeamLocalAppTools>>,
+    delegate: Option<Arc<super::delegate_tool::TeamDelegateTools>>,
     no_reply: Option<Arc<super::decline_tool::NoReply>>,
+    visualization: Option<Arc<super::visualization::Draft>>,
     private_data: bool,
 ) -> Result<TeamProcessResult, TeamProcessError> {
     if continuation.is_some() && !super::checkpoint::route_supports_continuation(protocol) {
         return Err(TeamProcessError::RouteUnsupported);
     }
     // From here on the batch is as the journal keeps it: file facts without bytes.
-    let files = super::chat_session::InputFiles::take(&mut batch)?;
+    let (files, request_media) = super::chat_session::InputFiles::take(&mut batch)?;
+    if let Some(media) = request_media {
+        let mut media_profile = profile.clone();
+        media_profile.request_media = Some(media);
+        cfg.team_invocation = Some(media_profile);
+    }
     interaction.authorize().await?;
     let path = session::jsonl::session_path(
         &cfg.lingxi_home,
@@ -301,6 +351,20 @@ async fn run(
     }
     if let Some(data) = &data {
         let _ = data.source.set(super::list_tools::StepSource {
+            transcript: path.clone(),
+            scope: batch.scope(),
+            batch_id: batch.batch_id.clone(),
+        });
+    }
+    if let Some(apps) = &local_apps {
+        let _ = apps.source.set(super::list_tools::StepSource {
+            transcript: path.clone(),
+            scope: batch.scope(),
+            batch_id: batch.batch_id.clone(),
+        });
+    }
+    if let Some(delegate) = &delegate {
+        let _ = delegate.source.set(super::list_tools::StepSource {
             transcript: path.clone(),
             scope: batch.scope(),
             batch_id: batch.batch_id.clone(),
@@ -399,6 +463,7 @@ async fn run(
                 continuation,
                 captured.as_deref().unwrap_or_default(),
                 ask.is_some(),
+                delegate.as_ref().map(|tools| tools.targets.as_slice()),
             ) {
                 Ok(state) => Some(state),
                 Err(error) => {
@@ -428,13 +493,30 @@ async fn run(
             return Err(error);
         }
     }
+    drop(files);
     let prior_dispatches = resumed
         .as_ref()
         .map_or(0, |state| state.checkpoint.dispatches_observed);
-    let input=format!("Respond to shared Chat message {current_message_id}. The original messages above include complete author identity and original timestamps. Read older Chat history before asking anyone to repeat missing earlier context. Use only published knowledge and Chat history tools. Produce a useful Markdown answer; this result will be saved as the task's document.");
+    let input = format!(
+        "Respond to shared Chat message {current_message_id}. The original messages above include complete author identity and original timestamps. Read older Chat history before asking anyone to repeat missing earlier context. Use the published knowledge, Chat history, and tools authorized for this task. Produce a useful Markdown answer."
+    );
+    let input = if visualization.is_some() {
+        format!(
+            "{input} When an interactive chart or form is helpful, use {} and include a brief Markdown reply.",
+            super::visualization::NAME
+        )
+    } else {
+        input
+    };
     let input = match &no_reply {
-        Some(choice) if choice.addressed() => format!("{input} This message was written to you directly: answer it, unless it plainly needs no answer from you (a thank-you or an acknowledgement); only then call {} and end your turn without writing anything.", super::checkpoint::NO_REPLY_TOOL),
-        Some(_) => format!("{input} Nobody asked you for this message: if no reply from you is wanted, call {} and end your turn without writing anything.", super::checkpoint::NO_REPLY_TOOL),
+        Some(choice) if choice.addressed() => format!(
+            "{input} This message was written to you directly: answer it, unless it plainly needs no answer from you (a thank-you or an acknowledgement); only then call {} and end your turn without writing anything.",
+            super::checkpoint::NO_REPLY_TOOL
+        ),
+        Some(_) => format!(
+            "{input} Nobody asked you for this message: if no reply from you is wanted, call {} and end your turn without writing anything.",
+            super::checkpoint::NO_REPLY_TOOL
+        ),
         None => input,
     };
     let finish_only = resumed
@@ -488,7 +570,29 @@ async fn run(
                             attempts: 0,
                             protocol,
                         })
-                        .is_ok_and(|state| state.checkpoint.wait.is_some());
+                        .ok()
+                        .and_then(|state| {
+                            let wait = state.checkpoint.wait?;
+                            let call = state
+                                .pending
+                                .into_iter()
+                                .find(|call| call.logical_step_id == wait.logical_step_id)
+                                .map(|call| call.tool_use_id);
+                            Some((wait, call))
+                        });
+                        // The first unfinished call must be the wait this
+                        // process opened. An earlier call of the response that
+                        // was refused has no result on the transcript yet, and
+                        // pausing would report it as the wait (and hand its
+                        // reply to the call that opened the wait): the task
+                        // fails instead.
+                        if waiting
+                            .as_ref()
+                            .is_some_and(|(wait, call)| !ask.opened(wait, call.as_deref()))
+                        {
+                            return Err(TeamProcessError::Worker);
+                        }
+                        let waiting = waiting.is_some();
                         // Two sightings 50 ms apart let the response's own
                         // bookkeeping (cost journal) settle first.
                         if waiting && seen {
@@ -499,6 +603,7 @@ async fn run(
                                 outcome: TeamProcessOutcome::Waiting,
                                 text: String::new(),
                                 document: None,
+                                visualization: None,
                                 finished_at: std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map_err(|_| TeamProcessError::Deadline)?
@@ -601,6 +706,11 @@ async fn run(
         } else {
             None
         },
+        visualization: if outcome == TeamProcessOutcome::Completed && !private_data {
+            visualization.as_ref().and_then(|draft| draft.load())
+        } else {
+            None
+        },
         text: if text.len() <= 8192 {
             text
         } else {
@@ -614,6 +724,11 @@ async fn run(
         denied_tools: denied.load(Ordering::Relaxed),
     };
     let saved = super::chat_session::record_result(&rt, &task_id, &result).await;
+    if saved.is_ok() {
+        if let Some(draft) = visualization.as_ref() {
+            draft.remove();
+        }
+    }
     let drain = rt.shutdown().await;
     drop(pump);
     saved?;
@@ -674,6 +789,7 @@ fn verify_continuation(
     continuation: &super::TeamContinuation,
     captured_transcript: &str,
     can_answer: bool,
+    delegates: Option<&[super::TeamDelegateOffer]>,
 ) -> Result<super::checkpoint::TaskState, TeamProcessError> {
     let cursor = rt.session_state.bot_chat_cursor();
     let admitted = rt
@@ -708,11 +824,24 @@ fn verify_continuation(
         return Err(TeamProcessError::NotContinuable);
     }
     // A waiting task continues only with the reply to exactly that wait, of
-    // the kind it asked for, in a process that offers the ask tool; any other
-    // task takes no answer.
+    // the kind it asked for, in a process that offers the ask tool (and, for a
+    // delegation, the delegation tool with the called Bot among its offers, so
+    // the replayed call is not refused and the reply lost); any other task
+    // takes no answer.
+    let delegation_offered = |wait: &super::TeamTaskWait| {
+        delegates.is_some_and(|offers| {
+            serde_json::from_str::<serde_json::Value>(&wait.question)
+                .ok()
+                .is_some_and(|call| {
+                    super::delegate_tool::request_of(&call)
+                        .is_some_and(|call| offers.iter().any(|offer| offer.id == call.target))
+                })
+        })
+    };
     match (&state.checkpoint.wait, &continuation.answer) {
         (Some(wait), Some(answer))
             if can_answer
+                && (wait.kind != super::TeamWaitKind::Delegation || delegation_offered(wait))
                 && wait.wait_id == answer.wait_id
                 && (wait.kind == super::TeamWaitKind::ToolApproval)
                     == answer.approved.is_some() => {}
@@ -723,8 +852,8 @@ fn verify_continuation(
 }
 
 /// Continue from the durable head. Persisted tool results are already in the
-/// restored history and are never executed again; each unfinished read-only
-/// Team tool runs once now under the current authorization and its result is
+/// restored history and are never executed again. The checkpoint evaluator
+/// admits replayable Team tools under the current authorization. Each result is
 /// persisted before the next model request is built.
 async fn run_continuation(
     rt: &crate::desktop::DesktopRuntime,
@@ -760,12 +889,18 @@ async fn run_continuation(
             })
             .collect::<Result<Vec<_>, OrchestratorError>>()?;
         if let Some(ask) = ask {
-            ask.begin_replay(answer.map(|a| super::ask_tool::WaitReply {
-                wait_id: a.wait_id.clone(),
-                message_id: a.message_id.clone(),
-                text: a.text.clone(),
-                approved: a.approved,
-            }));
+            let kind = state.checkpoint.wait.as_ref().map(|wait| wait.kind);
+            ask.begin_replay(
+                answer
+                    .zip(kind)
+                    .map(|(a, kind)| super::ask_tool::WaitReply {
+                        kind,
+                        wait_id: a.wait_id.clone(),
+                        message_id: a.message_id.clone(),
+                        text: a.text.clone(),
+                        approved: a.approved,
+                    }),
+            );
         }
         let replayed =
             orchestrator::replay_unfinished_read_only_tool_calls(&rt.orchestrator, calls).await;

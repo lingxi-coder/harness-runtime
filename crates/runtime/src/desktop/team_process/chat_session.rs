@@ -148,7 +148,7 @@ impl DispatchLedger {
         let writer = self.writer.get().ok_or(TeamProcessError::Worker)?;
         let n = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let event = format!("team-dispatch:{}:{}:{n}", self.task_id, self.epoch);
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = format!("{:.3}", jiff::Timestamp::now());
         let row = serde_json::json!({"type":"system","subtype":"team_bot_dispatch","uuid":uuid(&event),"sessionId":self.session_id.as_uuid().to_string(),"parentUuid":null,"timestamp":now,"isSidechain":false,"isMeta":true,"isVisibleInTranscriptOnly":true,"message":{"role":"system","content":""},"taskId":self.task_id,"epoch":self.epoch,"sequence":n});
         writer
             .append_json_once_durable(
@@ -174,35 +174,81 @@ fn text(source: &ChatSourceMessage) -> Result<String, TeamProcessError> {
         .map(|json| format!("<shared_chat_message>\n{json}\n</shared_chat_message>"))
         .map_err(|_| TeamProcessError::Protocol)
 }
-/// The bytes of the files the host handed over with one batch. They are taken
-/// out of the batch before anything is journaled: the journal keeps which
-/// files were given, the transcript row keeps what the model was shown.
+/// Files needed to project the batch into the transcript. The journal only
+/// keeps file facts, and audio and video bytes are scoped to the model request.
 pub(super) struct InputFiles {
     batch_id: String,
     bytes: HashMap<String, Vec<u8>>,
+    media_ids: HashSet<String>,
 }
 impl InputFiles {
     /// Every file the batch names comes with its bytes, whole and matching its digest.
-    pub(super) fn take(batch: &mut ChatInputBatch) -> Result<Self, TeamProcessError> {
+    pub(super) fn take(
+        batch: &mut ChatInputBatch,
+    ) -> Result<(Self, Option<llm_runtime::ScopedUserMedia>), TeamProcessError> {
         use base64::Engine as _;
+        use lingxi_llm_client::protocol::{ContentBlock, VideoSource};
+
+        let Some(source) = batch
+            .messages
+            .iter()
+            .find(|source| source.message_id == batch.current_message_id)
+        else {
+            return Err(TeamProcessError::Protocol);
+        };
         let mut bytes = HashMap::new();
+        let mut media_ids = HashSet::new();
+        let mut blocks = Vec::new();
         for file in &mut batch.files {
             let data = file.data.take().ok_or(TeamProcessError::Protocol)?;
             let decoded = base64::engine::general_purpose::STANDARD
-                .decode(data)
+                .decode(&data)
                 .map_err(|_| TeamProcessError::Protocol)?;
             if decoded.len() as u64 != file.byte_length
                 || format!("{:x}", Sha256::digest(&decoded)) != file.sha256
             {
                 return Err(TeamProcessError::Protocol);
             }
-            bytes.insert(file.attachment_id.clone(), decoded);
+            if !matches!(file.mime.as_str(), "audio/wav" | "video/mp4") {
+                bytes.insert(file.attachment_id.clone(), decoded);
+                continue;
+            }
+            if file.message_id != source.message_id {
+                return Err(TeamProcessError::Protocol);
+            }
+            media_ids.insert(file.attachment_id.clone());
+            // STANDARD decoding already requires canonical padding and trailing bits.
+            blocks.push(if file.mime == "audio/wav" {
+                ContentBlock::Audio {
+                    format: "wav".into(),
+                    data,
+                }
+            } else {
+                ContentBlock::Video {
+                    source: VideoSource::Base64 {
+                        media_type: file.mime.clone(),
+                        data,
+                    },
+                }
+            });
         }
-        Ok(Self {
-            batch_id: batch.batch_id.clone(),
-            bytes,
-        })
+        let request_media = (!blocks.is_empty()).then(|| {
+            let id = MessageId::from_uuid(uuid(&format!(
+                "{}:{}:{}",
+                batch.batch_id, source.message_id, source.change_id
+            )));
+            (id, blocks.into())
+        });
+        Ok((
+            Self {
+                batch_id: batch.batch_id.clone(),
+                bytes,
+                media_ids,
+            },
+            request_media,
+        ))
     }
+
     fn of<'a>(&'a self, batch: &ChatInputBatch, file: &ChatInputFile) -> Option<&'a [u8]> {
         (self.batch_id == batch.batch_id)
             .then(|| self.bytes.get(&file.attachment_id).map(Vec::as_slice))
@@ -221,7 +267,6 @@ fn file_blocks(
     use base64::Engine as _;
     let mut blocks = Vec::new();
     for file in &batch.files {
-        let bytes = files.of(batch, file).ok_or(TeamProcessError::Protocol)?;
         let mut label = serde_json::json!({"messageId":file.message_id,"attachmentId":file.attachment_id,
             "name":file.name,"mime":file.mime,"byteLength":file.byte_length,"sha256":file.sha256});
         let text = |text: String| ContentBlock::Text {
@@ -229,6 +274,7 @@ fn file_blocks(
             citations: None,
         };
         if file.mime == "text/plain" {
+            let bytes = files.of(batch, file).ok_or(TeamProcessError::Protocol)?;
             let whole = String::from_utf8_lossy(bytes);
             let mut end = whole.len().min(FILE_TEXT_BYTES);
             while !whole.is_char_boundary(end) {
@@ -246,6 +292,13 @@ fn file_blocks(
         blocks.push(text(format!(
             "<shared_chat_file>\n{label}\n</shared_chat_file>"
         )));
+        if matches!(file.mime.as_str(), "audio/wav" | "video/mp4") {
+            if !files.media_ids.contains(&file.attachment_id) {
+                return Err(TeamProcessError::Protocol);
+            }
+            continue;
+        }
+        let bytes = files.of(batch, file).ok_or(TeamProcessError::Protocol)?;
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         blocks.push(if file.mime == "application/pdf" {
             ContentBlock::Document {
@@ -337,15 +390,15 @@ async fn project_batch(
         .ok_or(TeamProcessError::Worker)?
         .to_string_lossy()
         .into_owned();
-    let timestamp = chrono::DateTime::from_timestamp_millis(
+    let timestamp = jiff::Timestamp::from_millisecond(
         batch
             .messages
             .last()
             .ok_or(TeamProcessError::Protocol)?
             .created_at as i64,
     )
-    .ok_or(TeamProcessError::Protocol)?
-    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    .map_err(|_| TeamProcessError::Protocol)?;
+    let timestamp = format!("{timestamp:.3}");
     let base = |id: uuid::Uuid| serde_json::json!({"type":"user","uuid":id.to_string(),"parentUuid":null,"sessionId":session_id,"timestamp":timestamp,"cwd":cwd,"version":env!("CARGO_PKG_VERSION"),"isSidechain":false,"userType":"external","message":{"role":"user","content":[]}});
     let sources = if batch.changes.is_empty() {
         batch.messages.clone()
@@ -368,10 +421,9 @@ async fn project_batch(
         }
         let msg = message(batch, &source, files)?;
         let mut row = base(msg.id().as_uuid());
-        row["timestamp"] = chrono::DateTime::from_timestamp_millis(source.created_at as i64)
-            .ok_or(TeamProcessError::Protocol)?
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-            .into();
+        let created_at = jiff::Timestamp::from_millisecond(source.created_at as i64)
+            .map_err(|_| TeamProcessError::Protocol)?;
+        row["timestamp"] = format!("{created_at:.3}").into();
         row["origin"] =
             serde_json::json!({"kind":"shared_chat","batchId":batch.batch_id,"source":source});
         row["message"] = serde_json::json!({"role":"user","content":text(&source)?});
@@ -624,7 +676,7 @@ pub(super) async fn record_result(
         .ok_or(TeamProcessError::Worker)?
         .session_id()
         .map_err(storage_error)?;
-    let row = serde_json::json!({"type":"system","subtype":"team_bot_result","uuid":uuid(&format!("team-result:{task_id}")),"sessionId":session_id.as_uuid().to_string(),"parentUuid":null,"timestamp":chrono::DateTime::from_timestamp_millis(result.finished_at as i64).ok_or(TeamProcessError::Protocol)?.to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"isSidechain":false,"isMeta":true,"isVisibleInTranscriptOnly":true,"message":{"role":"system","content":""},"taskId":task_id,"result":result});
+    let row = serde_json::json!({"type":"system","subtype":"team_bot_result","uuid":uuid(&format!("team-result:{task_id}")),"sessionId":session_id.as_uuid().to_string(),"parentUuid":null,"timestamp":format!("{:.3}", jiff::Timestamp::from_millisecond(result.finished_at as i64).map_err(|_| TeamProcessError::Protocol)?),"isSidechain":false,"isMeta":true,"isVisibleInTranscriptOnly":true,"message":{"role":"system","content":""},"taskId":task_id,"result":result});
     writer
         .append_json_once_durable(
             &format!("team-result:{task_id}"),
@@ -686,4 +738,72 @@ pub fn recover_result(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lingxi_llm_client::protocol::{ContentBlock as WireContentBlock, VideoSource};
+
+    #[test]
+    fn media_is_verified_and_scoped_to_the_projected_user_message() {
+        let data = "AQIDBA==";
+        let digest = format!("{:x}", Sha256::digest([1, 2, 3, 4]));
+        let file = |attachment_id: &str, name: &str, mime: &str| {
+            serde_json::json!({
+                "messageId": "message_01", "attachmentId": attachment_id,
+                "name": name, "mime": mime, "byteLength": 4, "sha256": digest, "data": data,
+            })
+        };
+        let mut batch: ChatInputBatch = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "batchId": "batch_001", "teamId": "team_001",
+            "sharedBotId": "sharedbot_01", "conversationId": "chat_001", "sessionEpoch": 1,
+            "expectedSessionRevision": 0, "fromSeqExclusive": 0, "toSeqInclusive": 1,
+            "lastChangeSeq": 1, "bootstrap": true, "currentMessageId": "message_01", "changes": [],
+            "messages": [{
+                "messageId": "message_01", "seq": 1, "changeSeq": 1, "changeId": "change_01",
+                "author": {"kind": "user", "uid": "alice", "displayName": "Alice"},
+                "createdAt": 1_700_000_000_000u64, "text": "Media",
+            }],
+            "files": [
+                file("attachment_01", "voice.wav", "audio/wav"),
+                file("attachment_02", "clip.mp4", "video/mp4"),
+            ],
+        }))
+        .unwrap();
+        let mut unpadded = batch.clone();
+        unpadded.files[0].data = Some("AQIDBA".into());
+        assert!(matches!(
+            InputFiles::take(&mut unpadded),
+            Err(TeamProcessError::Protocol)
+        ));
+
+        let (files, media) = InputFiles::take(&mut batch).unwrap();
+        let (id, blocks) = media.unwrap();
+        assert!(files.bytes.is_empty());
+        assert!(batch.files.iter().all(|file| file.data.is_none()));
+        assert!(matches!(
+            blocks.as_ref(),
+            [
+                WireContentBlock::Audio { format, data: voice },
+                WireContentBlock::Video { source: VideoSource::Base64 { media_type, data: clip } },
+            ] if format == "wav" && voice == data && media_type == "video/mp4" && clip == data
+        ));
+        let row = message(&batch, &batch.messages[0], &files).unwrap();
+        assert_eq!(row.id(), id);
+        let ConversationMessage::User { content, .. } = row else {
+            panic!("expected a projected user message");
+        };
+        assert_eq!(content.len(), 3);
+        for (block, name) in content[1..].iter().zip(["voice.wav", "clip.mp4"]) {
+            assert!(
+                matches!(block, ContentBlock::Text { text, .. } if text.contains(name) && !text.contains(data))
+            );
+        }
+        batch.files[0].attachment_id = "different_attachment".into();
+        assert!(matches!(
+            message(&batch, &batch.messages[0], &files),
+            Err(TeamProcessError::Protocol)
+        ));
+    }
 }

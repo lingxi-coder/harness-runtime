@@ -333,12 +333,11 @@ async fn native_321_catalog_keeps_alias_dedup_limits_and_repository_union() {
                 // a whole second so the filesystem can represent every distinct rank.
                 let created = row["created_ms"].as_i64().unwrap();
                 let modified = row["modified_ms"].as_i64().unwrap();
-                let timestamp = chrono::DateTime::from_timestamp(created, 0)
-                    .unwrap()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                let activity_timestamp = chrono::DateTime::from_timestamp(created.max(modified), 0)
-                    .unwrap()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let timestamp = format!("{:.3}", jiff::Timestamp::from_second(created).unwrap());
+                let activity_timestamp = format!(
+                    "{:.3}",
+                    jiff::Timestamp::from_second(created.max(modified)).unwrap()
+                );
                 let header = serde_json::json!({"type":"fixed-session-mode", "sessionId":id, "sessionMode":"code", "instructionEpoch":0});
                 let message = serde_json::json!({"type":"user", "uuid":id, "sessionId":id, "parentUuid":null,
                     "timestamp":timestamp, "message":{"role":"user", "content":"native replay"},

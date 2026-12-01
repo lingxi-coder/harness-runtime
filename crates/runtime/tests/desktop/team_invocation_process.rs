@@ -8,7 +8,8 @@ mod team_account_fixture;
 
 use harness_runtime::desktop::team_invocation::TeamInvocationLimits;
 use harness_runtime::desktop::team_process::{
-    TeamProcessDeadline, TeamProcessError, TeamProcessOutcome, TeamProcessRequest, TeamProcessStart,
+    TeamDelegateOffer, TeamLocalAppOffer, TeamProcessDeadline, TeamProcessError,
+    TeamProcessOutcome, TeamProcessRequest, TeamProcessStart,
 };
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -97,6 +98,9 @@ fn request(
         addressed: false,
         shared_list: None,
         shared_data: Vec::new(),
+        local_apps: Vec::new(),
+        delegates: Vec::new(),
+        visualizations: false,
         deadline: TeamProcessDeadline::from_backend_unix_millis(now_ms() + 300_000).unwrap(),
     }
 }
@@ -235,7 +239,10 @@ impl Server {
                     Reply::Error => ("400 Bad Request", "application/json", json!({"error":{"type":"invalid_request_error","message":"SYNTHETIC_PROVIDER_ERROR_MUST_NOT_BE_RETURNED"}}).to_string()),
                     Reply::Hang => unreachable!(),
                 };
-                let response = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = stream.write_all(response.as_bytes()).await;
             }
         });
@@ -465,39 +472,93 @@ async fn private_data_worker_excludes_shared_history_tools_and_artifacts() {
     let server = Server::new(vec![
         Reply::Text("Private draft".into()),
         Reply::Text("Normal Chat reply".into()),
-    ]).await;
+    ])
+    .await;
     let mut input = batch(0, 1, 0);
     input.conversation_id = task_id.clone();
     input.batch_id = task_id.clone();
     let admission = private_root.join("admission.json");
-    std::fs::write(&admission, serde_json::to_vec(&json!([
-        1, "host-owner", "bob", "team_0001", "sharedbot_01", task_id
-    ])).unwrap()).unwrap();
+    std::fs::write(
+        &admission,
+        serde_json::to_vec(&json!([
+            1,
+            "host-owner",
+            "bob",
+            "team_0001",
+            "sharedbot_01",
+            task_id
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
     std::fs::set_permissions(&admission, std::fs::Permissions::from_mode(0o600)).unwrap();
     input.messages[0].text = "UNIQUE_DATA_PREVIEW".into();
     let scope = input.scope();
+    // A private run has no operations at all: an offer of Local Apps is refused before any
+    // process starts, while the same request without it is prepared.
+    let mut offered = request(&private_root, server.endpoint.clone(), id, input.clone());
+    offered.knowledge.clear();
+    offered.local_apps = vec![TeamLocalAppOffer {
+        id: "notes".into(),
+        name: "Notes".into(),
+        description: None,
+    }];
+    assert!(matches!(
+        TeamProcessStart::prepare_private(&private_root, offered),
+        Err(TeamProcessError::Protocol)
+    ));
+    let mut delegating = request(&private_root, server.endpoint.clone(), id, input.clone());
+    delegating.knowledge.clear();
+    delegating.delegates = vec![TeamDelegateOffer {
+        id: "sharedbot_research".into(),
+        name: "Research".into(),
+        description: None,
+    }];
+    assert!(matches!(
+        TeamProcessStart::prepare_private(&private_root, delegating),
+        Err(TeamProcessError::Protocol)
+    ));
     let mut private = request(&private_root, server.endpoint.clone(), id, input);
     private.knowledge.clear();
     let broker = Arc::new(Broker::default());
-    let result = TeamProcessStart::prepare_private(&private_root, private).unwrap()
-        .run_with_broker(&worker(), CancellationToken::new(), broker.clone()).await.unwrap();
+    let result = TeamProcessStart::prepare_private(&private_root, private)
+        .unwrap()
+        .run_with_broker(&worker(), CancellationToken::new(), broker.clone())
+        .await
+        .unwrap();
     assert_eq!(result.outcome, TeamProcessOutcome::Completed);
     assert_eq!(result.text, "Private draft");
     assert!(result.document.is_none());
     assert!(broker.reads.lock().unwrap().is_empty());
-    let recovered = harness_runtime::desktop::team_process::recover_result(&private_root, &scope, &task_id)
-        .unwrap().unwrap();
+    let recovered =
+        harness_runtime::desktop::team_process::recover_result(&private_root, &scope, &task_id)
+            .unwrap()
+            .unwrap();
     assert_eq!(recovered.text, result.text);
-    assert!(harness_runtime::desktop::team_process::recover_result(&shared_root, &scope, &task_id)
-        .unwrap().is_none());
+    assert!(
+        harness_runtime::desktop::team_process::recover_result(&shared_root, &scope, &task_id)
+            .unwrap()
+            .is_none()
+    );
 
     let mut next = batch(0, 1, 0);
     next.conversation_id = task_id;
-    run(&shared_root, request(&shared_root, server.endpoint.clone(), uuid::Uuid::new_v4(), next))
-        .await.unwrap();
+    run(
+        &shared_root,
+        request(
+            &shared_root,
+            server.endpoint.clone(),
+            uuid::Uuid::new_v4(),
+            next,
+        ),
+    )
+    .await
+    .unwrap();
     let records = server.requests.lock().unwrap();
     assert!(records[0].body.to_string().contains("UNIQUE_DATA_PREVIEW"));
-    assert!(records[0].body["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(records[0].body["tools"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
     assert!(!records[1].body.to_string().contains("UNIQUE_DATA_PREVIEW"));
     assert!(!records[1].body.to_string().contains("Private draft"));
 }
@@ -546,6 +607,158 @@ async fn readonly_history_and_published_knowledge_reach_real_model_without_owner
     let final_input = records[2].body.to_string();
     assert!(final_input.contains("SOURCE_0001"));
     assert!(final_input.contains("PUBLISHED_KNOWLEDGE_SENTINEL"));
+}
+#[tokio::test]
+async fn local_apps_are_not_offered_on_a_route_that_cannot_resume_a_call() {
+    let (_temp, root) = root();
+    let server = Server::new(vec![Reply::Text("No apps here".into())]).await;
+    let mut req = request(
+        &root,
+        server.endpoint.clone(),
+        uuid::Uuid::new_v4(),
+        batch(0, 1, 0),
+    );
+    // Only a route whose interrupted task can be continued may call an app: a call that
+    // died in flight could otherwise never be finished.
+    req.local_apps = vec![TeamLocalAppOffer {
+        id: "notes".into(),
+        name: "Notes".into(),
+        description: Some("Meeting notes".into()),
+    }];
+    let result = run(&root, req).await.unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    let records = server.requests.lock().unwrap();
+    let names = records[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["TeamChatHistory", "TeamKnowledge"])
+    );
+    assert!(!records[0].body.to_string().contains("TeamLocalApp"));
+    assert!(!records[0].body.to_string().contains("Meeting notes"));
+}
+#[tokio::test]
+async fn an_invalid_local_app_offer_is_refused_before_any_process_starts() {
+    let (_temp, root) = root();
+    let offer = |id: &str, name: &str| TeamLocalAppOffer {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+    };
+    let too_many: Vec<_> = (0..17).map(|n| offer(&format!("app_{n}"), "App")).collect();
+    for offers in [
+        too_many,
+        vec![offer("notes", "Notes"), offer("notes", "Again")],
+        vec![offer("", "Notes")],
+        vec![offer("notes", "  ")],
+        vec![offer(&"a".repeat(129), "Notes")],
+        vec![offer("notes", &"n".repeat(121))],
+        vec![TeamLocalAppOffer {
+            description: Some("d".repeat(2001)),
+            ..offer("notes", "Notes")
+        }],
+    ] {
+        let mut req = request(
+            &root,
+            "http://127.0.0.1:9".into(),
+            uuid::Uuid::new_v4(),
+            batch(0, 1, 0),
+        );
+        req.local_apps = offers;
+        assert!(matches!(
+            TeamProcessStart::prepare(&root, req),
+            Err(TeamProcessError::Protocol)
+        ));
+    }
+    // Nothing was admitted.
+    assert_eq!(
+        harness_runtime::desktop::team_process::inspect_scope(&root, &scope())
+            .unwrap()
+            .session_revision,
+        0
+    );
+}
+#[tokio::test]
+async fn delegation_is_not_offered_on_a_route_that_cannot_resume_a_call() {
+    let (_temp, root) = root();
+    let server = Server::new(vec![Reply::Text("Nobody to ask".into())]).await;
+    let mut req = request(
+        &root,
+        server.endpoint.clone(),
+        uuid::Uuid::new_v4(),
+        batch(0, 1, 0),
+    );
+    // Only a route whose interrupted task can be continued may delegate: a request that
+    // died in flight, or a wait for its reply, could otherwise never be finished.
+    req.delegates = vec![TeamDelegateOffer {
+        id: "sharedbot_research".into(),
+        name: "Research".into(),
+        description: Some("Finds the 2026 figures".into()),
+    }];
+    let result = run(&root, req).await.unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    let records = server.requests.lock().unwrap();
+    let names = records[0].body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        std::collections::BTreeSet::from(["TeamChatHistory", "TeamKnowledge"])
+    );
+    assert!(!records[0].body.to_string().contains("TeamDelegate"));
+    assert!(!records[0]
+        .body
+        .to_string()
+        .contains("Finds the 2026 figures"));
+}
+#[tokio::test]
+async fn an_invalid_delegate_offer_is_refused_before_any_process_starts() {
+    let (_temp, root) = root();
+    let offer = |id: &str, name: &str| TeamDelegateOffer {
+        id: id.into(),
+        name: name.into(),
+        description: None,
+    };
+    let too_many: Vec<_> = (0..21).map(|n| offer(&format!("bot_{n}"), "Bot")).collect();
+    for offers in [
+        too_many,
+        vec![offer("research", "Research"), offer("research", "Again")],
+        vec![offer("", "Research")],
+        vec![offer("research", "  ")],
+        vec![offer(&"a".repeat(129), "Research")],
+        vec![offer("re\nsearch", "Research")],
+        vec![offer("research", &"n".repeat(121))],
+        vec![TeamDelegateOffer {
+            description: Some("d".repeat(501)),
+            ..offer("research", "Research")
+        }],
+    ] {
+        let mut req = request(
+            &root,
+            "http://127.0.0.1:9".into(),
+            uuid::Uuid::new_v4(),
+            batch(0, 1, 0),
+        );
+        req.delegates = offers;
+        assert!(matches!(
+            TeamProcessStart::prepare(&root, req),
+            Err(TeamProcessError::Protocol)
+        ));
+    }
+    // Nothing was admitted.
+    assert_eq!(
+        harness_runtime::desktop::team_process::inspect_scope(&root, &scope())
+            .unwrap()
+            .session_revision,
+        0
+    );
 }
 #[tokio::test]
 async fn static_capacity_failure_keeps_cursor_zero_and_dispatches_nothing() {

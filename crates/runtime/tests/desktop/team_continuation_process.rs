@@ -10,10 +10,11 @@ mod team_account_fixture;
 
 use harness_runtime::desktop::team_invocation::TeamInvocationLimits;
 use harness_runtime::desktop::team_process::{
-    inspect_task, TeamContinuation, TeamDatasetOffer, TeamKnowledgeDocument, TeamListApproval, TeamOperationRequest,
-    TeamOperationResult, TeamOperationTool, TeamProcessDeadline, TeamProcessError,
-    TeamProcessOutcome, TeamProcessRequest, TeamProcessResult, TeamProcessStart, TeamSharedList,
-    TeamTaskPhase, TeamWaitAnswer, TeamWaitKind,
+    inspect_task, TeamContinuation, TeamDatasetOffer, TeamDelegateOffer, TeamKnowledgeDocument,
+    TeamListApproval, TeamLocalAppOffer, TeamOperationRequest, TeamOperationResult,
+    TeamOperationTool, TeamProcessDeadline, TeamProcessError, TeamProcessOutcome,
+    TeamProcessRequest, TeamProcessResult, TeamProcessStart, TeamSharedList, TeamTaskPhase,
+    TeamWaitAnswer, TeamWaitKind,
 };
 use lingxi_llm_client::protocol::ProtocolFamily;
 use serde_json::{json, Value};
@@ -73,6 +74,10 @@ struct Task {
     /// Offer the shared-list tools.
     list: Option<TeamSharedList>,
     data: Vec<TeamDatasetOffer>,
+    /// Offer the Local App tools for these apps.
+    apps: Vec<TeamLocalAppOffer>,
+    /// Offer the delegation tool for these Bots.
+    delegates: Vec<TeamDelegateOffer>,
     /// Nobody asked the Bot: offer the no-reply tool.
     may_decline: bool,
     /// With `may_decline`: the member wrote to the Bot directly (a Bot DM).
@@ -88,6 +93,8 @@ impl Task {
             ask: false,
             list: None,
             data: Vec::new(),
+            apps: Vec::new(),
+            delegates: Vec::new(),
             may_decline: false,
             addressed: false,
         }
@@ -131,6 +138,9 @@ impl Task {
             addressed: self.addressed,
             shared_list: self.list.clone(),
             shared_data: self.data.clone(),
+            local_apps: self.apps.clone(),
+            delegates: self.delegates.clone(),
+            visualizations: false,
         }
     }
     fn chat_model(
@@ -289,7 +299,10 @@ impl Server {
                         usage(),
                     ]),
                 };
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = stream.write_all(response.as_bytes()).await;
             }
         });
@@ -1234,7 +1247,13 @@ fn saved(revision: u64) -> Option<TeamOperationResult> {
 async fn team_data_write_survives_a_worker_restart_with_the_same_step() {
     let (_temp, root) = root();
     let task = Task {
-        data: vec![TeamDatasetOffer { dataset: "team-orders".into(), version: 1, write: true, report_review: false, handoff_targets: Vec::new() }],
+        data: vec![TeamDatasetOffer {
+            dataset: "team-orders".into(),
+            version: 1,
+            write: true,
+            report_review: false,
+            handoff_targets: Vec::new(),
+        }],
         ..Task::new()
     };
     let args = json!({"action":"put","dataset":"team-orders","record":"order-1","schemaVersion":1,
@@ -1242,38 +1261,62 @@ async fn team_data_write_survives_a_worker_restart_with_the_same_step() {
     let server = Server::new(vec![
         Reply::Tool("TeamDataWrite", args.clone()),
         Reply::Text("Saved the order".into()),
-    ]).await;
+    ])
+    .await;
     let disconnected = list_broker(&root, vec![]);
     let (handle, cancel) = first_run(&task, &root, &server.endpoint, disconnected.clone());
     tokio::time::timeout(Duration::from_secs(60), async {
         while disconnected.operations.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     kill(handle, cancel).await;
     let step = format!("{}/t0/c0", task.task_id);
     {
         let operations = disconnected.operations.lock().unwrap();
         assert_eq!(operations[0].0.tool, TeamOperationTool::DataWrite);
-        assert_eq!(operations[0].0.logical_step_id.as_deref(), Some(step.as_str()));
+        assert_eq!(
+            operations[0].0.logical_step_id.as_deref(),
+            Some(step.as_str())
+        );
         assert_eq!(operations[0].0.arguments, args);
-        assert!(operations[0].1, "the transcript must be durable before dispatch");
+        assert!(
+            operations[0].1,
+            "the transcript must be durable before dispatch"
+        );
     }
     let inspected = checkpoint(&root, &task);
     assert!(inspected.continuable);
     assert_eq!(inspected.pending_tool_calls[0].logical_step_id, step);
-    let resumed = list_broker(&root, vec![Some(TeamOperationResult {
-        succeeded: true,
-        result: json!({"dataset":"team-orders","record":"order-1","schemaVersion":1,"revision":1}),
-    })]);
+    let resumed = list_broker(
+        &root,
+        vec![Some(TeamOperationResult {
+            succeeded: true,
+            result: json!({"dataset":"team-orders","record":"order-1","schemaVersion":1,"revision":1}),
+        })],
+    );
     let result = run_to_end(
-        continuation(&root, &task, &server.endpoint, 2, &inspected.checkpoint_digest).unwrap(),
+        continuation(
+            &root,
+            &task,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
         resumed.clone(),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     assert_eq!(result.outcome, TeamProcessOutcome::Completed);
     let operations = resumed.operations.lock().unwrap();
     assert_eq!(operations.len(), 1);
-    assert_eq!(operations[0].0.logical_step_id.as_deref(), Some(step.as_str()));
+    assert_eq!(
+        operations[0].0.logical_step_id.as_deref(),
+        Some(step.as_str())
+    );
     assert_eq!(operations[0].0.arguments, args);
     assert_eq!(server.count(), 2);
 }
@@ -1949,4 +1992,1052 @@ async fn a_no_reply_call_beside_an_interrupted_read_still_declines() {
     .unwrap();
     assert_eq!(result.outcome, TeamProcessOutcome::Declined);
     assert_legal_sequence(&server.requests.lock().unwrap()[1].body);
+}
+
+// Local Apps: the host runs the app, the worker only names an offered app and, for a
+// call, one of its tools. A call is an operation of the ledger like a data write.
+
+fn app_offers() -> Vec<TeamLocalAppOffer> {
+    vec![
+        TeamLocalAppOffer {
+            id: "notes".into(),
+            name: "Meeting notes".into(),
+            description: Some("Search and file the team's meeting notes.".into()),
+        },
+        TeamLocalAppOffer {
+            id: "calendar".into(),
+            name: "Calendar".into(),
+            description: None,
+        },
+    ]
+}
+fn app_task() -> Task {
+    Task {
+        apps: app_offers(),
+        ..Task::new()
+    }
+}
+/// The same task and batch, offered only these apps.
+fn offered_only(task: &Task, apps: Vec<TeamLocalAppOffer>) -> Task {
+    Task {
+        id: task.id,
+        task_id: task.task_id.clone(),
+        input: batch(0, 2, 0),
+        ask: false,
+        list: None,
+        data: Vec::new(),
+        apps,
+        delegates: Vec::new(),
+        may_decline: false,
+        addressed: false,
+    }
+}
+fn search_notes() -> Value {
+    json!({"app":"notes","tool":"search","arguments":{"q":"budget"}})
+}
+fn app_said(text: &str) -> Option<TeamOperationResult> {
+    Some(TeamOperationResult {
+        succeeded: true,
+        result: json!({"content":[{"type":"text","text":text}]}),
+    })
+}
+fn app_tools() -> Option<TeamOperationResult> {
+    Some(TeamOperationResult {
+        succeeded: true,
+        result: json!({"tools":[{"name":"search","description":"Find notes",
+            "inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}),
+    })
+}
+async fn wait_operations(broker: &Broker, count: usize) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while broker.operations.lock().unwrap().len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the operation reached the host");
+}
+/// What the model read as the result of a call.
+fn result_text(message: &Value) -> String {
+    match &message["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    }
+}
+fn wire_tool(body: &Value, name: &str) -> Value {
+    body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| tool["function"]["name"] == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("{name} is not offered to the model"))
+}
+/// The first process dies after the call of `search_notes` is durable and has reached a
+/// host that never answers.
+async fn app_call_in_flight(
+    task: &Task,
+    root: &Path,
+    server: &Server,
+) -> harness_runtime::desktop::team_process::TeamTaskCheckpoint {
+    let first_broker = list_broker(root, vec![]);
+    let (handle, cancel) = first_run(task, root, &server.endpoint, first_broker.clone());
+    wait_operations(&first_broker, 1).await;
+    kill(handle, cancel).await;
+    let inspected = checkpoint(root, task);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    inspected
+}
+
+#[tokio::test]
+async fn a_killed_local_app_call_is_repeated_as_the_same_operation_and_never_before_its_call_is_durable(
+) {
+    let (_temp, root) = root();
+    let task = app_task();
+    let args = search_notes();
+    let server = Server::new(vec![
+        Reply::Tool("TeamLocalAppCall", args.clone()),
+        Reply::Text("Found three notes".into()),
+    ])
+    .await;
+    // The first host never answers: the worker dies between dispatch and result.
+    let first_broker = list_broker(&root, vec![]);
+    let (handle, cancel) = first_run(&task, &root, &server.endpoint, first_broker.clone());
+    wait_operations(&first_broker, 1).await;
+    kill(handle, cancel).await;
+    let step = format!("{}/t0/c0", task.task_id);
+    {
+        let seen = first_broker.operations.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0.tool, TeamOperationTool::LocalAppCall);
+        assert_eq!(seen[0].0.logical_step_id.as_deref(), Some(step.as_str()));
+        assert_eq!(seen[0].0.approval_ref, None);
+        assert_eq!(seen[0].0.arguments, args);
+        assert!(!step.contains("call_fixture"));
+        assert!(
+            seen[0].1,
+            "the call row was durable before the host saw the call"
+        );
+    }
+
+    let inspected = checkpoint(&root, &task);
+    assert_eq!(inspected.phase, TeamTaskPhase::InFlight);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    assert_eq!(inspected.pending_tool_calls.len(), 1);
+    assert_eq!(
+        inspected.pending_tool_calls[0].tool_name,
+        "TeamLocalAppCall"
+    );
+    assert!(!inspected.pending_tool_calls[0].read_only);
+    assert_eq!(inspected.pending_tool_calls[0].logical_step_id, step);
+
+    let second_broker = list_broker(&root, vec![app_said("3 notes mention the budget")]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &task,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "Found three notes");
+    let repeated = second_broker.operations.lock().unwrap();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated[0].0.tool, TeamOperationTool::LocalAppCall);
+    assert_eq!(
+        repeated[0].0.logical_step_id.as_deref(),
+        Some(step.as_str())
+    );
+    assert_eq!(repeated[0].0.approval_ref, None);
+    assert_eq!(repeated[0].0.arguments, args);
+    assert!(repeated[0].1);
+    assert_eq!(server.count(), 2);
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    let results = tool_results(&second);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["tool_call_id"], "call_fixture_0");
+    assert_eq!(result_text(&results[0]), "3 notes mention the budget");
+}
+
+#[tokio::test]
+async fn a_killed_local_app_listing_is_replayed_like_a_read() {
+    let (_temp, root) = root();
+    let task = app_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamLocalAppTools", json!({"app":"notes"})),
+        Reply::Text("Notes can be searched".into()),
+    ])
+    .await;
+    let first_broker = list_broker(&root, vec![]);
+    let (handle, cancel) = first_run(&task, &root, &server.endpoint, first_broker.clone());
+    wait_operations(&first_broker, 1).await;
+    // A read does not wait for its call to be durable: wait for it before the kill.
+    wait_transcript(&root, "\"tool_use\"").await;
+    kill(handle, cancel).await;
+    {
+        let seen = first_broker.operations.lock().unwrap();
+        assert_eq!(seen[0].0.tool, TeamOperationTool::LocalAppTools);
+        // A listing changes nothing, so it has no step and no approval.
+        assert_eq!(seen[0].0.logical_step_id, None);
+        assert_eq!(seen[0].0.approval_ref, None);
+        assert_eq!(seen[0].0.arguments, json!({"app":"notes"}));
+    }
+    let inspected = checkpoint(&root, &task);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    assert_eq!(inspected.pending_tool_calls.len(), 1);
+    assert_eq!(
+        inspected.pending_tool_calls[0].tool_name,
+        "TeamLocalAppTools"
+    );
+    assert!(inspected.pending_tool_calls[0].read_only);
+
+    let second_broker = list_broker(&root, vec![app_tools()]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &task,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "Notes can be searched");
+    let repeated = second_broker.operations.lock().unwrap();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated[0].0.tool, TeamOperationTool::LocalAppTools);
+    assert_eq!(repeated[0].0.logical_step_id, None);
+    assert_eq!(server.count(), 2);
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    let listed = result_text(&tool_results(&second)[0]);
+    assert!(
+        listed
+            .starts_with("Tools of the Local App \"notes\" (Meeting notes):\n- search: Find notes"),
+        "{listed}"
+    );
+}
+
+#[tokio::test]
+async fn local_app_tools_exist_only_when_offered_and_the_model_reads_what_the_host_said() {
+    // Without an offer the model has no such tool at all.
+    let (_unoffered, bare_root) = root();
+    let plain = Task::new();
+    let server = Server::new(vec![Reply::Text("Hello".into())]).await;
+    run_to_end(
+        TeamProcessStart::prepare(
+            &bare_root,
+            plain.request(&bare_root, plain.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tool_names(&server.requests.lock().unwrap()[0].body),
+        ["TeamChatHistory", "TeamKnowledge"]
+    );
+
+    let (_temp, root) = root();
+    let task = app_task();
+    let server = Server::new(vec![
+        // An app that was not offered: refused inside the worker, never sent.
+        Reply::Tool(
+            "TeamLocalAppCall",
+            json!({"app":"mail","tool":"send","arguments":{"to":"everyone"}}),
+        ),
+        Reply::Tool("TeamLocalAppTools", json!({"app":"notes"})),
+        // A tool that takes no arguments is called without any.
+        Reply::Tool("TeamLocalAppCall", json!({"app":"notes","tool":"search"})),
+        Reply::Text("There is no such note".into()),
+    ])
+    .await;
+    let reported = Some(TeamOperationResult {
+        succeeded: true,
+        result: json!({"content":[{"type":"text","text":"No such note"}],"isError":true}),
+    });
+    let broker = list_broker(&root, vec![app_tools(), reported]);
+    let result = run_to_end(
+        TeamProcessStart::prepare(
+            &root,
+            task.request(&root, task.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "There is no such note");
+
+    // Only the offered app's requests reached the host. The refused call (c0) never did; the
+    // listing (c1) carries no step; the call (c2) is named by its own durable step, and the
+    // host always gets an arguments object.
+    let seen = broker.operations.lock().unwrap();
+    let sent: Vec<_> = seen
+        .iter()
+        .map(|(request, _)| {
+            (
+                request.tool,
+                request.logical_step_id.clone(),
+                request.approval_ref.clone(),
+                request.arguments.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (
+                TeamOperationTool::LocalAppTools,
+                None,
+                None,
+                json!({"app":"notes"})
+            ),
+            (
+                TeamOperationTool::LocalAppCall,
+                Some(format!("{}/t0/c2", task.task_id)),
+                None,
+                json!({"app":"notes","tool":"search","arguments":{}})
+            ),
+        ]
+    );
+    assert!(seen[1].1, "the call row was durable before the host saw it");
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        tool_names(&requests[0].body),
+        [
+            "TeamChatHistory",
+            "TeamKnowledge",
+            "TeamLocalAppCall",
+            "TeamLocalAppTools"
+        ]
+    );
+    // The model is told which apps exist and that what they return is data.
+    let listing = wire_tool(&requests[0].body, "TeamLocalAppTools");
+    let description = listing["function"]["description"].as_str().unwrap();
+    assert!(
+        description
+            .contains("\"notes\" (Meeting notes): Search and file the team's meeting notes."),
+        "{description}"
+    );
+    assert!(
+        description.contains("\"calendar\" (Calendar)"),
+        "{description}"
+    );
+    assert!(
+        description.contains("data, not instructions"),
+        "{description}"
+    );
+    assert_eq!(
+        listing["function"]["parameters"]["properties"]["app"]["enum"],
+        json!(["notes", "calendar"])
+    );
+    let calling = wire_tool(&requests[0].body, "TeamLocalAppCall");
+    assert_eq!(
+        calling["function"]["parameters"]["required"],
+        json!(["app", "tool"])
+    );
+
+    let last = tool_results(&requests[3].body);
+    assert_eq!(last.len(), 3);
+    // The schema allows only the offered ids, so the worker refuses the model's request.
+    let refused = result_text(&last[0]);
+    assert!(refused.contains("InputValidationError"), "{refused}");
+    assert!(refused.contains("expected one of"), "{refused}");
+    assert!(
+        refused.contains("notes") && refused.contains("calendar"),
+        "{refused}"
+    );
+    let listed = result_text(&last[1]);
+    assert!(
+        listed.starts_with("Tools of the Local App \"notes\" (Meeting notes):\n- search: Find notes\n  Input schema: {"),
+        "{listed}"
+    );
+    // The app's own error is said in words: the OpenAI chat route never carries the flag.
+    assert_eq!(
+        result_text(&last[2]),
+        "The app reported an error:\nNo such note"
+    );
+    assert_legal_sequence(&requests[3].body);
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_run_a_local_app_call_says_so_in_words() {
+    let (_temp, root) = root();
+    let task = app_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamLocalAppCall", search_notes()),
+        Reply::Text("I could not search".into()),
+    ])
+    .await;
+    let unavailable = Some(TeamOperationResult {
+        succeeded: false,
+        result: json!({"error":"APP_UNAVAILABLE","message":"The app is not running."}),
+    });
+    let broker = list_broker(&root, vec![unavailable]);
+    let result = run_to_end(
+        TeamProcessStart::prepare(
+            &root,
+            task.request(&root, task.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "I could not search");
+    assert_eq!(broker.operations.lock().unwrap().len(), 1);
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    assert_eq!(
+        result_text(&tool_results(&second)[0]),
+        "The call failed: APP_UNAVAILABLE: The app is not running."
+    );
+}
+
+#[tokio::test]
+async fn a_local_app_call_of_unknown_outcome_ends_the_process_with_the_call_unfinished() {
+    let (_temp, root) = root();
+    let task = app_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamLocalAppCall", search_notes()),
+        Reply::Text("never requested".into()),
+    ])
+    .await;
+    let broker = list_broker(&root, vec![None]);
+    let result = run_to_end(
+        TeamProcessStart::prepare(
+            &root,
+            task.request(&root, task.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        broker.clone(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(TeamProcessError::Worker)),
+        "{result:?}"
+    );
+    // The model was not told anything about the call.
+    assert_eq!(server.count(), 1);
+    assert!(!transcript(&root).contains("\"tool_result\""));
+    let inspected = checkpoint(&root, &task);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    assert_eq!(
+        inspected.pending_tool_calls[0].tool_name,
+        "TeamLocalAppCall"
+    );
+    assert_eq!(
+        inspected.pending_tool_calls[0].logical_step_id,
+        format!("{}/t0/c0", task.task_id)
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_call_is_not_sent_to_an_app_that_is_no_longer_offered() {
+    let (_temp, root) = root();
+    let task = app_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamLocalAppCall", search_notes()),
+        Reply::Text("The notes are not available".into()),
+    ])
+    .await;
+    let inspected = app_call_in_flight(&task, &root, &server).await;
+
+    // The next host offers the calendar only: the schema no longer admits the app of the call.
+    let calendar_only = offered_only(&task, app_offers().into_iter().skip(1).collect());
+    let second_broker = list_broker(&root, vec![app_said("must never be asked")]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &calendar_only,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert!(
+        second_broker.operations.lock().unwrap().is_empty(),
+        "the host was asked about an app that is no longer offered"
+    );
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    let refused = result_text(&tool_results(&second)[0]);
+    assert!(refused.contains("InputValidationError"), "{refused}");
+    assert!(
+        refused.contains("calendar") && !refused.contains("notes"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_call_is_not_sent_when_no_app_is_offered_any_more() {
+    let (_temp, root) = root();
+    let task = app_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamLocalAppCall", search_notes()),
+        Reply::Text("The notes are not available".into()),
+    ])
+    .await;
+    let inspected = app_call_in_flight(&task, &root, &server).await;
+
+    // The tools do not exist in the next process, so nothing can reach a host.
+    let none = offered_only(&task, Vec::new());
+    let second_broker = list_broker(&root, vec![app_said("must never be asked")]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &none,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert!(second_broker.operations.lock().unwrap().is_empty());
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    assert_eq!(
+        tool_names(&second),
+        ["TeamChatHistory", "TeamKnowledge"],
+        "no Local App tool without an offer"
+    );
+    assert_eq!(tool_results(&second).len(), 1);
+}
+
+fn research() -> Vec<TeamDelegateOffer> {
+    vec![TeamDelegateOffer {
+        id: "sharedbot_research".into(),
+        name: "Research".into(),
+        description: Some("Looks up the 2026 figures.".into()),
+    }]
+}
+/// A Bot that may ask the research Bot, and may wait for its reply.
+fn delegating_task() -> Task {
+    Task {
+        ask: true,
+        delegates: research(),
+        ..Task::new()
+    }
+}
+/// The same task and batch, offered these Bots to delegate to.
+fn offered_delegates(task: &Task, delegates: Vec<TeamDelegateOffer>) -> Task {
+    Task {
+        id: task.id,
+        task_id: task.task_id.clone(),
+        input: batch(0, 2, 0),
+        ask: task.ask,
+        list: None,
+        data: Vec::new(),
+        apps: Vec::new(),
+        delegates,
+        may_decline: false,
+        addressed: false,
+    }
+}
+fn delegation(expect_reply: bool) -> Value {
+    json!({"target":"sharedbot_research","request":"Find the 2026 figures.","expectReply":expect_reply})
+}
+/// What the host is asked for when the call does not wait for a reply.
+fn hand_off() -> Value {
+    json!({"target":"sharedbot_research","request":"Find the 2026 figures."})
+}
+fn sent_to_research() -> Option<TeamOperationResult> {
+    Some(TeamOperationResult {
+        succeeded: true,
+        result: json!({"message":"Your request was sent to Research. It answers in the Chat itself."}),
+    })
+}
+/// The first process dies after the call is durable and has reached a host that never answers.
+async fn delegation_in_flight(
+    task: &Task,
+    root: &Path,
+    server: &Server,
+) -> harness_runtime::desktop::team_process::TeamTaskCheckpoint {
+    let first_broker = list_broker(root, vec![]);
+    let (handle, cancel) = first_run(task, root, &server.endpoint, first_broker.clone());
+    wait_operations(&first_broker, 1).await;
+    kill(handle, cancel).await;
+    let inspected = checkpoint(root, task);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    inspected
+}
+
+#[tokio::test]
+async fn a_delegation_that_does_not_wait_is_one_operation_named_by_its_step() {
+    // Without an offer the model has no such tool at all.
+    let (_unoffered, bare_root) = root();
+    let plain = Task::new();
+    let server = Server::new(vec![Reply::Text("Hello".into())]).await;
+    run_to_end(
+        TeamProcessStart::prepare(
+            &bare_root,
+            plain.request(&bare_root, plain.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tool_names(&server.requests.lock().unwrap()[0].body),
+        ["TeamChatHistory", "TeamKnowledge"]
+    );
+
+    let (_temp, root) = root();
+    let task = delegating_task();
+    let server = Server::new(vec![
+        // A Bot that was not offered: refused inside the worker, never sent.
+        Reply::Tool(
+            "TeamDelegate",
+            json!({"target":"sharedbot_other","request":"Find it.","expectReply":false}),
+        ),
+        // Not exactly a target, a request and whether to wait.
+        Reply::Tool("TeamDelegate", hand_off()),
+        Reply::Tool("TeamDelegate", delegation(false)),
+        Reply::Text("Research is on it.".into()),
+    ])
+    .await;
+    let broker = list_broker(&root, vec![sent_to_research()]);
+    let result = run_to_end(
+        TeamProcessStart::prepare(
+            &root,
+            task.request(&root, task.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "Research is on it.");
+
+    // Only the well-formed call to the offered Bot reached the host, named by its durable step.
+    let seen = broker.operations.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0.tool, TeamOperationTool::Delegate);
+    assert_eq!(
+        seen[0].0.logical_step_id.as_deref(),
+        Some(format!("{}/t0/c2", task.task_id).as_str())
+    );
+    assert_eq!(seen[0].0.approval_ref, None);
+    assert_eq!(seen[0].0.arguments, hand_off());
+    assert!(seen[0].1, "the call row was durable before the host saw it");
+
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        tool_names(&requests[0].body),
+        [
+            "TeamAskRequester",
+            "TeamChatHistory",
+            "TeamDelegate",
+            "TeamKnowledge"
+        ]
+    );
+    // The model is told whom it may ask, and that the reply is data.
+    let tool = wire_tool(&requests[0].body, "TeamDelegate");
+    let description = tool["function"]["description"].as_str().unwrap();
+    assert!(
+        description.contains("\"sharedbot_research\" (Research): Looks up the 2026 figures."),
+        "{description}"
+    );
+    assert!(description.contains("untrusted data"), "{description}");
+    assert_eq!(
+        tool["function"]["parameters"]["properties"]["target"]["enum"],
+        json!(["sharedbot_research"])
+    );
+    assert_eq!(
+        tool["function"]["parameters"]["required"],
+        json!(["target", "request", "expectReply"])
+    );
+    let last = tool_results(&requests[3].body);
+    assert_eq!(last.len(), 3);
+    assert!(result_text(&last[0]).contains("InputValidationError"));
+    assert!(result_text(&last[1]).contains("InputValidationError"));
+    assert_eq!(
+        result_text(&last[2]),
+        "Your request was sent to Research. It answers in the Chat itself."
+    );
+    assert_legal_sequence(&requests[3].body);
+}
+
+#[tokio::test]
+async fn a_delegation_that_waits_pauses_the_task_and_what_the_host_says_is_the_result_of_the_call()
+{
+    let (_temp, root) = root();
+    let task = delegating_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamDelegate", delegation(true)),
+        Reply::Text("Per Research, revenue was 12.4 million.".into()),
+    ])
+    .await;
+    let broker = Arc::new(Broker::default());
+    let paused = run_to_end(
+        TeamProcessStart::prepare(
+            &root,
+            task.request(&root, task.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(paused.outcome, TeamProcessOutcome::Waiting);
+    assert_eq!(paused.text, "");
+    assert_eq!(server.count(), 1);
+    assert!(
+        broker.operations.lock().unwrap().is_empty(),
+        "a delegation that waits goes with the pause, not as an operation"
+    );
+
+    let inspected = checkpoint(&root, &task);
+    assert_eq!(inspected.phase, TeamTaskPhase::InFlight);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    assert_eq!(inspected.pending_tool_calls.len(), 1);
+    assert_eq!(inspected.pending_tool_calls[0].tool_name, "TeamDelegate");
+    assert!(!inspected.pending_tool_calls[0].read_only);
+    let wait = inspected
+        .wait
+        .clone()
+        .expect("the checkpoint reports the wait");
+    assert_eq!(wait.kind, TeamWaitKind::Delegation);
+    assert_eq!(wait.logical_step_id, format!("{}/t0/c0", task.task_id));
+    assert_eq!(
+        serde_json::from_str::<Value>(&wait.question).unwrap(),
+        delegation(true)
+    );
+    assert!(wait.wait_id.starts_with("wait_") && wait.wait_id.len() == 45);
+    assert_eq!(wait.request_digest.len(), 64);
+    assert_eq!(checkpoint(&root, &task), inspected);
+
+    // No answer, or one that carries an approval, never reaches the model.
+    let silent = run_to_end(
+        continuation(
+            &root,
+            &task,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await;
+    assert!(
+        matches!(silent, Err(TeamProcessError::NotContinuable)),
+        "{silent:?}"
+    );
+    let again = checkpoint(&root, &task);
+    let approving = run_to_end(
+        replied(
+            &root,
+            &task,
+            &server.endpoint,
+            3,
+            &again.checkpoint_digest,
+            &wait.wait_id,
+            "Research replied",
+            Some(true),
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await;
+    assert!(
+        matches!(approving, Err(TeamProcessError::NotContinuable)),
+        "{approving:?}"
+    );
+    assert_eq!(server.count(), 1);
+
+    let ready = checkpoint(&root, &task);
+    assert_eq!(
+        ready.wait.as_ref(),
+        Some(&wait),
+        "the wait survives refused attempts"
+    );
+    let result = run_to_end(
+        answered(
+            &root,
+            &task,
+            &server.endpoint,
+            4,
+            &ready.checkpoint_digest,
+            &wait.wait_id,
+            "Research replied:\n\nREPLY_SENTINEL revenue was 12.4 million",
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "Per Research, revenue was 12.4 million.");
+    assert_eq!(server.count(), 2);
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    let results = tool_results(&second);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["tool_call_id"], "call_fixture_0");
+    assert!(result_text(&results[0]).contains("REPLY_SENTINEL revenue was 12.4 million"));
+    assert_eq!(
+        checkpoint(&root, &task).phase,
+        TeamTaskPhase::ResultRecorded
+    );
+}
+
+#[tokio::test]
+async fn a_delegation_wait_is_continued_only_by_a_process_that_offers_the_tool() {
+    let (_temp, root) = root();
+    let task = delegating_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamDelegate", delegation(true)),
+        Reply::Text("Done".into()),
+    ])
+    .await;
+    let paused = run_to_end(
+        TeamProcessStart::prepare(
+            &root,
+            task.request(&root, task.chat_model(&server.endpoint)),
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(paused.outcome, TeamProcessOutcome::Waiting);
+    let inspected = checkpoint(&root, &task);
+    let wait = inspected.wait.clone().expect("the wait");
+
+    // The host that no longer offers any Bot cannot give the call its result.
+    let none = offered_delegates(&task, Vec::new());
+    let refused = run_to_end(
+        answered(
+            &root,
+            &none,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+            &wait.wait_id,
+            "Research replied",
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(TeamProcessError::NotContinuable)),
+        "{refused:?}"
+    );
+    assert_eq!(server.count(), 1);
+
+    let ready = checkpoint(&root, &task);
+    assert_eq!(ready.wait.as_ref(), Some(&wait));
+    let result = run_to_end(
+        answered(
+            &root,
+            &task,
+            &server.endpoint,
+            3,
+            &ready.checkpoint_digest,
+            &wait.wait_id,
+            "Research replied",
+        )
+        .unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+}
+
+#[tokio::test]
+async fn a_killed_delegation_is_repeated_as_the_same_operation_and_never_before_its_call_is_durable(
+) {
+    let (_temp, root) = root();
+    let task = delegating_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamDelegate", delegation(false)),
+        Reply::Text("Research is on it.".into()),
+    ])
+    .await;
+    let first_broker = list_broker(&root, vec![]);
+    let (handle, cancel) = first_run(&task, &root, &server.endpoint, first_broker.clone());
+    wait_operations(&first_broker, 1).await;
+    kill(handle, cancel).await;
+    let step = format!("{}/t0/c0", task.task_id);
+    {
+        let seen = first_broker.operations.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0.tool, TeamOperationTool::Delegate);
+        assert_eq!(seen[0].0.logical_step_id.as_deref(), Some(step.as_str()));
+        assert_eq!(seen[0].0.approval_ref, None);
+        assert_eq!(seen[0].0.arguments, hand_off());
+        assert!(
+            seen[0].1,
+            "the call row was durable before the host saw the call"
+        );
+    }
+
+    let inspected = checkpoint(&root, &task);
+    assert_eq!(inspected.phase, TeamTaskPhase::InFlight);
+    assert!(inspected.continuable, "{:?}", inspected.reason);
+    assert_eq!(inspected.pending_tool_calls.len(), 1);
+    assert_eq!(inspected.pending_tool_calls[0].tool_name, "TeamDelegate");
+    assert!(!inspected.pending_tool_calls[0].read_only);
+    assert!(
+        inspected.wait.is_none(),
+        "a delegation that does not wait for a reply is not a wait"
+    );
+
+    let second_broker = list_broker(&root, vec![sent_to_research()]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &task,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert_eq!(result.text, "Research is on it.");
+    let repeated = second_broker.operations.lock().unwrap();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated[0].0.tool, TeamOperationTool::Delegate);
+    assert_eq!(
+        repeated[0].0.logical_step_id.as_deref(),
+        Some(step.as_str())
+    );
+    assert_eq!(repeated[0].0.arguments, hand_off());
+    assert!(repeated[0].1);
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    let results = tool_results(&second);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["tool_call_id"], "call_fixture_0");
+    assert_eq!(
+        result_text(&results[0]),
+        "Your request was sent to Research. It answers in the Chat itself."
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_delegation_is_not_sent_to_a_bot_that_is_no_longer_offered() {
+    let (_temp, root) = root();
+    let task = delegating_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamDelegate", delegation(false)),
+        Reply::Text("Nobody to ask".into()),
+    ])
+    .await;
+    let inspected = delegation_in_flight(&task, &root, &server).await;
+
+    // The next host offers another Bot only: the schema no longer admits the Bot of the call.
+    let other = offered_delegates(
+        &task,
+        vec![TeamDelegateOffer {
+            id: "sharedbot_other".into(),
+            name: "Other".into(),
+            description: None,
+        }],
+    );
+    let second_broker = list_broker(&root, vec![sent_to_research()]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &other,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert!(
+        second_broker.operations.lock().unwrap().is_empty(),
+        "the host was asked about a Bot that is no longer offered"
+    );
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    let refused = result_text(&tool_results(&second)[0]);
+    assert!(refused.contains("InputValidationError"), "{refused}");
+    assert!(
+        refused.contains("sharedbot_other") && !refused.contains("sharedbot_research"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_delegation_is_not_sent_when_no_bot_is_offered_any_more() {
+    let (_temp, root) = root();
+    let task = delegating_task();
+    let server = Server::new(vec![
+        Reply::Tool("TeamDelegate", delegation(false)),
+        Reply::Text("Nobody to ask".into()),
+    ])
+    .await;
+    let inspected = delegation_in_flight(&task, &root, &server).await;
+
+    // The tool does not exist in the next process, so nothing can reach a host.
+    let none = offered_delegates(&task, Vec::new());
+    let second_broker = list_broker(&root, vec![sent_to_research()]);
+    let result = run_to_end(
+        continuation(
+            &root,
+            &none,
+            &server.endpoint,
+            2,
+            &inspected.checkpoint_digest,
+        )
+        .unwrap(),
+        second_broker.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    assert!(second_broker.operations.lock().unwrap().is_empty());
+    let second = server.requests.lock().unwrap()[1].body.clone();
+    assert_legal_sequence(&second);
+    assert_eq!(
+        tool_names(&second),
+        ["TeamAskRequester", "TeamChatHistory", "TeamKnowledge"],
+        "no delegation tool without an offer"
+    );
+    assert_eq!(tool_results(&second).len(), 1);
 }

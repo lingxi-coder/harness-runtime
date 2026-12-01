@@ -9,8 +9,10 @@ mod checkpoint;
 mod data;
 mod data_tools;
 mod decline_tool;
+mod delegate_tool;
 mod interaction;
 pub(crate) mod list_tools;
+mod local_app_tools;
 pub(crate) mod read_tools;
 use crate::desktop::session_state::team_chat::{BotChatCursor, BotChatScope, ChatInputBatch};
 pub use chat_session::{inspect_scope, inspect_task, recover_result};
@@ -20,9 +22,11 @@ pub use checkpoint::{
 };
 pub use data::TeamDataRef;
 pub use data_tools::TeamDatasetOffer;
+pub use delegate_tool::TeamDelegateOffer;
 pub use list_tools::{
     TeamListApproval, TeamOperationRequest, TeamOperationResult, TeamOperationTool, TeamSharedList,
 };
+pub use local_app_tools::TeamLocalAppOffer;
 pub use read_tools::{
     TeamChatQuery, TeamChatReadRequest, TeamChatReadResult, TeamKnowledgeDocument,
 };
@@ -30,6 +34,7 @@ pub(super) mod model;
 pub use accounts::TeamAccountEnvelope;
 pub use model::TeamModelRoute;
 mod protocol;
+mod visualization;
 mod worker;
 
 use super::team_invocation::{TeamInvocationError, TeamInvocationLimits, TeamInvocationProfile};
@@ -124,6 +129,17 @@ pub struct TeamProcessRequest {
     /// continuation support, where an interrupted write could not be finished.
     pub shared_list: Option<TeamSharedList>,
     pub shared_data: Vec<TeamDatasetOffer>,
+    /// Offer the Bot the Local Apps the host lets this run use: one tool lists
+    /// the tools of an offered app and one calls them, through the Team
+    /// operation ledger. At most 16 apps. Ignored on routes without
+    /// continuation support, where an interrupted call could not be finished.
+    pub local_apps: Vec<TeamLocalAppOffer>,
+    /// Offer the Bot a tool to hand part of the request to one of these other
+    /// Bots of the Chat, with or without waiting for its reply. At most 20
+    /// Bots. Ignored on routes without continuation support, where an
+    /// interrupted delegation could not be finished.
+    pub delegates: Vec<TeamDelegateOffer>,
+    pub visualizations: bool,
     /// Nobody asked the Bot for this task: offer it the tool that leaves the
     /// message unanswered. The task then ends as `Declined` and posts nothing.
     pub may_decline: bool,
@@ -157,6 +173,9 @@ pub struct TeamContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<TeamWaitAnswer>,
 }
+/// What the answer of a continuation may hold, in bytes: a person's answer or
+/// another Bot's reply to a delegation.
+pub(super) const MAX_ANSWER_BYTES: usize = 8192;
 impl TeamContinuation {
     pub(crate) fn validate(&self) -> Result<(), TeamProcessError> {
         if self.epoch < 2 || !checkpoint::valid_digest(&self.expected_checkpoint_digest) {
@@ -166,7 +185,7 @@ impl TeamContinuation {
             if !protocol::valid_id(&answer.wait_id)
                 || !protocol::valid_id(&answer.message_id)
                 || answer.text.trim().is_empty()
-                || answer.text.len() > 8192
+                || answer.text.len() > MAX_ANSWER_BYTES
             {
                 return Err(TeamProcessError::Protocol);
             }
@@ -300,6 +319,8 @@ pub struct TeamProcessResult {
     pub finished_at: u64,
     pub cursor: BotChatCursor,
     pub document: Option<TeamDocumentResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visualization: Option<visualization::Artifact>,
     pub usage: TeamUsage,
 }
 
@@ -401,7 +422,13 @@ impl TeamProcessStart {
         request: TeamProcessRequest,
     ) -> Result<Self, TeamProcessError> {
         if !protocol::private_data_scope(storage_root, &request.scope, &request.task_id)
-            || request.ask_requester || request.shared_list.is_some() || !request.shared_data.is_empty() || request.may_decline
+            || request.ask_requester
+            || request.shared_list.is_some()
+            || !request.shared_data.is_empty()
+            || !request.local_apps.is_empty()
+            || !request.delegates.is_empty()
+            || request.visualizations
+            || request.may_decline
             || !request.knowledge.is_empty()
         {
             return Err(TeamProcessError::Protocol);
@@ -431,7 +458,13 @@ impl TeamProcessStart {
         private_data: bool,
     ) -> Result<Self, TeamProcessError> {
         request.deadline.check()?;
-        if !private_data && storage_root.parent().and_then(Path::file_name).and_then(|name| name.to_str()) == Some("data-private") {
+        if !private_data
+            && storage_root
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                == Some("data-private")
+        {
             return Err(TeamProcessError::Protocol);
         }
         let profile = TeamInvocationProfile::prepare(
@@ -443,7 +476,11 @@ impl TeamProcessStart {
         )?
         .with_selected_model(request.model.clone());
         let requester = if private_data {
-            Some(protocol::private_data_requester(storage_root, profile.scope(), &request.task_id)?)
+            Some(protocol::private_data_requester(
+                storage_root,
+                profile.scope(),
+                &request.task_id,
+            )?)
         } else {
             None
         };
@@ -507,14 +544,35 @@ impl TeamProcessStart {
             },
             shared_data: {
                 data_tools::validate_offers(&request.shared_data)?;
-                request.shared_data.into_iter().map(|mut offer| {
-                    offer.write &= checkpoint::route_supports_continuation(protocol);
-                    if !offer.write {
-                        offer.handoff_targets.clear();
-                    }
-                    offer
-                }).collect()
+                request
+                    .shared_data
+                    .into_iter()
+                    .map(|mut offer| {
+                        offer.write &= checkpoint::route_supports_continuation(protocol);
+                        if !offer.write {
+                            offer.handoff_targets.clear();
+                        }
+                        offer
+                    })
+                    .collect()
             },
+            local_apps: {
+                local_app_tools::validate_offers(&request.local_apps)?;
+                if checkpoint::route_supports_continuation(protocol) {
+                    request.local_apps
+                } else {
+                    Vec::new()
+                }
+            },
+            delegates: {
+                delegate_tool::validate_offers(&request.delegates)?;
+                if checkpoint::route_supports_continuation(protocol) {
+                    request.delegates
+                } else {
+                    Vec::new()
+                }
+            },
+            visualizations: request.visualizations,
             may_decline: request.may_decline,
             addressed: request.addressed,
         };
@@ -560,10 +618,10 @@ impl TeamProcessStart {
             return Err(TeamProcessError::Cancelled);
         }
         check_executable(worker_executable)?;
-        let _: ChatInputBatch = self
-            .bootstrap
+        // Preparation validated the batch. Recheck the bytes before spawning the worker.
+        self.bootstrap
             .input_batch_ref
-            .read(&self.bootstrap.storage_root)?;
+            .verify(&self.bootstrap.storage_root)?;
         if self.bootstrap.continuation.is_some() {
             // A recorded terminal result is returned as is: no epoch is
             // consumed, no worker is spawned and no model is called.
@@ -633,6 +691,8 @@ impl TeamProcessStart {
                 &self.bootstrap.task_id,
                 self.bootstrap.private_data,
                 &self.bootstrap.shared_data,
+                &self.bootstrap.local_apps,
+                &self.bootstrap.delegates,
                 self.bootstrap
                     .shared_list
                     .as_ref()
@@ -689,6 +749,8 @@ async fn broker_exchange(
     task_id: &str,
     private_data: bool,
     shared_data: &[TeamDatasetOffer],
+    local_apps: &[TeamLocalAppOffer],
+    delegates: &[TeamDelegateOffer],
     approval: TeamListApproval,
 ) -> Result<TeamProcessResult, TeamProcessError> {
     use protocol::{ParentFrame, WorkerFrame};
@@ -712,7 +774,7 @@ async fn broker_exchange(
                     protocol::WorkerFailure::NotContinuable => TeamProcessError::NotContinuable,
                     protocol::WorkerFailure::RouteUnsupported => TeamProcessError::RouteUnsupported,
                     _ => TeamProcessError::Worker,
-                })
+                });
             }
             WorkerFrame::Authorize { id } => {
                 if !protocol::valid_id(&id) || !seen.insert(id.clone()) {
@@ -744,8 +806,25 @@ async fn broker_exchange(
                     return Err(TeamProcessError::Protocol);
                 }
                 request.validate(task_id, approval)?;
-                if matches!(request.tool, TeamOperationTool::DataRead | TeamOperationTool::DataWrite | TeamOperationTool::DataHandoff)
-                    && !data_tools::permitted(shared_data, request.tool, &request.arguments) {
+                if matches!(
+                    request.tool,
+                    TeamOperationTool::DataRead
+                        | TeamOperationTool::DataWrite
+                        | TeamOperationTool::DataHandoff
+                ) && !data_tools::permitted(shared_data, request.tool, &request.arguments)
+                {
+                    return Err(TeamProcessError::Protocol);
+                }
+                if matches!(
+                    request.tool,
+                    TeamOperationTool::LocalAppTools | TeamOperationTool::LocalAppCall
+                ) && !local_app_tools::permitted(local_apps, request.tool, &request.arguments)
+                {
+                    return Err(TeamProcessError::Protocol);
+                }
+                if request.tool == TeamOperationTool::Delegate
+                    && !delegate_tool::permitted(delegates, &request.arguments)
+                {
                     return Err(TeamProcessError::Protocol);
                 }
                 if !seen.insert(request.id.clone()) {
@@ -990,5 +1069,256 @@ mod usage_tests {
             r#"{"status":"complete","inputTokens":1,"outputTokens":1}"#
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod local_app_broker_tests {
+    use super::protocol::{ParentFrame, WorkerFrame};
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder {
+        operations: Mutex<Vec<TeamOperationRequest>>,
+    }
+    #[async_trait::async_trait]
+    impl TeamProcessBroker for Recorder {
+        async fn authorize(&self, _: CancellationToken) -> Result<(), TeamProcessError> {
+            Ok(())
+        }
+        async fn read_chat(
+            &self,
+            _: TeamChatReadRequest,
+            _: CancellationToken,
+        ) -> Result<TeamChatReadResult, TeamProcessError> {
+            Err(TeamProcessError::Protocol)
+        }
+        async fn operate(
+            &self,
+            request: TeamOperationRequest,
+            _: CancellationToken,
+        ) -> Result<TeamOperationResult, TeamProcessError> {
+            self.operations.lock().unwrap().push(request);
+            Ok(TeamOperationResult {
+                succeeded: true,
+                result: json!({"content":[{"type":"text","text":"3 notes"}]}),
+            })
+        }
+    }
+
+    fn offers() -> Vec<TeamLocalAppOffer> {
+        vec![TeamLocalAppOffer {
+            id: "notes".into(),
+            name: "Notes".into(),
+            description: None,
+        }]
+    }
+    fn listing(app: &str) -> TeamOperationRequest {
+        TeamOperationRequest {
+            id: "interaction-1".into(),
+            tool: TeamOperationTool::LocalAppTools,
+            logical_step_id: None,
+            approval_ref: None,
+            arguments: json!({"app":app}),
+        }
+    }
+    fn call(app: &str, step: &str) -> TeamOperationRequest {
+        TeamOperationRequest {
+            id: "interaction-1".into(),
+            tool: TeamOperationTool::LocalAppCall,
+            logical_step_id: Some(step.into()),
+            approval_ref: None,
+            arguments: json!({"app":app,"tool":"search","arguments":{"q":"budget"}}),
+        }
+    }
+
+    /// What the parent does with one request of the worker: the error it ends with
+    /// (`None` when it answered) and every request that reached the host.
+    async fn exchange(
+        request: TeamOperationRequest,
+        apps: &[TeamLocalAppOffer],
+        private_data: bool,
+    ) -> (Option<TeamProcessError>, Vec<TeamOperationRequest>) {
+        exchange_with(request, apps, &[], private_data).await
+    }
+    async fn exchange_with(
+        request: TeamOperationRequest,
+        apps: &[TeamLocalAppOffer],
+        delegates: &[TeamDelegateOffer],
+        private_data: bool,
+    ) -> (Option<TeamProcessError>, Vec<TeamOperationRequest>) {
+        let broker = Arc::new(Recorder::default());
+        // What the worker writes is what the parent reads, and the other way round.
+        let (mut worker_out, mut parent_reads) = tokio::io::duplex(1 << 20);
+        let (mut parent_writes, mut worker_reads) = tokio::io::duplex(1 << 20);
+        let mut parent = std::pin::pin!(broker_exchange(
+            &mut parent_reads,
+            &mut parent_writes,
+            broker.clone(),
+            CancellationToken::new(),
+            Path::new("/unused"),
+            "task_1",
+            private_data,
+            &[],
+            apps,
+            delegates,
+            TeamListApproval::None,
+        ));
+        let worker = async {
+            worker_out
+                .write_all(&protocol::encode(&WorkerFrame::Operate { request }).unwrap())
+                .await
+                .unwrap();
+            worker_out.flush().await.unwrap();
+            protocol::read_frame::<ParentFrame>(&mut worker_reads).await
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                // The parent ended the exchange without answering.
+                result = &mut parent => (result.err(), None),
+                answered = worker => (None, Some(answered)),
+            }
+        })
+        .await
+        .expect("the exchange ends");
+        let seen = broker.operations.lock().unwrap().clone();
+        match outcome {
+            (error, None) => (error, seen),
+            (_, Some(answered)) => {
+                let Ok(ParentFrame::Operated { id, result }) = answered else {
+                    panic!("only an operation is answered");
+                };
+                assert_eq!(id, "interaction-1");
+                assert!(result.succeeded);
+                // The worker leaving without a result is the only way this exchange ends.
+                drop(worker_out);
+                let ended = tokio::time::timeout(Duration::from_secs(10), parent)
+                    .await
+                    .expect("the exchange ends");
+                assert!(matches!(ended, Err(TeamProcessError::Io(_))), "{ended:?}");
+                (None, seen)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_host_is_asked_only_for_offered_apps() {
+        // An offered app: the request reaches the host exactly as the worker sent it.
+        let (error, seen) = exchange(listing("notes"), &offers(), false).await;
+        assert!(error.is_none());
+        assert_eq!(seen, [listing("notes")]);
+        let (error, seen) = exchange(call("notes", "task_1/t0/c1"), &offers(), false).await;
+        assert!(error.is_none());
+        assert_eq!(seen, [call("notes", "task_1/t0/c1")]);
+
+        // An app that was not offered never reaches the host: the worker is ended.
+        for request in [
+            listing("calendar"),
+            call("calendar", "task_1/t0/c1"),
+            listing("Notes"),
+        ] {
+            let (error, seen) = exchange(request.clone(), &offers(), false).await;
+            assert!(
+                matches!(error, Some(TeamProcessError::Protocol)),
+                "{request:?}"
+            );
+            assert!(seen.is_empty(), "{request:?}");
+        }
+        // Nothing offered, nothing reaches the host, however well formed the request is.
+        for request in [listing("notes"), call("notes", "task_1/t0/c1")] {
+            let (error, seen) = exchange(request.clone(), &[], false).await;
+            assert!(
+                matches!(error, Some(TeamProcessError::Protocol)),
+                "{request:?}"
+            );
+            assert!(seen.is_empty());
+        }
+        // A malformed request, a call without its durable step or for another task, never does either.
+        let mut stepless = call("notes", "task_1/t0/c1");
+        stepless.logical_step_id = None;
+        let foreign = call("notes", "task_2/t0/c1");
+        let mut stepped_listing = listing("notes");
+        stepped_listing.logical_step_id = Some("task_1/t0/c1".into());
+        for request in [stepless, foreign, stepped_listing] {
+            let (error, seen) = exchange(request.clone(), &offers(), false).await;
+            assert!(
+                matches!(error, Some(TeamProcessError::Protocol)),
+                "{request:?}"
+            );
+            assert!(seen.is_empty(), "{request:?}");
+        }
+        // A private Data workspace has no operations at all.
+        let (error, seen) = exchange(listing("notes"), &offers(), true).await;
+        assert!(matches!(error, Some(TeamProcessError::Protocol)));
+        assert!(seen.is_empty());
+    }
+    fn delegates() -> Vec<TeamDelegateOffer> {
+        vec![TeamDelegateOffer {
+            id: "sharedbot_research".into(),
+            name: "Research".into(),
+            description: None,
+        }]
+    }
+    fn delegation(target: &str, step: Option<&str>) -> TeamOperationRequest {
+        TeamOperationRequest {
+            id: "interaction-1".into(),
+            tool: TeamOperationTool::Delegate,
+            logical_step_id: step.map(str::to_owned),
+            approval_ref: None,
+            arguments: json!({"target":target,"request":"Find the 2026 figures."}),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_host_is_asked_only_to_delegate_to_offered_bots() {
+        let ask = delegation("sharedbot_research", Some("task_1/t0/c1"));
+        let (error, seen) = exchange_with(ask.clone(), &[], &delegates(), false).await;
+        assert!(error.is_none());
+        assert_eq!(seen, [ask]);
+
+        // A Bot that was not offered never reaches the host, nor does anything when no Bot is offered.
+        for (request, offers) in [
+            (
+                delegation("sharedbot_other", Some("task_1/t0/c1")),
+                delegates(),
+            ),
+            (
+                delegation("sharedbot_research", Some("task_1/t0/c1")),
+                vec![],
+            ),
+        ] {
+            let (error, seen) = exchange_with(request.clone(), &[], &offers, false).await;
+            assert!(
+                matches!(error, Some(TeamProcessError::Protocol)),
+                "{request:?}"
+            );
+            assert!(seen.is_empty(), "{request:?}");
+        }
+        // A delegation without its durable step, for another task, with a flag of its own or in a private workspace never does.
+        let mut flagged = delegation("sharedbot_research", Some("task_1/t0/c1"));
+        flagged.arguments["expectReply"] = json!(false);
+        for request in [
+            delegation("sharedbot_research", None),
+            delegation("sharedbot_research", Some("task_2/t0/c1")),
+            flagged,
+        ] {
+            let (error, seen) = exchange_with(request.clone(), &[], &delegates(), false).await;
+            assert!(
+                matches!(error, Some(TeamProcessError::Protocol)),
+                "{request:?}"
+            );
+            assert!(seen.is_empty(), "{request:?}");
+        }
+        let (error, seen) = exchange_with(
+            delegation("sharedbot_research", Some("task_1/t0/c1")),
+            &[],
+            &delegates(),
+            true,
+        )
+        .await;
+        assert!(matches!(error, Some(TeamProcessError::Protocol)));
+        assert!(seen.is_empty());
     }
 }

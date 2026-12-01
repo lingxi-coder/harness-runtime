@@ -20,11 +20,12 @@ pub(super) const LIST_PROPOSE_TOOL: &str = "TeamListProposeChange";
 /// The Bot's choice to leave an unasked message unanswered. A call changes
 /// nothing outside the process, so an unfinished one is replayed like a read.
 pub(super) const NO_REPLY_TOOL: &str = "TeamNoReply";
-pub(super) const READ_ONLY_TOOLS: [&str; 5] = [
+pub(super) const READ_ONLY_TOOLS: [&str; 6] = [
     "TeamChatHistory",
     "TeamKnowledge",
     LIST_READ_TOOL,
     super::data_tools::READ,
+    super::local_app_tools::TOOLS,
     NO_REPLY_TOOL,
 ];
 /// The one tool whose unfinished call is a question to the task's requester.
@@ -73,20 +74,24 @@ pub struct TeamPendingToolCall {
     pub read_only: bool,
 }
 
-/// What the requester is asked for: an answer in their own words, or a yes or
-/// no to one exact operation.
+/// What a task waits for: the requester's answer in their own words, their
+/// yes or no to one exact operation, or the reply of another Bot that this
+/// task delegated part of the request to.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TeamWaitKind {
     HumanInput,
     ToolApproval,
+    Delegation,
 }
 
 /// What an in-flight task is blocked on: its first unfinished, well-formed
-/// ask call or list-change proposal. `wait_id` is derived from the logical
-/// step, so every process and the host name the same wait. For an approval,
-/// `question` is the proposed write as compact JSON and `request_digest`
-/// covers it, so an approval is of exactly these parameters.
+/// ask call, list-change proposal or delegation that waits for a reply.
+/// `wait_id` is derived from the logical step, so every process and the host
+/// name the same wait. For an approval, `question` is the proposed write as
+/// compact JSON and `request_digest` covers it, so an approval is of exactly
+/// these parameters; for a delegation it is the call as compact JSON
+/// (`target`, `request`, `expectReply`), which the host sends as the delegation.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamTaskWait {
@@ -113,7 +118,9 @@ pub struct TeamTaskCheckpoint {
     pub continuable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
-    /// Present when continuing needs the requester's answer to this question.
+    /// Present when continuing needs a reply to this wait: the requester's
+    /// answer to a question, the decision on a proposal, or the other Bot's
+    /// reply to a delegation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<TeamTaskWait>,
     pub checkpoint_digest: String,
@@ -525,8 +532,17 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
             _ if inconsistent => (false, Some("transcript_inconsistent")),
             _ if pending_tool_calls.iter().any(|c| {
                 !c.read_only
-                    && ![ASK_TOOL, LIST_WRITE_TOOL, LIST_PROPOSE_TOOL, super::data_tools::WRITE, super::data_tools::HANDOFF]
-                        .contains(&c.tool_name.as_str())
+                    && ![
+                        ASK_TOOL,
+                        LIST_WRITE_TOOL,
+                        LIST_PROPOSE_TOOL,
+                        super::data_tools::WRITE,
+                        super::data_tools::HANDOFF,
+                        super::local_app_tools::CALL,
+                        super::delegate_tool::DELEGATE,
+                        super::visualization::NAME,
+                    ]
+                    .contains(&c.tool_name.as_str())
             }) =>
             {
                 (false, Some("pending_write_tool"))
@@ -548,6 +564,14 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
                 LIST_PROPOSE_TOOL => {
                     super::list_tools::validate_write(&asked).ok()?;
                     (TeamWaitKind::ToolApproval, asked.to_string())
+                }
+                // A delegation that does not wait for the reply is an operation
+                // of the host, named by its step; only one that waits is a wait.
+                super::delegate_tool::DELEGATE
+                    if super::delegate_tool::request_of(&asked)
+                        .is_some_and(|call| call.expect_reply) =>
+                {
+                    (TeamWaitKind::Delegation, asked.to_string())
                 }
                 _ => return None,
             };
@@ -616,6 +640,9 @@ fn wait_of(
         }
         TeamWaitKind::ToolApproval => {
             serde_json::json!({"domain":"lingxi-team-approval-1","taskId":task_id,"waitId":wait_id,"tool":LIST_WRITE_TOOL,"arguments":question})
+        }
+        TeamWaitKind::Delegation => {
+            serde_json::json!({"domain":"lingxi-team-delegation-1","taskId":task_id,"waitId":wait_id,"tool":super::delegate_tool::DELEGATE,"arguments":question})
         }
     };
     let request_digest = format!("{:x}", Sha256::digest(request.to_string().as_bytes()));
@@ -776,6 +803,27 @@ mod tests {
         assert!(!c.pending_tool_calls[0].read_only);
     }
     #[test]
+    fn unfinished_visualization_can_resume_as_a_draft_only_tool() {
+        let state = eval(
+            &lines(vec![
+                batch_row(),
+                prompt_row(),
+                call_row(
+                    "m1",
+                    &[("viz", super::super::visualization::NAME)],
+                    "tool_use",
+                ),
+            ]),
+            true,
+            CHAT,
+        );
+
+        assert!(state.checkpoint.continuable);
+        assert!(state.checkpoint.wait.is_none());
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].logical_step_id, format!("{TASK}/t0/c0"));
+    }
+    #[test]
     fn inconsistent_transcripts_are_refused_not_guessed() {
         for rows in [
             // result with no call
@@ -880,6 +928,84 @@ mod tests {
         let state = eval(&empty, true, CHAT);
         assert!(!state.declined);
         assert!(state.final_answer.is_none());
+    }
+    #[test]
+    fn a_local_app_call_survives_a_restart_like_a_data_write_and_a_listing_replays_like_a_read() {
+        use super::super::local_app_tools::{CALL, TOOLS};
+        let step = format!("{TASK}/t0/c0");
+        // Unfinished: the host may have run it. It stays continuable because the
+        // host names its operation by this step; it is a write, not a read.
+        let open = lines(vec![
+            batch_row(),
+            dispatch_row(1),
+            prompt_row(),
+            call_row("m1", &[("provider_call_a", CALL)], "tool_use"),
+        ]);
+        let state = eval(&open, true, CHAT);
+        let c = &state.checkpoint;
+        assert!(c.continuable, "{:?}", c.reason);
+        assert_eq!(c.pending_tool_calls.len(), 1);
+        assert_eq!(c.pending_tool_calls[0].tool_name, "TeamLocalAppCall");
+        assert!(!c.pending_tool_calls[0].read_only);
+        assert_eq!(c.pending_tool_calls[0].logical_step_id, step);
+        assert_eq!(state.pending[0].tool_name, CALL);
+        // Every process names the same step, whatever the provider called the call.
+        assert_eq!(
+            pending_step(&scope(), TASK, BATCH, &open, "provider_call_a"),
+            Some(step.clone())
+        );
+        let renamed = open.replace("provider_call_a", "another_provider_id");
+        assert_eq!(
+            pending_step(&scope(), TASK, BATCH, &renamed, "another_provider_id"),
+            Some(step)
+        );
+        // A call that is not on the transcript has no step to name.
+        assert_eq!(pending_step(&scope(), TASK, BATCH, &open, "unknown"), None);
+
+        // A listing changes nothing: it is replayed like a read.
+        let listing = lines(vec![
+            batch_row(),
+            prompt_row(),
+            call_row("m1", &[("c1", TOOLS)], "tool_use"),
+        ]);
+        let listed = eval(&listing, true, CHAT).checkpoint;
+        assert!(listed.continuable, "{:?}", listed.reason);
+        assert!(listed.pending_tool_calls[0].read_only);
+
+        // The finished listing beside the unfinished call of the same response.
+        let mixed = lines(vec![
+            batch_row(),
+            prompt_row(),
+            call_row("m1", &[("c1", TOOLS), ("c2", CALL)], "tool_use"),
+            result_row("c1"),
+        ]);
+        let c = eval(&mixed, true, CHAT).checkpoint;
+        assert!(c.continuable, "{:?}", c.reason);
+        assert_eq!(c.pending_tool_calls.len(), 1);
+        assert_eq!(
+            c.pending_tool_calls[0].logical_step_id,
+            format!("{TASK}/t0/c1")
+        );
+
+        // Only the Team tools that name their operation are exempt: any other write is not.
+        let other = lines(vec![
+            batch_row(),
+            prompt_row(),
+            call_row("m1", &[("c1", CALL), ("c2", "Bash")], "tool_use"),
+        ]);
+        let c = eval(&other, true, CHAT).checkpoint;
+        assert!(!c.continuable);
+        assert_eq!(c.reason, Some("pending_write_tool"));
+
+        // A finished call is a persisted result: nothing is pending and nothing runs again.
+        let done = lines(vec![
+            batch_row(),
+            prompt_row(),
+            call_row("m1", &[("c1", CALL)], "tool_use"),
+            result_row("c1"),
+        ]);
+        let c = eval(&done, true, CHAT).checkpoint;
+        assert!(c.continuable && c.pending_tool_calls.is_empty());
     }
     #[test]
     fn phases_route_and_digest() {

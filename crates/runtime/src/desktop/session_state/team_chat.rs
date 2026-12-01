@@ -80,7 +80,14 @@ pub enum ChatAuthor {
 pub const CHAT_FILE_BYTES: u64 = 10 * 1024 * 1024;
 pub const CHAT_FILES: usize = 5;
 pub const CHAT_FILES_BYTES: u64 = 20 * 1024 * 1024;
-const CHAT_FILE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "application/pdf", "text/plain"];
+const CHAT_FILE_TYPES: [&str; 6] = [
+    "image/png",
+    "image/jpeg",
+    "application/pdf",
+    "text/plain",
+    "audio/wav",
+    "video/mp4",
+];
 fn file_facts(attachment_id: &str, name: &str, mime: &str, byte_length: u64, sha256: &str) -> bool {
     id(attachment_id)
         && !name.is_empty()
@@ -146,12 +153,58 @@ pub struct ChatSourceMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_ref: Option<super::lingxi_data::DataRef>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_ref: Option<super::dataset_resource::ResourceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visualization: Option<ChatVisualization>,
     /// The files the message carries. Their bytes are not here: see `ChatInputBatch::files`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatSourceAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatVisualization {
+    title: String,
+    reference: super::dataset_resource::ResourceRef,
+    bindings: Vec<ChatVisualizationBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ChatVisualizationBinding {
+    alias: String,
+    reference: super::dataset_resource::ResourceRef,
+    mode: ChatVisualizationMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ChatVisualizationMode {
+    Pinned,
+    Live,
+    Edit,
+}
+
+impl ChatVisualization {
+    pub(crate) fn is_valid(&self, message: &str) -> bool {
+        use super::dataset_resource::ResourceRef::PageVersion;
+        let mut aliases = std::collections::BTreeSet::new();
+        matches!(&self.reference, PageVersion { page, .. } if page == message && page.starts_with("viz_"))
+            && self.reference.is_valid()
+            && !self.title.trim().is_empty()
+            && self.title.encode_utf16().count() <= 80
+            && self.bindings.len() <= 4
+            && self.bindings.iter().all(|binding| {
+                (1..=64).contains(&binding.alias.len())
+                    && binding
+                        .alias
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    && aliases.insert(&binding.alias)
+                    && binding.reference.is_valid()
+                    && !matches!(binding.reference, PageVersion { .. })
+            })
+    }
 }
 /// This is the exact model input fact, not a queryable replica of the Chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,17 +314,16 @@ impl ChatInputBatch {
                 || (message.recalled == Some(true)
                     && (!message.text.is_empty()
                         || !message.attachments.is_empty()
-                        || message.data_ref.is_some()
-                        || message.resource_ref.is_some()))
+                        || message.resource_ref.is_some()
+                        || message.visualization.is_some()))
                 || message
                     .resource_ref
                     .as_ref()
                     .is_some_and(|reference| !reference.is_valid())
-                || (message.resource_ref.is_some() && message.data_ref.is_some())
                 || message
-                    .data_ref
+                    .visualization
                     .as_ref()
-                    .is_some_and(|reference| !reference.is_valid())
+                    .is_some_and(|value| !value.is_valid(&message.message_id))
                 || message.attachments.len() > CHAT_FILES
                 || message.attachments.iter().any(|file| {
                     !file_facts(
@@ -514,8 +566,8 @@ mod tests {
                     artifact_id: None,
                     wait_id: None,
                     attachments: Vec::new(),
-                    data_ref: None,
                     resource_ref: None,
+                    visualization: None,
                 })
                 .collect(),
         }

@@ -2,6 +2,7 @@
 use super::TeamProcessError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,22 @@ pub struct TeamDataRef {
 }
 impl TeamDataRef {
     pub fn read<T: serde::de::DeserializeOwned>(&self, root: &Path) -> Result<T, TeamProcessError> {
+        let mut bytes = Vec::new();
+        self.open(root)?
+            .take(self.bytes + 1)
+            .read_to_end(&mut bytes)?;
+        self.check_digest(bytes.len() as u64, Sha256::digest(&bytes))?;
+        serde_json::from_slice(&bytes).map_err(|_| TeamProcessError::Protocol)
+    }
+
+    pub(super) fn verify(&self, root: &Path) -> Result<(), TeamProcessError> {
+        let mut input = self.open(root)?.take(self.bytes + 1);
+        let mut digest = Sha256::new();
+        let bytes = std::io::copy(&mut input, &mut digest)?;
+        self.check_digest(bytes, digest.finalize())
+    }
+
+    fn open(&self, root: &Path) -> Result<File, TeamProcessError> {
         if self.bytes > MAX_DATA_BYTES {
             return Err(TeamProcessError::ResourceLimit);
         }
@@ -37,7 +54,7 @@ impl TeamDataRef {
             .map_err(|_| TeamProcessError::Protocol)?;
         let identity = lingxi_core::host::rooted_fs::root_identity(&root)
             .map_err(|_| TeamProcessError::Protocol)?;
-        let mut file =
+        let file =
             lingxi_core::host::rooted_fs::open_read_file_pinned(&root, relative, Some(&identity))
                 .map_err(|_| TeamProcessError::Protocol)?;
         let meta = file.metadata()?;
@@ -54,16 +71,18 @@ impl TeamDataRef {
                 return Err(TeamProcessError::Protocol);
             }
         }
-        let mut bytes = Vec::new();
-        std::io::Read::by_ref(&mut file)
-            .take(MAX_DATA_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != self.bytes
-            || format!("{:x}", Sha256::digest(&bytes)) != self.sha256
-        {
+        Ok(file)
+    }
+
+    fn check_digest(
+        &self,
+        bytes: u64,
+        digest: sha2::digest::Output<Sha256>,
+    ) -> Result<(), TeamProcessError> {
+        if bytes != self.bytes || format!("{digest:x}") != self.sha256 {
             return Err(TeamProcessError::Protocol);
         }
-        serde_json::from_slice(&bytes).map_err(|_| TeamProcessError::Protocol)
+        Ok(())
     }
     pub(crate) fn write<T: Serialize>(root: &Path, value: &T) -> Result<Self, TeamProcessError> {
         let bytes = serde_json::to_vec(value).map_err(|_| TeamProcessError::Protocol)?;
@@ -98,5 +117,25 @@ impl TeamDataRef {
         };
         let _: serde_json::Value = reference.read(root)?;
         Ok(reference)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_the_digest_of_a_multichunk_transport_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let text = "transport line\n".repeat(2_048);
+        let mut reference = TeamDataRef::write(&root, &text).unwrap();
+        reference.verify(&root).unwrap();
+
+        reference.sha256 = "0".repeat(64);
+        assert!(matches!(
+            reference.verify(&root),
+            Err(TeamProcessError::Protocol)
+        ));
     }
 }
