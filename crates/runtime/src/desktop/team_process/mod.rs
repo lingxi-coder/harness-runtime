@@ -939,13 +939,6 @@ impl Drop for WorkerGroupGuard {
 /// Entry point of the private binary. Errors return a fixed exit code; provider
 /// bodies, credentials and arbitrary diagnostics are never written to stdio.
 pub fn worker_main() -> i32 {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|argument| argument == "--team-media-attachments")
-    {
-        println!("team-media-attachments-v1");
-        return 0;
-    }
     match worker::main() {
         Ok(()) => 0,
         Err(error) => {
