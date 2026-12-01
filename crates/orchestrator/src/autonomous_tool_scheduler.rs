@@ -1757,6 +1757,7 @@ mod tests {
                     resumable: None,
                 },
                 same_turn_tool_uses: Vec::new(),
+                native_auto_classifier_verdict: None,
                 refusal_call_boundary: None,
             },
             resolved_tool: Arc::new(ProbeTool {

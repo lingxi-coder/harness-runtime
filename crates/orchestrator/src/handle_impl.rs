@@ -1590,6 +1590,9 @@ impl ConversationOrchestrator {
             })
             .collect::<Result<Vec<_>, _>>()?
             .join("\n");
+        let coordinator_resume_mode = session::JsonlWriter::recorded_coordinator_mode(
+            runtime.transcript_metadata.as_deref().unwrap_or_default(),
+        );
         let fixed = session::JsonlWriter::fixed_session_mode_from_source(
             &metadata_source,
             &session_id.as_uuid().to_string(),
@@ -1991,6 +1994,11 @@ impl ConversationOrchestrator {
                     return Err(error);
                 }
             };
+        if let Some(notice) = self.coordinator_mode.as_ref()
+            .and_then(|mode| mode.restore_mode(coordinator_resume_mode))
+        {
+            self.output.emit_system_notice(&notice.into(), false).await;
+        }
         if let Some(on_activated) = on_activated {
             on_activated();
         }

@@ -2066,6 +2066,7 @@ pub fn reasoning_control_spec_for_model(
                 || model.contains("opus-4-8")
                 || model.contains("opus-5")
                 || model.contains("fable-5-1")
+                || model.contains("fable-5-2")
             {
                 vec![
                     ReasoningSelection::Automatic,
@@ -2104,8 +2105,8 @@ pub fn reasoning_control_spec_for_model(
                 // page lists its efforts as low/medium/high/xhigh/max), so the
                 // explicit Disabled selection must stay off this row even
                 // though its siblings can be turned off.
-                // GPT-6.1 Sol's page likewise lists low..max with no `none`.
-                "gpt-6-astra" | "gpt-6.1-sol" => {
+                // These GPT-6 Sol and Astra releases support low through max.
+                "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" => {
                     (vec!["low", "medium", "high", "xhigh", "max"], false)
                 }
                 "gpt-5.1"
@@ -2190,8 +2191,17 @@ pub fn reasoning_control_spec_for_model(
                     modifiable: true,
                     disabled_reason: None,
                 }
-            } else if model.starts_with("gemini-3") {
-                let levels: &[&str] = if model.contains("pro-image") {
+            } else if model.starts_with("gemini-3")
+                || matches!(
+                    model.as_str(),
+                    "gemini-4-hydrogen" | "gemini-4-carbon" | "gemini-4-argon"
+                )
+            {
+                let levels: &[&str] = if model == "gemini-4-hydrogen" {
+                    &["low", "medium", "high", "xhigh"]
+                } else if matches!(model.as_str(), "gemini-4-carbon" | "gemini-4-argon") {
+                    &["low", "medium", "high"]
+                } else if model.contains("pro-image") {
                     &[]
                 } else if model.contains("pro-preview") && !model.contains("3.1") {
                     &["low", "high"]
@@ -2378,11 +2388,17 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
     match provider_id {
         "anthropic" | "builtin" => matches!(
             request_model,
-            "claude-opus-5" | "claude-fable-5-1" | "claude-sonnet-5" | "claude-haiku-4-5"
+            "claude-opus-5"
+                | "claude-fable-5-2"
+                | "claude-fable-5-1"
+                | "claude-sonnet-5"
+                | "claude-haiku-4-5"
         ),
         "openai" => matches!(
             request_model,
-            "gpt-6-astra"
+            "gpt-6.2-astra"
+                | "gpt-6.2-sol"
+                | "gpt-6-astra"
                 | "gpt-6.1-sol"
                 | "gpt-6-sol"
                 | "gpt-6-luna"
@@ -2392,7 +2408,9 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
         ),
         "openai-chatgpt" => matches!(
             request_model,
-            "gpt-6-astra"
+            "gpt-6.2-astra"
+                | "gpt-6.2-sol"
+                | "gpt-6-astra"
                 | "gpt-6.1-sol"
                 | "gpt-6-sol"
                 | "gpt-6-luna"
@@ -2405,7 +2423,13 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
         "kimi-code" => request_model == "k3",
         "gemini" => matches!(
             request_model,
-            "gemini-3.7-flash" | "gemini-3.6-flash" | "gemini-3.5-flash" | "gemini-3.1-pro-preview"
+            "gemini-4-hydrogen"
+                | "gemini-4-carbon"
+                | "gemini-4-argon"
+                | "gemini-3.7-flash"
+                | "gemini-3.6-flash"
+                | "gemini-3.5-flash"
+                | "gemini-3.1-pro-preview"
         ),
         "github-copilot" => matches!(
             request_model,

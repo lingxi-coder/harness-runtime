@@ -157,6 +157,7 @@ pub fn merge(
         auto_dream_enabled: next.auto_dream_enabled.or(prev.auto_dream_enabled),
         auto_compact_enabled: next.auto_compact_enabled.or(prev.auto_compact_enabled),
         auto_compact_window: next.auto_compact_window.or(prev.auto_compact_window),
+        compact_token_limits: next.compact_token_limits.or(prev.compact_token_limits),
         effort_level: next.effort_level.or(prev.effort_level),
         fast_mode: next.fast_mode.or(prev.fast_mode),
         prompt_suggestion_enabled: next

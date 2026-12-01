@@ -140,6 +140,19 @@ pub enum NonInteractivePermissionDecision {
     },
 }
 
+/// A hosted Auto classifier's result for this exact model tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeAutoClassifierVerdict {
+    /// The server judged this input and did not flag it.
+    Allow,
+    /// The server flagged this input.
+    Flagged { explanation: Option<String> },
+    /// The server responded for the message but omitted or could not judge the call.
+    NoVerdict { reason: String },
+    /// The server expected the call to be covered by a permission fast path.
+    Skipped,
+}
+
 /// Extra inputs for the tool-dispatch permission check beyond `name` + `input`,
 /// so a stdio `can_use_tool` control_request can be byte-faithful and an allow
 /// can carry the host's `updatedInput` rewrite.
@@ -166,6 +179,9 @@ pub struct PermissionCheckContext {
     /// `createCanUseTool(toolUseID)`), so the host can correlate + dedup. `None`
     /// ⇒ the gate mints a fresh id.
     pub tool_use_id: Option<String>,
+    /// Trusted provider review, bound by the dispatcher to the original tool
+    /// use and input before passing it to the permission policy.
+    pub native_auto_classifier_verdict: Option<NativeAutoClassifierVerdict>,
     /// The policy Ask's human-readable decision reason, forwarded as the
     /// `decision_reason` field of a stdio `can_use_tool` request. `None` ⇒
     /// omitted (claude-code `serializeDecisionReason` returns `undefined` for
@@ -1845,6 +1861,11 @@ pub trait PermissionGate: Send + Sync {
     /// and never silently enters Auto again.
     fn update_auto_mode_disabled(&self, disabled: bool) {
         let _ = disabled;
+    }
+
+    /// Update the effective `useAutoModeDuringPlan` value for this session.
+    fn update_auto_mode_during_plan(&self, enabled: bool) {
+        let _ = enabled;
     }
 
     /// Replace the live, source-folded AutoMode categories used by Native

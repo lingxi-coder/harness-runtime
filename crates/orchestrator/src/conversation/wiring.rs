@@ -943,7 +943,7 @@ impl ConversationOrchestrator {
             .is_some_and(|mode| mode.is_enabled())
     }
 
-    fn coordinator_simple_mode() -> bool {
+    pub(super) fn coordinator_simple_mode() -> bool {
         lingxi_core::host::env::is_env_truthy(std::env::var(branding::SIMPLE_ENV).ok().as_deref())
     }
 

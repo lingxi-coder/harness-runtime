@@ -130,7 +130,9 @@ pub(crate) async fn dispatch_event_with_metadata(
         HistoryEvent::WebSearch { .. } | HistoryEvent::NativeStreamFrame { .. } => {
             Ok(RouterAction::Continue)
         }
-        HistoryEvent::ServerFallback { .. }
+        HistoryEvent::NativeAutoClassifierStarted { .. }
+        | HistoryEvent::NativeAutoClassifierReview { .. }
+        | HistoryEvent::ServerFallback { .. }
         | HistoryEvent::ResponseObserved { .. }
         | HistoryEvent::CostQuoteObserved { .. } => Ok(RouterAction::Continue),
         HistoryEvent::MessageStart { response } => {

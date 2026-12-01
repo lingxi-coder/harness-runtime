@@ -13,9 +13,11 @@ use crate::sse::accumulator::BlockAccumulator;
 use crate::sse::event_router::{dispatch_event_with_metadata, RouterAction};
 use crate::streaming_executor::StreamingToolExecutor;
 use futures::stream::{BoxStream, StreamExt};
+use lingxi_core::host::permission_gate::NativeAutoClassifierVerdict;
 use lingxi_core::host::{OutputStream, ServerFallbackTombstoneMessage};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId, ToolUseId};
+use lingxi_llm_client::protocol::JsonPayload;
 use llm_runtime::{ExecutionUsage as LlmUsage, HistoryEvent, LlmError};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -319,6 +321,8 @@ pub(crate) struct StreamToolSettlement {
     /// results form one query-user batch for the same provider response.
     pub(crate) assistant_responses: HashMap<MessageId, ToolResponseGroup>,
     pub(crate) counted_tool_response_users: HashSet<ToolResponseGroup>,
+    pub(crate) native_classifier_calls:
+        HashMap<ToolUseId, crate::conversation::native_classifier_context::PlanClassifierToolReview>,
     pub(crate) query_rows: Vec<(ConversationMessage, Option<ToolUseId>)>,
     pub(crate) journal: Vec<StreamEventJournalEntry>,
     pub(crate) journal_cursor: usize,
@@ -1678,6 +1682,188 @@ pub(crate) struct ExecutorPump<'a, 'e> {
     pub(crate) settlement: Option<&'a mut StreamToolSettlement>,
 }
 
+#[derive(Default)]
+struct NativeAutoClassifierReviews {
+    attempt: Option<Arc<crate::conversation::native_classifier_context::PlanClassifierAttempt>>,
+    available: Vec<JsonPayload>,
+}
+
+impl NativeAutoClassifierReviews {
+    fn observe(&mut self, safeguards: &JsonPayload) {
+        let mut records = (0..safeguards.array_len("").unwrap_or_default())
+            .filter_map(|index| safeguards.array_item(index))
+            .filter(|record| record.string_at("/type").as_deref() == Some("dangerous_tool_use"));
+        let Some(record) = records.next() else {
+            return;
+        };
+        if records.next().is_some() {
+            return;
+        }
+        if record.string_at("/status/type").as_deref() == Some("available") {
+            self.available.push(record);
+        }
+    }
+
+    fn verdict(&self, id: &str) -> Option<NativeAutoClassifierVerdict> {
+        use NativeAutoClassifierVerdict as Verdict;
+        if self.available.is_empty() {
+            // A response-level missing or unavailable classifier falls back
+            // to the session's side classifier.
+            return None;
+        }
+        let path = format!(
+            "/status/tool_uses/{}",
+            id.replace('~', "~0").replace('/', "~1")
+        );
+        let mut verdict = Verdict::NoVerdict {
+            reason: "the server returned none for this action".to_owned(),
+        };
+        for record in &self.available {
+            let Some(call) = record.payload_at(&path) else {
+                continue;
+            };
+            match (
+                call.string_at("/type").as_deref(),
+                call.string_at("/outcome").as_deref(),
+            ) {
+                (Some("evaluated"), Some("flagged")) => {
+                    return Some(Verdict::Flagged {
+                        explanation: call.string_at("/explanation"),
+                    })
+                }
+                (Some("evaluated"), Some("not_flagged")) => verdict = Verdict::Allow,
+                (Some("skipped"), _) if !matches!(verdict, Verdict::Allow) => {
+                    verdict = Verdict::Skipped
+                }
+                (Some("unavailable"), _) if matches!(verdict, Verdict::NoVerdict { .. }) => {
+                    verdict = Verdict::NoVerdict {
+                        reason: "the server could not evaluate this action".to_owned(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        Some(verdict)
+    }
+}
+
+type PendingNativeReview = (
+    ObservedToolUse,
+    MessageId,
+    crate::turn_loop::ToolUseDispatchFacts,
+);
+
+#[cfg(test)]
+#[test]
+fn hosted_plan_safeguard_keeps_a_flag_across_partial_results() {
+    use NativeAutoClassifierVerdict as Verdict;
+    let mut reviews = NativeAutoClassifierReviews::default();
+    assert!(reviews.verdict("toolu_fixture").is_none());
+    for frame in [
+        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"toolu_fixture":{"type":"evaluated","outcome":"flagged","explanation":"Fixture verdict."},"other":{"type":"skipped"}}}}]"#,
+        r#"[{"type":"dangerous_tool_use","status":{"type":"unavailable"}}]"#,
+        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"toolu_fixture":{"type":"evaluated","outcome":"not_flagged"}}}}]"#,
+    ] {
+        reviews.observe(&JsonPayload::parse(frame).unwrap());
+    }
+    assert_eq!(
+        reviews.verdict("toolu_fixture"),
+        Some(Verdict::Flagged {
+            explanation: Some("Fixture verdict.".to_owned())
+        })
+    );
+    assert_eq!(reviews.verdict("other"), Some(Verdict::Skipped));
+    assert!(matches!(
+        reviews.verdict("wrong"),
+        Some(Verdict::NoVerdict { .. })
+    ));
+}
+
+async fn dispatch_native_reviewed_tools(
+    pump: Option<&mut ExecutorPump<'_, '_>>,
+    turn: &PumpedTurn,
+    reviews: Option<&NativeAutoClassifierReviews>,
+    pending: Vec<PendingNativeReview>,
+) -> Result<(), OrchestratorError> {
+    let (Some(pump), Some(reviews)) = (pump, reviews) else {
+        return Ok(());
+    };
+    if let Some(attempt) = &reviews.attempt {
+        let mut history = pump
+            .executor
+            .orchestrator()
+            .transcript
+            .plan_classifier_history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        history.record_assistant(pump.assistant_id, attempt);
+        for row in &turn.assistant_rows {
+            history.record_assistant(row.row_id, attempt);
+        }
+    }
+    let refused = turn.stop_reason.as_deref() == Some("refusal");
+    for (call, row, mut facts) in pending {
+        if !turn
+            .tool_uses
+            .iter()
+            .any(|tool| tool.id == call.id && tool.name == call.name && tool.input == call.input)
+        {
+            continue;
+        }
+        let mut verdict = reviews.verdict(call.provider_id.as_deref().unwrap_or(call.id.as_str()));
+        if matches!(verdict, Some(NativeAutoClassifierVerdict::Skipped))
+            && (call.name != "Bash"
+                || reviews.attempt.as_ref().is_none_or(|attempt| !attempt.bash_prescreen_retry))
+        {
+            verdict = Some(NativeAutoClassifierVerdict::NoVerdict {
+                reason: "it skipped this action".to_owned(),
+            });
+        }
+        if let (Some(attempt), Some(settlement)) =
+            (&reviews.attempt, pump.settlement.as_deref_mut())
+        {
+            use crate::conversation::native_classifier_context::PlanClassifierToolReview;
+            settlement.native_classifier_calls.insert(
+                call.id.clone(),
+                PlanClassifierToolReview {
+                    attempt: Arc::clone(attempt),
+                    evaluated: matches!(
+                        &verdict,
+                        Some(NativeAutoClassifierVerdict::Allow | NativeAutoClassifierVerdict::Flagged { .. })
+                    ),
+                    bash_prescreen_skipped: call.name == "Bash"
+                        && matches!(&verdict, Some(NativeAutoClassifierVerdict::Skipped)),
+                },
+            );
+        }
+        facts.native_auto_classifier_verdict = verdict;
+        if refused {
+            pump.executor
+                .add_refused_tool_with_context_owned(
+                    call.id,
+                    call.name,
+                    call.input,
+                    call.provider_id,
+                    row,
+                    facts,
+                )
+                .await?;
+        } else {
+            pump.executor
+                .add_tool_with_context_owned(
+                    call.id,
+                    call.name,
+                    call.input,
+                    call.provider_id,
+                    row,
+                    facts,
+                )
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn poll_ready_stream_tool_results(pump: &mut Option<ExecutorPump<'_, '_>>) {
     let Some(pump) = pump.as_mut() else {
         return;
@@ -1802,6 +1988,8 @@ async fn pump_stream_inner(
     let mut observed_block_indices = HashSet::new();
     let mut companion_blocks = HashMap::new();
     let mut admitted_tool_ids = HashSet::new();
+    let mut native_classifier_reviews = None::<NativeAutoClassifierReviews>;
+    let mut pending_native_review = Vec::new();
     let mut completed_reconciled = false;
 
     macro_rules! stop_on_transcript_error {
@@ -2050,6 +2238,20 @@ async fn pump_stream_inner(
             // A valid final tool snapshot supersedes a truncated JSON delta.
             pending_tool_json_error = None;
             turn.tool_input_issues.clear();
+            continue;
+        }
+        if let HistoryEvent::NativeAutoClassifierStarted { payload } = &event {
+            native_classifier_reviews = Some(NativeAutoClassifierReviews {
+                attempt: crate::conversation::native_classifier_context::PlanClassifierAttempt::from_wire(payload)
+                    .map(Arc::new),
+                ..Default::default()
+            });
+            continue;
+        }
+        if let HistoryEvent::NativeAutoClassifierReview { payload } = &event {
+            if let Some(reviews) = native_classifier_reviews.as_mut() {
+                reviews.observe(payload);
+            }
             continue;
         }
         if let HistoryEvent::NativeStreamFrame {
@@ -2860,9 +3062,24 @@ async fn pump_stream_inner(
                         // same assistantMessage; a recovered/full response row
                         // builds that list in the driver's full-row path.
                         same_turn_tool_uses: Vec::new(),
+                        native_auto_classifier_verdict: None,
                         refusal_call_boundary: None,
                     };
-                    if let Err(error) = p
+                    if native_classifier_reviews.is_some() {
+                        // The tool block closes before the server returns its
+                        // review. Keep the exact source input and row until the
+                        // terminal response settles the verdict.
+                        pending_native_review.push((
+                            ObservedToolUse {
+                                id: id.clone(),
+                                name: name.clone(),
+                                input: input.clone(),
+                                provider_id: provider_id.clone(),
+                            },
+                            row_id,
+                            dispatch_facts,
+                        ));
+                    } else if let Err(error) = p
                         .executor
                         .add_tool_with_context_owned(
                             id.clone(),
@@ -3009,6 +3226,15 @@ async fn pump_stream_inner(
                     )
                     .await
                 );
+                stop_on_transcript_error!(
+                    dispatch_native_reviewed_tools(
+                        pump.as_mut(),
+                        &turn,
+                        native_classifier_reviews.as_ref(),
+                        pending_native_review,
+                    )
+                    .await
+                );
                 poll_ready_stream_tool_results(&mut pump).await;
                 if completed_reconciled {
                     order_completed_rows(&mut turn, &current_row_by_api_index);
@@ -3050,6 +3276,15 @@ async fn pump_stream_inner(
                 &mut current_row_by_api_index,
                 &mut pending_server_stitch,
                 &mut pump,
+            )
+            .await
+        );
+        stop_on_transcript_error!(
+            dispatch_native_reviewed_tools(
+                pump.as_mut(),
+                &turn,
+                native_classifier_reviews.as_ref(),
+                pending_native_review,
             )
             .await
         );

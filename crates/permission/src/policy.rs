@@ -292,10 +292,13 @@ fn result_reason_with_subcommands(
         PermissionResult::Ask {
             mut prompt,
             pending_classifier_check,
-            metadata,
+            mut metadata,
             ..
         } => {
             if let PermissionDecisionReason::SubcommandResults { reasons } = &reason {
+                if metadata.permission_suggestions.is_some() {
+                    metadata.permission_suggestions = bash_compound_suggestions(tool_name, reasons);
+                }
                 let parts = reasons
                     .iter()
                     .filter(|(_, child)| result_behavior(child) == PermissionBehavior::Ask)
@@ -346,6 +349,24 @@ fn result_reason_with_subcommands(
             }
         }
     }
+}
+
+fn bash_compound_suggestions(
+    tool_name: &str,
+    reasons: &[(Utf16JsonProjection, Box<PermissionResult>)],
+) -> Option<Utf16JsonProjection> {
+    let mut contents = Vec::new();
+    for (_, child) in reasons {
+        if let PermissionResult::Ask { metadata, .. } = child.as_ref() {
+            let suggestions = metadata.permission_suggestions.as_ref()?;
+            let group =
+                crate::allow_suggestion::permission_persistence_rule_set(tool_name, suggestions)?;
+            for rule in group.rules {
+                contents.push(rule.value.rule_content_text()?.to_owned());
+            }
+        }
+    }
+    crate::allow_suggestion::bash_permission_suggestions(tool_name, contents)
 }
 
 #[cfg(feature = "bash-ast")]
@@ -2397,7 +2418,8 @@ impl PermissionPolicy {
                 && rule.source == PermissionRuleSource::McpServerPolicy;
             if !tool_local_only
                 && !remote_policy_bypass
-                && !self.shell_sandbox_auto_allows(tool_name, input)
+                && (mode == PermissionMode::Plan
+                    || !self.shell_sandbox_auto_allows(tool_name, input))
             {
                 *origin = ShellDecisionOrigin::WholeCommand;
                 // 2.1.318 `Ybn`: an ask rule still runs the tool's check.
@@ -2596,12 +2618,14 @@ impl PermissionPolicy {
         // PERM-SBX-WOG-02: on the too-complex/parse-abort branch this runs the
         // strict WOg gate instead of the permissive BAu check (BAu XOR WOg);
         // a normally-parsed command keeps the current BAu behavior.
-        if self.shell_sandbox_auto_allows_decision(
-            tool_name,
-            input,
-            #[cfg(feature = "bash-ast")]
-            bash_ast.as_ref(),
-        ) {
+        if mode != PermissionMode::Plan
+            && self.shell_sandbox_auto_allows_decision(
+                tool_name,
+                input,
+                #[cfg(feature = "bash-ast")]
+                bash_ast.as_ref(),
+            )
+        {
             *origin = ShellDecisionOrigin::WholeCommand;
             return allow_sandbox_auto();
         }
@@ -2803,6 +2827,19 @@ impl PermissionPolicy {
             *origin = ShellDecisionOrigin::WholeCommand;
             return self.resolve_guard_ask(ask, bypass, mode, guard_sources, tool_name);
         }
+        // Plan permits its own plan file above. Other editor calls require a
+        // fresh approval, even when an existing allow rule matches the path.
+        if mode == PermissionMode::Plan && file_tool_kind(tool_name) == FileToolKind::Editor {
+            let path = self
+                .roots
+                .as_ref()
+                .and_then(|roots| input_path_for_tool(tool_name, input, roots));
+            return if bypass {
+                allow_with_mode(mode)
+            } else {
+                ask_plan_mutation(tool_name, path.as_deref())
+            };
+        }
         // 3. Allow. Shell tools need compound aggregation (a single allow rule
         //    matching ONE subcommand must not allow a whole compound command),
         //    so they take a dedicated path rather than the per-rule walk.
@@ -2973,13 +3010,13 @@ impl PermissionPolicy {
         //     `permissionSetup.ts:1462-1500`). In `Plan` mode, the primary
         //     enforcement is that mutating tools are NOT advertised on the wire
         //     (a conversation-layer concern, out of scope here); this is the
-        //     permission-layer backstop. A tool that is NOT on the read-only /
+        //     permission-layer backstop for non-editor tools. A tool that is NOT on the read-only /
         //     planning-safe allowlist ([`crate::mode_policy::is_plan_safe_tool`],
         //     the external `SAFE_YOLO_ALLOWLISTED_TOOLS` subset) and that no
         //     allow rule matched is treated as a state mutation and ASKED about
         //     (NOT denied — matching TS, the user may approve and thereby exit
         //     plan-mode constraints). Deny/ask rules and explicit allow rules
-        //     already won above, so they are preserved. Plan-safe tools fall
+        //     already ran above. Plan-safe tools fall
         //     through to the generic mode fallback below (and the gate's
         //     read-only auto-allow), keeping their existing path.
         // PERM.4 — Plan-mode bypass (claude-code `permissions.ts:1268-1281`,
@@ -3009,23 +3046,17 @@ impl PermissionPolicy {
         {
             return allow_with_mode(PermissionMode::Plan);
         }
+        let bash_command = if matches!(tool_name, "Bash" | "Shell") {
+            shell_command::command_from_input(input)
+        } else {
+            None
+        };
         if mode == PermissionMode::Plan
-            && (!tool_local_only || file_tool_kind(tool_name) == FileToolKind::Editor)
+            && bash_command.is_none()
+            && !tool_local_only
             && !crate::mode_policy::is_plan_safe_tool(tool_name)
         {
-            // 206 splits the plan-mode ask message: a file-WRITE tool (Editor
-            // kind) surfaces `Cannot write to ${path} while in plan mode.` (the
-            // write-permission path, `o` = the resolved target), any other
-            // non-read-only tool surfaces `Cannot call ${name} while in plan
-            // mode.` (the general tool path).
-            let write_path = if file_tool_kind(tool_name) == FileToolKind::Editor {
-                self.roots
-                    .as_ref()
-                    .and_then(|roots| input_path_for_tool(tool_name, input, roots))
-            } else {
-                None
-            };
-            return ask_plan_mutation(tool_name, write_path.as_deref());
+            return ask_plan_mutation(tool_name, None);
         }
         // 4. Mode fallback. `DontAsk` falls through to the generic mode ask here;
         //    the `ask`→`deny` conversion (PERM.1) is applied last in
@@ -3037,7 +3068,7 @@ impl PermissionPolicy {
             {
                 allow_with_mode(PermissionMode::BypassPermissions)
             }
-            _ => ask_with_mode(mode, tool_name),
+            _ => ask_with_mode(mode, tool_name, bash_command),
         }
     }
 
@@ -5772,23 +5803,60 @@ fn ask_with_rule(rule: &PermissionRule, tool_name: &str) -> PermissionResult {
     }
 }
 
-fn ask_with_mode(mode: PermissionMode, tool_name: &str) -> PermissionResult {
+fn ask_with_mode(
+    mode: PermissionMode,
+    tool_name: &str,
+    bash_command: Option<&str>,
+) -> PermissionResult {
+    use crate::allow_suggestion::{bash_permission_suggestions, bash_suggestion_content};
+
+    let (reason, message) = if mode == PermissionMode::Plan && bash_command.is_some() {
+        let message = Utf16JsonProjection::from("This command requires approval");
+        (
+            PermissionDecisionReason::Other {
+                reason: message.clone(),
+            },
+            message,
+        )
+    } else {
+        let message = format!(
+            "Current permission mode ({}) requires approval for this {tool_name} command",
+            mode.title()
+        );
+        (
+            PermissionDecisionReason::PermissionMode { mode },
+            message.into(),
+        )
+    };
+    // A rule saved before entry into Plan must also compose with the
+    // read-only parts of the same command in the new mode.
+    let suggestions = if matches!(
+        mode,
+        PermissionMode::Plan | PermissionMode::Default | PermissionMode::AcceptEdits
+    ) {
+        bash_permission_suggestions(
+            tool_name,
+            bash_command
+                .into_iter()
+                .map(str::trim)
+                .filter(|command| !command.is_empty())
+                .map(bash_suggestion_content),
+        )
+    } else {
+        None
+    };
     PermissionResult::Ask {
-        reason: PermissionDecisionReason::PermissionMode { mode },
+        reason,
         prompt: PermissionPrompt {
             title: format!("Allow {tool_name}?"),
-            // `createPermissionRequestMessage` mode branch (permissions.ts:200):
-            // `Current permission mode (${modeTitle}) requires approval for this
-            // ${tool} command`.
-            message: format!(
-                "Current permission mode ({}) requires approval for this {tool_name} command",
-                mode.title()
-            )
-            .into(),
+            message,
             options: vec!["Allow once".into(), "Always allow".into(), "Deny".into()],
         },
         pending_classifier_check: None,
-        metadata: PermissionMetadata::default(),
+        metadata: PermissionMetadata {
+            permission_suggestions: suggestions,
+            ..PermissionMetadata::default()
+        },
     }
 }
 

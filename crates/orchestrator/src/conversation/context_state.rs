@@ -392,6 +392,11 @@ impl ConversationOrchestrator {
                 .map_err(|error| {
                     HandleError::ActionFailed(format!("persist fixed session mode: {error}"))
                 })?;
+            if let Some(mode) = &self.coordinator_mode {
+                writer.persist_coordinator_mode(mode.is_enabled()).await.map_err(|error| {
+                    HandleError::ActionFailed(format!("persist coordinator mode: {error}"))
+                })?;
+            }
         }
         self.restore_conversation_profile_state_locked(expected, instruction_epoch)
             .await

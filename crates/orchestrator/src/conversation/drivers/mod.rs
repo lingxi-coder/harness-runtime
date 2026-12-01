@@ -1689,14 +1689,28 @@ impl ConversationOrchestrator {
                     settlement.note_tool_user_event(drained.assistant_id);
                 }
                 if let Some((id, model_text, is_error, frame)) = ready_frame.take() {
-                    let release = self.release_tool_frame_with_publication_and_identity(
-                        &id,
-                        &drained.tool,
-                        &model_text,
-                        is_error,
-                        frame,
-                        Some((stored_result.id(), result_timestamp.clone())),
-                    );
+                    let review = settlement.native_classifier_calls.remove(&id);
+                    let release = async {
+                        if let Some(review) = review {
+                            self.record_plan_classifier_result(
+                                &stored_result,
+                                &id,
+                                review,
+                                is_error,
+                                frame.as_ref().and_then(|frame| frame.denial_kind.as_deref()),
+                            )
+                            .await;
+                        }
+                        self.release_tool_frame_with_publication_and_identity(
+                            &id,
+                            &drained.tool,
+                            &model_text,
+                            is_error,
+                            frame,
+                            Some((stored_result.id(), result_timestamp.clone())),
+                        )
+                        .await;
+                    };
                     if let Some(guard) = drained.publication_guard.as_ref() {
                         guard.publish_if_current(Box::pin(release)).await;
                     } else {

@@ -81,6 +81,7 @@ fn field_presence(layer: &SettingsJson) -> Vec<(&'static str, bool)> {
     vec![
         ("autoCompactEnabled", layer.auto_compact_enabled.is_some()),
         ("autoCompactWindow", layer.auto_compact_window.is_some()),
+        ("compactTokenLimits", layer.compact_token_limits.is_some()),
         ("trustedDirectories", layer.trusted_directories.is_some()),
         (
             "additionalDirectories",

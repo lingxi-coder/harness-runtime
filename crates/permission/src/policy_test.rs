@@ -735,8 +735,6 @@ mod tests {
 
     #[test]
     fn plan_mode_keeps_deny_and_allow_rules() {
-        // Plan mode is applied AFTER the rule walks, so explicit rules still bind:
-        // a deny rule denies and an allow rule wins (no backstop) even under Plan.
         let denied = policy_with_roots(
             r#"{ "permissions": { "deny": ["Edit"] } }"#,
             PermissionMode::Default,
@@ -749,15 +747,19 @@ mod tests {
             "a deny rule still binds under plan mode"
         );
         let allowed = policy_with_roots(
-            r#"{ "permissions": { "allow": ["Edit(src/**)"] } }"#,
+            r#"{ "permissions": { "allow": ["Bash(npm -v)"] } }"#,
             PermissionMode::Default,
         );
         assert!(
             matches!(
-                allowed.authorize_with_mode("Edit", &edit("/proj/src/x.rs"), PermissionMode::Plan),
+                allowed.authorize_with_mode(
+                    "Bash",
+                    &bash("pwd; ls -a; node -v; npm -v"),
+                    PermissionMode::Plan,
+                ),
                 PermissionResult::Allow { .. }
             ),
-            "an explicit allow rule wins over the plan backstop"
+            "the permission that covers npm combines with the built-in read-only commands"
         );
     }
 
@@ -1532,20 +1534,13 @@ mod tests {
 
     #[test]
     fn plan_mode_asks_on_bash() {
-        // Plan + Bash → Ask (Bash is not plan-safe). A non-write tool carries the
-        // byte-exact 206 general message `Cannot call ${name} while in plan mode.`
         let p = PermissionPolicy::new(PermissionMode::Plan);
-        match p.authorize("Bash", &bash("rm -rf /")) {
+        match p.authorize("Bash", &bash("npm -v")) {
             PermissionResult::Ask { reason, prompt, .. } => {
-                assert!(matches!(
-                    reason,
-                    PermissionDecisionReason::PermissionMode {
-                        mode: PermissionMode::Plan
-                    }
-                ));
+                assert!(matches!(reason, PermissionDecisionReason::Other { .. }));
                 assert_eq!(
                     prompt.message.string_at("").unwrap_or_default(),
-                    "Cannot call Bash while in plan mode."
+                    "This command requires approval"
                 );
             }
             other => panic!("expected Ask(Plan), got {other:?}"),
@@ -1577,22 +1572,27 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_explicit_allow_rule_wins_over_block() {
-        // An explicit allow rule on Edit still wins in Plan mode (the allow walk
-        // runs before the plan backstop).
+    fn plan_mode_requires_fresh_approval_for_explicitly_allowed_edits() {
         let p = policy_with_roots(
             r#"{ "permissions": { "allow": ["Edit(src/**)"] } }"#,
-            PermissionMode::Plan,
+            PermissionMode::Default,
         );
-        assert!(matches!(
-            p.authorize("Edit", &edit("/proj/src/main.rs")),
-            PermissionResult::Allow { .. }
-        ));
-        // …but an Edit outside the allow scope still trips the plan block (Ask).
-        assert!(matches!(
-            p.authorize("Edit", &edit("/proj/other/x.rs")),
-            PermissionResult::Ask { .. }
-        ));
+        for tool in ["Edit", "Write"] {
+            let input = edit("/proj/src/main.rs");
+            assert!(matches!(
+                p.authorize(tool, &input),
+                PermissionResult::Allow { .. }
+            ));
+            assert!(matches!(
+                p.authorize_with_mode(tool, &input, PermissionMode::Plan),
+                PermissionResult::Ask {
+                    reason: PermissionDecisionReason::PermissionMode {
+                        mode: PermissionMode::Plan
+                    },
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]
@@ -1668,7 +1668,7 @@ mod tests {
         // Mode ask ⇒ mode branch (permissions.ts:200) with the Plan title.
         // MODE-TITLE-BYTES-05: 2.1.211 getModeConfig gives plan.title="Plan"
         // (not "Plan Mode"), interpolated into the ask message.
-        match ask_with_mode(PermissionMode::Plan, "Edit") {
+        match ask_with_mode(PermissionMode::Plan, "Edit", None) {
             PermissionResult::Ask { prompt, .. } => assert_eq!(
                 prompt.message.string_at("").unwrap_or_default(),
                 "Current permission mode (Plan) requires approval for this Edit command"
@@ -3027,6 +3027,33 @@ mod tests {
             ),
             other => panic!("expected sandbox Allow, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn plan_mode_keeps_explicit_rules_and_read_only_checks_under_sandbox() {
+        let policy = policy_with_roots(r#"{ "permissions": {} }"#, PermissionMode::Plan)
+            .with_sandbox_runtime(sandbox_cfg(&[]));
+        assert!(matches!(
+            policy.authorize("Bash", &bash("pwd; ls -a")),
+            PermissionResult::Allow { .. }
+        ));
+        assert!(matches!(
+            policy.authorize("Bash", &bash("pwd; ls -a; node -v; npm -v")),
+            PermissionResult::Ask { .. }
+        ));
+
+        let policy = policy_with_roots(
+            r#"{ "permissions": { "ask": ["Bash"], "allow": ["Bash(npm -v)"] } }"#,
+            PermissionMode::Plan,
+        )
+        .with_sandbox_runtime(sandbox_cfg(&[]));
+        assert!(matches!(
+            policy.authorize("Bash", &bash("pwd; ls -a")),
+            PermissionResult::Ask {
+                reason: PermissionDecisionReason::MatchedRule { .. },
+                ..
+            }
+        ));
     }
 
     /// SBXASK-01 / SBX-ASKWIDE-03: a TOOL-WIDE `ask:["Bash"]` rule is EXEMPTED

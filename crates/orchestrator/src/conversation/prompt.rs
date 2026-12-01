@@ -940,6 +940,66 @@ impl ConversationOrchestrator {
         self.provider_system_prompt_inner(false).await
     }
 
+    async fn coordinator_system_prompt_for_main(&self) -> Option<Utf16JsonProjection> {
+        let mode = self.coordinator_mode.as_ref().filter(|mode| mode.is_enabled())?;
+        if self.lifecycle_runtime.main_thread_agent.read().await.is_some() {
+            return None;
+        }
+        let base_tools = self.tools.available_tools(&self.tool_static_context());
+        let advertised = self.filtered_available_tools().await;
+        let has = |name: &str| advertised.iter().any(|tool| tool.name() == name);
+        let base_has = |name: &str| base_tools.iter().any(|tool| tool.name() == name);
+        let comms = match &self.mcp_registry {
+            Some(registry) => registry.has_comms_roled_server().await,
+            None => false,
+        };
+        let env_enabled = |key| {
+            lingxi_core::host::env::is_env_truthy(std::env::var(key).ok().as_deref())
+        };
+        mode.system_prompt(lingxi_core::host::coordinator_mode::CoordinatorPromptOptions {
+            simple: Self::coordinator_simple_mode(),
+            bash: base_has("Bash"),
+            powershell: base_has("PowerShell"),
+            worker_fanout: lingxi_core::host::subagent_spawn::max_subagent_spawn_depth() > 1,
+            skill: has("Skill"),
+            workflow: has("Workflow"),
+            peers: has("ListAgents"),
+            comms,
+            force_inherit_model: env_enabled(branding::COORDINATOR_FORCE_WORKER_INHERIT_MODEL_ENV)
+                || env_enabled(branding::SUBAGENT_MODEL_FORCE_ENV),
+        })
+        .map(Utf16JsonProjection::from)
+    }
+
+    async fn coordinator_worker_context(&self) -> Option<String> {
+        let mode = self.coordinator_mode.as_ref().filter(|mode| mode.is_enabled())?;
+        let tools = self.tools.available_tools(&self.tool_static_context());
+        let simple = Self::coordinator_simple_mode();
+        let deny_context = self.perms.native_mcp_deny_context().await;
+        let tools = tools.iter()
+            .filter(|tool| {
+                let eligible = match tool.name() {
+                    "Agent" => lingxi_core::host::subagent_spawn::max_subagent_spawn_depth() > 1,
+                    "Bash" | "PowerShell" | "Read" | "Edit" => true,
+                    "Write" | "Glob" | "Grep" | "WebSearch" | "WebFetch" | "NotebookEdit"
+                    | "Skill" | "TodoWrite" | "ToolSearch" | "EnterWorktree" | "ExitWorktree"
+                    | "TaskStop" => !simple,
+                    _ => false,
+                };
+                eligible && !self.is_tool_pool_denied_with_context(tool.as_ref(), &deny_context)
+            })
+            .map(|tool| (tool.name(), tool.search_hint().and_then(|hint| hint.string_at("").map(str::to_owned))))
+            .collect::<Vec<_>>();
+        let servers = match &self.mcp_registry {
+            Some(registry) => registry.snapshot().await.into_iter()
+                .filter(|server| server.status == lingxi_core::host::McpStatus::Connected)
+                .map(|server| mcp::normalization::normalize_name_for_mcp(&server.name))
+                .collect(),
+            None => Vec::new(),
+        };
+        mode.worker_context(&tools, &servers)
+    }
+
     async fn provider_system_prompt_inner(
         &self,
         record_pending_snapshot: bool,
@@ -947,7 +1007,8 @@ impl ConversationOrchestrator {
         lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput,
         lingxi_core::settings::SettingsError,
     > {
-        if let Some(custom) = &self.config.system_prompt_override {
+        let coordinator = self.coordinator_system_prompt_for_main().await;
+        if let Some(custom) = coordinator.as_ref().or(self.config.system_prompt_override.as_ref()) {
             if record_pending_snapshot {
                 crate::request_context::set_pending_prompt_source_vector(None);
                 *self
@@ -1156,7 +1217,8 @@ impl ConversationOrchestrator {
         &self,
     ) -> Result<crate::prompt::RenderedPromptSections, lingxi_core::settings::SettingsError> {
         use crate::prompt::RenderedPromptSections;
-        if let Some(custom) = &self.config.system_prompt_override {
+        let coordinator = self.coordinator_system_prompt_for_main().await;
+        if let Some(custom) = coordinator.as_ref().or(self.config.system_prompt_override.as_ref()) {
             let display = custom
                 .string_at("")
                 .expect("system prompt override must be a JSON string")
@@ -1620,6 +1682,29 @@ impl ConversationOrchestrator {
         if let Some(message) = &context.inline_context {
             messages.retain(|existing| existing.id() != message.id());
             messages.insert(0, message.clone());
+        }
+        // The announced instruction lane keeps durable settings context. The
+        // coordinator inventory is a live query projection, so never persist it
+        // or reuse it after the mode or connected tools change.
+        if context.inline_context.is_none() {
+            const KEY: &str = "coordinator_worker_context";
+            messages.retain(|message| {
+                !matches!(message, ConversationMessage::User { is_meta: true, origin: Some(origin), .. }
+                    if origin.string_at("/type") == Some(KEY))
+            });
+            if let Some(worker_context) = self.coordinator_worker_context().await {
+                if let Some(mut reminder) = render_mod_prompt_context(&projection_object(vec![
+                    ("blocks".into(), projection_array(vec![projection_object(vec![
+                        ("name".into(), "workerToolsContext".into()),
+                        ("text".into(), worker_context.into()),
+                    ])])),
+                ])) {
+                    if let ConversationMessage::User { origin, .. } = &mut reminder {
+                        *origin = Some(projection_object(vec![("type".into(), KEY.into())]));
+                    }
+                    messages.insert(0, reminder);
+                }
+            }
         }
         if let Some(workspace) = self.mobile_workspace_environment_message() {
             messages.insert(0, workspace);
@@ -3125,6 +3210,12 @@ impl ConversationOrchestrator {
                     ),
                 ]));
             }
+        }
+        if let Some(worker_context) = self.coordinator_worker_context().await {
+            blocks.push(projection_object(vec![
+                ("name".into(), "workerToolsContext".into()),
+                ("text".into(), worker_context.into()),
+            ]));
         }
         // Forks inherit the exact parent user-context envelope, including its
         // non-instruction keys. omitClaudeMd replaces only claudeMd later.

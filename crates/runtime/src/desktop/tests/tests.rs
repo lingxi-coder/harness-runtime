@@ -5887,12 +5887,32 @@ async fn build_default_loads_no_memory() {
     );
 }
 
-/// D1 ITEM 4: a coordinator session's assembled system prompt IS the
-/// coordinator prompt (TS `buildEffectiveSystemPrompt` coordinator branch),
-/// carrying the role header + tool names + the worker-tools USER context as a
-/// trailing `<system-reminder>`. The default-session control proves the swap
-/// is load-bearing (a normal session emits the standard prompt, NOT the
-/// coordinator one).
+#[test]
+fn coordinator_system_prompt_matches_claude_code_2_1_332() {
+    use sha2::{Digest, Sha256};
+
+    // Rendered from the 2.1.332 arm64 bundle's local coordinator branch,
+    // with its product name replaced by LingXi before hashing.
+    for (simple, expected) in [
+        (
+            false,
+            "38af7a365cc33dddda02174a703be56f11174a26a59ba4f874a296db68a1064e",
+        ),
+        (
+            true,
+            "98e912e2e7febe718eb46e5516baf10c270a8abcd391008b40dfc7563e956fa0",
+        ),
+    ] {
+        let rendered = coordinator::coordinator_system_prompt(simple);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(rendered.as_bytes())),
+            expected,
+            "coordinator prompt changed for simple={simple}"
+        );
+    }
+}
+
+/// The live mode drives both the system prompt and the worker inventory.
 #[tokio::test]
 async fn coordinator_session_assembles_coordinator_system_prompt() {
     let (_tmp, mut cfg) = test_config(true);
@@ -5923,12 +5943,20 @@ async fn coordinator_session_assembles_coordinator_system_prompt() {
     assert!(sys.contains("**Agent** - Spawn a new worker"));
     assert!(sys.contains("**SendMessage** - Continue an existing worker"));
     assert!(sys.contains("**TaskStop** - Stop a running worker"));
-    // The per-turn worker-tools user context rides along as a system-reminder.
-    assert!(
-        sys.contains("<system-reminder>")
-            && sys.contains("Workers spawned via the Agent tool have access to these tools:"),
-        "coordinator user context must be injected as a system-reminder: {sys}"
-    );
+    assert!(!sys.contains("Workers spawned via the Agent tool have access"));
+    let user_context = rt.orchestrator.additional_context_preview().await.unwrap().unwrap();
+    assert!(user_context.contains("# workerToolsContext\nWorkers spawned via the Agent tool have access to these tools:\n"));
+    assert!(user_context.lines().any(|line| line == "- Read" || line.starts_with("- Read: ")));
+    assert!(!user_context.lines().any(|line| line.starts_with("- SendMessage")));
+    assert!(sys.contains("Load a skill's full instructions inline (read-only:"));
+
+    rt.coordinator_mode.exit();
+    let normal = rt.orchestrator.assemble_system_prompt_preview().await.unwrap();
+    assert!(!normal.contains("You are a **coordinator**."));
+    assert!(!rt.orchestrator.additional_context_preview().await.unwrap()
+        .is_some_and(|context| context.contains("# workerToolsContext")));
+    rt.coordinator_mode.enter();
+    assert_eq!(rt.orchestrator.assemble_system_prompt_preview().await.unwrap(), sys);
 }
 
 /// Control for the above: a DEFAULT session must NOT assemble the coordinator

@@ -1456,7 +1456,10 @@ impl Tool for SkillTool {
             ])));
         }
 
-        if !self.ctx.side_chat {
+        let coordinator_read_only = ctx.agent_id.is_none()
+            && !self.ctx.side_chat
+            && self.ctx.coordinator_mode.as_ref().is_some_and(|mode| mode.is_enabled());
+        if !self.ctx.side_chat && !coordinator_read_only {
             self.loader.skill_invoked(&desc.name, &command_name).await;
         }
 
@@ -1526,7 +1529,7 @@ impl Tool for SkillTool {
                 command_api::BundledPromptContext {
                     project_root: &self.ctx.session_cwd.project_root(),
                     cwd: &cwd,
-                    is_preload: false,
+                    is_preload: coordinator_read_only,
                     main_loop_model: Some(ctx.options.main_loop_model.as_str()),
                     available_tool_names: ctx.available_tool_names.as_deref(),
                     workflow_authoring_base_allowed: false,
@@ -1608,7 +1611,9 @@ impl Tool for SkillTool {
         // scan finds nothing; the inline scan is gated behind a `"!`"` substring
         // fast-path), so the common case is byte-identical to today. MCP-sourced
         // skills (`skip_shell_expansion = true`) skip the call entirely.
-        let mut expanded_prompt = if desc.skip_shell_expansion {
+        let mut expanded_prompt = if coordinator_read_only && !desc.skip_shell_expansion {
+            command_api::shell_expansion::disable_coordinator_skill_shell(&expanded_prompt)
+        } else if desc.skip_shell_expansion {
             expanded_prompt
         } else {
             // Build the shared per-command expansion context: the real host
@@ -1667,6 +1672,35 @@ impl Tool for SkillTool {
                 format!("Base directory for this skill: {skill_dir}\nResolve relative references and assets from this directory; use their exact paths instead of searching the application home directory. Use read-only file tools for skill assets; keep project writes in the project directory.\n\n").into(),
                 expanded_prompt,
             ]);
+        }
+
+        if coordinator_read_only {
+            use lingxi_core::types::{ConversationMessage, MessageId};
+            let units = expanded_prompt.string_units("").expect("skill body is a root string");
+            let message = ConversationMessage::user_meta_js_utf16(
+                MessageId::new(),
+                String::from_utf16_lossy(&units),
+                units,
+            );
+            let output = join_source_parts(&[
+                "Loaded skill instructions (read-only): ".into(),
+                command_name.clone(),
+                ". Nothing was executed; delegate execution to a worker.".into(),
+            ]);
+            return Ok(ToolCallResult {
+                data: projection_object(vec![
+                    ("success".into(), generated_projection(&json!(true))),
+                    ("commandName".into(), command_name),
+                    ("readOnly".into(), generated_projection(&json!(true))),
+                    ("model_content".into(), output),
+                ]),
+                model_content: None,
+                new_messages: vec![message],
+                context_modifier: None,
+                is_error: false,
+                mcp_meta: None,
+                subagent_hooks_fired: false,
+            });
         }
 
         // ── `context: fork` ─────────────────────────────────────────────────

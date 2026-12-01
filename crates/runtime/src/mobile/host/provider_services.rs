@@ -111,6 +111,7 @@ pub(super) fn anthropic_models(default_model: &str) -> Vec<llm_runtime::ModelPro
         "claude-sonnet-4-6".to_string(),
         "claude-haiku-4-5".to_string(),
         "claude-fable-5-1".to_string(),
+        "claude-fable-5-2".to_string(),
     ];
     // The configured default, when it routes here — see `anthropic_route_id`.
     ids.extend(anthropic_route_id(default_model));

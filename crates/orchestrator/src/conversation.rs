@@ -403,6 +403,15 @@ pub trait OrchestratorApiClient: Send + Sync {
         }
     }
 
+    /// Resolved provider/model identity and its catalog-backed default trigger.
+    fn compact_route_limit(
+        &self,
+        _model: &str,
+        _profile: Option<&str>,
+    ) -> Option<(String, Option<u64>)> {
+        None
+    }
+
     /// Keep small provider windows usable; Native Claude overrides this with
     /// its exact 13k buffer, including explicitly configured 100k windows.
     fn compact_threshold(&self, model: &str, profile: Option<&str>, budget: u64) -> u64 {

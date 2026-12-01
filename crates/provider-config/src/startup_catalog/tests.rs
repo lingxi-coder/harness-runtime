@@ -5,6 +5,34 @@ use std::{net::TcpListener, thread};
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../tests/fixtures/startup-catalog.json")).unwrap()
 }
+
+#[test]
+fn embedded_catalog_routes_new_first_party_models() {
+    let home = Home::new();
+    let catalog = StartupCatalog::new(CatalogPlatform::Desktop, "1.0.0", &home.0).snapshot();
+    for (profile, request_model) in [
+        ("anthropic", "claude-fable-5-2"),
+        ("openai", "gpt-6.2-astra"),
+        ("openai", "gpt-6.2-sol"),
+        ("openai-chatgpt", "gpt-6.2-astra"),
+        ("openai-chatgpt", "gpt-6.2-sol"),
+        ("gemini", "gemini-4-hydrogen"),
+        ("gemini", "gemini-4-carbon"),
+        ("gemini", "gemini-4-argon"),
+        ("qwen", "qwen4-max"),
+    ] {
+        assert!(
+            catalog.providers.iter().any(|provider| {
+                provider.profile_name == profile
+                    && provider
+                        .models
+                        .iter()
+                        .any(|model| model.request_model == request_model)
+            }),
+            "missing route {profile}/{request_model}"
+        );
+    }
+}
 fn parsed(
     value: &Value,
     platform: CatalogPlatform,

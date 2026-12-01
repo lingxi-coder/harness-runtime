@@ -48,6 +48,49 @@ impl ConversationOrchestrator {
         (enabled, window.and_then(AutoCompactWindow::tokens))
     }
 
+    /// New overrides are literal input-token triggers. Legacy window settings
+    /// only participate when the exact trigger has not been set.
+    pub(crate) fn resolve_compact_token_limit(
+        &self,
+        model: &str,
+        profile: Option<&str>,
+        settings_window: Option<u64>,
+        enabled: bool,
+    ) -> Result<Option<u64>, llm_runtime::LlmError> {
+        if enabled {
+            if let Some((reference, default)) = self.api.compact_route_limit(model, profile) {
+                let token_limit = self
+                    .model_runtime
+                    .native_model_settings
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .auto_compact
+                    .token_limit_for(&reference);
+                if token_limit.is_some() {
+                    return Ok(token_limit);
+                }
+                let window = compaction::thresholds::resolve_auto_compact_window(
+                    model,
+                    &self.api.active_betas(),
+                    settings_window,
+                    enabled,
+                );
+                if default.is_some()
+                    && !matches!(
+                        window.source,
+                        compaction::thresholds::AutoCompactWindowSource::Env
+                            | compaction::thresholds::AutoCompactWindowSource::Settings
+                    )
+                {
+                    return Ok(default);
+                }
+            }
+        }
+        self.api
+            .compact_input_budget(model, profile, settings_window, enabled)
+            .map(|budget| budget.map(|budget| self.api.compact_threshold(model, profile, budget)))
+    }
+
     pub(crate) async fn current_auto_compact_command_snapshot(
         &self,
     ) -> Result<AutoCompactCommandSnapshot, lingxi_core::host::HandleError> {

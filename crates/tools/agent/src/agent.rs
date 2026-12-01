@@ -1573,14 +1573,9 @@ impl AgentFusionServices {
 /// in `lingxi-coordinator` post-M5).
 pub struct AgentTool {
     ctx: BuiltinToolContext,
-    /// Whether the ADVERTISED input schema keeps `run_in_background` (binary
-    /// `nul` @292883815 — see [`AgentTool::new`]). Schema-only: the async
-    /// DISPATCH gate is `!WA()` alone and is evaluated inline in `call`.
-    advertise_run_in_background: bool,
-    /// `gSn()`'s memoized projection of the advertised schema — the coordinator
-    /// `model` description suffix and the `SUBAGENT_MODEL_FORCE` omission,
-    /// resolved on first use because both read live session state.
-    projected_input_schema: std::sync::OnceLock<Utf16JsonProjection>,
+    background_tasks_disabled: bool,
+    // Mode may change during resume. Keep each schema's borrowed source stable.
+    projected_input_schema: [std::sync::OnceLock<Utf16JsonProjection>; 2],
     /// Executor and per-session terminal receipt factory, configured together.
     /// `None` keeps Fusion disabled on mobile and ordinary registries.
     fusion_services: Option<AgentFusionServices>,
@@ -2381,23 +2376,25 @@ impl AgentTool {
                 .ok()
                 .as_deref(),
         );
-        let is_coordinator = ctx
-            .coordinator_mode
-            .as_ref()
-            .is_some_and(|mode| mode.is_enabled());
-        let fork_feature_enabled =
-            lingxi_core::host::fork_subagent::is_fork_subagent_background_enabled(
-                is_coordinator,
-                lingxi_core::host::session_flags::effective_non_interactive_session(),
-            );
-        let advertise_run_in_background = !background_tasks_disabled && !fork_feature_enabled;
         Self {
             ctx,
-            advertise_run_in_background,
-            projected_input_schema: std::sync::OnceLock::new(),
+            background_tasks_disabled,
+            projected_input_schema: Default::default(),
             fusion_services: None,
             fusion_permission_strategies: Default::default(),
         }
+    }
+
+    fn is_coordinator_mode(&self) -> bool {
+        self.ctx.coordinator_mode.as_ref().is_some_and(|mode| mode.is_enabled())
+    }
+
+    fn advertise_run_in_background(&self, is_coordinator: bool) -> bool {
+        !self.background_tasks_disabled
+            && !lingxi_core::host::fork_subagent::is_fork_subagent_background_enabled(
+                is_coordinator,
+                lingxi_core::host::session_flags::effective_non_interactive_session(),
+            )
     }
 
     /// Attach the complete current Fusion capability. Listing and
@@ -4474,17 +4471,13 @@ impl Tool for AgentTool {
         // `SUBAGENT_MODEL_FORCE` omission) depend on live session state, so the
         // projected schema is memoized per instance the way the binary memoizes
         // the whole builder.
-        self.projected_input_schema.get_or_init(|| {
-            let base = if self.advertise_run_in_background {
+        let is_coordinator = self.is_coordinator_mode();
+        self.projected_input_schema[usize::from(is_coordinator)].get_or_init(|| {
+            let base = if self.advertise_run_in_background(is_coordinator) {
                 &*AGENT_INPUT_SCHEMA_MODEL
             } else {
                 &*AGENT_INPUT_SCHEMA_MODEL_NO_BACKGROUND
             };
-            let is_coordinator = self
-                .ctx
-                .coordinator_mode
-                .as_ref()
-                .is_some_and(|m| m.is_enabled());
             let mut schema = project_agent_input_schema(base, is_coordinator);
             project_agent_effort_schema(
                 &mut schema,
@@ -4767,7 +4760,7 @@ impl Tool for AgentTool {
             },
         };
         let requested_background = self
-            .advertise_run_in_background
+            .advertise_run_in_background(self.is_coordinator_mode())
             .then_some(parsed.run_in_background)
             .flatten();
 

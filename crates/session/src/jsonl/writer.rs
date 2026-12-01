@@ -4429,6 +4429,41 @@ impl JsonlWriter {
         Ok(())
     }
 
+    /// Read the latest coordinator mode while preserving legacy transcript behavior.
+    pub fn recorded_coordinator_mode(rows: &[Utf16JsonProjection]) -> Option<bool> {
+        rows.iter()
+            .rev()
+            .find(|row| row.string_at("/type") == Some("mode"))
+            .and_then(|row| match row.string_at("/mode") {
+                Some("coordinator") => Some(true),
+                Some("normal") => Some(false),
+                _ => None,
+            })
+    }
+
+    /// Write the native coordinator mode record for the active session.
+    pub async fn persist_coordinator_mode(&self, enabled: bool) -> Result<(), WriterError> {
+        let target = self.capture_active_target();
+        let Some(session_id) = Self::metadata_session_id_from_path(&target.0) else {
+            return Ok(());
+        };
+        let mode = if enabled { "coordinator" } else { "normal" };
+        let slot = self.session_metadata_state(&session_id, &target.0).await;
+        let mut state = slot.lock().await;
+        if state.mode.as_deref() == Some(mode) {
+            return Ok(());
+        }
+        let source = Utf16JsonProjection::from_serde_value(&serde_json::json!({
+            "type": "mode",
+            "mode": mode,
+            "sessionId": session_id,
+        }))
+        .map_err(crate::jsonl::exact_json::projection_error)?;
+        self.append_source_side_record_to_target(&source, target).await?;
+        state.mode = Some(mode.into());
+        Ok(())
+    }
+
     /// Persist a complete consume-once reminder checkpoint for its captured
     /// session. Empty checkpoints are ACKs, so older pending state must never
     /// replace one during cancellation or a delayed writer handoff.

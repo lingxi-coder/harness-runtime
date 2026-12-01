@@ -4298,16 +4298,13 @@ impl ConversationOrchestrator {
             if !auto_compact_enabled {
                 return AutomaticCompactOutcome::NotNeeded;
             }
-            let threshold = match self.api.compact_input_budget(
+            let threshold = match self.resolve_compact_token_limit(
                 &model,
                 model_profile.as_deref(),
                 settings_window,
                 auto_compact_enabled,
             ) {
-                Ok(Some(budget)) => compactor.refresh_compact_threshold(
-                    self.api
-                        .compact_threshold(&model, model_profile.as_deref(), budget),
-                ),
+                Ok(Some(limit)) => compactor.refresh_compact_threshold(limit),
                 Ok(None) => return AutomaticCompactOutcome::NotNeeded,
                 Err(error) => {
                     tracing::warn!(%error, "cannot resolve context budget before compaction");
@@ -4315,11 +4312,27 @@ impl ConversationOrchestrator {
                 }
             };
 
-            // Threshold gate: under threshold ⇒ strict no-op. `snip_freed = 0`
-            // because we have done no snip work yet at the call site.
             let (live_context_tokens, estimate) =
                 context_usage::context_token_counts_for_compaction(&snapshot, &usage_metadata);
-            if !force_idle && !compaction::should_auto_compact(estimate, 0, threshold) {
+            // hxr includes server-cleared context in its larger-model test;
+            // reactive allowLastResort below deliberately uses retained Ff.
+            let candidate_blocking = self
+                .api
+                .compact_warning(
+                    estimate,
+                    &model,
+                    model_profile.as_deref(),
+                    settings_window,
+                    auto_compact_enabled,
+                )
+                .is_ok_and(|warning| warning.is_at_blocking_limit);
+
+            // Recover at the provider's blocking limit even when the scheduled
+            // trigger is higher (for example, a shared context window reserves output).
+            if !force_idle
+                && !candidate_blocking
+                && !compaction::should_auto_compact(estimate, 0, threshold)
+            {
                 return AutomaticCompactOutcome::NotNeeded;
             }
 
@@ -4358,18 +4371,6 @@ impl ConversationOrchestrator {
                 .lock()
                 .await
                 .clone();
-            // hxr includes server-cleared context in its larger-model test;
-            // reactive allowLastResort below deliberately uses retained Ff.
-            let candidate_blocking = self
-                .api
-                .compact_warning(
-                    estimate,
-                    &model,
-                    model_profile.as_deref(),
-                    settings_window,
-                    auto_compact_enabled,
-                )
-                .is_ok_and(|warning| warning.is_at_blocking_limit);
             if model_override.is_none()
                 && !force_idle
                 && candidate_blocking

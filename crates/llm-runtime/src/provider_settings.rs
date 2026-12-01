@@ -1221,8 +1221,7 @@ pub fn anthropic_model_profiles() -> Vec<ModelProfile> {
             true,
         ),
         model("claude-haiku-4-5", "claude-haiku-4-5", &[], true),
-        // Fable 5.1 — Anthropic's latest long-horizon reasoning model. Fable 5
-        // is intentionally not retained as an alias or compatibility entry.
+        model("claude-fable-5-2", "claude-fable-5-2", &[], true),
         model("claude-fable-5-1", "claude-fable-5-1", &[], true),
         // Mythos 5.1 shares Fable 5.1's model and remains invite-only.
         model("claude-mythos-5-1", "claude-mythos-5-1", &[], true),
@@ -1966,8 +1965,7 @@ mod tests {
         );
 
         assert_eq!(profile.profile_name, "anthropic");
-        // Sixteen first-party entries, including current Opus 5.5/Fable/Mythos 5.1.
-        assert_eq!(profile.models.len(), 16);
+        assert_eq!(profile.models.len(), 17);
         assert!(profile
             .models
             .iter()

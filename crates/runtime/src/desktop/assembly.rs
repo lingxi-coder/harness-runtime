@@ -2332,6 +2332,11 @@ pub async fn build_with_credential_stack(
     }
     // These independent target owners are no longer needed once identity and
     // metadata have been installed in the writer.
+    let coordinator_resume_mode = captured_target_content.as_ref().and_then(|content| {
+        let metadata =
+            session::JsonlWriter::capture_session_metadata_source(content, &main_session_uuid);
+        session::JsonlWriter::recorded_coordinator_mode(&metadata)
+    });
     drop(captured_target_content);
     drop(target_resume_snapshot);
     if !is_app_chat {
@@ -3341,6 +3346,7 @@ pub async fn build_with_credential_stack(
             bypass_disabled,
             persistent_bypass_consent,
             auto_mode_disabled,
+            auto_mode_during_plan,
             classify_all_shell,
             classifier_auto_mode_settings,
             mut additional_working_dirs,
@@ -3564,6 +3570,7 @@ pub async fn build_with_credential_stack(
         // (the concrete handle is only reachable pre-coercion); it is filled once
         // the orchestrator exists (below).
         let enforcing = permission::PolicyPermissionGate::new(policy, perms);
+        enforcing.update_auto_mode_during_plan(auto_mode_during_plan);
         enforcing.set_classifier_auto_mode_settings(classifier_auto_mode_settings);
         enforcing.set_classifier_host_capabilities(
             lingxi_core::host::permission_gate::PermissionClassifierHostCapabilities {
@@ -4157,52 +4164,21 @@ pub async fn build_with_credential_stack(
     if let Some(team_name) = &cfg.initial_teammate_team_name {
         coordinator.set_team_name(Some(team_name.clone())).await;
     }
-    let coordinator_mode = {
-        let mut mode = coordinator::CoordinatorMode::new();
-        mode.session_started_as_coordinator = cfg.session_started_as_coordinator;
-        if cfg.session_started_as_coordinator {
+    let (coordinator_mode, coordinator_resume_notice) = {
+        let mut mode = coordinator::CoordinatorMode::new().with_analytics_bus(analytics_bus.clone());
+        let env_enabled = ["LINGXI_COORDINATOR_MODE", "CLAUDE_CODE_COORDINATOR_MODE"]
+            .into_iter()
+            .any(|key| coordinator::is_env_truthy(std::env::var(key).ok().as_deref()));
+        mode.session_started_as_coordinator = cfg.session_started_as_coordinator
+            || (cfg.app_invocation.is_none() && cfg.team_invocation.is_none() && env_enabled);
+        if mode.session_started_as_coordinator {
             mode.enter();
         }
-        Arc::new(mode)
+        let notice = mode.match_session_mode(coordinator_resume_mode);
+        (Arc::new(mode), notice)
     };
     let _ = subagent_coordinator_mode_cell.set(coordinator_mode.clone()
         as Arc<dyn lingxi_core::host::coordinator_mode::CoordinatorModeHandle>);
-
-    // (5.46-prompt) D1 ITEM 4: coordinator-mode system prompt + user context.
-    //        Mirrors TS `buildEffectiveSystemPrompt` (systemPrompt.ts:59-75):
-    //        when coordinator mode is active AND nothing has already overridden
-    //        the system prompt (the Rust analog of "no main-thread agent
-    //        definition" + "no explicit overrideSystemPrompt"), swap in the
-    //        coordinator system prompt. `system_prompt_override` being `None` is
-    //        precisely that condition here — the desktop host does not set it for
-    //        a normal session, and a CLI `--system-prompt` / agent override would
-    //        have populated it (TS: `overrideSystemPrompt` wins first). The
-    //        per-turn coordinator USER context (TS `getCoordinatorUserContext`,
-    //        injected at QueryEngine.ts:304) has no per-turn user-context seam in
-    //        this orchestrator yet, so it is appended to the coordinator system
-    //        prompt as a trailing `<system-reminder>` block (the worker-tools
-    //        allow-list + connected-MCP names; scratchpad is omitted — no
-    //        scratchpad gate/path is wired on desktop). A true per-turn
-    //        recomputation is DEFERRED until a per-turn user-context seam exists.
-    if coordinator_mode.is_enabled() && orch_cfg.system_prompt_override.is_none() {
-        let simple = coordinator::is_env_truthy(std::env::var("LINGXI_SIMPLE").ok().as_deref());
-        let mut prompt = coordinator::coordinator_system_prompt(simple);
-        // Connected MCP server names for the worker-tools user context.
-        let mcp_names: Vec<String> = mcp_registry
-            .snapshot()
-            .await
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        if let Some(user_ctx) = coordinator::coordinator_user_context(&mcp_names, None, simple) {
-            // Wrap as a system-reminder, mirroring how claude-code injects
-            // per-turn meta context (`wrapInSystemReminder`).
-            prompt.push_str("\n\n<system-reminder>\n");
-            prompt.push_str(&user_ctx);
-            prompt.push_str("\n</system-reminder>");
-        }
-        orch_cfg.system_prompt_override = Some(prompt.into());
-    }
 
     // (5.46a) M10 (T13): register the `InProcessTeammate` handler DIRECTLY (not
     //        via `register_agent_handlers`) so the coordinator's
@@ -5395,7 +5371,7 @@ pub async fn build_with_credential_stack(
     )
     .await?;
     let coordinator_wiring = ((cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
-        && (lingxi_core::host::env::agent_swarms_enabled() || cfg.session_started_as_coordinator))
+        && (lingxi_core::host::env::agent_swarms_enabled() || coordinator_mode.is_enabled()))
         .then(|| CoordinatorWiring {
             team: coordinator.clone(),
             spawn_seam: spawn_seam.clone(),
@@ -6511,7 +6487,7 @@ pub async fn build_with_credential_stack(
         tools.clone(),
         hooks,
         perms.clone(),
-        output,
+        output.clone(),
         memory,
         cwd.clone(),
     )
@@ -7955,6 +7931,7 @@ pub async fn build_with_credential_stack(
         mod_prompt_output,
     );
     let mut dispatcher = RegistrySlashDispatcher::new(shared_command_registry.clone())
+        .with_coordinator_mode(coordinator_mode.clone())
         .with_command_snapshot_provider(command_snapshot_provider.clone())
         .with_mod_command_interceptor(mod_command_executor)
         .with_skill_prompt_transformer(skill_prompt_transformer)
@@ -8045,6 +8022,9 @@ pub async fn build_with_credential_stack(
     //     registered (the common case). The matching `SessionEnd` is fired by
     //     `DesktopSessionLifecycle::shutdown_and_drain`, or earlier by the REPL
     //     with its precise exit reason; the orchestrator deduplicates both paths.
+    if let Some(notice) = coordinator_resume_notice {
+        output.emit_system_notice(&notice.into(), false).await;
+    }
     let session_start = if cfg.defer_session_start {
         hooks::response::AggregateHookResult::default()
     } else {
@@ -8155,6 +8135,7 @@ pub async fn build_with_credential_stack(
             .with_permission_gate(settings_permission_gate)
             .with_classifier_auto_mode_sources(
                 cfg.setting_source_scope.0,
+                cfg.setting_source_scope.1,
                 cfg.flag_settings.is_some(),
                 cfg.flag_settings_source.clone(),
             )

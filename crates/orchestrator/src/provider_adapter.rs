@@ -678,6 +678,34 @@ impl OrchestratorApiClient for ProviderApiAdapter {
         Ok(Some(native_compact_input_budget(&context, model, window)))
     }
 
+    fn compact_route_limit(
+        &self,
+        model: &str,
+        profile: Option<&str>,
+    ) -> Option<(String, Option<u64>)> {
+        let context = self.service.resolve_context(model, profile).ok()?;
+        let reference = lingxi_core::host::qualified_model_ref(
+            &context.request_model,
+            Some(&context.profile_name),
+        );
+        let recommended = if self.is_first_party_route(model, profile) {
+            lingxi_core::host::auto_compact::anthropic_recommended_token_limit(
+                &context.request_model,
+            )
+        } else {
+            None
+        };
+        let maximum = context
+            .context_window_tokens
+            .filter(|window| *window > 0)
+            .or(context.max_input_tokens.filter(|limit| *limit > 0));
+        let default = match (recommended, maximum) {
+            (Some(recommended), Some(maximum)) => Some(recommended.min(maximum)),
+            (recommended, maximum) => recommended.or(maximum),
+        };
+        Some((reference, default))
+    }
+
     fn compact_threshold(&self, model: &str, profile: Option<&str>, budget: u64) -> u64 {
         if self.is_first_party_route(model, profile)
             && llm_runtime::model::context_window::is_claude_family(model)
@@ -5299,6 +5327,32 @@ mod tests {
             None,
         );
         ProviderApiAdapter::new(Arc::new(service))
+    }
+
+    #[test]
+    fn compact_route_limit_uses_official_recommendation_only_on_its_provider() {
+        let id = "claude-opus-4-6";
+        let mut model = builtin_context_window_model(id);
+        model.metadata.context_window_tokens = Some(1_000_000);
+        let official = make_first_party_context_window_adapter(model.clone(), Vec::new());
+        let custom = make_context_window_adapter_with_profile(
+            "custom-claude",
+            ProviderId::Custom {
+                name: "custom-claude".into(),
+            },
+            ProtocolFamily::AnthropicMessages,
+            "https://example.test",
+            model,
+            Vec::new(),
+        );
+        assert_eq!(
+            official.compact_route_limit(id, Some("anthropic")),
+            Some(("anthropic/claude-opus-4-6".into(), Some(150_000))),
+        );
+        assert_eq!(
+            custom.compact_route_limit(id, Some("custom-claude")),
+            Some(("custom-claude/claude-opus-4-6".into(), Some(1_000_000))),
+        );
     }
 
     #[test]

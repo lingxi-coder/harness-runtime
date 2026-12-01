@@ -2041,6 +2041,28 @@ impl ConversationOrchestrator {
         .await;
     }
 
+    pub(crate) async fn record_plan_classifier_result(
+        &self,
+        result: &ConversationMessage,
+        id: &lingxi_core::types::ToolUseId,
+        review: super::native_classifier_context::PlanClassifierToolReview,
+        is_error: bool,
+        published_denial: Option<&str>,
+    ) {
+        let ConversationMessage::User { content, .. } = result else { return };
+        if !content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == id)
+        }) {
+            return;
+        }
+        let recorded_denial = self.transcript.tool_denial_kinds.lock().await.get(id.as_str()).cloned();
+        self.transcript
+            .plan_classifier_history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_result(result.id(), review, is_error, recorded_denial.as_deref().or(published_denial));
+    }
+
     pub(crate) async fn release_tool_frame_with_publication_and_identity(
         &self,
         id: &lingxi_core::types::ToolUseId,

@@ -24,6 +24,16 @@ it does not stay synchronized with the original. Bot memory and configuration
 belong to that Bot, not the owner's ordinary chats or another Bot. Do not edit
 host-managed settings, persona, router tokens or grants to widen access.
 
+## Model, tools and permissions
+
+- **General** sets the model used for new Bot chats. Effort and Fast are offered for models that advertise those controls. Fast also requires an eligible provider route and account.
+- **Skills** includes the Bot's LingXi API guide and the starter skills for document authoring, planning, artifact design, and `visualize`. Desktop installs these once per Bot and keeps any same-name skill already present. `WebSearch`, `WebFetch`, native file operations (`Read`, `Write`, `Edit`, `Glob`, `Grep`), and `Bash` are built-in tools. Their use follows the current catalog and permissions. `Bash` runs shell commands in desktop Bot chats.
+- **Tools** adds HTTP(S) MCP servers to this Bot. Reopen the Bot's chats after changing its tools. Discover its current tools and schemas before invoking them.
+- **Session permissions** grants actions independently for the Bot's own chats, Personal Chat, Personal Code, or registered projects. Discover scopes with `mcp__bots__session_scopes`. Use `mcp__bots__list_sessions`, `mcp__bots__read_session`, `mcp__bots__create_session`, `mcp__bots__track_session`, and `mcp__bots__send_session_message` when exposed. Sending starts a new turn in the idle destination using that session's permissions. A session ID alone confers no access.
+- **Computer use** is off by default for a Bot. Bot permission, device settings, application approval, and OS permissions all apply. Scope input to the granted application. Revoking the Bot permission closes its idle runtimes so old grants cannot be reused; finish any active turn before changing the setting.
+
+See the [Desktop Bot API guide](https://lingxios.net/docs/api-reference#desktop-bots) for the Desktop integration boundary.
+
 ## Delegation from a Bot session
 
 Only when the current catalog exposes the scoped `bots` MCP router, use its
