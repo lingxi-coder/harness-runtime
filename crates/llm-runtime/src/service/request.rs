@@ -21,6 +21,89 @@ use lingxi_core::types::{is_nested_media_value, ContentBlock, ConversationMessag
 use std::sync::Arc;
 use std::time::Instant;
 
+// The Host admits current files with the same limit and reserves the rest of
+// Gemini's 20 MB wire allowance for system instructions, tools and JSON framing.
+const GEMINI_TEAM_CONTENT_BYTES: usize = 19_000_000;
+
+fn limit_gemini_team_history(
+    messages: &mut [lingxi_llm_client::protocol::ConversationMessage],
+    sources: &[Vec<std::collections::HashSet<lingxi_core::types::MessageId>>],
+    current_row: usize,
+    current_id: lingxi_core::types::MessageId,
+) {
+    use lingxi_llm_client::protocol::{
+        ContentBlock, DocumentSource, ImageSource, MessageRole, VideoSource,
+    };
+    fn previous_file_bytes(block: &ContentBlock) -> usize {
+        match block {
+            ContentBlock::Document {
+                source: DocumentSource::Base64 { data, .. },
+                ..
+            }
+            | ContentBlock::Image {
+                source: ImageSource::Base64 { data, .. },
+            } => data.len(),
+            _ => 0,
+        }
+    }
+
+    let mut bytes: usize = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .map(|block| match block {
+            ContentBlock::Audio { data, .. }
+            | ContentBlock::Video {
+                source: VideoSource::Base64 { data, .. },
+            } => data.len(),
+            ContentBlock::Text { text, .. } => {
+                text.len()
+                    + text
+                        .bytes()
+                        .map(|byte| match byte {
+                            b'"' | b'\\' | b'\t' | b'\r' | b'\n' | 8 | 12 => 1,
+                            0..=31 => 5,
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+            }
+            ContentBlock::TextJsUtf16 {
+                utf16_code_units, ..
+            } => utf16_code_units.len() * 6,
+            _ => previous_file_bytes(block),
+        })
+        .sum();
+    // Preserve file labels and source coordinates. Adjacent input messages can
+    // share a wire row, so use per-block provenance at the current row boundary.
+    let omitted = "[Earlier chat attachment omitted to fit the request]";
+    for (row, (message, origins)) in messages
+        .iter_mut()
+        .zip(sources)
+        .enumerate()
+        .take(current_row + 1)
+    {
+        if message.role != MessageRole::User {
+            continue;
+        }
+        for (block, origin) in message.content.iter_mut().zip(origins) {
+            if bytes <= GEMINI_TEAM_CONTENT_BYTES {
+                return;
+            }
+            if row == current_row && (origin.is_empty() || origin.contains(&current_id)) {
+                continue;
+            }
+            let size = previous_file_bytes(block);
+            if size > omitted.len() {
+                *block = ContentBlock::Text {
+                    text: omitted.into(),
+                    thought_signature: None,
+                    citations: None,
+                };
+                bytes -= size - omitted.len();
+            }
+        }
+    }
+}
+
 pub(super) fn custom_system_prompt(text: Option<&str>) -> Option<crate::SystemPromptInput> {
     text.map(|text| {
         native_custom_system_prompt(
@@ -853,6 +936,16 @@ impl ApiService {
                         message.content.extend(media.iter().cloned());
                         req.execution.request_content_source_ids[index]
                             .extend(media.iter().map(|_| std::iter::once(*id).collect()));
+                        if family
+                            == lingxi_llm_client::protocol::ProtocolFamily::GeminiGenerateContent
+                        {
+                            limit_gemini_team_history(
+                                &mut req.input.messages,
+                                &req.execution.request_content_source_ids,
+                                index,
+                                *id,
+                            );
+                        }
                     }
                 }
             }

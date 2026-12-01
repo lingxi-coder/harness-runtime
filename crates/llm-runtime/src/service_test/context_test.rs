@@ -52,6 +52,110 @@ fn scoped_team_media_reaches_only_the_authorized_source_in_the_main_request() {
     }
 }
 
+#[test]
+fn scoped_team_media_keeps_current_files_when_an_older_pdf_would_exceed_gemini_budget() {
+    use lingxi_core::types::{
+        ContentBlock as HistoryBlock, DocumentSource as HistoryDocument, MessageId,
+    };
+    use lingxi_llm_client::{
+        codecs::{CodecContext, EncodeRequest, RequestMode, WireCodec},
+        protocol::{ContentBlock, DocumentSource, VideoSource},
+        GeminiCodec,
+    };
+
+    let source = MessageId::new();
+    let media = vec![
+        ContentBlock::Audio {
+            format: "wav".into(),
+            data: "AAAA".repeat(350_000),
+        },
+        ContentBlock::Video {
+            source: VideoSource::Base64 {
+                data: "AAAA".repeat(2_800_000),
+                media_type: "video/mp4".into(),
+            },
+        },
+    ];
+    let service = make_adapter_for_protocol_with_transport(
+        ProtocolFamily::GeminiGenerateContent,
+        ProviderId::Gemini,
+        "https://generativelanguage.googleapis.com",
+        "fixture",
+        "gemini-fixture",
+        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+    )
+    .with_scoped_user_media(Some((source, media.into())));
+
+    fn with_pdf(id: MessageId, label: &str, repeats: usize) -> ConversationMessage {
+        let mut message = ConversationMessage::user(id, label.into());
+        if let ConversationMessage::User { content, .. } = &mut message {
+            content.push(HistoryBlock::Document {
+                source: HistoryDocument::Base64 {
+                    media_type: "application/pdf".into(),
+                    data: "AAAA".repeat(repeats),
+                },
+            });
+        }
+        message
+    }
+    let mut request = MessagesCreateRequest::new(
+        "gemini-fixture",
+        None,
+        None,
+        vec![
+            with_pdf(MessageId::new(), "Earlier PDF", 2_800_000),
+            with_pdf(source, "Current PDF and media", 2),
+        ],
+        vec![],
+    );
+    request.opts.query_source = Some("sdk".into());
+    let request = service
+        .build_main_message_request(request, false)
+        .unwrap()
+        .0;
+    let blocks: Vec<_> = request
+        .input
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .collect();
+    assert_eq!(
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Document {
+                    source: DocumentSource::Base64 { data, .. },
+                    ..
+                } => Some(data.len()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [8]
+    );
+    assert!(blocks.iter().any(
+        |block| matches!(block, ContentBlock::Text { text, .. } if text.contains("Earlier PDF"))
+    ));
+    assert!(blocks
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Audio { .. })));
+    assert!(blocks
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Video { .. })));
+    let context = CodecContext::new(
+        request
+            .execution
+            .prompt_projection_profile
+            .as_ref()
+            .unwrap(),
+        "gemini-fixture",
+        RequestMode::Complete,
+    );
+    let size = GeminiCodec
+        .encoded_body_len(EncodeRequest::new(&request.input), &context)
+        .unwrap();
+    assert!(size < 20_000_000);
+}
+
 #[tokio::test]
 async fn token_count_projects_deferred_system_through_real_service_paths() {
     use lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput;
