@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DATA_PROTOCOL_VERSION: u32 = 3;
 pub const DATA_CONTRACT_SHA256: &str =
-    "dd8c57ffd306fff545a7e74654350bdf058d1be693d0239524f98cacb23431c2";
+    "aa21f6f4a4d95e72fc705b573c14a0ece9ed385d9d35033dbc8a88cc2f3ca093";
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(
