@@ -23,7 +23,7 @@ topics load offline through `Skill`, without probing private folders or a CLI.
 | [overview](references/overview.md) | Product surfaces, installable builds, command names |
 | [teams](references/teams.md) | Create or join a team, roles and invites, open a DM, group or channel, send, edit or recall a message, Team Bots, lists and documents |
 | [friends](references/friends.md) | Add a friend by username, email or friend link, requests, block or remove, share a Bot with a friend, invite a friend to a team |
-| [datasets](references/datasets.md) | Data picker, schema and records, fixed/latest/edit grants, data sources and reports, Local App, visualization, Bot and Task bindings |
+| [datasets](references/datasets.md) | Data picker, schema and records, fixed/latest/edit grants, data providers, live datasets and reports, Local App, visualization, Bot and Task bindings |
 | [accounts](references/accounts.md) | Host-global provider accounts and execution routing |
 | [configuration](references/configuration.md) | Settings, permission mode, MCP, hooks, plugins, skills, slash commands |
 | [media](references/media.md) | Camera, microphone, transcription, speech, live assistance |
