@@ -618,10 +618,10 @@ impl TeamProcessStart {
             return Err(TeamProcessError::Cancelled);
         }
         check_executable(worker_executable)?;
-        let _: ChatInputBatch = self
-            .bootstrap
+        // Preparation validated the batch. Recheck the bytes before spawning the worker.
+        self.bootstrap
             .input_batch_ref
-            .read(&self.bootstrap.storage_root)?;
+            .verify(&self.bootstrap.storage_root)?;
         if self.bootstrap.continuation.is_some() {
             // A recorded terminal result is returned as is: no epoch is
             // consumed, no worker is spawned and no model is called.
