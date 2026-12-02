@@ -29,5 +29,6 @@
   {"topic":"datasets","page":"datasets","section":"share-data","queries":["share a dataset","share data","共享数据集","分享数据集","分享数据"]},
   {"topic":"datasets","page":"datasets","section":"conversation-data","queries":["conversation data","会话数据"]},
   {"topic":"datasets","page":"datasets","section":"data-providers","queries":["connect a database","data provider","live dataset","连接数据库","数据源","实时数据集"]},
+  {"topic":"datasets","page":"datasets","section":"agent-data","queries":["query my data","ask the agent about my data","agent data tools","让 Agent 查数据","查询数据集","Agent 数据工具"]},
   {"topic":"datasets","page":"datasets","section":"bindings","queries":["bind a dataset","dataset binding","绑定数据集"]}
 ]

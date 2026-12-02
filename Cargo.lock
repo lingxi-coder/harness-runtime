@@ -2181,6 +2181,7 @@ dependencies = [
  "tool-api",
  "tool-computer-use",
  "tool-cron",
+ "tool-data",
  "tool-file",
  "tool-git-mobile",
  "tool-lsp",
@@ -7036,6 +7037,21 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "tool-data"
+version = "0.12.0"
+dependencies = [
+ "async-trait",
+ "core",
+ "once_cell",
+ "permission",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tool-api",
 ]
 
 [[package]]

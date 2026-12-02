@@ -1,0 +1,5 @@
+{
+  "type": "data_response",
+  "request_id": "00000000-0000-4000-8000-000000000072",
+  "result_json": "{\"result\":{\"rows\":[{\"_record\":\"o1\",\"total\":12}],\"next\":null,\"truncated\":false}}"
+}

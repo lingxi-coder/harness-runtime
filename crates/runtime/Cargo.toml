@@ -85,6 +85,7 @@ desktop = [
     "dep:tool-meta",
     "dep:tool-cron",
     "dep:tool-ui",
+    "dep:tool-data",
     "dep:visualization",
     "dep:private-page",
     "dep:local-app",
@@ -155,6 +156,7 @@ mobile = [
     "dep:tool-cron",
     "dep:cron",
     "dep:tool-ui",
+    "dep:tool-data",
     "dep:visualization",
     "dep:local-app",
     "dep:tool-skill",
@@ -275,6 +277,7 @@ tool-shell-mobile = { path = "../tools/shell-mobile", optional = true }
 tool-skill = { path = "../tools/skill", optional = true }
 tool-task = { path = "../tools/task", optional = true }
 tool-ui = { path = "../tools/ui", optional = true }
+tool-data = { path = "../tools/data", optional = true }
 visualization = { path = "../visualization", optional = true }
 private-page = { path = "../private-page", optional = true }
 local-app = { path = "../local-app", optional = true }

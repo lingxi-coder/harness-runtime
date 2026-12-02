@@ -1251,16 +1251,15 @@ async fn team_data_write_survives_a_worker_restart_with_the_same_step() {
             dataset: "team-orders".into(),
             version: 1,
             write: true,
-            report_review: false,
+            report_review: true,
             handoff_targets: Vec::new(),
         }],
         ..Task::new()
     };
-    let args = json!({"action":"put","dataset":"team-orders","record":"order-1","schemaVersion":1,
-        "expectedRevision":0,"value":{"title":"New order"}});
+    let args = json!({"action":"openReportReview","dataset":"team-orders","release":"r1","group":"Monday"});
     let server = Server::new(vec![
-        Reply::Tool("TeamDataWrite", args.clone()),
-        Reply::Text("Saved the order".into()),
+        Reply::Tool("DataWrite", args.clone()),
+        Reply::Text("Opened the review".into()),
     ])
     .await;
     let disconnected = list_broker(&root, vec![]);
@@ -1294,7 +1293,7 @@ async fn team_data_write_survives_a_worker_restart_with_the_same_step() {
         &root,
         vec![Some(TeamOperationResult {
             succeeded: true,
-            result: json!({"dataset":"team-orders","record":"order-1","schemaVersion":1,"revision":1}),
+            result: json!({"caseId":"case-1","created":true}),
         })],
     );
     let result = run_to_end(

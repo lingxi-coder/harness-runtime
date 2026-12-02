@@ -327,7 +327,7 @@ mod tests {
                     "**See latest**",
                     "**Edit together**",
                     "`dataBindings`",
-                    "**Data sources**",
+                    "**Add provider**",
                     "**Bind Dataset**",
                 ][..],
             ),
@@ -564,7 +564,7 @@ mod tests {
             ("如何转让团队所有者？", "teams#roles"),
             ("如何创建数据集？", "datasets#personal-data"),
             ("怎么在群里分享数据集？", "datasets#share-data"),
-            ("How do I connect a database as a data source?", "datasets#data-sources"),
+            ("How do I connect a database as a data source?", "datasets#data-providers"),
             ("如何给 Local App 绑定数据集？", "datasets#bindings"),
         ] {
             let prompt = render(body(), &question.into());

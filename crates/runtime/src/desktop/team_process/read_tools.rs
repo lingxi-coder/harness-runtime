@@ -177,13 +177,7 @@ impl TeamReadTools {
             names.push(list.write_tool().to_owned());
         }
         if let Some(data) = &self.data {
-            names.push(super::data_tools::READ.to_owned());
-            if data.writable() {
-                names.push(super::data_tools::WRITE.to_owned());
-            }
-            if data.can_handoff() {
-                names.push(super::data_tools::HANDOFF.to_owned());
-            }
+            names.extend(data.names());
         }
         if self.local_apps.is_some() {
             names.push(super::local_app_tools::TOOLS.to_owned());

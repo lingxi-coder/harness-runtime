@@ -20,11 +20,12 @@ pub(super) const LIST_PROPOSE_TOOL: &str = "TeamListProposeChange";
 /// The Bot's choice to leave an unasked message unanswered. A call changes
 /// nothing outside the process, so an unfinished one is replayed like a read.
 pub(super) const NO_REPLY_TOOL: &str = "TeamNoReply";
-pub(super) const READ_ONLY_TOOLS: [&str; 6] = [
+pub(super) const READ_ONLY_TOOLS: [&str; 7] = [
     "TeamChatHistory",
     "TeamKnowledge",
     LIST_READ_TOOL,
-    super::data_tools::READ,
+    tool_data::CATALOG,
+    tool_data::QUERY,
     super::local_app_tools::TOOLS,
     NO_REPLY_TOOL,
 ];
@@ -536,7 +537,7 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
                         ASK_TOOL,
                         LIST_WRITE_TOOL,
                         LIST_PROPOSE_TOOL,
-                        super::data_tools::WRITE,
+                        tool_data::WRITE,
                         super::data_tools::HANDOFF,
                         super::local_app_tools::CALL,
                         super::delegate_tool::DELEGATE,

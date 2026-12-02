@@ -1,0 +1,6 @@
+{
+  "type": "data_request",
+  "request_id": "00000000-0000-4000-8000-000000000072",
+  "call_json": "{\"request\":{\"action\":\"query\",\"dataset\":\"orders\",\"query\":{\"limit\":5}},\"agent\":{\"kind\":\"session\",\"id\":\"s1\"},\"callId\":\"toolu_1\"}",
+  "timeout_ms": 60000
+}

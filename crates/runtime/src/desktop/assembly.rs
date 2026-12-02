@@ -5771,6 +5771,16 @@ pub async fn build_with_credential_stack(
     if let Some(service) = cfg.decision_service.clone() {
         tools_inner.register_builtin(Arc::new(tool_meta::DecisionTool::new(service)));
     }
+    if let Some(host) = cfg
+        .data_host
+        .clone()
+        .filter(|_| cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
+    {
+        permission::install_tool_default_extension(tool_data::permission_rows());
+        for tool in tool_data::tools(host, tool_data::Principal::Owner, main_session_uuid.clone()) {
+            tools_inner.register_builtin(tool);
+        }
+    }
     if let Some(ctx) = visualization_tool_ctx {
         let store = crate::inline_visualization::shared_store(ctx.fs.clone(), &cfg.lingxi_home);
         crate::inline_visualization::register_tool(&mut tools_inner, ctx, store);

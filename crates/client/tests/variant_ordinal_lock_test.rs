@@ -93,6 +93,7 @@ const COMMAND_ORDINALS: &[&str] = &[
     "CancelSessionHandoff",
     "RetrySessionHandoff",
     "SideChatRestore",
+    "DataResponse",
 ];
 
 const EVENTS_SRC: &str = include_str!("../src/protocol/events.rs");
@@ -217,6 +218,8 @@ const EVENT_ORDINALS: &[&str] = &[
     "SessionHandoffFailed",
     "SideChatCheckpoint",
     "PageBlock",
+    "DataRequest",
+    "DataCancel",
 ];
 
 fn variants_in_declaration_order(src: &str, enum_name: &str) -> Vec<String> {

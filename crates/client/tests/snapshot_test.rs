@@ -167,6 +167,10 @@ where
 
 const DECISION_REQUEST_ID: &str = "00000000-0000-4000-8000-000000000071";
 const DECISION_INPUT_JSON: &str = r#"{"state":{"text":"检查 \"quoted\" evidence\n你好😀"},"questions":{"supported":{"type":"binary","instructions":"Does the evidence support the change?"}}}"#;
+const DATA_REQUEST_ID: &str = "00000000-0000-4000-8000-000000000072";
+const DATA_CALL_JSON: &str = r#"{"request":{"action":"query","dataset":"orders","query":{"limit":5}},"agent":{"kind":"session","id":"s1"},"callId":"toolu_1"}"#;
+const DATA_RESULT_JSON: &str =
+    r#"{"result":{"rows":[{"_record":"o1","total":12}],"next":null,"truncated":false}}"#;
 const DECISION_RESULT_JSON: &str = r#"{"result":{"state_revision":0,"answers":{"supported":{"type":"binary","probability":0.8}},"usage":{"input_tokens":24,"output_tokens":null},"actual_model":null,"elapsed_ms":12}}"#;
 
 /// Every `ClientEvent` variant, paired with its golden filename.
@@ -185,6 +189,20 @@ fn event_goldens() -> Vec<(&'static str, ClientEvent)> {
             "event/decision_cancel.json",
             ClientEvent::DecisionCancel {
                 request_id: DECISION_REQUEST_ID.into(),
+            },
+        ),
+        (
+            "event/data_request.json",
+            ClientEvent::DataRequest {
+                request_id: DATA_REQUEST_ID.into(),
+                call_json: DATA_CALL_JSON.into(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
+            "event/data_cancel.json",
+            ClientEvent::DataCancel {
+                request_id: DATA_REQUEST_ID.into(),
             },
         ),
         ("event/provider_accounts_updated.json", ClientEvent::ProviderAccountsUpdated {operation_id: 7, snapshot_json: "{}".into(), error: None}),
@@ -1391,6 +1409,13 @@ fn command_goldens() -> Vec<(&'static str, ClientCommand)> {
             ClientCommand::DecisionResponse {
                 request_id: DECISION_REQUEST_ID.into(),
                 result_json: DECISION_RESULT_JSON.into(),
+            },
+        ),
+        (
+            "command/data_response.json",
+            ClientCommand::DataResponse {
+                request_id: DATA_REQUEST_ID.into(),
+                result_json: DATA_RESULT_JSON.into(),
             },
         ),
         ("command/provider_accounts.json", ClientCommand::ProviderAccounts {operation_id: 7, action: "list".into(), request_json: "{}".into(), credential: None}),

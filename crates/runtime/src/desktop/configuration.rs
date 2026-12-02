@@ -834,6 +834,10 @@ pub struct DesktopConfig {
     pub audio: Option<DesktopAudio>,
     /// Host-owned global Decision service. Only Desktop app hosts inject it.
     pub decision_service: Option<Arc<dyn decision_api::DecisionService>>,
+    /// Host-owned data plane for the Agent data tools (DataCatalog, DataQuery, DataWrite), with
+    /// the signed-in user's authority. Only Desktop app hosts inject it; Local App and Team
+    /// invocations never get it.
+    pub data_host: Option<Arc<dyn tool_data::DataHost>>,
     /// App-scoped host media facade shared by media tools and UI/remote callers.
     pub media_service: Option<Arc<dyn media_api::MediaService>>,
     /// Host-selected native Agent attachment for Conversation-intent media
@@ -1204,6 +1208,10 @@ impl std::fmt::Debug for DesktopConfig {
                 "decision_service",
                 &self.decision_service.as_ref().map(|_| "<configured>"),
             )
+            .field(
+                "data_host",
+                &self.data_host.as_ref().map(|_| "<configured>"),
+            )
             .field("audio", &self.audio.as_ref().map(|_| "<configured>"))
             .field(
                 "media_service",
@@ -1391,6 +1399,7 @@ impl Default for DesktopConfig {
             // registered (only the bridge composition root wires an AudioBridge).
             audio: None,
             decision_service: None,
+            data_host: None,
             media_service: None,
             media_conversation_attachment: None,
             media_agent_handoffs: None,

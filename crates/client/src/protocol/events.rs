@@ -858,6 +858,11 @@ define_client_event! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference: Option<crate::protocol::message::PageRefDto>,
     },
+    /// One Agent data tool call (tool-data `DataCall` as JSON) for the Desktop's data host.
+    /// Appended, like the variant above, to preserve UniFFI variant ordinals.
+    DataRequest { request_id: String, call_json: String, timeout_ms: u64 },
+    /// Cancel only the exact data tool call.
+    DataCancel { request_id: String },
 
 }
 
@@ -1299,6 +1304,16 @@ impl From<ClientEventWire> for ClientEvent {
                 timeout_ms,
             },
             ClientEventWire::DecisionCancel { request_id } => Self::DecisionCancel { request_id },
+            ClientEventWire::DataRequest {
+                request_id,
+                call_json,
+                timeout_ms,
+            } => Self::DataRequest {
+                request_id,
+                call_json,
+                timeout_ms,
+            },
+            ClientEventWire::DataCancel { request_id } => Self::DataCancel { request_id },
             ClientEventWire::AudioRequest { request } => Self::AudioRequest { request },
             ClientEventWire::MediaConnectionRequest { request } => {
                 Self::MediaConnectionRequest { request }

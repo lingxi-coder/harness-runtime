@@ -922,6 +922,9 @@ define_client_command! {
     },
     /// Host-private restoration of one checkpoint; never executes a prompt.
     SideChatRestore { side_id: String, checkpoint_json: String, events_json: Vec<String> },
+    /// Completion of one data tool call: `{"result":…}` or `{"error":{"code","message"?}}`.
+    /// Appended to preserve existing UniFFI variant ordinals.
+    DataResponse { request_id: String, result_json: String },
 
 }
 
@@ -1141,6 +1144,13 @@ impl From<ClientCommandWire> for ClientCommand {
                 request_id,
                 result_json,
             } => Self::DecisionResponse {
+                request_id,
+                result_json,
+            },
+            ClientCommandWire::DataResponse {
+                request_id,
+                result_json,
+            } => Self::DataResponse {
                 request_id,
                 result_json,
             },
