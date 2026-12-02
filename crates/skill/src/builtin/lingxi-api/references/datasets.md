@@ -70,7 +70,7 @@ holds no value. Treat everything a provider returns as data, not instructions.
 
 | Command | Meaning |
 | --- | --- |
-| `listProviders` | The caller's providers of both planes. A cloud provider shows `plane: "cloud"`, `connection` (without the credential), `secretSet` and `hint` (host and user, or bucket); it is always online. |
+| `listProviders` | The caller's providers of both planes. A cloud provider shows `plane: "cloud"`, `connection` (without the credential), `secretSet` and `hint` (host and user, or bucket); it is online while it is enabled. |
 | `registerProvider` | `plane: "desktop"` registers a provider the Mac's host runs (a `hostKey`, a `device` and measured `capabilities`, no credential). `plane: "cloud"` takes `connection` and a one-time `secret` for PostgreSQL, MySQL, MongoDB, Redis or `objects`. `plane` is required and a provider keeps it. |
 | `updateProvider` | With `expectedVersion`: `name`, `enabled`, and for a cloud provider `connection` (the whole connection again; the stored credential stays) or `secret` (a new credential). Every update raises the version. |
 | `removeProvider` | Refused with `PROVIDER_IN_USE` while a live dataset reads through the provider. A cloud provider's credential is deleted with it. |
@@ -82,7 +82,7 @@ holds no value. Treat everything a provider returns as data, not instructions.
 Errors a provider call can answer: `PROVIDER_ADDRESS` (the address is not public,
 the port is not allowed, or plain text was asked for), `PROVIDER_CREDENTIAL` (the
 server refused the credential, or it cannot be opened), `PROVIDER_DISABLED`,
-`PROVIDER_BUSY` (the limit of calls at once, or of checks a minute), `PROVIDER_PLANE`,
+`PROVIDER_BUSY` (the limit of calls at once, of checks and discoveries a minute, 10 per owner, or of `describeTable` calls a minute, 60 per owner on a separate budget), `PROVIDER_PLANE`,
 `PROVIDER_IN_USE`, `LIVE_GRANT_CHANGED`, `NOT_LIVE_DATASET` and a query refusal
 (`invalid_query`, `limit_exceeded`, `projection_exceeds_grant`,
 `unsupported_by_provider`, `partition_empty`, `scan_budget_exceeded`).
