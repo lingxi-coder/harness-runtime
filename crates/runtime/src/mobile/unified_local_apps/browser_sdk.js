@@ -1634,6 +1634,10 @@
         try { window.parent.postMessage({type:'lingxi.dataset.request', id, alias, command, operation}, bridgeOrigin); }
         catch (error) { clearTimeout(timeout); dataWaiters.delete(id); reject(error); }
       });
+    },
+    /** A structured query (select, where, orderBy, groupBy, aggregates, limit, after) on a bound live Dataset. */
+    query(alias, query) {
+      return data.request(alias, {action: 'query', query});
     }
   });
   const files = Object.freeze({pick: pickFiles});

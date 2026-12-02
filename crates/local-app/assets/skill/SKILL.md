@@ -63,7 +63,10 @@ For services, `venv` and step `cwd` are app-relative. Install/build commands ter
 If an application needs a Dataset, use a manifest `dataBindings` alias with
 the host's supported access mode. The user binds that alias to an approved
 Dataset and installation in the native app. Use the host's authenticated
-bridge and preserve operation IDs across retries. Keep credential material
+bridge (`localApp.data.request(alias, command, operation)`; for a filtered,
+sorted or grouped read of a bound live Dataset,
+`localApp.data.query(alias, {select, where, orderBy, groupBy, aggregates, limit, after})`)
+and preserve operation IDs across retries. Keep credential material
 outside page scripts, URLs, manifests and generated assets. See
 `lingxi-api datasets` where the bundled guide is available.
 
