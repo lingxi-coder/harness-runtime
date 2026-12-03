@@ -7,6 +7,7 @@ mod ask_tool;
 mod chat_session;
 mod checkpoint;
 mod data;
+mod history;
 mod data_tools;
 mod decline_tool;
 mod delegate_tool;

@@ -351,6 +351,11 @@ fn message(
 fn source_map(batches: &[ChatInputBatch]) -> BTreeMap<u64, ChatSourceMessage> {
     let mut values = BTreeMap::new();
     for batch in batches {
+        // The archive contains revised historical originals. Older inline copies
+        // must not reappear in a rebuild of the model context.
+        if batch.history.as_ref().is_some_and(|h| h.has_edits) {
+            values.clear();
+        }
         for message in batch.messages.iter().chain(&batch.changes) {
             values.insert(message.seq, message.clone());
         }
@@ -400,7 +405,7 @@ async fn project_batch(
     .map_err(|_| TeamProcessError::Protocol)?;
     let timestamp = format!("{timestamp:.3}");
     let base = |id: uuid::Uuid| serde_json::json!({"type":"user","uuid":id.to_string(),"parentUuid":null,"sessionId":session_id,"timestamp":timestamp,"cwd":cwd,"version":env!("CARGO_PKG_VERSION"),"isSidechain":false,"userType":"external","message":{"role":"user","content":[]}});
-    let sources = if batch.changes.is_empty() {
+    let sources = if !batch.has_source_changes() {
         batch.messages.clone()
     } else {
         let mut row = base(uuid(&format!("team-source-reset:{}", batch.batch_id)));
@@ -416,7 +421,7 @@ async fn project_batch(
         source_map(prior).into_values().collect()
     };
     for source in sources {
-        if batch.changes.is_empty() && own_echo(&source, &batch.scope(), echo_tasks) {
+        if !batch.has_source_changes() && own_echo(&source, &batch.scope(), echo_tasks) {
             continue;
         }
         let msg = message(batch, &source, files)?;
@@ -569,7 +574,7 @@ pub(super) async fn admit(
     if cursor.session_revision != batch.expected_session_revision {
         return Err(TeamProcessError::Protocol);
     }
-    let incoming = if batch.changes.is_empty() {
+    let incoming = if !batch.has_source_changes() {
         batch.messages.clone()
     } else {
         let mut all = rt
@@ -609,7 +614,7 @@ pub(super) async fn admit(
     {
         return Err(TeamProcessError::Capacity);
     }
-    if batch.changes.is_empty()
+    if !batch.has_source_changes()
         && snapshot
             .live_context_tokens
             .saturating_add(incoming_tokens)
@@ -635,7 +640,7 @@ pub(super) async fn admit(
         }
     }
     rt.session_state
-        .append_chat_input(batch)
+        .append_verified_chat_input(batch)
         .await
         .map_err(storage_error)?;
     repair_projection(rt, files).await?;

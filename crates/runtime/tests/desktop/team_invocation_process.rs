@@ -1482,3 +1482,114 @@ async fn files_that_are_not_what_the_batch_says_are_refused_before_anything_is_k
         0
     );
 }
+
+#[tokio::test]
+async fn archived_catchup_dispatches_the_mention_and_the_next_worker_resumes() {
+    use harness_runtime::desktop::session_state::team_chat::ChatHistoryArchive;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, root) = root();
+    let server = Server::new(vec![
+        Reply::Text("First".into()),
+        Reply::Text("Back".into()),
+        Reply::Text("Next".into()),
+    ])
+    .await;
+    run(
+        &root,
+        request(
+            &root,
+            server.endpoint.clone(),
+            uuid::Uuid::new_v4(),
+            batch(0, 1, 0),
+        ),
+    )
+    .await
+    .unwrap();
+    let end = 8260u64;
+    let mut input = batch(end - 1, end, 1);
+    input.from_seq_exclusive = 1;
+    let key = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(
+                &input.team_id,
+                &input.shared_bot_id,
+                &input.conversation_id,
+                input.session_epoch,
+                &input.batch_id,
+                1u64,
+                1u64,
+                end,
+                end,
+                1u64,
+                end - 1,
+                1u64
+            ))
+            .unwrap()
+        )
+    );
+    let directory = root.join("source-history").join(&key);
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut digest = Sha256::new();
+    let mut bytes = 0;
+    for (kind, stop) in [("m", end - 1), ("c", end)] {
+        for start in (1..stop).step_by(128) {
+            let rows = if kind == "m" {
+                let mut rows = batch(start, (start + 128).min(stop), 1).messages;
+                for row in &mut rows {
+                    row.text = "H".repeat(8192);
+                }
+                rows
+            } else {
+                vec![]
+            };
+            let body = serde_json::to_vec(&rows).unwrap();
+            digest.update(Sha256::digest(&body));
+            bytes += body.len();
+            let path = directory.join(format!("{kind}-{start}"));
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    assert!(bytes > 64 * 1024 * 1024);
+    input.history = Some(ChatHistoryArchive {
+        key,
+        sha256: format!("{:x}", digest.finalize()),
+        through_seq: end - 1,
+        from_change_seq: 1,
+        generation: 1,
+        has_edits: false,
+    });
+    let caught = run(
+        &root,
+        request(&root, server.endpoint.clone(), uuid::Uuid::new_v4(), input),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (caught.outcome, caught.cursor.last_message_seq),
+        (TeamProcessOutcome::Completed, end)
+    );
+    let next = run(
+        &root,
+        request(
+            &root,
+            server.endpoint.clone(),
+            uuid::Uuid::new_v4(),
+            batch(end, end + 1, 2),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (next.outcome, next.cursor.last_message_seq),
+        (TeamProcessOutcome::Completed, end + 1)
+    );
+    let records = server.requests.lock().unwrap();
+    assert_eq!(records.len(), 3);
+    let answer = records[1].body.to_string();
+    assert!(answer.contains("SOURCE_8260") && answer.contains("8259"));
+    assert!(!answer.contains(&"H".repeat(8192)));
+    assert!(records[2].body.to_string().contains("SOURCE_8261"));
+}
