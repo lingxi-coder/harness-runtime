@@ -558,6 +558,33 @@ pub(super) async fn repair_projection(
     }
     Ok(())
 }
+/// A usage sample belongs to an earlier provider request. Freshly restored
+/// shared messages and the current tool/prompt prefix can already exceed it.
+fn admission_tokens(snapshot: &lingxi_core::host::ContextUsageSnapshot) -> (u64, u64) {
+    use lingxi_core::host::ContextUsageCategoryKind as Kind;
+    let mut prefix = 0u64;
+    let mut messages = 0u64;
+    for row in &snapshot.breakdown {
+        match row.kind {
+            Kind::SystemPrompt
+            | Kind::SystemTools
+            | Kind::McpTools
+            | Kind::MemoryFiles
+            | Kind::Skills => prefix = prefix.saturating_add(row.tokens),
+            Kind::Messages => messages = messages.saturating_add(row.tokens),
+            Kind::FreeSpace | Kind::AutocompactBuffer => {}
+        }
+    }
+    let fixed = prefix
+        .max(2048)
+        .max(snapshot.live_context_tokens.saturating_sub(messages));
+    (
+        fixed,
+        fixed
+            .saturating_add(messages)
+            .max(snapshot.live_context_tokens),
+    )
+}
 /// Static capacity admission includes the configured model window, real current
 /// prompt/tool overhead and full current batch; no cursor changes on failure.
 pub(super) async fn admit(
@@ -601,12 +628,7 @@ pub(super) async fn admit(
             u64::from(profile.context_window_tokens())
         });
     let reserve = u64::from(profile.output_quota().max_output_tokens_per_request()) + 2048;
-    let current_history = rt.orchestrator.session().lock().await.history.clone();
-    let history_tokens = compaction::grouping::estimate_tokens_for_range(&current_history) as u64;
-    let fixed = snapshot
-        .live_context_tokens
-        .saturating_sub(history_tokens)
-        .max(2048);
+    let (fixed, live) = admission_tokens(&snapshot);
     if incoming_tokens
         .saturating_add(fixed)
         .saturating_add(reserve)
@@ -615,11 +637,7 @@ pub(super) async fn admit(
         return Err(TeamProcessError::Capacity);
     }
     if !batch.has_source_changes()
-        && snapshot
-            .live_context_tokens
-            .saturating_add(incoming_tokens)
-            .saturating_add(reserve)
-            > window
+        && live.saturating_add(incoming_tokens).saturating_add(reserve) > window
     {
         rt.orchestrator
             .force_compact_with_cancel(cancel)
@@ -630,8 +648,8 @@ pub(super) async fn admit(
             .context_usage_snapshot()
             .await
             .map_err(storage_error)?;
-        if after
-            .live_context_tokens
+        let (_, live_after) = admission_tokens(&after);
+        if live_after
             .saturating_add(incoming_tokens)
             .saturating_add(reserve)
             > window
