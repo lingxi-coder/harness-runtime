@@ -206,7 +206,20 @@ impl ChatVisualization {
             })
     }
 }
-/// This is the exact model input fact, not a queryable replica of the Chat.
+/// Immutable, scope-bound pages holding the older portion of an unusually large admission.
+/// The journal commits this digest and both source cursors in the same event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatHistoryArchive {
+    pub key: String,
+    pub sha256: String,
+    pub through_seq: u64,
+    pub from_change_seq: u64,
+    pub generation: u64,
+    pub has_edits: bool,
+}
+
+/// The admitted source interval. Oversized older history is retained in verified private pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChatInputBatch {
@@ -222,6 +235,8 @@ pub struct ChatInputBatch {
     pub last_change_seq: u64,
     pub bootstrap: bool,
     pub current_message_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<ChatHistoryArchive>,
     pub messages: Vec<ChatSourceMessage>,
     pub changes: Vec<ChatSourceMessage>,
     /// Files of Chat messages given to the model together with this batch's current message.
@@ -229,6 +244,9 @@ pub struct ChatInputBatch {
     pub files: Vec<ChatInputFile>,
 }
 impl ChatInputBatch {
+    pub(crate) fn has_source_changes(&self) -> bool {
+        !self.changes.is_empty() || self.history.as_ref().is_some_and(|h| h.has_edits)
+    }
     pub fn scope(&self) -> BotChatScope {
         BotChatScope {
             team_id: self.team_id.clone(),
@@ -241,6 +259,29 @@ impl ChatInputBatch {
         format!("team-chat-input:{}", self.batch_id)
     }
     pub fn validate(&self, session_id: SessionId) -> Result<(), CostPersistError> {
+        let inline_from = match &self.history {
+            None => self.from_seq_exclusive,
+            Some(history) => {
+                let hex = |s: &str| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                };
+                if self.bootstrap
+                    || !hex(&history.key)
+                    || !hex(&history.sha256)
+                    || history.generation == 0
+                    || history.generation > MAX_SAFE
+                    || history.from_change_seq > self.last_change_seq
+                    || history.through_seq < self.from_seq_exclusive
+                    || history.through_seq >= self.to_seq_inclusive
+                    || !self.changes.is_empty()
+                {
+                    return Err(rejected("invalid archived Chat input range"));
+                }
+                history.through_seq
+            }
+        };
         if self.schema_version != 1
             || !id(&self.batch_id)
             || self.scope().session_id()? != session_id
@@ -248,7 +289,7 @@ impl ChatInputBatch {
             || self.to_seq_inclusive > MAX_SAFE
             || self.last_change_seq > MAX_SAFE
             || self.to_seq_inclusive <= self.from_seq_exclusive
-            || self.to_seq_inclusive - self.from_seq_exclusive != self.messages.len() as u64
+            || self.to_seq_inclusive - inline_from != self.messages.len() as u64
             || (self.bootstrap
                 && self.from_seq_exclusive != self.to_seq_inclusive.saturating_sub(200))
             || self.messages.last().map(|m| &m.message_id) != Some(&self.current_message_id)
@@ -289,8 +330,7 @@ impl ChatInputBatch {
             if !author_valid
                 || !id(&message.message_id)
                 || !id(&message.change_id)
-                || (index < self.messages.len()
-                    && message.seq != self.from_seq_exclusive + index as u64 + 1)
+                || (index < self.messages.len() && message.seq != inline_from + index as u64 + 1)
                 || (index >= self.messages.len()
                     && (message.seq == 0 || message.seq > self.from_seq_exclusive))
                 || message.change_seq == 0
@@ -379,6 +419,10 @@ impl BotChatCursor {
             .changes
             .iter()
             .any(|m| m.change_seq <= self.last_change_seq)
+            || batch
+                .history
+                .as_ref()
+                .is_some_and(|h| h.from_change_seq != self.last_change_seq)
             || batch.expected_session_revision != self.session_revision
             || batch.last_change_seq < self.last_change_seq
             || (self.session_revision == 0 && !batch.bootstrap)
@@ -433,6 +477,17 @@ impl SessionStateCoordinator {
             .collect()
     }
     pub async fn append_chat_input(
+        &self,
+        batch: ChatInputBatch,
+    ) -> Result<ChatInputAck, CostPersistError> {
+        if batch.history.is_some() {
+            return Err(rejected(
+                "archived Chat input requires verified source pages",
+            ));
+        }
+        self.append_verified_chat_input(batch).await
+    }
+    pub(crate) async fn append_verified_chat_input(
         &self,
         batch: ChatInputBatch,
     ) -> Result<ChatInputAck, CostPersistError> {
@@ -544,6 +599,7 @@ mod tests {
             last_change_seq: to,
             bootstrap: revision == 0,
             current_message_id: format!("message_{to:04}"),
+            history: None,
             changes: Vec::new(),
             files: Vec::new(),
             messages: ((from + 1)..=to)

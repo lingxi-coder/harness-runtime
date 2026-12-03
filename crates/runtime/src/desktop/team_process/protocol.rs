@@ -144,6 +144,7 @@ pub(super) fn validate_private_data_input(
         return Err(TeamProcessError::Protocol);
     };
     if batch.batch_id != task_id
+        || batch.history.is_some()
         || !batch.bootstrap
         || !batch.files.is_empty()
         || !batch.changes.is_empty()

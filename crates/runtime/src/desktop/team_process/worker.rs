@@ -87,6 +87,10 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
     batch
         .validate(profile.session_id())
         .map_err(|_| TeamProcessError::Protocol)?;
+    if bootstrap.private_data && batch.history.is_some() {
+        return Err(TeamProcessError::Protocol);
+    }
+    super::history::verify(&bootstrap.storage_root, &batch)?;
     let knowledge: Vec<super::TeamKnowledgeDocument> =
         bootstrap.knowledge_ref.read(&bootstrap.storage_root)?;
     super::read_tools::validate_knowledge(&knowledge)?;
@@ -483,6 +487,7 @@ async fn run(
         return Err(error);
     }
     let usage_before = rt.cost().await;
+    let archived_history = batch.history.as_ref().map(|h| h.through_seq);
     let current_message_id = batch.current_message_id.clone();
     let (scope, batch_id) = (batch.scope(), batch.batch_id.clone());
     if resumed.is_none() {
@@ -500,6 +505,11 @@ async fn run(
     let input = format!(
         "Respond to shared Chat message {current_message_id}. The original messages above include complete author identity and original timestamps. Read older Chat history before asking anyone to repeat missing earlier context. Use the published knowledge, Chat history, and tools authorized for this task. Produce a useful Markdown answer."
     );
+    let input = if let Some(end) = archived_history {
+        format!("{input} This admission archived older conversation history through sequence {end}. Use the Chat history tool for original text and edits when relevant.")
+    } else {
+        input
+    };
     let input = if visualization.is_some() {
         format!(
             "{input} When an interactive chart or form is helpful, use {} and include a brief Markdown reply.",
