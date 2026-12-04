@@ -69,6 +69,8 @@ pub enum TeamOperationTool {
     /// Write: a request to one offered Bot that does not wait for its reply,
     /// sent once by the host.
     Delegate,
+    /// A schedule action, with a durable call identity for the host receipt.
+    ChatSchedule,
 }
 
 /// One request to the host's shared-list service. `logical_step_id` is present
@@ -124,6 +126,11 @@ impl TeamOperationRequest {
                         .as_deref()
                         .is_none_or(|step| valid_step(task_id, step))
                     && super::local_app_tools::request_app(self.tool, &self.arguments).is_some()
+            }
+            (TeamOperationTool::ChatSchedule, Some(step)) => {
+                self.approval_ref.is_none()
+                    && valid_step(task_id, step)
+                    && super::schedule_tool::validate_arguments(&self.arguments).is_ok()
             }
             (TeamOperationTool::Delegate, Some(step)) => {
                 self.approval_ref.is_none()

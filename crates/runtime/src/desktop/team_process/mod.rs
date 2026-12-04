@@ -7,14 +7,15 @@ mod ask_tool;
 mod chat_session;
 mod checkpoint;
 mod data;
-mod history;
 mod data_tools;
 mod decline_tool;
 mod delegate_tool;
+mod history;
 mod interaction;
 pub(crate) mod list_tools;
 mod local_app_tools;
 pub(crate) mod read_tools;
+mod schedule_tool;
 use crate::desktop::session_state::team_chat::{BotChatCursor, BotChatScope, ChatInputBatch};
 pub use chat_session::{inspect_scope, inspect_task, recover_result};
 pub use checkpoint::{
@@ -31,6 +32,7 @@ pub use local_app_tools::TeamLocalAppOffer;
 pub use read_tools::{
     TeamChatQuery, TeamChatReadRequest, TeamChatReadResult, TeamKnowledgeDocument,
 };
+pub use schedule_tool::{TeamScheduleManagement, TeamScheduledOccurrence};
 pub(super) mod model;
 pub use accounts::TeamAccountEnvelope;
 pub use model::TeamModelRoute;
@@ -125,6 +127,10 @@ pub struct TeamProcessRequest {
     /// pauses the task. Ignored on routes without continuation support, since
     /// a paused task could never be continued there.
     pub ask_requester: bool,
+    /// A trusted grant for a directly addressed human request in this Chat.
+    pub schedule_management: Option<TeamScheduleManagement>,
+    /// Saved task for this occurrence, independent of the history anchor.
+    pub scheduled_occurrence: Option<TeamScheduledOccurrence>,
     /// Offer the Bot the published shared list: one tool reads it and one
     /// changes it through the Team operation ledger. Ignored on routes without
     /// continuation support, where an interrupted write could not be finished.
@@ -423,6 +429,8 @@ impl TeamProcessStart {
         request: TeamProcessRequest,
     ) -> Result<Self, TeamProcessError> {
         if !protocol::private_data_scope(storage_root, &request.scope, &request.task_id)
+            || request.schedule_management.is_some()
+            || request.scheduled_occurrence.is_some()
             || request.ask_requester
             || request.shared_list.is_some()
             || !request.shared_data.is_empty()
@@ -500,6 +508,14 @@ impl TeamProcessStart {
         if request.addressed && !request.may_decline {
             return Err(TeamProcessError::Protocol);
         }
+        schedule_tool::validate_context(
+            request.schedule_management.as_ref(),
+            request.scheduled_occurrence.as_ref(),
+            &batch,
+            private_data,
+            request.may_decline,
+            request.addressed,
+        )?;
         let batch_id = batch.batch_id.clone();
         let protocol = request.model.route.model_protocol;
         let bootstrap = Bootstrap {
@@ -530,6 +546,8 @@ impl TeamProcessStart {
                 .for_worker(&profile.scope_root().join("home"))?,
             continuation,
             private_data,
+            schedule_management: request.schedule_management,
+            scheduled_occurrence: request.scheduled_occurrence,
             ask_requester: request.ask_requester
                 && checkpoint::route_supports_continuation(protocol),
             shared_list: match request.shared_list {
@@ -694,6 +712,7 @@ impl TeamProcessStart {
                 &self.bootstrap.shared_data,
                 &self.bootstrap.local_apps,
                 &self.bootstrap.delegates,
+                self.bootstrap.schedule_management.is_some(),
                 self.bootstrap
                     .shared_list
                     .as_ref()
@@ -752,6 +771,7 @@ async fn broker_exchange(
     shared_data: &[TeamDatasetOffer],
     local_apps: &[TeamLocalAppOffer],
     delegates: &[TeamDelegateOffer],
+    schedule_management: bool,
     approval: TeamListApproval,
 ) -> Result<TeamProcessResult, TeamProcessError> {
     use protocol::{ParentFrame, WorkerFrame};
@@ -821,6 +841,9 @@ async fn broker_exchange(
                     TeamOperationTool::LocalAppTools | TeamOperationTool::LocalAppCall
                 ) && !local_app_tools::permitted(local_apps, request.tool, &request.arguments)
                 {
+                    return Err(TeamProcessError::Protocol);
+                }
+                if request.tool == TeamOperationTool::ChatSchedule && !schedule_management {
                     return Err(TeamProcessError::Protocol);
                 }
                 if request.tool == TeamOperationTool::Delegate
@@ -937,9 +960,25 @@ impl Drop for WorkerGroupGuard {
     }
 }
 
+/// Both packaged binaries expose the same side-effect-free compatibility probe.
+pub(crate) fn chat_schedules_capability_probe() -> bool {
+    if cfg!(target_os = "macos")
+        && std::env::args_os()
+            .skip(1)
+            .eq([std::ffi::OsStr::new("--chat-schedules-capability")])
+    {
+        println!("chat-schedules-v1");
+        return true;
+    }
+    false
+}
+
 /// Entry point of the private binary. Errors return a fixed exit code; provider
 /// bodies, credentials and arbitrary diagnostics are never written to stdio.
 pub fn worker_main() -> i32 {
+    if chat_schedules_capability_probe() {
+        return 0;
+    }
     match worker::main() {
         Ok(()) => 0,
         Err(error) => {
@@ -1165,6 +1204,7 @@ mod local_app_broker_tests {
             &[],
             apps,
             delegates,
+            false,
             TeamListApproval::None,
         ));
         let worker = async {

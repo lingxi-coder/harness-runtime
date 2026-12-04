@@ -139,6 +139,8 @@ impl Task {
             shared_list: self.list.clone(),
             shared_data: self.data.clone(),
             local_apps: self.apps.clone(),
+            schedule_management: None,
+            scheduled_occurrence: None,
             delegates: self.delegates.clone(),
             visualizations: false,
         }
@@ -3039,4 +3041,164 @@ async fn a_resumed_delegation_is_not_sent_when_no_bot_is_offered_any_more() {
         "no delegation tool without an offer"
     );
     assert_eq!(tool_results(&second).len(), 1);
+}
+
+#[tokio::test]
+async fn chat_schedule_creation_is_scoped_and_uses_a_durable_receipt() {
+    use harness_runtime::desktop::team_process::TeamScheduleManagement;
+    let (_temp, root) = root();
+    let task = Task::new();
+    let args = json!({"action":"create","title":"Morning report","cron":"0 8 * * 1-5","prompt":"Summarize new incidents."});
+    let receipt = json!({"schedule":{"id":"schedule_001","title":"Morning report","cron":"0 8 * * 1-5","timeZone":"Asia/Shanghai","revision":1,"nextRunAt":1796620800000u64}});
+    let server = Server::new(vec![
+        Reply::Tool("TeamChatSchedule", args),
+        Reply::Text("Saved the morning report.".into()),
+    ])
+    .await;
+    let broker = list_broker(
+        &root,
+        vec![Some(TeamOperationResult {
+            succeeded: true,
+            result: receipt,
+        })],
+    );
+    let request = || {
+        let mut request = task.request(&root, task.chat_model(&server.endpoint));
+        request.schedule_management = Some(TeamScheduleManagement {
+            time_zone: Some("Asia/Shanghai".into()),
+        });
+        request
+    };
+    let interrupted = list_broker(&root, vec![]);
+    let (handle, cancel) = launch(
+        TeamProcessStart::prepare(&root, request()).unwrap(),
+        interrupted.clone(),
+    );
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while interrupted.operations.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    kill(handle, cancel).await;
+    let first = interrupted.operations.lock().unwrap()[0].clone();
+    assert!(first.1);
+    let state = checkpoint(&root, &task);
+    assert!(state.continuable, "{:?}", state.reason);
+    let resumed = TeamProcessStart::prepare_continuation(
+        &root,
+        request(),
+        TeamContinuation {
+            epoch: 2,
+            expected_checkpoint_digest: state.checkpoint_digest,
+            answer: None,
+        },
+    )
+    .unwrap();
+    let result = run_to_end(resumed, broker.clone()).await.unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    let ops = broker.operations.lock().unwrap();
+    assert_eq!(ops.len(), 1);
+    assert!(ops[0].1);
+    assert_eq!(ops[0].0.tool, TeamOperationTool::ChatSchedule);
+    assert_eq!(
+        ops[0].0.logical_step_id,
+        Some(format!("{}/t0/c0", task.task_id))
+    );
+    assert_eq!(first.0.arguments, ops[0].0.arguments);
+    assert_eq!(first.0.logical_step_id, ops[0].0.logical_step_id);
+    assert_eq!(ops[0].0.arguments["timeZone"], "Asia/Shanghai");
+    let requests = server.requests.lock().unwrap();
+    assert!(tool_names(&requests[0].body).contains(&"TeamChatSchedule".to_owned()));
+    assert!(result_text(&tool_results(&requests[1].body)[0]).contains("1796620800000"));
+}
+
+#[tokio::test]
+async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
+    use harness_runtime::desktop::team_process::{TeamScheduleManagement, TeamScheduledOccurrence};
+    let (_temp, root) = root();
+    let mut task = Task::new();
+    task.input.messages.last_mut().unwrap().author = serde_json::from_value(
+        json!({"kind":"shared_bot","sharedBotId":"sharedbot_01","displayName":"Research"}),
+    )
+    .unwrap();
+    let server = Server::new(vec![Reply::Text("Today's incidents.".into())]).await;
+    let request = || task.request(&root, task.chat_model(&server.endpoint));
+    let mut denied = request();
+    denied.schedule_management = Some(TeamScheduleManagement { time_zone: None });
+    assert!(matches!(
+        TeamProcessStart::prepare(&root, denied),
+        Err(TeamProcessError::Protocol)
+    ));
+    let mut due = request();
+    due.scheduled_occurrence = Some(TeamScheduledOccurrence {
+        schedule_id: "schedule_001".into(),
+        scheduled_for: now_ms(),
+        prompt: "Summarize today's incidents.".into(),
+        post_id: None,
+    });
+    let result = run_to_end(
+        TeamProcessStart::prepare(&root, due).unwrap(),
+        Arc::new(Broker::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    let requests = server.requests.lock().unwrap();
+    let body = &requests[0].body;
+    assert!(!tool_names(body).contains(&"TeamChatSchedule".to_owned()));
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert!(last["content"]
+        .to_string()
+        .contains("Summarize today's incidents."));
+    assert!(!last["content"]
+        .to_string()
+        .contains("Respond to shared Chat message"));
+    assert!(messages
+        .iter()
+        .any(|m| m["content"].to_string().contains("SOURCE_0002")));
+}
+
+#[test]
+fn chat_schedule_operations_require_an_exact_action_and_private_task_step() {
+    let op = |args: Value, step: Option<&str>| TeamOperationRequest {
+        id: "request-1".into(),
+        tool: TeamOperationTool::ChatSchedule,
+        logical_step_id: step.map(str::to_owned),
+        approval_ref: None,
+        arguments: args,
+    };
+    let check = |args| {
+        op(args, Some("task_1/t0/c0"))
+            .validate("task_1", TeamListApproval::None)
+            .is_ok()
+    };
+    assert!(check(json!({"action":"list"})));
+    assert!(!check(json!({"action":"list","teamId":"other-team"})));
+    assert!(!check(
+        json!({"action":"create","title":"x","prompt":"y","cron":"0 7 * * *"})
+    ));
+    assert!(check(
+        json!({"action":"create","title":"x","prompt":"y","cron":"0 7 * * *","timeZone":"Asia/Shanghai"})
+    ));
+    assert!(!check(
+        json!({"action":"create","title":"x","prompt":"y".repeat(8193),"cron":"0 7 * * *","timeZone":"Asia/Shanghai"})
+    ));
+    for action in ["pause", "resume", "cancel", "update"] {
+        assert!(!check(json!({"action":action,"scheduleId":"schedule_01"})));
+        let mut args = json!({"action":action,"scheduleId":"schedule_01","expectedRevision":1});
+        if action == "update" {
+            assert!(!check(args.clone()));
+            args["title"] = json!("updated");
+        }
+        assert!(check(args));
+    }
+    for step in [None, Some("another-task/t0/c0")] {
+        assert!(op(json!({"action":"list"}), step)
+            .validate("task_1", TeamListApproval::None)
+            .is_err());
+    }
 }

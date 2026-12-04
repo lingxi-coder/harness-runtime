@@ -102,7 +102,8 @@ impl TeamChatReadResult {
                 m.seq == 0
                     || m.created_at == 0
                     || m.change_seq == 0
-                    || (m.recalled == Some(true) && (!m.text.is_empty() || m.resource_ref.is_some()))
+                    || (m.recalled == Some(true)
+                        && (!m.text.is_empty() || m.resource_ref.is_some()))
                     || m.visualization.as_ref().is_some_and(|value| {
                         m.recalled == Some(true) || !value.is_valid(&m.message_id)
                     })
@@ -158,6 +159,7 @@ pub(crate) struct TeamReadTools {
     pub(super) local_apps: Option<Arc<super::local_app_tools::TeamLocalAppTools>>,
     /// Present when the host offers this run other Bots to delegate to.
     pub(super) delegate: Option<Arc<super::delegate_tool::TeamDelegateTools>>,
+    pub(super) schedule: Option<Arc<super::schedule_tool::ScheduleTool>>,
     /// Present when nobody asked the Bot for this task and it may stay silent.
     pub(super) no_reply: Option<Arc<super::decline_tool::NoReply>>,
     pub(super) visualization: Option<Arc<super::visualization::Draft>>,
@@ -182,6 +184,9 @@ impl TeamReadTools {
         if self.local_apps.is_some() {
             names.push(super::local_app_tools::TOOLS.to_owned());
             names.push(super::local_app_tools::CALL.to_owned());
+        }
+        if self.schedule.is_some() {
+            names.push(super::schedule_tool::NAME.to_owned());
         }
         if self.delegate.is_some() {
             names.push(super::delegate_tool::DELEGATE.to_owned());
@@ -215,6 +220,9 @@ pub(crate) fn register(registry: &mut tool_api::ToolRegistry, tools: Arc<TeamRea
     }
     if let Some(apps) = &tools.local_apps {
         super::local_app_tools::register(registry, apps.clone());
+    }
+    if let Some(schedule) = &tools.schedule {
+        registry.register_builtin(schedule.clone());
     }
     if let Some(delegate) = &tools.delegate {
         super::delegate_tool::register(registry, delegate.clone());

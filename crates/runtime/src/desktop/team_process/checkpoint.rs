@@ -541,6 +541,7 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
                         super::data_tools::HANDOFF,
                         super::local_app_tools::CALL,
                         super::delegate_tool::DELEGATE,
+                        super::schedule_tool::NAME,
                         super::visualization::NAME,
                     ]
                     .contains(&c.tool_name.as_str())

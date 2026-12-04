@@ -920,6 +920,7 @@ mod tests {
                 list: None,
                 data: None,
                 local_apps,
+                schedule: None,
                 delegate: None,
                 no_reply: None,
                 visualization: None,

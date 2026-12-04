@@ -53,6 +53,8 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             &bootstrap.scope,
             &bootstrap.task_id,
         ) || bootstrap.continuation.is_some()
+            || bootstrap.schedule_management.is_some()
+            || bootstrap.scheduled_occurrence.is_some()
             || bootstrap.ask_requester
             || bootstrap.shared_list.is_some()
             || !bootstrap.shared_data.is_empty()
@@ -76,6 +78,14 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
     let limits = bootstrap.limits()?;
     let batch: crate::desktop::session_state::team_chat::ChatInputBatch =
         bootstrap.input_batch_ref.read(&bootstrap.storage_root)?;
+    super::schedule_tool::validate_context(
+        bootstrap.schedule_management.as_ref(),
+        bootstrap.scheduled_occurrence.as_ref(),
+        &batch,
+        bootstrap.private_data,
+        bootstrap.may_decline,
+        bootstrap.addressed,
+    )?;
     let mut profile = TeamInvocationProfile::prepare(
         &bootstrap.storage_root,
         bootstrap.scope,
@@ -197,6 +207,13 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             source: Default::default(),
         })
     });
+    let schedule = bootstrap.schedule_management.map(|offer| {
+        Arc::new(super::schedule_tool::ScheduleTool::new(
+            bridge.clone(),
+            bootstrap.task_id.clone(),
+            offer,
+        ))
+    });
     let visualization = bootstrap.visualizations.then(|| {
         Arc::new(super::visualization::Draft::new(
             profile.scope_root(),
@@ -212,6 +229,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         data: data.clone(),
         local_apps: local_apps.clone(),
         delegate: delegate.clone(),
+        schedule: schedule.clone(),
         no_reply: no_reply.clone(),
         visualization: visualization.clone(),
     }));
@@ -229,7 +247,14 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
     let task_profile = profile.clone();
     let task_cancel = cancel.child_token();
     let result = runtime.block_on(async {
-        let mut task=tokio::spawn(async move {run(cfg,&task_profile,batch,bootstrap.task_id,limits.physical_dispatches.get(),task_cancel,bridge,bootstrap.credentials,bootstrap.continuation,ledger,bootstrap.model_protocol,ask,list,data,local_apps,delegate,no_reply,visualization,bootstrap.private_data).await});
+        let mut task = tokio::spawn(async move {
+            run(
+                cfg, &task_profile, batch, bootstrap.task_id, limits.physical_dispatches.get(),
+                task_cancel, bridge, bootstrap.credentials, bootstrap.continuation, ledger,
+                bootstrap.model_protocol, ask, list, data, local_apps, delegate, schedule,
+                bootstrap.scheduled_occurrence, no_reply, visualization, bootstrap.private_data,
+            ).await
+        });
         tokio::select! {
             biased;
             _=tokio::time::sleep_until(deadline.instant.into())=>{task.abort();Err(TeamProcessError::Deadline)},
@@ -322,6 +347,8 @@ async fn run(
     data: Option<Arc<super::data_tools::TeamDataTools>>,
     local_apps: Option<Arc<super::local_app_tools::TeamLocalAppTools>>,
     delegate: Option<Arc<super::delegate_tool::TeamDelegateTools>>,
+    schedule: Option<Arc<super::schedule_tool::ScheduleTool>>,
+    occurrence: Option<super::TeamScheduledOccurrence>,
     no_reply: Option<Arc<super::decline_tool::NoReply>>,
     visualization: Option<Arc<super::visualization::Draft>>,
     private_data: bool,
@@ -369,6 +396,13 @@ async fn run(
     }
     if let Some(delegate) = &delegate {
         let _ = delegate.source.set(super::list_tools::StepSource {
+            transcript: path.clone(),
+            scope: batch.scope(),
+            batch_id: batch.batch_id.clone(),
+        });
+    }
+    if let Some(schedule) = &schedule {
+        let _ = schedule.source.set(super::list_tools::StepSource {
             transcript: path.clone(),
             scope: batch.scope(),
             batch_id: batch.batch_id.clone(),
@@ -502,9 +536,12 @@ async fn run(
     let prior_dispatches = resumed
         .as_ref()
         .map_or(0, |state| state.checkpoint.dispatches_observed);
-    let input = format!(
-        "Respond to shared Chat message {current_message_id}. The original messages above include complete author identity and original timestamps. Read older Chat history before asking anyone to repeat missing earlier context. Use the published knowledge, Chat history, and tools authorized for this task. Produce a useful Markdown answer."
-    );
+    let input = match occurrence {
+        Some(occurrence) => occurrence.user_turn(),
+        None => format!(
+            "Respond to shared Chat message {current_message_id}. The original messages above include complete author identity and original timestamps. Read older Chat history before asking anyone to repeat missing earlier context. Use the published knowledge, Chat history, and tools authorized for this task. Produce a useful Markdown answer."
+        ),
+    };
     let input = if let Some(end) = archived_history {
         format!("{input} This admission archived older conversation history through sequence {end}. Use the Chat history tool for original text and edits when relevant.")
     } else {

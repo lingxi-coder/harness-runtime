@@ -99,6 +99,8 @@ fn request(
         shared_list: None,
         shared_data: Vec::new(),
         local_apps: Vec::new(),
+        schedule_management: None,
+        scheduled_occurrence: None,
         delegates: Vec::new(),
         visualizations: false,
         deadline: TeamProcessDeadline::from_backend_unix_millis(now_ms() + 300_000).unwrap(),

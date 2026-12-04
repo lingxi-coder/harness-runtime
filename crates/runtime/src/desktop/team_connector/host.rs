@@ -39,6 +39,8 @@ struct Start {
     limits: Option<Limits>,
     continuation: Option<TeamContinuation>,
     ask_requester: Option<bool>,
+    schedule_management: Option<team_process::TeamScheduleManagement>,
+    scheduled_occurrence: Option<team_process::TeamScheduledOccurrence>,
     shared_list: Option<team_process::TeamSharedList>,
     shared_data: Option<Vec<team_process::TeamDatasetOffer>>,
     local_apps: Option<Vec<team_process::TeamLocalAppOffer>>,
@@ -90,6 +92,8 @@ impl Start {
             || self.credentials.is_some()
             || self.limits.is_some()
             || self.continuation.is_some()
+            || self.schedule_management.is_some()
+            || self.scheduled_occurrence.is_some()
             || self.ask_requester.is_some()
             || self.shared_list.is_some()
             || self.shared_data.is_some()
@@ -128,6 +132,8 @@ impl Start {
                 && self.credentials.is_none()
                 && self.limits.is_none()
                 && self.continuation.is_none()
+                && self.schedule_management.is_none()
+                && self.scheduled_occurrence.is_none()
                 && self.ask_requester.is_none()
                 && self.shared_list.is_none()
                 && self.shared_data.is_none()
@@ -141,6 +147,12 @@ impl Start {
             }
         }
         // Only a task that may stay silent says how its message reached the Bot.
+        if self.schedule_management.is_some() && self.scheduled_occurrence.is_some()
+            || self.kind == "run_private"
+                && (self.schedule_management.is_some() || self.scheduled_occurrence.is_some())
+        {
+            return Err(Error::Protocol);
+        }
         if self.addressed.is_some() && self.may_decline != Some(true) {
             return Err(Error::Protocol);
         }
@@ -187,6 +199,8 @@ impl Start {
                 self.deadline_at.ok_or(Error::Protocol)?,
             )?,
             ask_requester: self.ask_requester.unwrap_or(false),
+            schedule_management: self.schedule_management,
+            scheduled_occurrence: self.scheduled_occurrence,
             shared_list: self.shared_list,
             shared_data: self.shared_data.unwrap_or_default(),
             local_apps: self.local_apps.unwrap_or_default(),
@@ -639,6 +653,9 @@ fn save_result(root: &Path, task_id: &str, value: &Value) -> Result<(), Error> {
     Ok(())
 }
 pub fn host_main() -> i32 {
+    if team_process::chat_schedules_capability_probe() {
+        return 0;
+    }
     match entry() {
         Ok(()) => 0,
         Err(error) => {

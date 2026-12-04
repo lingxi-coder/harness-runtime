@@ -39,6 +39,10 @@ pub(super) struct Bootstrap {
     /// Register the ask-the-requester tool for this process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_requester: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_management: Option<super::TeamScheduleManagement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_occurrence: Option<super::TeamScheduledOccurrence>,
     /// Register the shared-list tools for this process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_list: Option<super::TeamSharedList>,
