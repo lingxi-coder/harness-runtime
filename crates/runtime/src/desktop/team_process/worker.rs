@@ -120,7 +120,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             return Err(TeamProcessError::Environment);
         }
     }
-    if std::env::current_dir()? != profile.scope_root().join("workspace") {
+    if std::env::current_dir()? != profile.workspace() {
         return Err(TeamProcessError::Environment);
     }
     let cancel = CancellationToken::new();
