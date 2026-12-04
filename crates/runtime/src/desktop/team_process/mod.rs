@@ -712,7 +712,7 @@ impl TeamProcessStart {
                 &self.bootstrap.shared_data,
                 &self.bootstrap.local_apps,
                 &self.bootstrap.delegates,
-                self.bootstrap.schedule_management.is_some(),
+                self.bootstrap.schedule_management.as_ref(),
                 self.bootstrap
                     .shared_list
                     .as_ref()
@@ -771,7 +771,7 @@ async fn broker_exchange(
     shared_data: &[TeamDatasetOffer],
     local_apps: &[TeamLocalAppOffer],
     delegates: &[TeamDelegateOffer],
-    schedule_management: bool,
+    schedule_management: Option<&TeamScheduleManagement>,
     approval: TeamListApproval,
 ) -> Result<TeamProcessResult, TeamProcessError> {
     use protocol::{ParentFrame, WorkerFrame};
@@ -843,7 +843,12 @@ async fn broker_exchange(
                 {
                     return Err(TeamProcessError::Protocol);
                 }
-                if request.tool == TeamOperationTool::ChatSchedule && !schedule_management {
+                if request.tool == TeamOperationTool::ChatSchedule
+                    && schedule_management.is_none_or(|offer| {
+                        (!offer.read_only_paging && request.logical_step_id.is_none())
+                            || !offer.permits_arguments(&request.arguments)
+                    })
+                {
                     return Err(TeamProcessError::Protocol);
                 }
                 if request.tool == TeamOperationTool::Delegate
@@ -962,15 +967,20 @@ impl Drop for WorkerGroupGuard {
 
 /// Both packaged binaries expose the same side-effect-free compatibility probe.
 pub(crate) fn chat_schedules_capability_probe() -> bool {
-    if cfg!(target_os = "macos")
-        && std::env::args_os()
-            .skip(1)
-            .eq([std::ffi::OsStr::new("--chat-schedules-capability")])
-    {
-        println!("chat-schedules-v1");
-        return true;
+    if !cfg!(target_os = "macos") {
+        return false;
     }
-    false
+    let mut args = std::env::args_os().skip(1);
+    let option = args.next();
+    match (
+        option.as_deref().and_then(std::ffi::OsStr::to_str),
+        args.next(),
+    ) {
+        (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v1"),
+        (Some("--chat-schedule-reads-capability"), None) => println!("chat-schedule-reads-v1"),
+        _ => return false,
+    }
+    true
 }
 
 /// Entry point of the private binary. Errors return a fixed exit code; provider
@@ -1204,7 +1214,7 @@ mod local_app_broker_tests {
             &[],
             apps,
             delegates,
-            false,
+            None,
             TeamListApproval::None,
         ));
         let worker = async {

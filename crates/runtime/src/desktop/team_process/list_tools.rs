@@ -69,12 +69,12 @@ pub enum TeamOperationTool {
     /// Write: a request to one offered Bot that does not wait for its reply,
     /// sent once by the host.
     Delegate,
-    /// A schedule action, with a durable call identity for the host receipt.
+    /// A schedule read or a write with a durable identity for the host receipt.
     ChatSchedule,
 }
 
 /// One request to the host's shared-list service. `logical_step_id` is present
-/// exactly for a write and is the identity the ledger derives its operation id from.
+/// for a write and is the identity the ledger derives its operation id from.
 /// `approval_ref` is present exactly for a write on a list whose changes the
 /// requester approves, and names the wait of that same step.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -127,9 +127,18 @@ impl TeamOperationRequest {
                         .is_none_or(|step| valid_step(task_id, step))
                     && super::local_app_tools::request_app(self.tool, &self.arguments).is_some()
             }
-            (TeamOperationTool::ChatSchedule, Some(step)) => {
+            (TeamOperationTool::ChatSchedule, step) => {
                 self.approval_ref.is_none()
-                    && valid_step(task_id, step)
+                    && match step {
+                        // Older workers also assigned a step to schedule reads.
+                        Some(step) => valid_step(task_id, step),
+                        None => {
+                            self.arguments
+                                .get("action")
+                                .and_then(serde_json::Value::as_str)
+                                == Some(super::schedule_tool::LIST_ACTION)
+                        }
+                    }
                     && super::schedule_tool::validate_arguments(&self.arguments).is_ok()
             }
             (TeamOperationTool::Delegate, Some(step)) => {

@@ -70,6 +70,7 @@ pub struct TeamCheckpointCursor {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamPendingToolCall {
+    /// Position in the transcript, used to name operations that require durability.
     pub logical_step_id: String,
     pub tool_name: String,
     pub read_only: bool,
@@ -314,6 +315,17 @@ struct Call {
     index: usize,
 }
 
+impl Call {
+    fn is_read_only(&self) -> bool {
+        READ_ONLY_TOOLS.contains(&self.name.as_str())
+            || (self.name == super::schedule_tool::NAME
+                && serde_json::from_str::<serde_json::Value>(&self.input_json).is_ok_and(|args| {
+                    args.get("action").and_then(serde_json::Value::as_str)
+                        == Some(super::schedule_tool::LIST_ACTION)
+                }))
+    }
+}
+
 #[derive(Default)]
 struct Group {
     calls: usize,
@@ -518,7 +530,7 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
             .map(|c| TeamPendingToolCall {
                 logical_step_id: format!("{}/t{}/c{}", input.task_id, c.group, c.index),
                 tool_name: c.name.clone(),
-                read_only: READ_ONLY_TOOLS.contains(&c.name.as_str()),
+                read_only: c.is_read_only(),
             })
             .collect()
     } else {
