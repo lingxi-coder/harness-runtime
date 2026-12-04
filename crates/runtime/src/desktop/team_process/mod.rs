@@ -484,6 +484,11 @@ impl TeamProcessStart {
             request.limits,
         )?
         .with_selected_model(request.model.clone());
+        if request.scheduled_occurrence.is_some()
+            == (profile.workspace() == profile.scope_root().join("workspace"))
+        {
+            return Err(TeamProcessError::Protocol);
+        }
         let requester = if private_data {
             Some(protocol::private_data_requester(
                 storage_root,
@@ -678,7 +683,7 @@ impl TeamProcessStart {
         command
             .env_clear()
             .envs(environment(self.profile.scope_root()))
-            .current_dir(self.profile.scope_root().join("workspace"))
+            .current_dir(self.profile.workspace())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -976,7 +981,7 @@ pub(crate) fn chat_schedules_capability_probe() -> bool {
         option.as_deref().and_then(std::ffi::OsStr::to_str),
         args.next(),
     ) {
-        (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v1"),
+        (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v2"),
         (Some("--chat-schedule-reads-capability"), None) => println!("chat-schedule-reads-v1"),
         _ => return false,
     }

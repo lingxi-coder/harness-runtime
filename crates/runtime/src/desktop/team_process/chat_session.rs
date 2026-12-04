@@ -6,7 +6,10 @@ use crate::desktop::session_state::{
     },
     SessionStateCoordinator,
 };
-use crate::desktop::{team_invocation::TeamInvocationProfile, DesktopRuntime};
+use crate::desktop::{
+    team_invocation::{scheduled_workspace_binding, TeamInvocationProfile},
+    DesktopRuntime,
+};
 use lingxi_core::host::OrchestratorHandle;
 use lingxi_core::types::{
     ContentBlock, ConversationMessage, DocumentSource, ImageSource, MessageId,
@@ -82,7 +85,9 @@ pub fn inspect_task(
         };
         let path = session::jsonl::session_path(
             &home,
-            &scope_root.join("workspace").to_string_lossy(),
+            &scheduled_workspace_binding(storage_root)?
+                .unwrap_or_else(|| scope_root.join("workspace"))
+                .to_string_lossy(),
             &id.as_uuid().to_string(),
         );
         let transcript = if path.exists() {
@@ -732,7 +737,9 @@ pub fn recover_result(
         .map_err(storage_error)?;
     let path = session::jsonl::session_path(
         &home,
-        &scope_root.join("workspace").to_string_lossy(),
+        &scheduled_workspace_binding(storage_root)?
+            .unwrap_or_else(|| scope_root.join("workspace"))
+            .to_string_lossy(),
         &id.as_uuid().to_string(),
     );
     if !path.exists() {

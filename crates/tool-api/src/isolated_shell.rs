@@ -21,7 +21,12 @@ impl IsolatedShellPolicy {
     /// them or write the configuration, memory or immutable input snapshot.
     #[must_use]
     pub fn new(root: &Path) -> Self {
-        let workspace = root.join("workspace");
+        Self::with_workspace(root, &root.join("workspace"))
+    }
+
+    /// The trusted host may supply a private run directory outside the session store.
+    #[must_use]
+    pub fn with_workspace(root: &Path, workspace: &Path) -> Self {
         let home = root.join("shell-home");
         let temporary = root.join("tmp");
         let mut sandbox = SandboxRuntimeConfig {
@@ -36,6 +41,9 @@ impl IsolatedShellPolicy {
         // particular, /Users, /home, /Volumes and global temporary storage are
         // not ambient read grants. Network and local sockets have no grants.
         let mut allow_read = vec![root.to_string_lossy().into_owned()];
+        if !workspace.starts_with(root) {
+            allow_read.push(workspace.to_string_lossy().into_owned());
+        }
         allow_read.extend(
             [
                 "/bin",
@@ -74,7 +82,7 @@ impl IsolatedShellPolicy {
             ..Default::default()
         };
         Self {
-            workspace,
+            workspace: workspace.to_path_buf(),
             home,
             temporary,
             sandbox,

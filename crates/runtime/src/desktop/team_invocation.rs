@@ -135,9 +135,19 @@ impl TeamInvocationProfile {
         }
         check_private_directory(storage_root)?;
         let scope_root = private_child(&private_child(storage_root, "scopes")?, &key)?;
-        for name in ["home", "workspace", "tmp", "shell-home", "inputs"] {
+        for name in ["home", "tmp", "shell-home", "inputs"] {
             private_child(&scope_root, name)?;
         }
+        let workspace = match scheduled_workspace_binding(storage_root)? {
+            Some(workspace) => {
+                check_private_directory(&workspace)?;
+                for name in ["work", "outputs"] {
+                    check_private_directory(&workspace.join(name))?;
+                }
+                workspace
+            }
+            None => private_child(&scope_root, "workspace")?,
+        };
         private_child(
             &private_child(&scope_root.join("home"), "tool-output")?,
             &invocation_id.to_string(),
@@ -145,7 +155,7 @@ impl TeamInvocationProfile {
         let snapshot = format!("{:x}.md", Sha256::digest(instructions.as_bytes()));
         let inputs_path = scope_root.join("inputs").join(snapshot);
         write_immutable(&inputs_path, instructions.as_bytes())?;
-        let shell = Arc::new(IsolatedShellPolicy::new(&scope_root));
+        let shell = Arc::new(IsolatedShellPolicy::with_workspace(&scope_root, &workspace));
         let lease = SessionToolGrantLease::new(SessionToolPolicy {
             builtin_tools: HashSet::from(["TeamChatHistory".into(), "TeamKnowledge".into()]),
             mcp_tools: HashSet::new(),
@@ -179,6 +189,11 @@ impl TeamInvocationProfile {
     pub fn scope_root(&self) -> &Path {
         &self.scope_root
     }
+    #[must_use]
+    pub fn workspace(&self) -> &Path {
+        self.shell.workspace()
+    }
+
     #[must_use]
     pub fn shell_policy(&self) -> Arc<IsolatedShellPolicy> {
         self.shell.clone()
@@ -250,16 +265,10 @@ impl TeamInvocationProfile {
 
     fn check_storage(&self) -> Result<(), TeamInvocationError> {
         check_private_directory(&self.scope_root)?;
-        for name in [
-            "home",
-            "workspace",
-            "tmp",
-            "shell-home",
-            "inputs",
-            "home/tool-output",
-        ] {
+        for name in ["home", "tmp", "shell-home", "inputs", "home/tool-output"] {
             check_private_directory(&self.scope_root.join(name))?;
         }
+        check_private_directory(self.workspace())?;
         check_private_directory(&self.task_output_dir())?;
         check_immutable(&self.inputs_path, self.instructions.as_bytes())
     }
@@ -358,7 +367,7 @@ pub(super) fn enforce_team_config(config: &mut DesktopConfig) -> Result<(), Team
     scoped.max_turns = Some(profile.limits.max_turns.get());
     scoped.max_structured_output_retries = 1;
     scoped.lingxi_home = profile.scope_root.join("home");
-    scoped.cwd = profile.scope_root.join("workspace");
+    scoped.cwd = profile.workspace().to_path_buf();
     scoped.session_id_override = Some(profile.session_id().to_string());
     // The ordinary canonical projects path is required by captured resume.
     // Preserve only a capture of this exact private Bot×Chat session.
@@ -416,6 +425,85 @@ fn private_child(parent: &Path, name: &str) -> Result<PathBuf, TeamInvocationErr
     }
     check_private_directory(&path)?;
     Ok(path)
+}
+
+/// The private binding supplies a transcript key even after the run's files
+/// have moved. Preparing a worker also checks the live workspace directories.
+pub(super) fn scheduled_workspace_binding(
+    storage_root: &Path,
+) -> Result<Option<PathBuf>, TeamInvocationError> {
+    let Some(occurrences) = storage_root
+        .parent()
+        .filter(|path| path.ends_with("occurrences"))
+    else {
+        return Ok(None);
+    };
+    let host_root = occurrences
+        .parent()
+        .and_then(Path::parent)
+        .filter(|path| path.ends_with("shared-bot-host-v2"))
+        .ok_or(TeamInvocationError::Storage)?;
+    let bots = host_root
+        .parent()
+        .ok_or(TeamInvocationError::Storage)?
+        .join("bots");
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(storage_root.join("scheduled-workspace"))?;
+        let info = file.metadata()?;
+        if !info.is_file()
+            || info.mode() & 0o777 != 0o600
+            || info.nlink() != 1
+            || info.uid() != nix::unistd::geteuid().as_raw()
+            || info.len() > 4096
+        {
+            return Err(TeamInvocationError::Storage);
+        }
+        let mut value = String::new();
+        file.take(4097).read_to_string(&mut value)?;
+        if value.len() > 4096
+            || value.chars().any(char::is_control)
+            || sandbox_runtime::path_utils::contains_glob_chars(&value)
+        {
+            return Err(TeamInvocationError::Storage);
+        }
+        let workspace = PathBuf::from(value);
+        let relative = workspace
+            .strip_prefix(&bots)
+            .map_err(|_| TeamInvocationError::Storage)?;
+        use std::path::Component::Normal;
+        let parts: Vec<_> = relative.components().collect();
+        let [Normal(_), Normal(work), Normal(cron), Normal(_), Normal(runs), Normal(_), Normal(run)] =
+            parts.as_slice()
+        else {
+            return Err(TeamInvocationError::Storage);
+        };
+        if *work != "workspace" || *cron != "cron" || *runs != "runs" {
+            return Err(TeamInvocationError::Storage);
+        }
+        let run = run.to_str().ok_or(TeamInvocationError::Storage)?;
+        let task_id = storage_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(TeamInvocationError::Storage)?;
+        if !run
+            .strip_suffix(task_id)
+            .is_some_and(|prefix| prefix.ends_with('-'))
+        {
+            return Err(TeamInvocationError::Storage);
+        }
+        Ok(Some(workspace))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = bots;
+        Err(TeamInvocationError::Platform)
+    }
 }
 
 fn check_private_directory(path: &Path) -> Result<(), TeamInvocationError> {

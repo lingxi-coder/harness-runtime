@@ -94,6 +94,11 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         limits,
     )?
     .with_selected_model(model.clone());
+    if bootstrap.scheduled_occurrence.is_some()
+        == (profile.workspace() == profile.scope_root().join("workspace"))
+    {
+        return Err(TeamProcessError::Protocol);
+    }
     batch
         .validate(profile.session_id())
         .map_err(|_| TeamProcessError::Protocol)?;

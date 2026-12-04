@@ -3248,7 +3248,10 @@ async fn chat_schedule_creation_is_scoped_and_uses_a_durable_receipt() {
 
 #[tokio::test]
 async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
-    use harness_runtime::desktop::team_process::{TeamScheduleManagement, TeamScheduledOccurrence};
+    use harness_runtime::desktop::team_process::{
+        TeamScheduleManagement, TeamScheduledOccurrence, recover_result,
+    };
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let (_temp, root) = root();
     let mut task = Task::new();
     task.input.messages.last_mut().unwrap().author = serde_json::from_value(
@@ -3266,7 +3269,27 @@ async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
         TeamProcessStart::prepare(&root, denied),
         Err(TeamProcessError::Protocol)
     ));
-    let mut due = request();
+    let occurrence_root = root
+        .join("shared-bot-host-v2/owner/occurrences")
+        .join(&task.task_id);
+    let workspace = root
+        .join("bots/instance_01/workspace/cron/plan/runs/2026-12-04")
+        .join(format!("Incident-report-{}", task.task_id));
+    for directory in [
+        &occurrence_root,
+        &workspace.join("work"),
+        &workspace.join("outputs"),
+    ] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+            .unwrap();
+    }
+    let manifest = occurrence_root.join("scheduled-workspace");
+    std::fs::write(&manifest, workspace.to_str().unwrap()).unwrap();
+    std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut due = task.request(&occurrence_root, task.chat_model(&server.endpoint));
     due.scheduled_occurrence = Some(TeamScheduledOccurrence {
         schedule_id: "schedule_001".into(),
         scheduled_for: now_ms(),
@@ -3274,27 +3297,53 @@ async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
         post_id: None,
     });
     let result = run_to_end(
-        TeamProcessStart::prepare(&root, due).unwrap(),
+        TeamProcessStart::prepare(&occurrence_root, due).unwrap(),
         Arc::new(Broker::default()),
     )
     .await
     .unwrap();
     assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    // Moving the user's outputs must not strand an already-recorded result.
+    std::fs::rename(&workspace, workspace.with_extension("archived")).unwrap();
+    let checkpoint = inspect_task(&occurrence_root, &scope(), &task.task_id, CHAT).unwrap();
+    assert_eq!(checkpoint.phase, TeamTaskPhase::ResultRecorded);
+    assert_eq!(
+        recover_result(&occurrence_root, &scope(), &task.task_id)
+            .unwrap()
+            .unwrap()
+            .outcome,
+        TeamProcessOutcome::Completed
+    );
+    let session_id = scope().session_id().unwrap().as_uuid().to_string();
+    let private_home = occurrence_root
+        .join("scopes")
+        .join(&session_id)
+        .join("home");
+    assert!(
+        session::jsonl::session_path(&private_home, workspace.to_str().unwrap(), &session_id)
+            .is_file()
+    );
     let requests = server.requests.lock().unwrap();
     let body = &requests[0].body;
     assert!(!tool_names(body).contains(&"TeamChatSchedule".to_owned()));
     let messages = body["messages"].as_array().unwrap();
     let last = messages.last().unwrap();
     assert_eq!(last["role"], "user");
-    assert!(last["content"]
-        .to_string()
-        .contains("Summarize today's incidents."));
-    assert!(!last["content"]
-        .to_string()
-        .contains("Respond to shared Chat message"));
-    assert!(messages
-        .iter()
-        .any(|m| m["content"].to_string().contains("SOURCE_0002")));
+    assert!(
+        last["content"]
+            .to_string()
+            .contains("Summarize today's incidents.")
+    );
+    assert!(
+        !last["content"]
+            .to_string()
+            .contains("Respond to shared Chat message")
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["content"].to_string().contains("SOURCE_0002"))
+    );
 }
 
 #[test]
