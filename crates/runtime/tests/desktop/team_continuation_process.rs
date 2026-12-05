@@ -3060,10 +3060,7 @@ async fn chat_schedule_list_can_resume_and_read_pages_and_details_without_steps(
     .await;
     let request = || {
         let mut request = task.request(&root, task.chat_model(&server.endpoint));
-        request.schedule_management = Some(TeamScheduleManagement {
-            time_zone: None,
-            read_only_paging: true,
-        });
+        request.schedule_management = Some(TeamScheduleManagement { time_zone: None });
         request
     };
 
@@ -3196,7 +3193,6 @@ async fn chat_schedule_creation_is_scoped_and_uses_a_durable_receipt() {
         let mut request = task.request(&root, task.chat_model(&server.endpoint));
         request.schedule_management = Some(TeamScheduleManagement {
             time_zone: Some("Asia/Shanghai".into()),
-            read_only_paging: true,
         });
         request
     };
@@ -3249,7 +3245,7 @@ async fn chat_schedule_creation_is_scoped_and_uses_a_durable_receipt() {
 #[tokio::test]
 async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
     use harness_runtime::desktop::team_process::{
-        TeamScheduleManagement, TeamScheduledOccurrence, recover_result,
+        recover_result, TeamScheduleManagement, TeamScheduledOccurrence,
     };
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let (_temp, root) = root();
@@ -3261,10 +3257,7 @@ async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
     let server = Server::new(vec![Reply::Text("Today's incidents.".into())]).await;
     let request = || task.request(&root, task.chat_model(&server.endpoint));
     let mut denied = request();
-    denied.schedule_management = Some(TeamScheduleManagement {
-        time_zone: None,
-        read_only_paging: false,
-    });
+    denied.schedule_management = Some(TeamScheduleManagement { time_zone: None });
     assert!(matches!(
         TeamProcessStart::prepare(&root, denied),
         Err(TeamProcessError::Protocol)
@@ -3329,21 +3322,15 @@ async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
     let messages = body["messages"].as_array().unwrap();
     let last = messages.last().unwrap();
     assert_eq!(last["role"], "user");
-    assert!(
-        last["content"]
-            .to_string()
-            .contains("Summarize today's incidents.")
-    );
-    assert!(
-        !last["content"]
-            .to_string()
-            .contains("Respond to shared Chat message")
-    );
-    assert!(
-        messages
-            .iter()
-            .any(|m| m["content"].to_string().contains("SOURCE_0002"))
-    );
+    assert!(last["content"]
+        .to_string()
+        .contains("Summarize today's incidents."));
+    assert!(!last["content"]
+        .to_string()
+        .contains("Respond to shared Chat message"));
+    assert!(messages
+        .iter()
+        .any(|m| m["content"].to_string().contains("SOURCE_0002")));
 }
 
 #[test]

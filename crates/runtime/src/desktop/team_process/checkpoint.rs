@@ -317,12 +317,13 @@ struct Call {
 
 impl Call {
     fn is_read_only(&self) -> bool {
-        READ_ONLY_TOOLS.contains(&self.name.as_str())
-            || (self.name == super::schedule_tool::NAME
-                && serde_json::from_str::<serde_json::Value>(&self.input_json).is_ok_and(|args| {
-                    args.get("action").and_then(serde_json::Value::as_str)
-                        == Some(super::schedule_tool::LIST_ACTION)
-                }))
+        let action = match self.name.as_str() {
+            super::schedule_tool::NAME => super::schedule_tool::LIST_ACTION,
+            super::schedule_files::NAME => "read",
+            name => return READ_ONLY_TOOLS.contains(&name),
+        };
+        serde_json::from_str::<serde_json::Value>(&self.input_json)
+            .is_ok_and(|args| args.get("action").and_then(serde_json::Value::as_str) == Some(action))
     }
 }
 
@@ -554,6 +555,7 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
                         super::local_app_tools::CALL,
                         super::delegate_tool::DELEGATE,
                         super::schedule_tool::NAME,
+                        super::schedule_files::NAME,
                         super::visualization::NAME,
                     ]
                     .contains(&c.tool_name.as_str())

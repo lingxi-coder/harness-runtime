@@ -128,17 +128,17 @@ impl TeamOperationRequest {
                     && super::local_app_tools::request_app(self.tool, &self.arguments).is_some()
             }
             (TeamOperationTool::ChatSchedule, step) => {
-                self.approval_ref.is_none()
-                    && match step {
-                        // Older workers also assigned a step to schedule reads.
-                        Some(step) => valid_step(task_id, step),
-                        None => {
-                            self.arguments
-                                .get("action")
-                                .and_then(serde_json::Value::as_str)
-                                == Some(super::schedule_tool::LIST_ACTION)
-                        }
-                    }
+                let read = self
+                    .arguments
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(super::schedule_tool::LIST_ACTION);
+                let valid_identity = if read {
+                    step.is_none()
+                } else {
+                    step.as_deref().is_some_and(|step| valid_step(task_id, step))
+                };
+                self.approval_ref.is_none() && valid_identity
                     && super::schedule_tool::validate_arguments(&self.arguments).is_ok()
             }
             (TeamOperationTool::Delegate, Some(step)) => {

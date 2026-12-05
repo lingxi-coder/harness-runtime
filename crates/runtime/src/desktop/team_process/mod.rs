@@ -15,6 +15,7 @@ mod interaction;
 pub(crate) mod list_tools;
 mod local_app_tools;
 pub(crate) mod read_tools;
+mod schedule_files;
 mod schedule_tool;
 use crate::desktop::session_state::team_chat::{BotChatCursor, BotChatScope, ChatInputBatch};
 pub use chat_session::{inspect_scope, inspect_task, recover_result};
@@ -848,11 +849,7 @@ async fn broker_exchange(
                 {
                     return Err(TeamProcessError::Protocol);
                 }
-                if request.tool == TeamOperationTool::ChatSchedule
-                    && schedule_management.is_none_or(|offer| {
-                        (!offer.read_only_paging && request.logical_step_id.is_none())
-                            || !offer.permits_arguments(&request.arguments)
-                    })
+                if request.tool == TeamOperationTool::ChatSchedule && schedule_management.is_none()
                 {
                     return Err(TeamProcessError::Protocol);
                 }
@@ -970,7 +967,7 @@ impl Drop for WorkerGroupGuard {
     }
 }
 
-/// Both packaged binaries expose the same side-effect-free compatibility probe.
+/// Both packaged binaries advertise the current Mac schedule contract.
 pub(crate) fn chat_schedules_capability_probe() -> bool {
     if !cfg!(target_os = "macos") {
         return false;
@@ -981,8 +978,7 @@ pub(crate) fn chat_schedules_capability_probe() -> bool {
         option.as_deref().and_then(std::ffi::OsStr::to_str),
         args.next(),
     ) {
-        (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v2"),
-        (Some("--chat-schedule-reads-capability"), None) => println!("chat-schedule-reads-v1"),
+        (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v3"),
         _ => return false,
     }
     true

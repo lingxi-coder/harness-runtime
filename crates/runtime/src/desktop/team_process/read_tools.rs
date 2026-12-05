@@ -160,6 +160,7 @@ pub(crate) struct TeamReadTools {
     /// Present when the host offers this run other Bots to delegate to.
     pub(super) delegate: Option<Arc<super::delegate_tool::TeamDelegateTools>>,
     pub(super) schedule: Option<Arc<super::schedule_tool::ScheduleTool>>,
+    pub(super) schedule_files: Option<Arc<super::schedule_files::ScheduleFiles>>,
     /// Present when nobody asked the Bot for this task and it may stay silent.
     pub(super) no_reply: Option<Arc<super::decline_tool::NoReply>>,
     pub(super) visualization: Option<Arc<super::visualization::Draft>>,
@@ -187,6 +188,9 @@ impl TeamReadTools {
         }
         if self.schedule.is_some() {
             names.push(super::schedule_tool::NAME.to_owned());
+        }
+        if self.schedule_files.is_some() {
+            names.push(super::schedule_files::NAME.to_owned());
         }
         if self.delegate.is_some() {
             names.push(super::delegate_tool::DELEGATE.to_owned());
@@ -223,6 +227,9 @@ pub(crate) fn register(registry: &mut tool_api::ToolRegistry, tools: Arc<TeamRea
     }
     if let Some(schedule) = &tools.schedule {
         registry.register_builtin(schedule.clone());
+    }
+    if let Some(files) = &tools.schedule_files {
+        registry.register_builtin(files.clone());
     }
     if let Some(delegate) = &tools.delegate {
         super::delegate_tool::register(registry, delegate.clone());

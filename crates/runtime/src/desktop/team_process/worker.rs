@@ -219,6 +219,14 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             offer,
         ))
     });
+    let schedule_files = bootstrap
+        .scheduled_occurrence
+        .as_ref()
+        .map(|_| {
+            super::schedule_files::ScheduleFiles::new(bridge.clone(), profile.workspace())
+                .map(Arc::new)
+        })
+        .transpose()?;
     let visualization = bootstrap.visualizations.then(|| {
         Arc::new(super::visualization::Draft::new(
             profile.scope_root(),
@@ -235,6 +243,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         local_apps: local_apps.clone(),
         delegate: delegate.clone(),
         schedule: schedule.clone(),
+        schedule_files,
         no_reply: no_reply.clone(),
         visualization: visualization.clone(),
     }));
