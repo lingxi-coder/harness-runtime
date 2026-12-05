@@ -2818,6 +2818,17 @@ pub fn remove_tree_pinned(
     imp::remove_tree_pinned(root, relative, expected_root, directory)
 }
 
+/// Remove only an empty directory below an unchanged root. Missing entries
+/// count as removed, while a nonempty directory is left in place.
+#[cfg(unix)]
+pub fn remove_empty_directory_pinned(
+    root: &Path,
+    relative: &Path,
+    expected_root: &RootIdentity,
+) -> Result<bool, FsError> {
+    imp::remove_empty_directory_pinned(root, relative, expected_root)
+}
+
 /// Create or open one directory below `root` without following symlinks and
 /// return the identity of the opened directory handle. Newly-created Unix
 /// directories use `dir_mode`; existing Unix directories are tightened to the
@@ -3968,6 +3979,30 @@ mod imp {
         fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR)
             .map_err(|error| map_unix_io(relative, error))?;
         fs::fsync(&parent).map_err(|error| map_unix_io(relative, error))
+    }
+
+    pub(super) fn remove_empty_directory_pinned(
+        root: &Path,
+        relative: &Path,
+        expected_root: &RootIdentity,
+    ) -> Result<bool, FsError> {
+        use rustix::io::Errno;
+        let (parent, name) =
+            match open_parent_checked(root, relative, false, PRIVATE_DIR_MODE, Some(expected_root))
+            {
+                Ok(directory) => directory,
+                Err(FsError::NotFound(_)) => return Ok(true),
+                Err(error) => return Err(error),
+            };
+        match fs::unlinkat(&parent, &name, AtFlags::REMOVEDIR) {
+            Ok(()) => {
+                fs::fsync(&parent).map_err(|error| map_unix_io(relative, error))?;
+                Ok(true)
+            }
+            Err(Errno::NOENT) => Ok(true),
+            Err(Errno::NOTEMPTY | Errno::EXIST) => Ok(false),
+            Err(error) => Err(map_unix_io(relative, error)),
+        }
     }
 
     fn remove_owned_children(

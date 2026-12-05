@@ -522,7 +522,7 @@ pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvoca
         .nth(4)
         .ok_or(TeamInvocationError::Storage)?;
     let work = workspace.join("work");
-    let relative = work
+    let run = workspace
         .strip_prefix(user_data)
         .map_err(|_| TeamInvocationError::Storage)?;
     let runtime =
@@ -545,26 +545,40 @@ pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvoca
         .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
         .open(&work)
     {
-        Ok(file) => file,
+        Ok(file) => Some(file),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error)
-            if error.kind() == ErrorKind::NotFound
-                || matches!(
-                    error.raw_os_error(),
-                    Some(nix::libc::ELOOP | nix::libc::ENOTDIR)
-                ) =>
+            if matches!(
+                error.raw_os_error(),
+                Some(nix::libc::ELOOP | nix::libc::ENOTDIR)
+            ) =>
         {
             return Ok(())
         }
         Err(error) => return Err(error.into()),
     };
-    let metadata = file.metadata()?;
-    if proof != format!("{}:{}", metadata.dev(), metadata.ino()) {
-        return Ok(());
+    if let Some(file) = file {
+        let metadata = file.metadata()?;
+        if proof != format!("{}:{}", metadata.dev(), metadata.ino()) {
+            return Ok(());
+        }
+        match rooted_fs::remove_tree_pinned(user_data, &run.join("work"), &root, &file) {
+            Ok(()) | Err(FsError::NotFound(_)) => {}
+            Err(FsError::OutsideWorkspace(_)) => return Ok(()),
+            Err(_) => return Err(TeamInvocationError::Storage),
+        }
     }
-    match rooted_fs::remove_tree_pinned(user_data, relative, &root, &file) {
-        Ok(()) | Err(FsError::NotFound(_) | FsError::OutsideWorkspace(_)) => Ok(()),
-        Err(_) => Err(TeamInvocationError::Storage),
+    // Nonempty outputs keep the whole run. Remove only empty directories up
+    // through the schedule, never the Bot's cron root or workspace.
+    let outputs = run.join("outputs");
+    for path in std::iter::once(outputs.as_path()).chain(run.ancestors().take(4)) {
+        match rooted_fs::remove_empty_directory_pinned(user_data, path, &root) {
+            Ok(true) => {}
+            Ok(false) | Err(FsError::OutsideWorkspace(_)) => break,
+            Err(_) => return Err(TeamInvocationError::Storage),
+        }
     }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
