@@ -14,6 +14,12 @@ fn data_id(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
 fn rejected(reason: &str) -> CostPersistError {
     CostPersistError::Rejected(reason.into())
 }
@@ -36,7 +42,10 @@ impl BotChatScope {
             || !id(&self.conversation_id)
             || self.session_epoch == 0
             || self.session_epoch > MAX_SAFE
-            || self.session_partition.as_deref().is_some_and(|value| !hex(value))
+            || self
+                .session_partition
+                .as_deref()
+                .is_some_and(|value| !valid_sha256(value))
         {
             return Err(rejected("invalid Bot Chat scope"));
         }
@@ -284,14 +293,9 @@ impl ChatInputBatch {
         let inline_from = match &self.history {
             None => self.from_seq_exclusive,
             Some(history) => {
-                let hex = |s: &str| {
-                    s.len() == 64
-                        && s.bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                };
                 if self.bootstrap
-                    || !hex(&history.key)
-                    || !hex(&history.sha256)
+                    || !valid_sha256(&history.key)
+                    || !valid_sha256(&history.sha256)
                     || history.generation == 0
                     || history.generation > MAX_SAFE
                     || history.from_change_seq > self.last_change_seq
