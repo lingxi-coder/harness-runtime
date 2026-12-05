@@ -11,6 +11,7 @@ mod data_tools;
 mod decline_tool;
 mod delegate_tool;
 mod history;
+mod projection_progress;
 mod interaction;
 pub(crate) mod list_tools;
 mod local_app_tools;

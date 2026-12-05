@@ -244,6 +244,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         delegate: delegate.clone(),
         schedule: schedule.clone(),
         schedule_files,
+        post_id: batch.post_id.clone(),
         no_reply: no_reply.clone(),
         visualization: visualization.clone(),
     }));
@@ -383,6 +384,8 @@ async fn run(
         &cfg.cwd.to_string_lossy(),
         &profile.session_id().as_uuid().to_string(),
     );
+    let projection_home = cfg.lingxi_home.clone();
+    let progress = super::projection_progress::ProjectionProgress::new(&projection_home, &path)?;
     if continuation.is_some() && !path.exists() {
         return Err(TeamProcessError::NotContinuable);
     }
@@ -530,7 +533,7 @@ async fn run(
         let _ = rt.shutdown().await;
         return Err(error);
     }
-    if let Err(error) = super::chat_session::repair_projection(&rt, &files).await {
+    if let Err(error) = super::chat_session::repair_projection(&rt, &files, &progress).await {
         let _ = rt.shutdown().await;
         return Err(error);
     }
@@ -540,7 +543,7 @@ async fn run(
     let (scope, batch_id) = (batch.scope(), batch.batch_id.clone());
     if resumed.is_none() {
         if let Err(error) =
-            super::chat_session::admit(&rt, profile, batch, &files, cancel.clone()).await
+            super::chat_session::admit(&rt, profile, batch, &files, cancel.clone(), &progress).await
         {
             let _ = rt.shutdown().await;
             return Err(error);
@@ -557,7 +560,9 @@ async fn run(
         ),
     };
     let input = if let Some(end) = archived_history {
-        format!("{input} This admission archived older conversation history through sequence {end}. Use the Chat history tool for original text and edits when relevant.")
+        format!(
+            "{input} This admission archived older conversation history through sequence {end}. Use the Chat history tool for original text and edits when relevant."
+        )
     } else {
         input
     };
@@ -784,7 +789,7 @@ async fn run(
         attempt_dispatched_requests,
         denied_tools: denied.load(Ordering::Relaxed),
     };
-    let saved = super::chat_session::record_result(&rt, &task_id, &result).await;
+    let saved = super::chat_session::record_result(&rt, &task_id, &result, &progress).await;
     if saved.is_ok() {
         if let Some(draft) = visualization.as_ref() {
             draft.remove();

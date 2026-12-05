@@ -922,6 +922,7 @@ mod tests {
                 local_apps,
                 schedule: None,
                 schedule_files: None,
+                post_id: None,
                 delegate: None,
                 no_reply: None,
                 visualization: None,

@@ -20,7 +20,7 @@ use std::{
     path::Path,
 };
 use tokio_util::sync::CancellationToken;
-fn storage_error<T>(_: T) -> TeamProcessError {
+pub(super) fn storage_error<T>(_: T) -> TeamProcessError {
     TeamProcessError::Worker
 }
 pub fn inspect_scope(
@@ -512,7 +512,12 @@ async fn project_row(
 pub(super) async fn repair_projection(
     rt: &DesktopRuntime,
     files: &InputFiles,
+    progress: &super::projection_progress::ProjectionProgress<'_>,
 ) -> Result<(), TeamProcessError> {
+    let cursor = rt.session_state.bot_chat_cursor();
+    if cursor.session_revision == 0 || progress.matches(&cursor) {
+        return Ok(());
+    }
     let batches = rt
         .session_state
         .chat_input_batches()
@@ -566,7 +571,10 @@ pub(super) async fn repair_projection(
             .await
             .map_err(storage_error)?;
     }
-    Ok(())
+    for task in echo_tasks {
+        progress.note_result(&task)?;
+    }
+    progress.save(&cursor)
 }
 /// A usage sample belongs to an earlier provider request. Freshly restored
 /// shared messages and the current tool/prompt prefix can already exceed it.
@@ -603,6 +611,7 @@ pub(super) async fn admit(
     mut batch: ChatInputBatch,
     files: &InputFiles,
     cancel: CancellationToken,
+    progress: &super::projection_progress::ProjectionProgress<'_>,
 ) -> Result<(), TeamProcessError> {
     batch
         .validate_transport(profile.session_id())
@@ -627,8 +636,9 @@ pub(super) async fn admit(
     let input_budget = window
         .checked_sub(fixed.saturating_add(reserve))
         .ok_or(TeamProcessError::Capacity)?;
+    let mut prior = Vec::new();
     let incoming_tokens = if batch.has_source_changes() {
-        let prior = rt
+        prior = rt
             .session_state
             .chat_input_batches()
             .map_err(storage_error)?;
@@ -690,11 +700,32 @@ pub(super) async fn admit(
             return Err(TeamProcessError::Capacity);
         }
     }
+    let mut echo_tasks = HashSet::new();
+    if !batch.has_source_changes() {
+        for source in &batch.messages {
+            if let Some(task) = source.source_task_id.as_ref() {
+                if !echo_tasks.contains(task) && progress.has_result(task)? {
+                    echo_tasks.insert(task.clone());
+                }
+            }
+        }
+    }
     rt.session_state
-        .append_verified_chat_input(batch)
+        .append_verified_chat_input(batch.clone())
         .await
         .map_err(storage_error)?;
-    repair_projection(rt, files).await?;
+    prior.push(batch);
+    project_batch(
+        rt,
+        prior.last().ok_or(TeamProcessError::Protocol)?,
+        &prior,
+        &mut HashMap::new(),
+        &echo_tasks,
+        &mut None,
+        files,
+    )
+    .await?;
+    progress.save(&rt.session_state.bot_chat_cursor())?;
     rt.orchestrator.protect_external_input_from_compaction();
     Ok(())
 }
@@ -720,6 +751,7 @@ pub(super) async fn record_result(
     rt: &DesktopRuntime,
     task_id: &str,
     result: &super::TeamProcessResult,
+    progress: &super::projection_progress::ProjectionProgress<'_>,
 ) -> Result<(), TeamProcessError> {
     let writer = rt
         .orchestrator
@@ -741,7 +773,7 @@ pub(super) async fn record_result(
         )
         .await
         .map_err(storage_error)?;
-    Ok(())
+    progress.note_result(task_id)
 }
 
 /// Read a completed result after lost pipe acknowledgement. This acquires the
@@ -774,8 +806,9 @@ pub fn recover_result(
         return Ok(None);
     }
     let relative = path.strip_prefix(&home).map_err(storage_error)?.to_owned();
-    let (_, bytes) = session::jsonl::writer::TranscriptFileAuthority::capture(home, relative)
-        .map_err(storage_error)?;
+    let (_, bytes) =
+        session::jsonl::writer::TranscriptFileAuthority::capture(home.clone(), relative)
+            .map_err(storage_error)?;
     let source = std::str::from_utf8(&bytes).map_err(storage_error)?;
     for line in source.lines() {
         let value: serde_json::Value = serde_json::from_str(line).map_err(storage_error)?;
@@ -792,6 +825,8 @@ pub fn recover_result(
             if result.cursor.scope.as_ref() != Some(scope) {
                 return Err(TeamProcessError::Protocol);
             }
+            super::projection_progress::ProjectionProgress::new(&home, &path)?
+                .note_result(task_id)?;
             return Ok(Some(result));
         }
     }

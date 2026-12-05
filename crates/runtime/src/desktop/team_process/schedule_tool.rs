@@ -34,8 +34,12 @@ pub struct TeamScheduledOccurrence {
 
 impl TeamScheduledOccurrence {
     pub(super) fn user_turn(&self) -> String {
+        let destination = self.post_id.as_ref().map_or_else(
+            || "this Chat".to_owned(),
+            |post| format!("the original channel post {post}"),
+        );
         format!(
-            "Execute the following saved task for this scheduled occurrence. The shared Chat messages above are historical context. Use the knowledge and tools authorized for this task and post the result in this Chat.\n\n{}",
+            "Execute the following saved task for this scheduled occurrence. The messages above are historical context from {destination}. Use the knowledge and tools authorized for this task and return the result to {destination}.\n\n{}",
             self.prompt
         )
     }
@@ -102,6 +106,9 @@ pub(super) fn validate_context(
         {
             return Err(TeamProcessError::Protocol);
         }
+    }
+    if batch.post_id.as_deref() != occurrence.and_then(|value| value.post_id.as_deref()) {
+        return Err(TeamProcessError::Protocol);
     }
     if let Some(occurrence) = occurrence {
         if private

@@ -142,6 +142,8 @@ pub struct ChatSourceMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub recalled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_task_id: Option<String>,
@@ -235,6 +237,9 @@ pub struct ChatInputBatch {
     pub last_change_seq: u64,
     pub bootstrap: bool,
     pub current_message_id: String,
+    /// A fresh occurrence may admit the sparse sequence of one channel post.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<ChatHistoryArchive>,
     pub messages: Vec<ChatSourceMessage>,
@@ -292,6 +297,30 @@ impl ChatInputBatch {
                 history.through_seq
             }
         };
+        let post = self.post_id.as_deref();
+        let valid_range = match post {
+            Some(post) => {
+                id(post)
+                    && self.bootstrap
+                    && self.expected_session_revision == 0
+                    && self.history.is_none()
+                    && self.changes.is_empty()
+                    && self.messages.len() <= 200
+                    && self
+                        .messages
+                        .windows(2)
+                        .all(|rows| rows[0].seq < rows[1].seq)
+                    && self
+                        .messages
+                        .last()
+                        .is_some_and(|row| row.seq == self.to_seq_inclusive)
+            }
+            None => {
+                self.to_seq_inclusive.checked_sub(inline_from) == Some(self.messages.len() as u64)
+                    && (!self.bootstrap
+                        || self.from_seq_exclusive == self.to_seq_inclusive.saturating_sub(200))
+            }
+        };
         if self.schema_version != 1
             || !id(&self.batch_id)
             || self.scope().session_id()? != session_id
@@ -299,9 +328,7 @@ impl ChatInputBatch {
             || self.to_seq_inclusive > MAX_SAFE
             || self.last_change_seq > MAX_SAFE
             || self.to_seq_inclusive <= self.from_seq_exclusive
-            || self.to_seq_inclusive - inline_from != self.messages.len() as u64
-            || (self.bootstrap
-                && self.from_seq_exclusive != self.to_seq_inclusive.saturating_sub(200))
+            || !valid_range
             || self.messages.last().map(|m| &m.message_id) != Some(&self.current_message_id)
             || self
                 .rebuild_from_seq
@@ -343,7 +370,16 @@ impl ChatInputBatch {
             if !author_valid
                 || !id(&message.message_id)
                 || !id(&message.change_id)
-                || (index < self.messages.len() && message.seq != inline_from + index as u64 + 1)
+                || message.post_id.as_deref().is_some_and(|value| !id(value))
+                || (index < self.messages.len()
+                    && match post {
+                        Some(post) => {
+                            message.post_id.as_deref() != Some(post)
+                                || message.seq <= inline_from
+                                || message.seq > self.to_seq_inclusive
+                        }
+                        None => message.seq != inline_from + index as u64 + 1,
+                    })
                 || (index >= self.messages.len()
                     && (message.seq == 0 || message.seq > self.from_seq_exclusive))
                 || message.change_seq == 0
@@ -612,6 +648,7 @@ mod tests {
             last_change_seq: to,
             bootstrap: revision == 0,
             current_message_id: format!("message_{to:04}"),
+            post_id: None,
             history: None,
             changes: Vec::new(),
             rebuild_from_seq: None,
@@ -630,6 +667,7 @@ mod tests {
                     edited_at: None,
                     text: "x".repeat(1024),
                     reply_to: None,
+                    post_id: None,
                     recalled: None,
                     source_task_id: None,
                     delivery_id: None,
@@ -645,6 +683,20 @@ mod tests {
     fn open(path: &std::path::Path, input: &ChatInputBatch) -> Arc<SessionStateCoordinator> {
         let id = input.scope().session_id().unwrap();
         SessionStateCoordinator::open(path, id, Arc::new(Lease(id.to_string()))).unwrap()
+    }
+    #[test]
+    fn a_post_batch_allows_gaps_but_rejects_rows_from_another_post() {
+        let mut input = batch(0, 3, 0);
+        let session = input.scope().session_id().unwrap();
+        input.messages.remove(1);
+        assert!(input.validate(session).is_err());
+        input.post_id = Some("post_0001".into());
+        for message in &mut input.messages {
+            message.post_id = input.post_id.clone();
+        }
+        assert!(input.validate(session).is_ok());
+        input.messages[0].post_id = Some("post_0002".into());
+        assert!(input.validate(session).is_err());
     }
     #[tokio::test]
     async fn chat_batch_and_dual_cursor_are_one_durable_fact_across_restart() {
