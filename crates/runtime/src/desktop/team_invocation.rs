@@ -506,6 +506,105 @@ pub(super) fn scheduled_workspace_binding(
     }
 }
 
+/// The Desktop calls this after the occurrence no longer has a Worker.
+/// Reopen the admitted work directory and remove it through the rooted
+/// filesystem. An absent or replaced directory is left for its current owner.
+#[cfg(unix)]
+pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvocationError> {
+    use lingxi_core::host::rooted_fs::{self, FsError};
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let workspace =
+        scheduled_workspace_binding(storage_root)?.ok_or(TeamInvocationError::Storage)?;
+    let user_data = storage_root
+        .ancestors()
+        .nth(4)
+        .ok_or(TeamInvocationError::Storage)?;
+    let work = workspace.join("work");
+    let relative = work
+        .strip_prefix(user_data)
+        .map_err(|_| TeamInvocationError::Storage)?;
+    let runtime =
+        rooted_fs::root_identity(storage_root).map_err(|_| TeamInvocationError::Storage)?;
+    let mut proof = String::new();
+    match rooted_fs::open_read_file_pinned(
+        storage_root,
+        Path::new("scheduled-work-identity"),
+        Some(&runtime),
+    ) {
+        Ok(file) => {
+            file.take(128).read_to_string(&mut proof)?;
+        }
+        Err(FsError::NotFound(_)) => return Ok(()),
+        Err(_) => return Err(TeamInvocationError::Storage),
+    }
+    let root = rooted_fs::root_identity(user_data).map_err(|_| TeamInvocationError::Storage)?;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+        .open(&work)
+    {
+        Ok(file) => file,
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                || matches!(
+                    error.raw_os_error(),
+                    Some(nix::libc::ELOOP | nix::libc::ENOTDIR)
+                ) =>
+        {
+            return Ok(())
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = file.metadata()?;
+    if proof != format!("{}:{}", metadata.dev(), metadata.ino()) {
+        return Ok(());
+    }
+    match rooted_fs::remove_tree_pinned(user_data, relative, &root, &file) {
+        Ok(()) | Err(FsError::NotFound(_) | FsError::OutsideWorkspace(_)) => Ok(()),
+        Err(_) => Err(TeamInvocationError::Storage),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod scheduled_cleanup_tests {
+    use super::clean_scheduled_work;
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn cleanup_removes_only_the_admitted_work_and_preserves_outputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let run = root.join("bots/fixture_bot/workspace/cron/plan/runs/2026-12-05/run-task_id");
+        let work = run.join("work");
+        let output = run.join("outputs");
+        let storage = root.join("shared-bot-host-v2/owner/occurrences/task_id");
+        for path in [&work, &output, &storage] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let manifest = storage.join("scheduled-workspace");
+        fs::write(&manifest, run.to_str().unwrap()).unwrap();
+        fs::set_permissions(manifest, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(work.join("intermediate"), "private working file").unwrap();
+        fs::write(output.join("deliverable"), "preserved").unwrap();
+        let proof = storage.join("scheduled-work-identity");
+        fs::write(&proof, "0:0").unwrap();
+        clean_scheduled_work(&storage).unwrap();
+        assert!(work.exists());
+        let metadata = fs::metadata(&work).unwrap();
+        fs::write(proof, format!("{}:{}", metadata.dev(), metadata.ino())).unwrap();
+        clean_scheduled_work(&storage).unwrap();
+        clean_scheduled_work(&storage).unwrap();
+        assert!(!work.exists());
+        assert_eq!(
+            fs::read_to_string(output.join("deliverable")).unwrap(),
+            "preserved"
+        );
+    }
+}
+
 fn check_private_directory(path: &Path) -> Result<(), TeamInvocationError> {
     #[cfg(unix)]
     {

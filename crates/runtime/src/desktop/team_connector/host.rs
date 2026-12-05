@@ -656,6 +656,16 @@ pub fn host_main() -> i32 {
     if team_process::chat_schedules_capability_probe() {
         return 0;
     }
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--clean-scheduled-work")) {
+        let Some(root) = args.next().map(PathBuf::from) else {
+            return 1;
+        };
+        if args.next().is_some() || !root.is_absolute() || private_dir(&root).is_err() {
+            return 1;
+        }
+        return i32::from(crate::desktop::team_invocation::clean_scheduled_work(&root).is_err());
+    }
     match entry() {
         Ok(()) => 0,
         Err(error) => {
