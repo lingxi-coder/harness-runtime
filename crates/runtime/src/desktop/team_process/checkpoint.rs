@@ -729,6 +729,7 @@ mod tests {
             shared_bot_id: "sharedbot_01".into(),
             conversation_id: "chat_0001".into(),
             session_epoch: 1,
+            session_partition: None,
         }
     }
     fn lines(rows: Vec<serde_json::Value>) -> String {

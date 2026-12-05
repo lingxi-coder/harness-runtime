@@ -15,6 +15,7 @@ fn identity() -> BotChatScope {
         team_id: "team_0001".into(),
         conversation_id: "chat_0001".into(),
         session_epoch: 1,
+        session_partition: None,
     }
 }
 fn root() -> (tempfile::TempDir, PathBuf) {
@@ -41,13 +42,14 @@ fn every_principal_component_changes_the_private_namespace() {
     let original = identity();
     let first = profile(&base, original.clone());
     let mut roots = std::collections::HashSet::from([first.scope_root().to_path_buf()]);
-    for field in 0..4 {
+    for field in 0..5 {
         let mut changed = original.clone();
         match field {
             0 => changed.shared_bot_id.push('2'),
             1 => changed.team_id.push('2'),
             2 => changed.conversation_id.push('2'),
-            _ => changed.session_epoch += 1,
+            3 => changed.session_epoch += 1,
+            _ => changed.session_partition = Some("1".repeat(64)),
         }
         assert!(roots.insert(profile(&base, changed).scope_root().to_path_buf()));
     }

@@ -170,6 +170,7 @@ fn team_uses_admitted_region_without_reading_host_or_project_settings() {
             team_id: "team_0001".into(),
             conversation_id: "conversation".into(),
             session_epoch: 1,
+            session_partition: None,
         },
         uuid::Uuid::new_v4(),
         "Team instructions".into(),

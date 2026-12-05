@@ -26,6 +26,8 @@ pub struct BotChatScope {
     pub shared_bot_id: String,
     pub conversation_id: String,
     pub session_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_partition: Option<String>,
 }
 impl BotChatScope {
     pub fn session_id(&self) -> Result<SessionId, CostPersistError> {
@@ -34,15 +36,17 @@ impl BotChatScope {
             || !id(&self.conversation_id)
             || self.session_epoch == 0
             || self.session_epoch > MAX_SAFE
+            || self.session_partition.as_deref().is_some_and(|value| !hex(value))
         {
             return Err(rejected("invalid Bot Chat scope"));
         }
         let bytes = serde_json::to_vec(&(
-            "lingxi-bot-chat-1",
+            "lingxi-bot-chat-2",
             &self.team_id,
             &self.shared_bot_id,
             &self.conversation_id,
             self.session_epoch,
+            &self.session_partition,
         ))
         .map_err(|e| rejected(&e.to_string()))?;
         let hash = Sha256::digest(bytes);
@@ -231,6 +235,8 @@ pub struct ChatInputBatch {
     pub shared_bot_id: String,
     pub conversation_id: String,
     pub session_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_partition: Option<String>,
     pub expected_session_revision: u64,
     pub from_seq_exclusive: u64,
     pub to_seq_inclusive: u64,
@@ -262,6 +268,7 @@ impl ChatInputBatch {
             shared_bot_id: self.shared_bot_id.clone(),
             conversation_id: self.conversation_id.clone(),
             session_epoch: self.session_epoch,
+            session_partition: self.session_partition.clone(),
         }
     }
     fn event_id(&self) -> String {
@@ -642,6 +649,7 @@ mod tests {
             shared_bot_id: "sharedbot_01".into(),
             conversation_id: "chat_0001".into(),
             session_epoch: 1,
+            session_partition: None,
             expected_session_revision: revision,
             from_seq_exclusive: from,
             to_seq_inclusive: to,
