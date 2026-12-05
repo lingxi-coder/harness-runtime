@@ -100,7 +100,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         return Err(TeamProcessError::Protocol);
     }
     batch
-        .validate(profile.session_id())
+        .validate_transport(profile.session_id())
         .map_err(|_| TeamProcessError::Protocol)?;
     if bootstrap.private_data && batch.history.is_some() {
         return Err(TeamProcessError::Protocol);

@@ -504,7 +504,7 @@ impl TeamProcessStart {
             protocol::validate_private_data_input(&batch, &requester, &request.task_id)?;
         }
         batch
-            .validate(profile.session_id())
+            .validate_transport(profile.session_id())
             .map_err(|_| TeamProcessError::Protocol)?;
         if !protocol::valid_id(&request.task_id) {
             return Err(TeamProcessError::Protocol);

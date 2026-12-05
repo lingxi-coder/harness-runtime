@@ -353,7 +353,9 @@ fn message(
     }
     Ok(message)
 }
-fn source_map(batches: &[ChatInputBatch]) -> BTreeMap<u64, ChatSourceMessage> {
+fn source_map<'a>(
+    batches: impl IntoIterator<Item = &'a ChatInputBatch>,
+) -> BTreeMap<u64, &'a ChatSourceMessage> {
     let mut values = BTreeMap::new();
     for batch in batches {
         // The archive contains revised historical originals. Older inline copies
@@ -362,7 +364,7 @@ fn source_map(batches: &[ChatInputBatch]) -> BTreeMap<u64, ChatSourceMessage> {
             values.clear();
         }
         for message in batch.messages.iter().chain(&batch.changes) {
-            values.insert(message.seq, message.clone());
+            values.insert(message.seq, message);
         }
     }
     values
@@ -410,8 +412,8 @@ async fn project_batch(
     .map_err(|_| TeamProcessError::Protocol)?;
     let timestamp = format!("{timestamp:.3}");
     let base = |id: uuid::Uuid| serde_json::json!({"type":"user","uuid":id.to_string(),"parentUuid":null,"sessionId":session_id,"timestamp":timestamp,"cwd":cwd,"version":env!("CARGO_PKG_VERSION"),"isSidechain":false,"userType":"external","message":{"role":"user","content":[]}});
-    let sources = if !batch.has_source_changes() {
-        batch.messages.clone()
+    let sources: Vec<_> = if !batch.has_source_changes() {
+        batch.messages.iter().collect()
     } else {
         let mut row = base(uuid(&format!("team-source-reset:{}", batch.batch_id)));
         row["type"] = "system".into();
@@ -423,21 +425,24 @@ async fn project_batch(
         row["message"] = serde_json::Value::Null;
         let row: session::JsonlMessage = serde_json::from_value(row).map_err(storage_error)?;
         project_row(rt, row, None, true, projected, last_unconfirmed).await?;
-        source_map(prior).into_values().collect()
+        source_map(prior)
+            .range(batch.rebuild_from_seq.unwrap_or(0)..)
+            .map(|(_, source)| *source)
+            .collect()
     };
     for source in sources {
-        if !batch.has_source_changes() && own_echo(&source, &batch.scope(), echo_tasks) {
+        if !batch.has_source_changes() && own_echo(source, &batch.scope(), echo_tasks) {
             continue;
         }
-        let msg = message(batch, &source, files)?;
+        let msg = message(batch, source, files)?;
         let mut row = base(msg.id().as_uuid());
         let created_at = jiff::Timestamp::from_millisecond(source.created_at as i64)
             .map_err(|_| TeamProcessError::Protocol)?;
         row["timestamp"] = format!("{created_at:.3}").into();
         row["origin"] =
             serde_json::json!({"kind":"shared_chat","batchId":batch.batch_id,"source":source});
-        row["message"] = serde_json::json!({"role":"user","content":text(&source)?});
-        if carried(batch, &source, files).is_some() {
+        row["message"] = serde_json::json!({"role":"user","content":text(source)?});
+        if carried(batch, source, files).is_some() {
             // The row says which files it shows the model, and holds them as the model is sent them.
             row["origin"]["files"] = batch.files.iter().map(|file| serde_json::json!({"attachmentId":file.attachment_id,"sha256":file.sha256})).collect();
             if let ConversationMessage::User { content, .. } = &msg {
@@ -595,32 +600,17 @@ fn admission_tokens(snapshot: &lingxi_core::host::ContextUsageSnapshot) -> (u64,
 pub(super) async fn admit(
     rt: &DesktopRuntime,
     profile: &TeamInvocationProfile,
-    batch: ChatInputBatch,
+    mut batch: ChatInputBatch,
     files: &InputFiles,
     cancel: CancellationToken,
 ) -> Result<(), TeamProcessError> {
     batch
-        .validate(profile.session_id())
+        .validate_transport(profile.session_id())
         .map_err(storage_error)?;
     let cursor = rt.session_state.bot_chat_cursor();
     if cursor.session_revision != batch.expected_session_revision {
         return Err(TeamProcessError::Protocol);
     }
-    let incoming = if !batch.has_source_changes() {
-        batch.messages.clone()
-    } else {
-        let mut all = rt
-            .session_state
-            .chat_input_batches()
-            .map_err(storage_error)?;
-        all.push(batch.clone());
-        source_map(&all).into_values().collect()
-    };
-    let candidate = incoming
-        .iter()
-        .map(|s| message(&batch, s, files))
-        .collect::<Result<Vec<_>, _>>()?;
-    let incoming_tokens = compaction::grouping::estimate_tokens_for_range(&candidate) as u64;
     let snapshot = rt
         .orchestrator
         .context_usage_snapshot()
@@ -634,15 +624,53 @@ pub(super) async fn admit(
         });
     let reserve = u64::from(profile.output_quota().max_output_tokens_per_request()) + 2048;
     let (fixed, live) = admission_tokens(&snapshot);
-    if incoming_tokens
-        .saturating_add(fixed)
-        .saturating_add(reserve)
-        > window
-    {
-        return Err(TeamProcessError::Capacity);
-    }
-    if !batch.has_source_changes()
-        && live.saturating_add(incoming_tokens).saturating_add(reserve) > window
+    let input_budget = window
+        .checked_sub(fixed.saturating_add(reserve))
+        .ok_or(TeamProcessError::Capacity)?;
+    let incoming_tokens = if batch.has_source_changes() {
+        let prior = rt
+            .session_state
+            .chat_input_batches()
+            .map_err(storage_error)?;
+        let originals = source_map(prior.iter().chain(std::iter::once(&batch)));
+        let first_incoming = batch
+            .messages
+            .first()
+            .ok_or(TeamProcessError::Protocol)?
+            .seq;
+        let mut retained = first_incoming;
+        let mut tokens = 0u64;
+        let mut cutoff = None;
+        for (&seq, source) in originals.iter().rev() {
+            let projected = message(&batch, source, files)?;
+            tokens = tokens.saturating_add(compaction::grouping::estimate_tokens_for_range(
+                std::slice::from_ref(&projected),
+            ) as u64);
+            if tokens > input_budget {
+                if seq >= first_incoming {
+                    return Err(TeamProcessError::Capacity);
+                }
+                cutoff = Some(retained);
+                break;
+            }
+            retained = seq;
+        }
+        batch.rebuild_from_seq = cutoff;
+        None
+    } else {
+        let candidate = batch
+            .messages
+            .iter()
+            .map(|source| message(&batch, source, files))
+            .collect::<Result<Vec<_>, _>>()?;
+        let tokens = compaction::grouping::estimate_tokens_for_range(&candidate) as u64;
+        if tokens > input_budget {
+            return Err(TeamProcessError::Capacity);
+        }
+        Some(tokens)
+    };
+    if let Some(incoming_tokens) = incoming_tokens
+        .filter(|tokens| live.saturating_add(*tokens).saturating_add(reserve) > window)
     {
         rt.orchestrator
             .force_compact_with_cancel(cancel)

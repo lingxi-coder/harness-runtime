@@ -239,6 +239,10 @@ pub struct ChatInputBatch {
     pub history: Option<ChatHistoryArchive>,
     pub messages: Vec<ChatSourceMessage>,
     pub changes: Vec<ChatSourceMessage>,
+    /// First original to project after an edit. Computed by admission and journaled
+    /// with both cursors so repairing a transcript reproduces the same context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rebuild_from_seq: Option<u64>,
     /// Files of Chat messages given to the model together with this batch's current message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChatInputFile>,
@@ -257,6 +261,12 @@ impl ChatInputBatch {
     }
     fn event_id(&self) -> String {
         format!("team-chat-input:{}", self.batch_id)
+    }
+    pub(crate) fn validate_transport(&self, session_id: SessionId) -> Result<(), CostPersistError> {
+        if self.rebuild_from_seq.is_some() {
+            return Err(rejected("Chat input rebuild boundary is set by the worker"));
+        }
+        self.validate(session_id)
     }
     pub fn validate(&self, session_id: SessionId) -> Result<(), CostPersistError> {
         let inline_from = match &self.history {
@@ -293,6 +303,9 @@ impl ChatInputBatch {
             || (self.bootstrap
                 && self.from_seq_exclusive != self.to_seq_inclusive.saturating_sub(200))
             || self.messages.last().map(|m| &m.message_id) != Some(&self.current_message_id)
+            || self
+                .rebuild_from_seq
+                .is_some_and(|seq| !self.has_source_changes() || seq == 0 || seq > inline_from + 1)
         {
             return Err(rejected("invalid or incomplete Chat input batch"));
         }
@@ -601,6 +614,7 @@ mod tests {
             current_message_id: format!("message_{to:04}"),
             history: None,
             changes: Vec::new(),
+            rebuild_from_seq: None,
             files: Vec::new(),
             messages: ((from + 1)..=to)
                 .map(|seq| ChatSourceMessage {

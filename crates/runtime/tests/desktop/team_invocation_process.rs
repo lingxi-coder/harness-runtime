@@ -460,6 +460,63 @@ async fn edits_and_recalls_remove_stale_source_and_derived_output_before_next_di
     }
 }
 #[tokio::test]
+async fn recall_in_a_long_chat_admits_recent_originals_and_preserves_the_next_cursor() {
+    let (_temp, root) = root();
+    let server = Server::new(vec![
+        Reply::Text("DERIVED_FROM_RECALLED_MESSAGE".into()),
+        Reply::Text("Rebuilt result".into()),
+        Reply::Text("Next result".into()),
+    ])
+    .await;
+    run(
+        &root,
+        request(
+            &root,
+            server.endpoint.clone(),
+            uuid::Uuid::new_v4(),
+            batch(0, 200, 0),
+        ),
+    )
+    .await
+    .unwrap();
+
+    let mut next = batch(200, 201, 1);
+    let mut recalled = batch(0, 1, 0).messages.remove(0);
+    recalled.text.clear();
+    recalled.recalled = Some(true);
+    recalled.change_seq = 202;
+    recalled.change_id = "recall_long_01".into();
+    next.changes = vec![recalled];
+    next.last_change_seq = 202;
+    let mut rebuilt = request(&root, server.endpoint.clone(), uuid::Uuid::new_v4(), next);
+    rebuilt.limits.context_window_tokens = std::num::NonZeroU32::new(32_768).unwrap();
+    assert_eq!(
+        run(&root, rebuilt).await.unwrap().outcome,
+        TeamProcessOutcome::Completed
+    );
+
+    let mut third = batch(201, 202, 2);
+    third.last_change_seq = 203;
+    third.messages[0].change_seq = 203;
+    run(
+        &root,
+        request(&root, server.endpoint.clone(), uuid::Uuid::new_v4(), third),
+    )
+    .await
+    .unwrap();
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].body.to_string().contains("SOURCE_0001"));
+    for request in &requests[1..] {
+        let body = request.body.to_string();
+        assert!(!body.contains("SOURCE_0002"));
+        assert!(!body.contains("DERIVED_FROM_RECALLED_MESSAGE"));
+        assert!(body.contains("SOURCE_0200"));
+        assert!(body.contains("SOURCE_0201"));
+    }
+    assert!(requests[2].body.to_string().contains("SOURCE_0202"));
+}
+#[tokio::test]
 async fn private_data_worker_excludes_shared_history_tools_and_artifacts() {
     use std::os::unix::fs::PermissionsExt;
     let (_temp, shared_root) = root();
