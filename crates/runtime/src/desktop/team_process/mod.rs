@@ -656,6 +656,14 @@ impl TeamProcessStart {
                 &self.bootstrap.scope,
                 &self.bootstrap.task_id,
             )? {
+                let broker = broker.as_ref().ok_or(TeamProcessError::Protocol)?;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(TeamProcessError::Cancelled),
+                    _ = tokio::time::sleep_until(self.deadline.instant.into()) => return Err(TeamProcessError::Deadline),
+                    authorization = broker.authorize(cancel.child_token()) => authorization?,
+                }
+                self.deadline.check()?;
                 return Ok(result);
             }
         }
