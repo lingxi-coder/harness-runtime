@@ -1,16 +1,13 @@
 //! Private text files of one scheduled occurrence.
-use super::{interaction::ChildInteraction, list_tools::done, TeamProcessError};
+use super::{interaction::ChildInteraction, list_tools::done};
+use crate::desktop::team_invocation::{ScheduledDirectories, ScheduledDirectory};
 use lingxi_core::{
-    host::rooted_fs::{self, AtomicWriteOptions, FsError, RootIdentity},
+    host::rooted_fs::{self, AtomicWriteOptions, FsError},
     types::utf16_json::Utf16JsonProjection as Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{io::Read, path::Path, sync::Arc};
 use tool_api::tool_trait::*;
 
 pub(super) const NAME: &str = "TeamScheduleFile";
@@ -37,17 +34,7 @@ enum Request {
     },
 }
 
-struct Directory {
-    path: PathBuf,
-    identity: RootIdentity,
-}
-
-impl Directory {
-    fn open(path: PathBuf) -> Result<Self, TeamProcessError> {
-        let identity = rooted_fs::root_identity(&path).map_err(|_| TeamProcessError::Protocol)?;
-        Ok(Self { path, identity })
-    }
-
+impl ScheduledDirectory {
     fn read(&self, name: &Path) -> Result<String, &'static str> {
         let file = rooted_fs::open_read_file_pinned(&self.path, name, Some(&self.identity))
             .map_err(|error| match error {
@@ -112,20 +99,18 @@ impl Directory {
 
 pub(super) struct ScheduleFiles {
     bridge: Arc<ChildInteraction>,
-    work: Directory,
-    outputs: Directory,
+    directories: Arc<ScheduledDirectories>,
     schema: Json,
 }
 
 impl ScheduleFiles {
     pub(super) fn new(
         bridge: Arc<ChildInteraction>,
-        workspace: &Path,
-    ) -> Result<Self, TeamProcessError> {
-        Ok(Self {
+        directories: Arc<ScheduledDirectories>,
+    ) -> Self {
+        Self {
             bridge,
-            work: Directory::open(workspace.join("work"))?,
-            outputs: Directory::open(workspace.join("outputs"))?,
+            directories,
             schema: generated_builtin_schema(&json!({
                 "type":"object","properties":{
                     "action":{"enum":["read","write"],"type":"string"},
@@ -134,10 +119,14 @@ impl ScheduleFiles {
                     "text":{"type":"string","description":"For write, the UTF-8 text to save, up to 32 KiB."}},
                 "required":["action","folder","name"],"additionalProperties":false
             })),
-        })
+        }
     }
 
-    fn file(&self, folder: Folder, name: &str) -> Result<(&Directory, String), &'static str> {
+    fn file(
+        &self,
+        folder: Folder,
+        name: &str,
+    ) -> Result<(&ScheduledDirectory, String), &'static str> {
         if name.len() > 128
             || !name
                 .as_bytes()
@@ -150,8 +139,8 @@ impl ScheduleFiles {
             return Err("Provide a single file name.");
         }
         Ok(match folder {
-            Folder::Work => (&self.work, format!("work/{name}")),
-            Folder::Outputs => (&self.outputs, format!("outputs/{name}")),
+            Folder::Work => (&self.directories.work, format!("work/{name}")),
+            Folder::Outputs => (&self.directories.outputs, format!("outputs/{name}")),
         })
     }
 

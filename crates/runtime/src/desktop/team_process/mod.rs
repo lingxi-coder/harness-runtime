@@ -11,10 +11,10 @@ mod data_tools;
 mod decline_tool;
 mod delegate_tool;
 mod history;
-mod projection_progress;
 mod interaction;
 pub(crate) mod list_tools;
 mod local_app_tools;
+mod projection_progress;
 pub(crate) mod read_tools;
 mod schedule_files;
 mod schedule_tool;
@@ -486,9 +486,7 @@ impl TeamProcessStart {
             request.limits,
         )?
         .with_selected_model(request.model.clone());
-        if request.scheduled_occurrence.is_some()
-            == (profile.workspace() == profile.scope_root().join("workspace"))
-        {
+        if request.scheduled_occurrence.is_some() != profile.scheduled_directories().is_some() {
             return Err(TeamProcessError::Protocol);
         }
         let requester = if private_data {

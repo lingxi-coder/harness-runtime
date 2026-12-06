@@ -94,9 +94,8 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         limits,
     )?
     .with_selected_model(model.clone());
-    if bootstrap.scheduled_occurrence.is_some()
-        == (profile.workspace() == profile.scope_root().join("workspace"))
-    {
+    let scheduled_directories = profile.scheduled_directories();
+    if bootstrap.scheduled_occurrence.is_some() != scheduled_directories.is_some() {
         return Err(TeamProcessError::Protocol);
     }
     batch
@@ -219,14 +218,12 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             offer,
         ))
     });
-    let schedule_files = bootstrap
-        .scheduled_occurrence
-        .as_ref()
-        .map(|_| {
-            super::schedule_files::ScheduleFiles::new(bridge.clone(), profile.workspace())
-                .map(Arc::new)
-        })
-        .transpose()?;
+    let schedule_files = scheduled_directories.map(|directories| {
+        Arc::new(super::schedule_files::ScheduleFiles::new(
+            bridge.clone(),
+            directories,
+        ))
+    });
     let visualization = bootstrap.visualizations.then(|| {
         Arc::new(super::visualization::Draft::new(
             profile.scope_root(),

@@ -3,6 +3,7 @@
 //! wall-clock supervision and durable recovery; this module is not an executor.
 
 use super::{CustomizationGates, DesktopConfig, DesktopSessionComposition};
+use lingxi_core::host::rooted_fs::{self, RootIdentity};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::num::NonZeroU32;
@@ -48,6 +49,7 @@ pub struct TeamInvocationProfile {
     quota: Arc<llm_runtime::ScopeOutputQuota>,
     policy_cache: super::settings_watch::ManagedPolicySnapshotCache,
     selected_model: Option<Arc<super::team_process::TeamProcessModel>>,
+    scheduled_directories: Option<Arc<ScheduledDirectories>>,
     pub(crate) request_media: Option<llm_runtime::ScopedUserMedia>,
     pub(crate) read_tools: Option<Arc<super::team_process::read_tools::TeamReadTools>>,
 }
@@ -138,12 +140,14 @@ impl TeamInvocationProfile {
         for name in ["home", "tmp", "shell-home", "inputs"] {
             private_child(&scope_root, name)?;
         }
+        let mut scheduled_directories = None;
         let workspace = match scheduled_workspace_binding(storage_root)? {
             Some(workspace) => {
                 check_private_directory(&workspace)?;
-                for name in ["work", "outputs"] {
-                    check_private_directory(&workspace.join(name))?;
-                }
+                scheduled_directories = Some(Arc::new(ScheduledDirectories::open(
+                    storage_root,
+                    &workspace,
+                )?));
                 workspace
             }
             None => private_child(&scope_root, "workspace")?,
@@ -176,6 +180,7 @@ impl TeamInvocationProfile {
             quota,
             policy_cache: Default::default(),
             selected_model: None,
+            scheduled_directories,
             request_media: None,
             read_tools: None,
         })
@@ -192,6 +197,10 @@ impl TeamInvocationProfile {
     #[must_use]
     pub fn workspace(&self) -> &Path {
         self.shell.workspace()
+    }
+
+    pub(super) fn scheduled_directories(&self) -> Option<Arc<ScheduledDirectories>> {
+        self.scheduled_directories.clone()
     }
 
     #[must_use]
@@ -269,8 +278,75 @@ impl TeamInvocationProfile {
             check_private_directory(&self.scope_root.join(name))?;
         }
         check_private_directory(self.workspace())?;
+        if let Some(directories) = &self.scheduled_directories {
+            directories.work.verify()?;
+            directories.outputs.verify()?;
+        }
         check_private_directory(&self.task_output_dir())?;
         check_immutable(&self.inputs_path, self.instructions.as_bytes())
+    }
+}
+
+pub(super) struct ScheduledDirectories {
+    pub(super) work: ScheduledDirectory,
+    pub(super) outputs: ScheduledDirectory,
+}
+
+pub(super) struct ScheduledDirectory {
+    pub(super) path: PathBuf,
+    pub(super) identity: RootIdentity,
+    // Keep the admitted inode alive across tool calls. Each rooted operation
+    // also checks that the pathname still resolves to this directory.
+    _pin: std::fs::File,
+}
+
+impl ScheduledDirectories {
+    #[cfg(unix)]
+    fn open(storage: &Path, workspace: &Path) -> Result<Self, TeamInvocationError> {
+        let proof = scheduled_directory_proof(storage)?.ok_or(TeamInvocationError::Storage)?;
+        let (work, outputs) = split_scheduled_directory_proof(&proof)?;
+        Ok(Self {
+            work: ScheduledDirectory::open(workspace.join("work"), work)?,
+            outputs: ScheduledDirectory::open(workspace.join("outputs"), outputs)?,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn open(_storage: &Path, _workspace: &Path) -> Result<Self, TeamInvocationError> {
+        Err(TeamInvocationError::Platform)
+    }
+}
+
+impl ScheduledDirectory {
+    #[cfg(unix)]
+    fn open(path: PathBuf, expected: &str) -> Result<Self, TeamInvocationError> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        let pin = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+            .open(&path)?;
+        let metadata = pin.metadata()?;
+        if metadata.mode() & 0o777 != 0o700
+            || metadata.uid() != nix::unistd::geteuid().as_raw()
+            || expected != format!("{}:{}", metadata.dev(), metadata.ino())
+        {
+            return Err(TeamInvocationError::Storage);
+        }
+        let directory = Self {
+            path,
+            identity: rooted_fs::metadata_file_identity(&metadata),
+            _pin: pin,
+        };
+        directory.verify()?;
+        Ok(directory)
+    }
+
+    fn verify(&self) -> Result<(), TeamInvocationError> {
+        if rooted_fs::root_identity(&self.path).ok() != Some(self.identity) {
+            return Err(TeamInvocationError::Storage);
+        }
+        Ok(())
     }
 }
 
@@ -506,15 +582,66 @@ pub(super) fn scheduled_workspace_binding(
     }
 }
 
+#[cfg(unix)]
+fn scheduled_directory_proof(storage: &Path) -> Result<Option<String>, TeamInvocationError> {
+    use rooted_fs::FsError;
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    let root = rooted_fs::root_identity(storage).map_err(|_| TeamInvocationError::Storage)?;
+    let file = match rooted_fs::open_read_file_pinned(
+        storage,
+        Path::new("scheduled-directory-identities"),
+        Some(&root),
+    ) {
+        Ok(file) => file,
+        Err(FsError::NotFound(_)) => return Ok(None),
+        Err(_) => return Err(TeamInvocationError::Storage),
+    };
+    let metadata = file.metadata()?;
+    if metadata.mode() & 0o777 != 0o600
+        || metadata.uid() != nix::unistd::geteuid().as_raw()
+        || metadata.nlink() != 1
+        || metadata.len() > 128
+    {
+        return Err(TeamInvocationError::Storage);
+    }
+    let mut proof = String::new();
+    file.take(129).read_to_string(&mut proof)?;
+    if proof.len() > 128 {
+        return Err(TeamInvocationError::Storage);
+    }
+    Ok(Some(proof))
+}
+
+#[cfg(unix)]
+fn split_scheduled_directory_proof(proof: &str) -> Result<(&str, &str), TeamInvocationError> {
+    let (work, outputs) = proof.split_once('\n').ok_or(TeamInvocationError::Storage)?;
+    for entry in [work, outputs] {
+        let (device, inode) = entry.split_once(':').ok_or(TeamInvocationError::Storage)?;
+        if [device, inode]
+            .iter()
+            .any(|value| value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Err(TeamInvocationError::Storage);
+        }
+    }
+    Ok((work, outputs))
+}
+
 /// The Desktop calls this after the occurrence no longer has a Worker.
 /// Reopen the admitted work directory and remove it through the rooted
 /// filesystem. An absent or replaced directory is left for its current owner.
 #[cfg(unix)]
 pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvocationError> {
-    use lingxi_core::host::rooted_fs::{self, FsError};
-    use std::io::{ErrorKind, Read};
+    use rooted_fs::FsError;
+    use std::io::ErrorKind;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+    let Some(proof) = scheduled_directory_proof(storage_root)? else {
+        return Ok(());
+    };
+    let (work_identity, outputs_identity) = split_scheduled_directory_proof(&proof)?;
     let workspace =
         scheduled_workspace_binding(storage_root)?.ok_or(TeamInvocationError::Storage)?;
     let user_data = storage_root
@@ -525,20 +652,6 @@ pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvoca
     let run = workspace
         .strip_prefix(user_data)
         .map_err(|_| TeamInvocationError::Storage)?;
-    let runtime =
-        rooted_fs::root_identity(storage_root).map_err(|_| TeamInvocationError::Storage)?;
-    let mut proof = String::new();
-    match rooted_fs::open_read_file_pinned(
-        storage_root,
-        Path::new("scheduled-work-identity"),
-        Some(&runtime),
-    ) {
-        Ok(file) => {
-            file.take(128).read_to_string(&mut proof)?;
-        }
-        Err(FsError::NotFound(_)) => return Ok(()),
-        Err(_) => return Err(TeamInvocationError::Storage),
-    }
     let root = rooted_fs::root_identity(user_data).map_err(|_| TeamInvocationError::Storage)?;
     let file = match std::fs::OpenOptions::new()
         .read(true)
@@ -559,7 +672,7 @@ pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvoca
     };
     if let Some(file) = file {
         let metadata = file.metadata()?;
-        if proof != format!("{}:{}", metadata.dev(), metadata.ino()) {
+        if work_identity != format!("{}:{}", metadata.dev(), metadata.ino()) {
             return Ok(());
         }
         match rooted_fs::remove_tree_pinned(user_data, &run.join("work"), &root, &file) {
@@ -570,6 +683,11 @@ pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvoca
     }
     // Nonempty outputs keep the whole run. Remove only empty directories up
     // through the schedule, never the Bot's cron root or workspace.
+    let _outputs = match ScheduledDirectory::open(workspace.join("outputs"), outputs_identity) {
+        Ok(directory) => Some(directory),
+        Err(TeamInvocationError::Io(error)) if error.kind() == ErrorKind::NotFound => None,
+        Err(_) => return Ok(()),
+    };
     let outputs = run.join("outputs");
     for path in std::iter::once(outputs.as_path()).chain(run.ancestors().take(4)) {
         match rooted_fs::remove_empty_directory_pinned(user_data, path, &root) {
@@ -583,9 +701,47 @@ pub(super) fn clean_scheduled_work(storage_root: &Path) -> Result<(), TeamInvoca
 
 #[cfg(all(test, unix))]
 mod scheduled_cleanup_tests {
-    use super::clean_scheduled_work;
+    use super::{clean_scheduled_work, ScheduledDirectories};
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::Path;
+
+    fn identity(path: &Path) -> String {
+        let metadata = fs::metadata(path).unwrap();
+        format!("{}:{}", metadata.dev(), metadata.ino())
+    }
+
+    #[test]
+    fn worker_requires_both_admitted_directory_identities() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let storage = root.join("storage");
+        let run = root.join("run");
+        let work = run.join("work");
+        let outputs = run.join("outputs");
+        for path in [&storage, &work, &outputs] {
+            fs::create_dir_all(path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let proof = storage.join("scheduled-directory-identities");
+        assert!(ScheduledDirectories::open(&storage, &run).is_err());
+        fs::write(
+            &proof,
+            format!("{}\n{}", identity(&work), identity(&outputs)),
+        )
+        .unwrap();
+        fs::set_permissions(&proof, fs::Permissions::from_mode(0o600)).unwrap();
+        let directories = ScheduledDirectories::open(&storage, &run).unwrap();
+        directories.work.verify().unwrap();
+        directories.outputs.verify().unwrap();
+        for wrong in [
+            format!("0:0\n{}", identity(&outputs)),
+            format!("{}\n0:0", identity(&work)),
+        ] {
+            fs::write(&proof, wrong).unwrap();
+            assert!(ScheduledDirectories::open(&storage, &run).is_err());
+        }
+    }
 
     #[test]
     fn cleanup_removes_only_the_admitted_work_and_preserves_outputs() {
@@ -597,18 +753,19 @@ mod scheduled_cleanup_tests {
         let storage = root.join("shared-bot-host-v2/owner/occurrences/task_id");
         for path in [&work, &output, &storage] {
             fs::create_dir_all(path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let manifest = storage.join("scheduled-workspace");
         fs::write(&manifest, run.to_str().unwrap()).unwrap();
         fs::set_permissions(manifest, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(work.join("intermediate"), "private working file").unwrap();
         fs::write(output.join("deliverable"), "preserved").unwrap();
-        let proof = storage.join("scheduled-work-identity");
-        fs::write(&proof, "0:0").unwrap();
+        let proof = storage.join("scheduled-directory-identities");
+        fs::write(&proof, format!("0:0\n{}", identity(&output))).unwrap();
+        fs::set_permissions(&proof, fs::Permissions::from_mode(0o600)).unwrap();
         clean_scheduled_work(&storage).unwrap();
         assert!(work.exists());
-        let metadata = fs::metadata(&work).unwrap();
-        fs::write(proof, format!("{}:{}", metadata.dev(), metadata.ino())).unwrap();
+        fs::write(proof, format!("{}\n{}", identity(&work), identity(&output))).unwrap();
         clean_scheduled_work(&storage).unwrap();
         clean_scheduled_work(&storage).unwrap();
         assert!(!work.exists());
