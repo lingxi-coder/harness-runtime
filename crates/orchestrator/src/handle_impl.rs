@@ -4388,6 +4388,26 @@ impl OrchestratorHandle for ConversationOrchestrator {
         self.session.lock().await.history.clone()
     }
 
+    async fn conversation_assistant_text(
+        &self,
+        id: lingxi_core::types::MessageId,
+    ) -> Option<String> {
+        self.session
+            .lock()
+            .await
+            .history
+            .iter()
+            .rev()
+            .find(|message| {
+                message.id() == id
+                    && matches!(
+                        message,
+                        lingxi_core::types::ConversationMessage::Assistant { .. }
+                    )
+            })
+            .map(lingxi_core::types::ConversationMessage::text_content)
+    }
+
     async fn files_in_context(&self) -> Vec<PathBuf> {
         // Read the ONE shared read-file-state registry (TS
         // `context.readFileState`), populated by the file tools' own

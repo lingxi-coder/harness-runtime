@@ -3770,6 +3770,19 @@ pub trait OrchestratorHandle: Send + Sync {
         Vec::new()
     }
 
+    /// Text of one assistant message in the mounted session.
+    async fn conversation_assistant_text(&self, id: crate::types::MessageId) -> Option<String> {
+        self.conversation_transcript()
+            .await
+            .iter()
+            .rev()
+            .find(|message| {
+                message.id() == id
+                    && matches!(message, crate::types::ConversationMessage::Assistant { .. })
+            })
+            .map(crate::types::ConversationMessage::text_content)
+    }
+
     /// Whether this session is a coordinator (team lead) session.
     ///
     /// Backs `/fork`'s `isEnabled:()=>!tv()` gate: forking is unavailable in a
@@ -4488,6 +4501,37 @@ pub struct TerminalApiErrorMessage {
     pub notify_terminal_error: bool,
 }
 
+tokio::task_local! {
+    static OUTPUT_TURN_SCOPE: Option<OutputTurnScope>;
+}
+
+/// Turn identity that an embedded host can carry into detached output producers.
+#[derive(Clone, Default)]
+pub struct OutputTurnScope(std::sync::Arc<()>);
+
+impl OutputTurnScope {
+    /// Capture the scope at dispatch, before starting a new task.
+    pub fn current() -> Option<Self> {
+        OUTPUT_TURN_SCOPE.try_with(Clone::clone).ok().flatten()
+    }
+
+    /// Run a turn or a worker under its captured scope.
+    pub async fn run<F: std::future::Future>(scope: Option<Self>, future: F) -> F::Output {
+        OUTPUT_TURN_SCOPE.scope(scope, future).await
+    }
+
+    /// Match the current task to an existing turn.
+    pub fn is_current(&self) -> bool {
+        OUTPUT_TURN_SCOPE
+            .try_with(|scope| {
+                scope
+                    .as_ref()
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(&self.0, &current.0))
+            })
+            .unwrap_or(false)
+    }
+}
+
 #[async_trait]
 pub trait OutputStream: Send + Sync {
     /// SDK stream transports opt in to the ephemeral result-usage accumulator.
@@ -4631,6 +4675,22 @@ pub trait OutputStream: Send + Sync {
     /// units. In M5-02 this is called once per `Text` content block per turn
     /// (whole-body); streaming consumers can emit each source delta.
     async fn emit_text(&self, text: &Utf16JsonProjection);
+
+    /// Whether to construct and deliver live text for the current turn.
+    fn wants_live_text(&self) -> bool {
+        true
+    }
+
+    /// Deliver live model text with its original UTF-16 units when available.
+    async fn emit_live_text(&self, text: &str, exact_units: Option<&[u16]>) {
+        let units = exact_units.map_or_else(|| text.encode_utf16().collect(), <[u16]>::to_vec);
+        let text = Utf16JsonProjection::root_string(text.to_owned(), units)
+            .expect("validated live model text");
+        self.emit_text(&text).await;
+    }
+
+    /// Observe model activity independently of live text delivery.
+    fn note_model_activity(&self) {}
 
     /// Emit a user-visible system notice without adding model-facing text.
     ///

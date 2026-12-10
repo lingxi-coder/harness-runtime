@@ -8,6 +8,7 @@ use crate::autonomous_tool_scheduler::{
     ToolDispatch, ToolDispatchPayload, ToolScheduler,
 };
 use crate::conversation::ConversationOrchestrator;
+use lingxi_core::host::orchestrator::OutputTurnScope;
 use lingxi_core::host::tool_invoker::ToolInvocationContextModifier;
 use lingxi_core::host::tool_use_lifecycle::{
     max_tool_use_concurrency, ToolUseLifecycleTracker, ToolUseRemoval, ToolUseRemovalReason,
@@ -310,9 +311,10 @@ impl<'a> StreamingToolExecutor<'a> {
             ));
         }
         let dispatch_owner = Arc::clone(&owner);
+        let turn_scope = OutputTurnScope::current();
         let dispatch: ToolDispatch = Arc::new(move |mut call| {
             let orch = Arc::clone(&dispatch_owner);
-            Box::pin(async move {
+            Box::pin(OutputTurnScope::run(turn_scope.clone(), async move {
                 let tool_use = (
                     call.id.clone(),
                     call.presented_name.clone(),
@@ -354,7 +356,7 @@ impl<'a> StreamingToolExecutor<'a> {
                     tool_context_state: None,
                     context_modifiers,
                 })
-            })
+            }))
         });
         let mut shared_context =
             crate::turn_loop::streaming_tool_context_base(orch, query_history).await;

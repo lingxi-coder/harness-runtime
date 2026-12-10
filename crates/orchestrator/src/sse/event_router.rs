@@ -307,27 +307,17 @@ pub(crate) async fn dispatch_event_with_metadata(
                     _ => {}
                 }
             }
-            if !suppress_live_text {
+            if !suppress_live_text && output.wants_live_text() {
                 match &content_block {
                     LlmContentBlock::Text { text, .. } if !text.is_empty() => {
-                        output
-                            .emit_text(&Utf16JsonProjection::from(text.as_str()))
-                            .await;
+                        output.emit_live_text(text, None).await;
                     }
                     LlmContentBlock::TextJsUtf16 {
                         text,
                         utf16_code_units,
                         ..
                     } if !text.is_empty() => {
-                        output
-                            .emit_text(
-                                &Utf16JsonProjection::root_string(
-                                    text.clone(),
-                                    utf16_code_units.clone(),
-                                )
-                                .expect("validated exact start text"),
-                            )
-                            .await;
+                        output.emit_live_text(text, Some(utf16_code_units)).await;
                     }
                     LlmContentBlock::ProviderContent { protocol, value }
                         if protocol == "anthropic_messages"
@@ -338,12 +328,9 @@ pub(crate) async fn dispatch_event_with_metadata(
                             .and_then(|text| text.root_string_code_units())
                             .filter(|units| !units.is_empty())
                         {
-                            let text = Utf16JsonProjection::root_string(
-                                String::from_utf16_lossy(&units),
-                                units,
-                            )
-                            .expect("validated provider start text");
-                            output.emit_text(&text).await;
+                            output
+                                .emit_live_text(&String::from_utf16_lossy(&units), Some(&units))
+                                .await;
                         }
                     }
                     _ => {}
@@ -352,6 +339,7 @@ pub(crate) async fn dispatch_event_with_metadata(
             Ok(RouterAction::Continue)
         }
         HistoryEvent::ContentBlockDelta { index, delta } => {
+            output.note_model_activity();
             output.note_response_timing(
                 lingxi_core::host::orchestrator::ResponseTimingEvent::ContentFrame,
                 std::time::Instant::now(),
@@ -377,13 +365,8 @@ pub(crate) async fn dispatch_event_with_metadata(
                     // P2-04: withheld when a `MessageDisplay` hook is active — the
                     // completed-message pass renders the full (possibly
                     // substituted) text once (see the `suppress_live_text` doc).
-                    if !suppress_live_text {
-                        let text_projection = Utf16JsonProjection::root_string(
-                            text.clone(),
-                            text.encode_utf16().collect(),
-                        )
-                        .expect("UTF-8 text delta is a valid UTF-16 JSON string");
-                        output.emit_text(&text_projection).await;
+                    if !suppress_live_text && output.wants_live_text() {
+                        output.emit_live_text(&text, None).await;
                     }
                 }
                 HistoryContentDelta::TextJsUtf16Delta {
@@ -394,13 +377,8 @@ pub(crate) async fn dispatch_event_with_metadata(
                     if output.wants_model_output_progress() && !utf16_code_units.is_empty() {
                         output.note_model_output_delta(index, &utf16_code_units);
                     }
-                    if !suppress_live_text {
-                        let text_projection = Utf16JsonProjection::root_string(
-                            text.clone(),
-                            utf16_code_units.clone(),
-                        )
-                        .expect("text delta display matches its exact UTF-16 units");
-                        output.emit_text(&text_projection).await;
+                    if !suppress_live_text && output.wants_live_text() {
+                        output.emit_live_text(&text, Some(&utf16_code_units)).await;
                     }
                 }
                 HistoryContentDelta::InputJsonDelta { partial_json } => {

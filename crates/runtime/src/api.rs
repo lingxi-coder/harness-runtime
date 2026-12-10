@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use lingxi_core::host::{CostSnapshot, HandleError, OutputStream, TurnOutcome};
-pub use lingxi_core::types::{ConversationMessage, SessionId};
+pub use lingxi_core::types::{ConversationMessage, MessageId, SessionId};
 pub use tokio_util::sync::CancellationToken;
 
 /// Input for the existing Agent execution path.
@@ -30,6 +30,17 @@ pub trait SessionService: Send + Sync {
     async fn session_id(&self) -> SessionId;
     /// Read the existing ordered transcript.
     async fn transcript(&self) -> Vec<ConversationMessage>;
+    /// Read the text of one assistant message.
+    async fn assistant_text(&self, id: MessageId) -> Option<String> {
+        self.transcript()
+            .await
+            .iter()
+            .rev()
+            .find(|message| {
+                message.id() == id && matches!(message, ConversationMessage::Assistant { .. })
+            })
+            .map(ConversationMessage::text_content)
+    }
     /// Read cumulative model usage and cost.
     async fn cost(&self) -> CostSnapshot;
 }
@@ -121,6 +132,11 @@ impl SessionHandle {
     /// Snapshot of the existing ordered transcript.
     pub async fn transcript(&self) -> Vec<ConversationMessage> {
         self.service.transcript().await
+    }
+
+    /// Read the accepted assistant text without a transcript snapshot when supported.
+    pub async fn assistant_text(&self, id: MessageId) -> Option<String> {
+        self.service.assistant_text(id).await
     }
 
     /// Snapshot of cumulative model usage and cost.

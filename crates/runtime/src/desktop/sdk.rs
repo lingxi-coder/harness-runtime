@@ -3,7 +3,7 @@
 use super::{BuildError, DesktopConfig, DesktopRuntime};
 use crate::api::{
     CancellationToken, ConversationMessage, CostSnapshot, HandleError, Harness, HarnessBuilder,
-    LifecycleService, OutputStream, RunInput, SessionId, SessionService, ShutdownReport,
+    LifecycleService, MessageId, OutputStream, RunInput, SessionId, SessionService, ShutdownReport,
     TurnOutcome,
 };
 use lingxi_core::host::OrchestratorHandle;
@@ -48,6 +48,10 @@ impl SessionService for DesktopRuntime {
 
     async fn transcript(&self) -> Vec<ConversationMessage> {
         self.orchestrator.conversation_transcript().await
+    }
+
+    async fn assistant_text(&self, id: MessageId) -> Option<String> {
+        self.orchestrator.conversation_assistant_text(id).await
     }
 
     async fn cost(&self) -> CostSnapshot {
