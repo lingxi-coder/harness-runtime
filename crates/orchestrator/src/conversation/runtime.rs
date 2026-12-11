@@ -2019,6 +2019,7 @@ mod total_tokens_lifecycle_tests;
 
 /// State owned by lifecycle hooks, goal checks, and main-thread agents.
 pub(crate) struct LifecycleRuntime {
+    pub(crate) goal_turn_started_at: std::sync::Mutex<std::time::SystemTime>,
     /// Serializes goal state and its ordered metadata publication. External
     /// evaluators, usage providers and analytics run outside this guard.
     pub(crate) goal_transition: tokio::sync::Mutex<()>,
@@ -2104,6 +2105,7 @@ impl LifecycleRuntime {
     pub(crate) fn new() -> Self {
         Self {
             goal_transition: tokio::sync::Mutex::new(()),
+            goal_turn_started_at: std::sync::Mutex::new(std::time::SystemTime::now()),
             mod_session_jobs: ModSessionJobLifetime::new(),
             hook_registry: None,
             agent_catalog: None,

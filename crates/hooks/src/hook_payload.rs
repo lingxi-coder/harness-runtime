@@ -302,15 +302,20 @@ pub struct PostToolUsePayload {
     pub mcp_server: Option<HookMcpServerProvenance>,
 }
 
+/// Effective context window of the provider/model issuing a Stop event.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HookContextWindow {
+    /// Maximum context size in tokens.
+    pub context_window_size: u64,
+}
+
 /// Wire-format `Stop` payload (1:1 with `coreSchemas.ts:513-527`
 /// `StopHookInputSchema`; constructed at `utils/hooks.ts:3680-3684`).
 ///
-/// Field order mirrors the existing tool payloads: `hook_event_name` first,
-/// then the `createBaseHookInput` base fields, then the event-specific fields.
+/// Claude Code 2.1.345 serializes base fields before the Stop event fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(missing_docs, reason = "wire-format mirror of claude-code schema")]
 pub struct StopPayload {
-    pub hook_event_name: HookEventNameStop,
     pub session_id: String,
     pub transcript_path: String,
     pub cwd: String,
@@ -325,6 +330,11 @@ pub struct StopPayload {
     pub agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub effort: Option<EffortLevel>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub context_window: Option<HookContextWindow>,
+    pub hook_event_name: HookEventNameStop,
     pub stop_hook_active: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_assistant_message: Option<String>,

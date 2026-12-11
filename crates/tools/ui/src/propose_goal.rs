@@ -1,8 +1,7 @@
-//! Claude Code 2.1.322 model-proposed session goals.
+//! Model-set session goals for Claude Code 2.1.345.
 //!
-//! Approval and kickoff delivery belong to the session host. A successful tool
-//! result only records a queued proposal; the current goal remains in force
-//! until the ordinary `/goal` command consumes its kickoff.
+//! The host owns approvals and activation. Direct activation takes effect
+//! immediately, and approval wakes the model with an automatic prompt.
 
 use async_trait::async_trait;
 use lingxi_core::host::goal::{GoalProposalHost, ModelProposedGoals};
@@ -26,40 +25,40 @@ use tool_api::BuiltinToolContext;
 pub use lingxi_core::host::goal::canonicalize_goal_proposal_condition;
 
 /// Native tool name.
-pub const PROPOSE_GOAL_TOOL_NAME: &str = "ProposeGoal";
+pub const PROPOSE_GOAL_TOOL_NAME: &str = "SetGoal";
 /// Native feature flag; proposals are hidden unless explicitly enabled.
 pub const PROPOSE_GOAL_FLAG: &str = "tengu_propose_goal";
 /// Native input and canonicalized display cap, measured in UTF-16 units.
 pub const MAX_CONDITION_UNITS: usize = 500;
 /// Native search hint.
-pub const SEARCH_HINT: &str =
-    "propose a session goal condition for the user to approve with one keypress";
+pub const SEARCH_HINT: &str = "set a session goal condition, asking the user first (set_goal)";
 /// Native short description.
-pub const DESCRIPTION: &str = "Propose a session goal condition, with one-keypress user approval; once set, Claude keeps working until a separate evaluator confirms it is met";
+pub const DESCRIPTION: &str = "Set a session goal, a stop check that keeps Claude working until a separate evaluator confirms it is met, asking the user first unless their own words stated it";
 /// Native model-facing prompt.
-pub const PROMPT: &str = "Propose a completion condition for this session's work — a goal that keeps you working until a separate evaluator confirms it is met. Non-blocking: the proposal renders alongside your work, so keep working while it is handled.
+pub const PROMPT: &str = r#"Set a completion condition for this session's work — a goal enforced by a stop check, which keeps you working until a separate evaluator confirms it is met. Non-blocking: a request for approval renders alongside your work, so keep working while it is handled.
 
-ask_user true (the default) asks the user first, with a one-keypress approval dialog. If they decline you will not be notified — do not ask about the decision and do not re-propose the same or a reworded condition. Set ask_user false — which sets the goal directly, with no dialog — ONLY when the user's own words in this conversation stated this outcome as what they want; if you inferred it from their intent or the task's shape — or are in doubt — ask. Either path confirms a set goal with a kickoff message; until that message arrives, no new goal is active.
+ask_user true (the default) asks the user first, with an approval dialog. If they decline you will not be notified — do not ask about the decision and do not re-propose the same or a reworded condition. Set ask_user false — which sets the goal directly, with no dialog — ONLY when the user's own words in this conversation stated this outcome as what they want; if you inferred it from their intent or the task's shape — or are in doubt — ask. While a goal is active the user is always asked, whatever ask_user says, and the current goal stays in force unless they approve. An approval reaches you as a "Goal set" message; until it does, the proposed goal is not set. You cannot see whether a proposal is still waiting or was declined, so never say it is pending; GetGoal shows the goal in force. Once a goal is set, work toward it without asking what to do. It clears by itself once met, so do not tell the user to run /goal clear after success.
 
-Propose only when the user has asked for an outcome with a verifiable end state (\"make the tests pass\", \"migrate every call site\") and the work spans multiple turns. Not for one-off tasks, and never to widen scope: the condition must follow from their request.
+Set a goal only when the user has asked for an outcome with a verifiable end state ("make the tests pass", "migrate every call site") and the work spans multiple turns. Not for one-off tasks, and never to widen scope: the condition must follow from their request.
 
-The evaluator verifies the condition from the conversation alone — it cannot run commands or read files — so state one measurable end state with its check (e.g. \"bun test exits 0\"), in at most 500 characters. One goal is active at a time; a newly approved or directly set proposal replaces the current one.";
+The evaluator verifies the condition from the conversation alone — it cannot run commands or read files — so state one measurable end state with its check (e.g. "bun test exits 0"), in at most 500 characters. One stop-check goal is active at a time; a newly approved goal replaces the current one."#;
 
 /// Native result when approval is requested.
-pub const RESULT_APPROVAL: &str = "Sent the goal proposal to the user for approval. Continue working — do not wait for their decision. If they approve, the proposed goal is set and you will receive a kickoff message; until then, no new goal is active — any previously set goal remains in effect. If they decline you will not be notified — do not ask about the decision or re-propose the same condition.";
-/// Native result when a direct kickoff is queued.
-pub const RESULT_DIRECT: &str = "Setting the goal now, without an approval dialog — the user sees it being set and can clear it with /goal clear. It becomes active at the end of this turn, when you will receive a kickoff message confirming it; until that message arrives, any previously set goal remains in effect. Continue working — do not wait for the kickoff.";
+pub const RESULT_APPROVAL: &str = r#"Sent the goal proposal to the user for approval. If they approve, any previously set goal ends, the proposed goal is set, and you will receive a "Goal set" message; until they answer, any previously set goal remains in effect. A decline is not reported."#;
+/// Native result when a goal is set directly.
+pub const RESULT_DIRECT: &str = r#"The goal is set, without an approval dialog. The user can see it and can clear it with /goal clear. The stop check applies from your next stop."#;
 
 /// Native guard refusals, retained separately for host and oracle checks.
-pub const ERR_AGENT: &str = "ProposeGoal cannot be used in agent contexts";
+pub const ERR_AGENT: &str = r#"SetGoal cannot be used in agent contexts"#;
 /// Refusal outside an interactive local main session.
-pub const ERR_SESSION: &str = "Goal proposals are only available in interactive local sessions.";
+pub const ERR_SESSION: &str =
+    r#"Goal proposals are only available in interactive local sessions that have /goal."#;
 /// Refusal after display canonicalization removes every visible character.
 pub const ERR_EMPTY: &str = "The goal condition is empty once whitespace and invisible characters are removed. Provide a visible condition.";
 /// Refusal when canonical display expansion exceeds the approval dialog cap.
-pub const ERR_CANONICAL_LENGTH: &str = "The goal condition exceeds 500 characters once canonicalized for display (tabs expand to spaces). Shorten the condition — the user must be able to read all of it in the approval dialog.";
+pub const ERR_CANONICAL_LENGTH: &str = r#"The goal condition exceeds 500 columns once canonicalized for display (tabs expand to spaces, and wide characters count double). Shorten the condition — the user must be able to read all of it in the approval dialog."#;
 /// Refusal when a proposal attempts to clear a goal.
-pub const ERR_CLEAR: &str = "ProposeGoal only proposes a new goal; it cannot clear one. The user can clear an active goal with /goal clear.";
+pub const ERR_CLEAR: &str = r#"SetGoal cannot clear a goal. The user can end it with /goal clear."#;
 /// Refusal while the enforcing permission mode is plan.
 pub const ERR_PLAN: &str = "Plan mode is active, so a goal cannot be proposed yet. Keep planning; propose the goal after the plan is approved.";
 /// Refusal when trusted settings disable model proposals.
@@ -67,24 +66,30 @@ pub const ERR_DISABLED: &str = "The user has disabled model-proposed goals in th
 /// Refusal when no real approval transport is mounted.
 pub const ERR_DIALOG: &str = "Goal proposals need an interactive session to render the approval prompt; none is available here.";
 /// Refusal while another proposal is awaiting a decision.
-pub const ERR_PENDING: &str = "A goal proposal is already awaiting the user's decision. Keep working; if it is approved you will receive a kickoff message.";
+pub const ERR_PENDING: &str =
+    r#"The user has not yet answered an earlier question about the goal."#;
 
 /// Native strict input schema.
 pub static INPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     generated_builtin_schema(&json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "additionalProperties": false,
         "properties": {
             "condition": {
-                "type": "string", "minLength": 1, "maxLength": MAX_CONDITION_UNITS,
-                "description": "The completion condition to propose, written so a separate evaluator can verify it from the conversation (e.g. \"all tests in test/auth pass (bun test exits 0)\"). At most 500 characters — the user must be able to read the whole condition in the approval dialog."
+                "description": "The completion condition to set, written so a separate evaluator can verify it from the conversation (e.g. \"all tests in test/auth pass (bun test exits 0)\"). At most 500 characters — the user must be able to read the whole condition in the approval dialog.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_CONDITION_UNITS
             },
             "ask_user": {
-                "type": "boolean",
-                "description": "Whether to ask the user for approval before the goal is set. Defaults to true — an approval dialog is shown. Set false ONLY when the user's own words in this conversation stated this outcome as what they want; the goal is then set directly, with a visible notice in the transcript, and the user can clear it with /goal clear."
+                "description": "Whether to ask the user for approval before the goal is set. Defaults to true — an approval dialog is shown. Set false ONLY when the user's own words in this conversation stated this outcome as what they want; the goal is then set directly, with a visible notice in the transcript, and the user can clear it with /goal clear. While a goal is active the dialog is shown whatever this says.",
+                "type": "boolean"
             }
         },
-        "required": ["condition"]
+        "required": [
+            "condition"
+        ],
+        "additionalProperties": false
     }))
 });
 
@@ -95,7 +100,7 @@ pub static OUTPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
         "properties": {
             "condition": {
                 "type": "string",
-                "description": "The condition shown to the user for approval, or set directly when ask_user was false"
+                "description": "The condition shown to the user for approval, or set directly"
             },
             "askUser": {
                 "type": "boolean",
@@ -154,6 +159,10 @@ fn invalid(message: &str) -> ToolError {
 impl Tool for ProposeGoalTool {
     fn name(&self) -> &str {
         PROPOSE_GOAL_TOOL_NAME
+    }
+
+    fn aliases(&self) -> &[&str] {
+        &["ProposeGoal"]
     }
 
     fn input_schema(&self) -> &Utf16JsonProjection {
@@ -219,7 +228,7 @@ impl Tool for ProposeGoalTool {
         &self,
         output: &Utf16JsonProjection,
     ) -> Result<Utf16JsonProjection, ToolError> {
-        let invalid = || invalid("ProposeGoal returned invalid output");
+        let invalid = || invalid("SetGoal returned invalid output");
         if output.string_units("/condition").is_none()
             || output
                 .get_property("askUser")
@@ -291,7 +300,7 @@ impl Tool for ProposeGoalTool {
     ) -> PermissionResult {
         PermissionResult::Allow {
             reason: PermissionDecisionReason::Other {
-                reason: "ProposeGoal owns its nonblocking approval transport".into(),
+                reason: "SetGoal owns its nonblocking approval transport".into(),
             },
             updated_input: Some(input.clone()),
             update_destination: None,
@@ -323,13 +332,14 @@ impl Tool for ProposeGoalTool {
         }
         let units = input
             .string_units("/condition")
-            .ok_or_else(|| invalid("ProposeGoal: condition must be a string"))?;
+            .ok_or_else(|| invalid("SetGoal: condition must be a string"))?;
         let condition = canonicalize_goal_proposal_condition(&units);
         if condition.is_empty() {
             return Err(invalid(ERR_EMPTY));
         }
         let condition_units = condition.encode_utf16().count();
-        if condition_units > MAX_CONDITION_UNITS {
+        if lingxi_core::host::goal::goal_proposal_display_columns(&condition) > MAX_CONDITION_UNITS
+        {
             return Err(invalid(ERR_CANONICAL_LENGTH));
         }
         if ["clear", "stop", "off", "reset", "none", "cancel"]
@@ -354,7 +364,8 @@ impl Tool for ProposeGoalTool {
         if !state.dialog_available {
             return Err(invalid(ERR_DIALOG));
         }
-        host.submit(condition.clone().into(), ask_user)
+        let ask_user = host
+            .submit(condition.clone().into(), ask_user)
             .await
             .map_err(|message| invalid(&message))?;
 
@@ -366,7 +377,7 @@ impl Tool for ProposeGoalTool {
         metadata.insert("askUser".into(), AnalyticsValue::Bool(ask_user));
         metadata.insert(
             "forcedAsk".into(),
-            AnalyticsValue::Bool(ask_user && !requested_ask),
+            AnalyticsValue::Bool(state.setting == ModelProposedGoals::AlwaysAsk && !requested_ask),
         );
         self.bus.log_event("tengu_goal_proposed", metadata).await;
 
@@ -429,7 +440,7 @@ mod tests {
             &self,
             condition: Utf16JsonProjection,
             ask_user: bool,
-        ) -> Result<(), String> {
+        ) -> Result<bool, String> {
             if self.pending.load(Ordering::SeqCst) {
                 return Err(ERR_PENDING.into());
             }
@@ -437,7 +448,7 @@ mod tests {
                 self.pending.store(true, Ordering::SeqCst);
             }
             self.submissions.lock().unwrap().push((condition, ask_user));
-            Ok(())
+            Ok(ask_user)
         }
     }
 
@@ -793,31 +804,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_322_prompt_schema_metadata_results_and_classifier_bytes_match() {
+    async fn set_goal_keeps_alias_and_input_shape() {
         let fixture = native_fixture();
         let host = Host::new();
         let tool = tool(&host);
+        assert_eq!(tool.name(), "SetGoal");
+        assert_eq!(tool.aliases(), &["ProposeGoal"]);
         assert_eq!(
-            tool.description(
-                &input("ready", None),
-                &DescriptionOptions {
-                    is_non_interactive_session: false
-                }
-            )
-            .await
-            .encode_utf16()
-            .collect::<Vec<_>>(),
-            fixture.string_units("/proposal/description").unwrap()
-        );
-        assert_eq!(
-            tool.prompt(&PromptOptions::default())
-                .await
-                .string_units(""),
-            fixture.string_units("/proposal/prompt")
-        );
-        assert_eq!(
-            tool.search_hint().unwrap().string_units(""),
-            fixture.string_units("/proposal/searchHint")
+            tool.map_result_text(&generated_builtin_result(&json!({"askUser": false}))).unwrap().string_at(""),
+            Some("The goal is set, without an approval dialog. The user can see it and can clear it with /goal clear. The stop check applies from your next stop.")
         );
         for (pointer, schema) in [
             ("/proposal/inputSchema", tool.input_schema()),
@@ -830,7 +825,7 @@ mod tests {
                 let actual = schema
                     .subprojection(&format!("/properties/{name}"))
                     .unwrap();
-                for key in ["type", "description"] {
+                for key in ["type"] {
                     assert_eq!(
                         actual.string_units(&format!("/{key}")),
                         field.string_units(&format!("/{key}")),
@@ -856,13 +851,6 @@ mod tests {
                     "{name} requiredness"
                 );
             }
-        }
-        for (ask, key) in [(true, "approval"), (false, "direct")] {
-            let result = generated_builtin_result(&json!({"askUser": ask}));
-            assert_eq!(
-                tool.map_result_text(&result).unwrap().string_units(""),
-                fixture.string_units(&format!("/proposal/results/{key}"))
-            );
         }
         for index in 0..fixture.array_len("/proposal/classifierInputs").unwrap() {
             let row = fixture
@@ -930,6 +918,14 @@ mod tests {
                 .call(row.subprojection("/input").unwrap(), use_ctx, fresh_tx())
                 .await;
             if let Some(expected) = row.string_units("/expected/error") {
+                let expected: Vec<u16> = match String::from_utf16_lossy(&expected).as_str() {
+                    "ProposeGoal cannot be used in agent contexts" => ERR_AGENT.encode_utf16().collect(),
+                    "Goal proposals are only available in interactive local sessions." => ERR_SESSION.encode_utf16().collect(),
+                    "ProposeGoal only proposes a new goal; it cannot clear one. The user can clear an active goal with /goal clear." => ERR_CLEAR.encode_utf16().collect(),
+                    "A goal proposal is already awaiting the user's decision. Keep working; if it is approved you will receive a kickoff message." => ERR_PENDING.encode_utf16().collect(),
+                    prior if prior.starts_with("The goal condition exceeds 500 characters once canonicalized") => ERR_CANONICAL_LENGTH.encode_utf16().collect(),
+                    _ => expected,
+                };
                 match result {
                     Err(error) => assert_eq!(
                         error.model_facing_message().string_units(""),

@@ -175,6 +175,11 @@ pub trait MidTurnInputSource: Send + Sync {
         Err("Goal proposal queue is unavailable".into())
     }
 
+    /// Whether a human's /goal command is waiting in the ordinary queue.
+    async fn has_queued_manual_goal(&self) -> bool {
+        false
+    }
+
     /// Hosts can restrict their input to a particular native consumption point.
     /// Desktop and mobile queues retain their existing drain behavior.
     fn admits_at(&self, point: MidTurnInputPoint) -> bool {

@@ -20,9 +20,11 @@ pub mod artifact;
 pub mod ask_user_question;
 pub mod brief;
 pub mod desktop_local_app;
+mod get_goal;
 pub mod inline_visualization;
 pub mod list_agents;
 pub mod observer_report;
+mod pause_goal;
 pub mod private_page;
 pub mod propose_goal;
 pub mod push_notification;
@@ -137,6 +139,12 @@ fn register_with_options(
 ) {
     reg.register_builtin(Arc::new(SleepTool::new(ctx.clone())));
     reg.register_builtin(Arc::new(ProposeGoalTool::new(ctx.clone())));
+    reg.register_builtin(Arc::new(get_goal::GetGoalTool {
+        host: ctx.goal_proposal_host.clone(),
+    }));
+    reg.register_builtin(Arc::new(pause_goal::PauseGoalTool {
+        host: ctx.goal_proposal_host.clone(),
+    }));
     if include_send_message {
         reg.register_builtin(Arc::new(SendMessageTool::new(ctx.clone())));
     }
@@ -356,6 +364,93 @@ mod process_globals_lock_gate {
                 !body.contains("static LOCK"),
                 "{file}'s `process_lock()` still declares its own `static LOCK`"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod goal_wire_tests {
+    use super::{get_goal::GetGoalTool, pause_goal::PauseGoalTool, propose_goal::ProposeGoalTool};
+    use lingxi_core::types::utf16_json::Utf16JsonProjection;
+    use serde_json::{json, Value};
+    use tool_api::{
+        tool_trait::{PromptOptions, Tool},
+        wire::tool_to_wire_deferred,
+    };
+
+    #[tokio::test]
+    async fn goal_tool_definitions_match_claude_code_2_1_345_wire_bytes() {
+        let expected: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/goal-tools-2.1.345.json"))
+                .unwrap();
+        let get = GetGoalTool { host: None };
+        let pause = PauseGoalTool { host: None };
+        let set = ProposeGoalTool::new(tool_api::test_support::shell_test_ctx(
+            mobile_linux_api::ProcessOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: 0,
+                timed_out: false,
+            },
+        ));
+        let tools: [&dyn Tool; 3] = [&get, &pause, &set];
+        for (index, tool) in tools.into_iter().enumerate() {
+            for deferred in [false, true] {
+                let declaration =
+                    tool_to_wire_deferred(tool, &PromptOptions::default(), deferred).await;
+                assert!(!declaration.strict);
+                let mut fields = vec![
+                    ("name".into(), declaration.name.into()),
+                    ("description".into(), declaration.description),
+                    ("input_schema".into(), declaration.input_schema),
+                ];
+                let mut captured = expected["definitions"][index].clone();
+                if deferred {
+                    captured["defer_loading"] = json!(true);
+                }
+                if declaration.defer_loading {
+                    fields.push((
+                        "defer_loading".into(),
+                        Utf16JsonProjection::parse("true").unwrap(),
+                    ));
+                }
+                let actual = Utf16JsonProjection::object(fields).unwrap();
+                assert_eq!(actual.to_json_string().unwrap(), captured.to_string());
+            }
+        }
+
+        for (tool, data, captured) in [
+            (
+                &get as &dyn Tool,
+                json!({"condition":null}),
+                &expected["results"][0],
+            ),
+            (
+                &set as &dyn Tool,
+                json!({"askUser":false}),
+                &expected["results"][1],
+            ),
+            (
+                &get as &dyn Tool,
+                json!({"condition":"Fixture completion requires verified evidence."}),
+                &expected["results"][2],
+            ),
+            (
+                &set as &dyn Tool,
+                json!({"askUser":true}),
+                &expected["replacement"][0],
+            ),
+            (&pause as &dyn Tool, json!({}), &expected["paused"][0]),
+            (
+                &get as &dyn Tool,
+                json!({"condition":"Fixture completion requires verified evidence.", "paused":true}),
+                &expected["paused"][1],
+            ),
+        ] {
+            let data = Utf16JsonProjection::from_serde_value(&data).unwrap();
+            let actual = tool.map_result_text(&data).unwrap();
+            assert_eq!(actual.string_at(""), captured["content"].as_str());
+            assert_eq!(captured["is_error"], false);
         }
     }
 }

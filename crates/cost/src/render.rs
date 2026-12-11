@@ -81,6 +81,15 @@ pub fn format_token_count(n: u64) -> String {
     n.to_string()
 }
 
+/// Duration and usage shown by the interactive Goal status and completion notices.
+#[must_use]
+pub fn format_goal_metrics(duration_ms: u64, turns: u64, output_tokens: u64) -> String {
+    let duration = format_duration_ms(duration_ms);
+    let tokens = format_token_count(output_tokens);
+    let unit = if turns == 1 { "turn" } else { "turns" };
+    format!("{duration} · {turns} {unit} · {tokens} tokens")
+}
+
 /// Token-count formatter — port of claude-code `ed` (Intl compact notation,
 /// lowercased, `maximumFractionDigits:1` AND `minimumFractionDigits:1`). Unlike
 /// [`format_token_count`] (`Bu`, which drops a trailing `.0`), `ed` ALWAYS shows

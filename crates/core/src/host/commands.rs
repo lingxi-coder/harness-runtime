@@ -39,12 +39,12 @@ pub enum SlashDispatchResult {
         /// The exact source projection of the expanded prompt to submit as the user turn.
         prompt: Utf16JsonProjection,
     },
-    /// A Native prompt expansion with a command row, body companion and
-    /// ordered hook-produced history rows. Only `skill: Some` is a Skill.
+    /// A Native command with a command row, body companion and optional
+    /// hook-produced history rows. Only `skill: Some` is a Skill.
     RunSkillAsTurn {
         /// Exact `<command-message>` / `<command-name>` command header.
         command: Utf16JsonProjection,
-        /// Exact base-directory prefix and expanded Skill body.
+        /// Expanded prompt text or companion content blocks.
         body: Utf16JsonProjection,
         /// Ordered Native history rows emitted by UserPromptExpansion hooks.
         hook_messages: Vec<Utf16JsonProjection>,

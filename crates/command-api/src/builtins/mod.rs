@@ -101,7 +101,7 @@ pub use fork::{ForkBackgroundHandler, ForkHandler};
 pub use fusion::{
     fusion_request_from_slash, parse_fusion_slash, FusionSlashArgs, FUSION_SLASH_USAGE,
 };
-pub use goal::GoalHandler;
+pub use goal::{is_goal_clear_command, GoalHandler};
 pub use help::HelpHandler;
 pub use hooks::HooksHandler;
 pub use ide::IdeHandler;

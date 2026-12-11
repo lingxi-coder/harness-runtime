@@ -78,6 +78,7 @@ fn orch(bus: Arc<telemetry::AnalyticsBus>) -> ConversationOrchestrator {
 async fn set_goal(orch: &ConversationOrchestrator, condition: &str) {
     let mut s = orch.session.lock().await;
     s.active_goal = Some(lingxi_core::session::ActiveGoalState {
+        paused_reason: None,
         condition: condition.into(),
         set_at: std::time::SystemTime::now(),
         last_reason: None,

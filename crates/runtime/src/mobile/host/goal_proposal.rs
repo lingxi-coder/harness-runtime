@@ -105,7 +105,11 @@ pub(super) async fn run_queued_goal_proposal(
                 prompt_source: None,
             },
             orchestrator::mod_prompt_origin::with_origin(origin.clone(), async {
-                let result = dispatcher.dispatch(raw, cancel.clone()).await;
+                let result = if command.is_slash_command() {
+                    dispatcher.dispatch(raw, cancel.clone()).await
+                } else {
+                    SlashDispatchResult::RunAsTurn { prompt: raw }
+                };
                 drop(dispatch_guard);
                 match result {
                     SlashDispatchResult::RunAsTurn { prompt } => owner
@@ -118,6 +122,18 @@ pub(super) async fn run_queued_goal_proposal(
                                 prompt_ingress_kind: Some(orchestrator::PromptIngressKind::Other),
                                 ..Default::default()
                             }],
+                            cancel,
+                        )
+                        .await
+                        .map(|_| ()),
+                    SlashDispatchResult::RunSkillAsTurn {
+                        command,
+                        body,
+                        hook_messages,
+                        skill,
+                    } => owner
+                        .run_queued_prompt_batch(
+                            orchestrator::skill_prompt_inputs(command, body, hook_messages, skill),
                             cancel,
                         )
                         .await
@@ -293,120 +309,119 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mobile_goal_proposals_dispatch_approved_and_direct_without_human_authority() {
-        for ask_user in [false, true] {
-            let mut f = fixture(true, false);
-            assert!(f.host.is_available());
-            f.owner.set_active_goal(&"previous".into()).await;
-            f.host.submit("mobile goal".into(), ask_user).await.unwrap();
-            if ask_user {
-                assert!(f.queue.peek(|_| true).await.is_none());
-                let request = f.requests.recv().await.unwrap();
-                assert_eq!(
-                    request.timeout_secs, None,
-                    "Goal approval must not time out into consent"
-                );
-                assert!(request.lifetime.is_live_goal_proposal());
-                request
-                    .resp_tx
-                    .send(vec![(
-                        request.questions[0].question.clone(),
-                        "Approve".into(),
-                    )])
-                    .unwrap();
-            } else {
-                assert!(f.requests.try_recv().is_err());
-            }
-            let command = dequeue(&f).await;
-            assert!(command.is_slash_command());
-            assert_eq!(
-                f.owner
-                    .get_active_goal()
+    async fn mobile_goal_approval_dispatches_without_human_authority() {
+        let mut f = fixture(true, false);
+        assert!(f.host.is_available());
+        f.owner.set_active_goal(&"previous".into()).await;
+        assert!(f.host.submit("mobile goal".into(), false).await.unwrap());
+        assert!(f.queue.peek(|_| true).await.is_none());
+        let request = f.requests.recv().await.unwrap();
+        assert_eq!(
+            request.timeout_secs, None,
+            "Goal approval must not time out into consent"
+        );
+        assert!(request.lifetime.is_live_goal_proposal());
+        request
+            .resp_tx
+            .send(vec![(
+                request.questions[0].question.clone(),
+                "Approve".into(),
+            )])
+            .unwrap();
+        let command = dequeue(&f).await;
+        assert!(!command.is_slash_command());
+        assert_eq!(
+            f.owner
+                .get_active_goal()
+                .await
+                .unwrap()
+                .condition
+                .string_at(""),
+            Some("mobile goal")
+        );
+        let replay = command.clone();
+        let owner = f.owner.clone();
+        let dispatcher = f.dispatcher.clone_shared();
+        // A spawn does not inherit task locals. The actual mobile helper
+        // must stamp its own nonhuman source even under a human caller.
+        orchestrator::native_user_message_source::with_source(
+            orchestrator::native_user_message_source::human(),
+            async move {
+                tokio::spawn(async move {
+                    run_queued_goal_proposal(
+                        &owner,
+                        &dispatcher,
+                        command,
+                        CancellationToken::new(),
+                        &Sink,
+                        Arc::new(Mutex::new(())),
+                    )
                     .await
-                    .unwrap()
-                    .condition
-                    .string_at(""),
-                Some("previous")
-            );
-            let replay = command.clone();
-            let owner = f.owner.clone();
-            let dispatcher = f.dispatcher.clone_shared();
-            // A spawn does not inherit task locals. The actual mobile helper
-            // must stamp its own nonhuman source even under a human caller.
-            orchestrator::native_user_message_source::with_source(
-                orchestrator::native_user_message_source::human(),
-                async move {
-                    tokio::spawn(async move {
-                        run_queued_goal_proposal(
-                            &owner,
-                            &dispatcher,
-                            command,
-                            CancellationToken::new(),
-                            &Sink,
-                            Arc::new(Mutex::new(())),
-                        )
-                        .await
-                    })
-                    .await
-                    .unwrap()
-                    .unwrap();
-                },
-            )
-            .await;
-            assert_eq!(
-                f.owner
-                    .get_active_goal()
-                    .await
-                    .unwrap()
-                    .condition
-                    .string_at(""),
-                Some("mobile goal")
-            );
-            assert_eq!(f.api.captured_calls().await.len(), 1);
-            let activity = f.activity.0.lock().unwrap().clone();
-            assert!(
-                activity.iter().any(|(busy, _)| *busy),
-                "the real core model turn ran"
-            );
-            assert!(
-                activity
-                    .iter()
-                    .all(|(_, user_interaction)| !user_interaction),
-                "a Goal kickoff must not gain human lifecycle authority"
-            );
-            let expected_origin = if ask_user {
-                "auto-continuation"
-            } else {
-                "task-notification"
-            };
-            let session = f.owner.session();
-            assert!(session.lock().await.history.iter().any(|message| {
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            },
+        )
+        .await;
+        assert_eq!(
+            f.owner
+                .get_active_goal()
+                .await
+                .unwrap()
+                .condition
+                .string_at(""),
+            Some("mobile goal")
+        );
+        assert_eq!(f.api.captured_calls().await.len(), 1);
+        let activity = f.activity.0.lock().unwrap().clone();
+        assert!(
+            activity.iter().any(|(busy, _)| *busy),
+            "the real core model turn ran"
+        );
+        assert!(
+            activity
+                .iter()
+                .all(|(_, user_interaction)| !user_interaction),
+            "a Goal kickoff must not gain human lifecycle authority"
+        );
+        let expected_origin = "auto-continuation";
+        let session = f.owner.session();
+        assert!(session.lock().await.history.iter().any(|message| {
                 matches!(message, lingxi_core::types::ConversationMessage::User { origin: Some(origin), .. }
                     if origin.string_at("/kind") == Some(expected_origin))
             }));
-            run_queued_goal_proposal(
-                &f.owner,
-                &f.dispatcher,
-                replay,
-                CancellationToken::new(),
-                &Sink,
-                Arc::new(Mutex::new(())),
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                f.api.captured_calls().await.len(),
-                1,
-                "a claimed kickoff cannot run twice"
-            );
-        }
+        run_queued_goal_proposal(
+            &f.owner,
+            &f.dispatcher,
+            replay,
+            CancellationToken::new(),
+            &Sink,
+            Arc::new(Mutex::new(())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            f.api.captured_calls().await.len(),
+            1,
+            "a claimed kickoff cannot run twice"
+        );
     }
 
     #[tokio::test]
     async fn mobile_goal_proposal_dequeued_before_host_teardown_stays_retired() {
-        let f = fixture(true, false);
-        f.host.submit("stale goal".into(), false).await.unwrap();
+        let mut f = fixture(true, false);
+        f.host.submit("stale goal".into(), true).await.unwrap();
+        let request = f.requests.recv().await.unwrap();
+        request
+            .resp_tx
+            .send(vec![(
+                request.questions[0].question.clone(),
+                "Approve".into(),
+            )])
+            .unwrap();
         let command = dequeue(&f).await;
+        f.owner.clear_active_goal().await;
         f.owner.close_background_producer_admission();
         assert!(!f.host.is_available());
         run_queued_goal_proposal(

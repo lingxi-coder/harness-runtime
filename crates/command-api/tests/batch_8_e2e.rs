@@ -189,7 +189,12 @@ async fn fork_without_prompt_copies_to_background_session() {
 
 #[tokio::test]
 async fn goal_with_no_active_goal_reports_no_goal_set() {
-    let (d, _h, root) = fresh("goal");
+    let (d, handle, root) = fresh("goal");
+    assert_eq!(
+        handled(&d, "/goal").await,
+        "Goal\n\n  No goal set\n  /goal <condition> to set one".into()
+    );
+    handle.set_goal_non_interactive(true);
     assert_eq!(
         handled(&d, "/goal").await,
         "No goal set. Usage: `/goal <condition>`".into()

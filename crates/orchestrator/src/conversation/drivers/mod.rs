@@ -285,6 +285,93 @@ fn user_message_from_projection(
     message
 }
 
+fn queued_user_message(
+    input: &QueuedPromptInput,
+    persistent_app_chat: bool,
+) -> Result<ConversationMessage, OrchestratorError> {
+    let mut message = user_message_from_projection(
+        input.message_id.unwrap_or_default(),
+        &input.text,
+        input.is_meta,
+        input.images.clone(),
+        persistent_app_chat,
+    );
+    if input.turn_companion {
+        if let ConversationMessage::User {
+            content,
+            turn_companion,
+            ..
+        } = &mut message
+        {
+            *turn_companion = Some(Some(true));
+            if input.text.array_len("").is_some() {
+                *content = ProjectedUserContent::parse(&input.text)?.blocks;
+            }
+        }
+    }
+    Ok(message)
+}
+
+#[cfg(test)]
+#[test]
+fn goal_companion_keeps_native_request_content_block_boundaries() {
+    let fixture = Utf16JsonProjection::parse(include_str!(
+        "../../../../command-api/tests/fixtures/goal_2_1_345_live.json"
+    ))
+    .unwrap();
+    let texts: Vec<_> = (0..3)
+        .map(|index| {
+            fixture
+                .string_at(&format!("/kickoff_blocks/{index}"))
+                .unwrap()
+        })
+        .collect();
+    let blocks = Utf16JsonProjection::array(
+        texts[1..]
+            .iter()
+            .map(|text| {
+                Utf16JsonProjection::object(vec![
+                    ("type".into(), "text".into()),
+                    ("text".into(), (*text).into()),
+                ])
+                .unwrap()
+            })
+            .collect(),
+    )
+    .unwrap();
+    let inputs = skill_prompt_inputs(
+        texts[0].strip_suffix('\n').unwrap().into(),
+        blocks,
+        Vec::new(),
+        None,
+    );
+    let request = llm_runtime::convert::normalize_messages_for_api(
+        inputs
+            .iter()
+            .map(|input| queued_user_message(input, false).unwrap())
+            .collect(),
+    );
+    let [ConversationMessage::User { content, .. }] = request.as_slice() else {
+        panic!("expected one normalized user message");
+    };
+    let actual: Vec<_> = content
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text, .. } | ContentBlock::TextJsUtf16 { text, .. } => {
+                text.as_str()
+            }
+            _ => panic!("expected a text block"),
+        })
+        .collect();
+    assert_eq!(actual, texts);
+}
+
+impl QueuedPromptInput {
+    fn has_projected_companion(&self) -> bool {
+        self.is_meta && self.turn_companion && self.text.array_len("").is_some()
+    }
+}
+
 fn join_source_texts(texts: &[Utf16JsonProjection], separator: &str) -> Utf16JsonProjection {
     let mut units = Vec::new();
     for (index, text) in texts.iter().enumerate() {
@@ -427,6 +514,7 @@ impl TurnLoopState {
         // claude-code `D = Date.now()` at the top of the query generator: the
         // duration base for the analytics that fire from its `finally`.
         *orch.compaction_runtime.query_started_at.lock().unwrap() = std::time::Instant::now();
+        *orch.lifecycle_runtime.goal_turn_started_at.lock().unwrap() = std::time::SystemTime::now();
         orch.compaction_runtime.turn_start_output_baseline.store(
             orch.compaction_runtime
                 .output_token_pool
@@ -3791,7 +3879,9 @@ impl ConversationOrchestrator {
         // `RUe`'s cap closed ("idle check-ins paused until your next message").
         // Only the deferral's idle counter is reset; the stretch itself lives on.
         let (screened_text, _user_msg) = if let Some(inputs) = queued_inputs {
-            let requires_skill_header = inputs.iter().any(|input| input.skill_identity.is_some());
+            let requires_skill_header = inputs
+                .iter()
+                .any(|input| input.skill_identity.is_some() || input.has_projected_companion());
             let image_owner = inputs.iter().position(|input| !input.is_meta).unwrap_or(0);
             let mut outer_images = Some(images);
             let mut admitted = Vec::with_capacity(inputs.len());
@@ -3811,6 +3901,13 @@ impl ConversationOrchestrator {
                         continue;
                     };
                     input.text = received;
+                }
+                if input.has_projected_companion() {
+                    admitted.push((
+                        input,
+                        Utf16JsonProjection::array(Vec::new()).expect("valid empty Mod context"),
+                    ));
+                    continue;
                 }
                 match self
                     .screen_mod_prompt_submit(&input.text, &input.images, input.mod_origin.clone())
@@ -3835,18 +3932,7 @@ impl ConversationOrchestrator {
             let screened_text = admitted[primary].0.text.clone();
             let mut submissions = Vec::with_capacity(admitted.len());
             for (input, context) in admitted {
-                let mut message = user_message_from_projection(
-                    input.message_id.unwrap_or_else(MessageId::new),
-                    &input.text,
-                    input.is_meta,
-                    input.images.clone(),
-                    self.is_persistent_app_chat(),
-                );
-                if input.turn_companion {
-                    if let ConversationMessage::User { turn_companion, .. } = &mut message {
-                        *turn_companion = Some(Some(true));
-                    }
-                }
+                let mut message = queued_user_message(&input, self.is_persistent_app_chat())?;
                 self.apply_native_user_message_source(
                     &mut message,
                     &crate::native_user_message_source::NativeUserMessageSource {

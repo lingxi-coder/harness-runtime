@@ -4723,46 +4723,37 @@ impl ConversationOrchestrator {
         if active_goal.is_none() {
             return;
         }
-        let total_tokens = if matches!(
+        let output_tokens = if matches!(
             status,
             lingxi_core::host::GoalStatusKind::Achieved | lingxi_core::host::GoalStatusKind::Failed
         ) {
-            self.snapshot_cost_real().await.total_tokens
+            self.snapshot_cost_real().await.output_tokens
         } else {
             0
         };
-        self.persist_goal_status_attachment_with_total_tokens(status, active_goal, total_tokens)
+        self.persist_goal_status_attachment_with_output_tokens(status, active_goal, output_tokens)
             .await;
     }
 
     /// Persist a goal transition using cost captured before its transition lock.
-    pub(super) async fn persist_goal_status_attachment_with_total_tokens(
+    pub(super) async fn persist_goal_status_attachment_with_output_tokens(
         &self,
         status: lingxi_core::host::GoalStatusKind,
         active_goal: Option<&lingxi_core::session::ActiveGoalState>,
-        total_tokens: u64,
-    ) {
-        let Some(goal) = active_goal else {
-            return;
-        };
+        output_tokens: u64,
+    ) -> Option<lingxi_core::host::GoalStatusAttachment> {
+        let goal = active_goal?;
         let duration_ms = std::time::SystemTime::now()
             .duration_since(goal.set_at)
             .unwrap_or_default()
             .as_millis()
             .min(u128::from(u64::MAX)) as u64;
-        let snapshot = lingxi_core::host::ActiveGoalSnapshot {
-            condition: goal.condition.clone(),
-            set_at: goal.set_at,
-            last_reason: goal.last_reason.clone(),
-            iterations: goal.iterations,
-            tokens_at_start: goal.tokens_at_start,
-        };
         let condition = goal.condition.clone();
         let reason = goal.last_reason.clone();
-        let tokens = total_tokens.saturating_sub(goal.tokens_at_start);
+        let tokens = output_tokens.saturating_sub(goal.tokens_at_start);
         let attachment = match status {
             lingxi_core::host::GoalStatusKind::Set => {
-                lingxi_core::host::GoalStatusAttachment::sentinel_set(condition, Some(snapshot))
+                lingxi_core::host::GoalStatusAttachment::sentinel_set(condition, None)
             }
             lingxi_core::host::GoalStatusKind::Cleared => {
                 lingxi_core::host::GoalStatusAttachment::sentinel_cleared(condition)
@@ -4785,10 +4776,8 @@ impl ConversationOrchestrator {
                     tokens,
                 )
             }
-            // The goal survives a not-met turn, so the resume snapshot rides
-            // along with it; upstream's record carries only condition+reason.
             lingxi_core::host::GoalStatusKind::NotMet => {
-                lingxi_core::host::GoalStatusAttachment::not_met(condition, reason, Some(snapshot))
+                lingxi_core::host::GoalStatusAttachment::not_met(condition, reason, None)
             }
         };
         match serde_json::to_string(&attachment) {
@@ -4800,6 +4789,7 @@ impl ConversationOrchestrator {
             }
             Err(error) => tracing::warn!(%error, "failed to encode goal status attachment"),
         }
+        Some(attachment)
     }
 
     /// Batch hook-free linear rows. Middleware retains the original per-row

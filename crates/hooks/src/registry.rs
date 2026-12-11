@@ -122,6 +122,8 @@ pub struct HookContext {
     /// infinite-loop guard: when already `true`, a fresh Stop block must NOT
     /// loop again (`query.ts:1297` rationale). Additive default `false`.
     pub stop_hook_active: bool,
+    /// Effective provider context window for the model that issued Stop.
+    pub stop_context_window_tokens: Option<u64>,
     /// The text of the final assistant message of the turn, spliced into the
     /// `Stop` / `UserPromptSubmit` payload (claude-code `BaseHookInputSchema`
     /// surfaces the transcript; B1 payloads consume this). `None` when no

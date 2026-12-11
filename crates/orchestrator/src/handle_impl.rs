@@ -1939,6 +1939,7 @@ impl ConversationOrchestrator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     runtime.model_reminder_attachments.into_iter().collect();
                 s.active_goal = active_goal.map(|goal| lingxi_core::session::ActiveGoalState {
+                    paused_reason: None,
                     condition: goal.condition,
                     set_at: goal.set_at,
                     last_reason: goal.last_reason,
@@ -1976,6 +1977,7 @@ impl ConversationOrchestrator {
                     .await
                     .map(|_| ());
                 self.hooks.clear_session_hooks(old_session_id).await;
+                self.restart_restored_goal_metrics().await;
                 self.sync_active_goal_stop_hook_for_current_state().await;
                 Ok::<_, HandleError>((
                     resumed_effort,
@@ -1994,7 +1996,9 @@ impl ConversationOrchestrator {
                     return Err(error);
                 }
             };
-        if let Some(notice) = self.coordinator_mode.as_ref()
+        if let Some(notice) = self
+            .coordinator_mode
+            .as_ref()
             .and_then(|mode| mode.restore_mode(coordinator_resume_mode))
         {
             self.output.emit_system_notice(&notice.into(), false).await;
@@ -2157,6 +2161,106 @@ impl ConversationOrchestrator {
             )
             .await;
         }
+    }
+}
+
+impl ConversationOrchestrator {
+    /// Activate through the same state, transcript and hook transition as /goal.
+    ///
+    /// # Errors
+    /// Proposal activation fails if its owning session has been retired.
+    pub async fn activate_goal_for_origin(
+        &self,
+        condition: &Utf16JsonProjection,
+        origin: lingxi_core::session::GoalOrigin,
+        proposal_epoch: Option<u64>,
+    ) -> Result<Option<SystemTime>, String> {
+        // Usage providers are external and may reenter goal controls. Do not
+        // hold the transition owner until this observation is complete.
+        let (superseded, set_at) = loop {
+            let cost = self.snapshot_cost_real().await;
+            let (superseded, notices) = self
+                .with_deferred_storage_notifications(async {
+                    let _transition = self.lifecycle_runtime.goal_transition.lock().await;
+                    let mut s = self.session.lock().await;
+                    if s.session_id != cost.session_id {
+                        return Ok(None);
+                    }
+                    if let Some(expected_epoch) = proposal_epoch {
+                        let (epoch, cancel) = self.goal_proposal_scope();
+                        if epoch != expected_epoch || cancel.is_cancelled() {
+                            return Err(
+                                "The goal proposal belongs to a previous session.".to_owned()
+                            );
+                        }
+                        if origin == lingxi_core::session::GoalOrigin::ProposalDirect
+                            && s.active_goal.is_some()
+                        {
+                            return Ok(Some((None, None)));
+                        }
+                    }
+                    let superseded = s.active_goal.clone();
+                    self.reset_goal_interruption();
+                    self.reset_goal_deferral_for_goal_transition();
+                    let set_at = SystemTime::now();
+                    s.active_goal = Some(lingxi_core::session::ActiveGoalState {
+                        paused_reason: None,
+                        condition: condition.clone(),
+                        set_at,
+                        last_reason: None,
+                        iterations: 0,
+                        tokens_at_start: cost.output_tokens,
+                        origin,
+                    });
+                    let snapshot = s.active_goal.clone();
+                    drop(s);
+                    self.persist_active_goal_state_to_jsonl(snapshot.as_ref())
+                        .await;
+                    self.sync_active_goal_stop_hook_for_current_state().await;
+                    Ok(Some((superseded, Some(set_at))))
+                })
+                .await;
+            self.emit_deferred_storage_notifications(notices).await;
+            match superseded {
+                Ok(Some(activation)) => break activation,
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+            // A session switch may complete while the external usage provider
+            // waits. Capture the new owner's costs before committing the goal.
+        };
+        let Some(set_at) = set_at else {
+            return Ok(None);
+        };
+        if let Some(superseded) = superseded.as_ref() {
+            self.fire_goal_terminal_event(
+                lingxi_core::host::GoalStatusKind::Cleared,
+                superseded,
+                Some(lingxi_core::host::GoalClearedReason::Superseded),
+            )
+            .await;
+        }
+        // `rRe`: `i("tengu_stop_hook_added",{promptLength,via:_("goal"),origin})`
+        // (`src_160454523.js`). Queued proposals retain their trusted origin.
+        if let Some(bus) = self.model_runtime.analytics_bus.as_ref() {
+            let mut metadata = telemetry::LogEventMetadata::new();
+            metadata.insert(
+                "promptLength".into(),
+                telemetry::AnalyticsValue::Int(
+                    condition.string_units("").map_or(0, |units| units.len()) as i64,
+                ),
+            );
+            metadata.insert(
+                "via".into(),
+                telemetry::AnalyticsValue::String("goal".to_string()),
+            );
+            metadata.insert(
+                "origin".into(),
+                telemetry::AnalyticsValue::String(origin.as_str().to_owned()),
+            );
+            bus.log_event("tengu_stop_hook_added", metadata).await;
+        }
+        Ok(Some(set_at))
     }
 }
 
@@ -2324,8 +2428,48 @@ impl OrchestratorHandle for ConversationOrchestrator {
         })
     }
 
+    async fn last_achieved_goal(&self) -> Option<lingxi_core::host::GoalStatusAttachment> {
+        let writer = self.transcript.jsonl_writer.as_ref()?;
+        let session_id = self.session.lock().await.session_id.as_uuid().to_string();
+        let path = writer.active_path();
+        let rows = session::jsonl::reader::JsonlReader::new(path, writer.filesystem_handle())
+            .read_all()
+            .await
+            .ok()?;
+        if self.session.lock().await.session_id.as_uuid().to_string() != session_id {
+            return None;
+        }
+        rows.into_iter().rev().find_map(|row| {
+            if row.session_id != session_id || row.message_type != "attachment" {
+                return None;
+            }
+            let attachment = row.attachment_projection?;
+            if attachment.string_at("/type") != Some("goal_status") {
+                return None;
+            }
+            let status: lingxi_core::host::GoalStatusAttachment =
+                serde_json::from_str(&attachment.to_json_string().ok()?).ok()?;
+            (status.met && status.sentinel != Some(true)).then_some(status)
+        })
+    }
+
+    async fn active_goal_pause_reason(&self, set_at: SystemTime) -> Option<String> {
+        self.session
+            .lock()
+            .await
+            .active_goal
+            .as_ref()
+            .filter(|goal| goal.set_at == set_at)?
+            .paused_reason
+            .clone()
+    }
+
+    async fn active_goal_interruption_reason(&self, set_at: SystemTime) -> Option<&'static str> {
+        self.goal_interruption_reason(set_at)
+    }
+
     async fn claim_goal_proposal(&self, id: &str) -> bool {
-        self.claim_queued_goal_proposal(id)
+        self.claim_queued_goal_proposal(id).await
     }
 
     async fn retire_goal_set_origin(
@@ -2335,77 +2479,9 @@ impl OrchestratorHandle for ConversationOrchestrator {
         let _ = self.take_queued_goal_origin(condition);
     }
 
-    async fn set_active_goal(
-        &self,
-        condition: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-    ) {
-        // Claim this invocation's origin before an external provider can reenter.
+    async fn set_active_goal(&self, condition: &Utf16JsonProjection) {
         let origin = self.take_queued_goal_origin(condition);
-        // Usage providers are external and may reenter goal controls. Do not
-        // hold the transition owner until this observation is complete.
-        let superseded = loop {
-            let cost = self.snapshot_cost_real().await;
-            let (superseded, notices) = self
-                .with_deferred_storage_notifications(async {
-                    let _transition = self.lifecycle_runtime.goal_transition.lock().await;
-                    let mut s = self.session.lock().await;
-                    if s.session_id != cost.session_id {
-                        return None;
-                    }
-                    let superseded = s.active_goal.clone();
-                    self.reset_goal_interruption();
-                    self.reset_goal_deferral_for_goal_transition();
-                    s.active_goal = Some(lingxi_core::session::ActiveGoalState {
-                        condition: condition.clone(),
-                        set_at: SystemTime::now(),
-                        last_reason: None,
-                        iterations: 0,
-                        tokens_at_start: cost.total_tokens,
-                        origin,
-                    });
-                    let snapshot = s.active_goal.clone();
-                    drop(s);
-                    self.persist_active_goal_state_to_jsonl(snapshot.as_ref())
-                        .await;
-                    self.sync_active_goal_stop_hook_for_current_state().await;
-                    Some(superseded)
-                })
-                .await;
-            self.emit_deferred_storage_notifications(notices).await;
-            if let Some(superseded) = superseded {
-                break superseded;
-            }
-            // A session switch may complete while the external usage provider
-            // waits. Capture the new owner's costs before committing the goal.
-        };
-        if let Some(superseded) = superseded.as_ref() {
-            self.fire_goal_terminal_event(
-                lingxi_core::host::GoalStatusKind::Cleared,
-                superseded,
-                Some(lingxi_core::host::GoalClearedReason::Superseded),
-            )
-            .await;
-        }
-        // `rRe`: `i("tengu_stop_hook_added",{promptLength,via:_("goal"),origin})`
-        // (`src_160454523.js`). Queued proposals retain their trusted origin.
-        if let Some(bus) = self.model_runtime.analytics_bus.as_ref() {
-            let mut metadata = telemetry::LogEventMetadata::new();
-            metadata.insert(
-                "promptLength".into(),
-                telemetry::AnalyticsValue::Int(
-                    condition.string_units("").map_or(0, |units| units.len()) as i64,
-                ),
-            );
-            metadata.insert(
-                "via".into(),
-                telemetry::AnalyticsValue::String("goal".to_string()),
-            );
-            metadata.insert(
-                "origin".into(),
-                telemetry::AnalyticsValue::String(origin.as_str().to_owned()),
-            );
-            bus.log_event("tengu_stop_hook_added", metadata).await;
-        }
+        let _ = self.activate_goal_for_origin(condition, origin, None).await;
     }
 
     async fn clear_active_goal(&self) -> Option<ActiveGoalSnapshot> {
@@ -2438,6 +2514,14 @@ impl OrchestratorHandle for ConversationOrchestrator {
 
     async fn workspace_trusted(&self) -> bool {
         self.workspace_trusted
+    }
+
+    fn goal_workspace_trust(&self) -> Option<&dyn lingxi_core::host::goal::GoalWorkspaceTrust> {
+        self.lifecycle_runtime
+            .goal_proposal
+            .workspace_trust
+            .get()
+            .map(AsRef::as_ref)
     }
 
     fn goal_is_non_interactive(&self) -> bool {

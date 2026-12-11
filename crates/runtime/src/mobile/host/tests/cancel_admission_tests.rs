@@ -427,6 +427,58 @@ fn cancel_admission_same_id_is_isolated_by_actual_new_session() {
 }
 
 #[test]
+fn goal_clear_retires_mobile_goal_during_active_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, listener) = build_submit_handle(temp.path());
+    handle.runtime().block_on(async {
+        let active = handle.reserve_turn(Some(73200)).await.unwrap();
+        let condition = "finish café 🦀";
+        for (id, raw) in [
+            (73201, "/goal clear"),
+            (73202, "/goal off"),
+            (73203, "/goal stop"),
+        ] {
+            handle
+                .inner
+                .orchestrator
+                .set_active_goal(&condition.into())
+                .await;
+            handle
+                .submit(ClientCommand::RunSlashCommand {
+                    raw: raw.into(),
+                    images: Vec::new(),
+                    turn_id: Some(id),
+                })
+                .await
+                .unwrap();
+            assert!(handle.inner.orchestrator.get_active_goal().await.is_none());
+            assert!(!active.cancel.is_cancelled());
+            assert_eq!(
+                handle.active_cancel.lock().await.as_ref().unwrap().turn_id,
+                active.turn_id
+            );
+            assert!(handle
+                .durable_turns
+                .scan_pending(&active.session_id)
+                .unwrap()
+                .is_empty());
+            let expected: Vec<_> = format!("Goal cleared: {condition}")
+                .encode_utf16()
+                .collect();
+            assert!(listener
+                .received
+                .lock()
+                .await
+                .iter()
+                .any(|event| matches!(event,
+                Ev::SlashCommandResult { turn_id: Some(turn_id), display, is_error: false }
+                    if *turn_id == id && display.code_units == expected)));
+        }
+        handle.release_unspawned_turn(&active).await;
+    });
+}
+
+#[test]
 fn cancel_admission_normal_slash_late_and_reserved() {
     let temp = tempfile::tempdir().unwrap();
     let (handle, listener) = build_submit_handle(temp.path());

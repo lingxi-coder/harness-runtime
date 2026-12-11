@@ -3,12 +3,15 @@
 use super::ConversationOrchestrator;
 use lingxi_core::session::GoalOrigin;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::SystemTime;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct GoalProposalRuntime {
     state: Mutex<ProposalGeneration>,
+    pub(crate) workspace_trust:
+        std::sync::OnceLock<std::sync::Arc<dyn lingxi_core::host::goal::GoalWorkspaceTrust>>,
 }
 
 struct ProposalGeneration {
@@ -16,18 +19,19 @@ struct ProposalGeneration {
     closed: bool,
     cancel: CancellationToken,
     queued_origin: Option<(Utf16JsonProjection, GoalOrigin, String)>,
-    queued_ids: HashSet<String>,
+    queued_ids: HashMap<String, Option<SystemTime>>,
 }
 
 impl Default for GoalProposalRuntime {
     fn default() -> Self {
         Self {
+            workspace_trust: std::sync::OnceLock::new(),
             state: Mutex::new(ProposalGeneration {
                 epoch: 0,
                 closed: false,
                 cancel: CancellationToken::new(),
                 queued_origin: None,
-                queued_ids: HashSet::new(),
+                queued_ids: HashMap::new(),
             }),
         }
     }
@@ -44,6 +48,23 @@ impl Drop for GoalProposalRuntime {
 }
 
 impl ConversationOrchestrator {
+    /// Bind native workspace trust for Goal before restoring a conversation.
+    pub fn bind_goal_workspace_trust(
+        &self,
+        trust: std::sync::Arc<dyn lingxi_core::host::goal::GoalWorkspaceTrust>,
+    ) {
+        let _ = self
+            .lifecycle_runtime
+            .goal_proposal
+            .workspace_trust
+            .set(trust);
+    }
+
+    pub(crate) async fn goal_workspace_allows_continuation(&self) -> bool {
+        use lingxi_core::host::OrchestratorHandle;
+        self.goal_workspace_trust().is_none() || self.goal_workspace_trusted().await
+    }
+
     /// Whether the owning host can enqueue a proposal through its ordinary
     /// between-turn slash-command lifecycle.
     #[must_use]
@@ -111,14 +132,24 @@ impl ConversationOrchestrator {
     /// Claim an internally queued proposal exactly once in the host's owned
     /// slash-dispatch slot. Retired session generations cannot claim a kickoff.
     #[must_use]
-    pub fn claim_queued_goal_proposal(&self, id: &str) -> bool {
+    pub async fn claim_queued_goal_proposal(&self, id: &str) -> bool {
+        let session = self.session.lock().await;
         let mut state = self
             .lifecycle_runtime
             .goal_proposal
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !state.closed && !state.cancel.is_cancelled() && state.queued_ids.remove(id)
+        !state.closed
+            && !state.cancel.is_cancelled()
+            && state.queued_ids.remove(id).is_some_and(|expected| {
+                expected.is_none_or(|expected| {
+                    session
+                        .active_goal
+                        .as_ref()
+                        .is_some_and(|goal| goal.set_at == expected)
+                })
+            })
     }
 
     pub(crate) fn take_queued_goal_origin(&self, condition: &Utf16JsonProjection) -> GoalOrigin {
@@ -143,6 +174,94 @@ impl ConversationOrchestrator {
         }
     }
 
+    /// Pause the session's current goal without removing its Stop evaluator.
+    ///
+    /// # Errors
+    /// Fails when the active goal cannot be paused by this model turn.
+    pub async fn pause_active_goal(
+        &self,
+        reason: &Utf16JsonProjection,
+        expected_epoch: u64,
+    ) -> Result<Utf16JsonProjection, String> {
+        let (condition, reason) = {
+            let _transition = self.lifecycle_runtime.goal_transition.lock().await;
+            let mut session = self.session.lock().await;
+            let (epoch, cancel) = self.goal_proposal_scope();
+            if epoch != expected_epoch || cancel.is_cancelled() {
+                return Err("The goal belongs to a previous session.".into());
+            }
+            let goal = session
+                .active_goal
+                .as_mut()
+                .ok_or("No session goal is active, so there is nothing to pause.")?;
+            if goal.paused_reason.is_some() {
+                return Err("The goal is already paused.".into());
+            }
+            let turn_started_at = *self.lifecycle_runtime.goal_turn_started_at.lock().unwrap();
+            if goal.iterations == 0 && goal.set_at > turn_started_at {
+                return Err("The goal was set during this turn and has not been checked yet, so it was not paused. GetGoal shows it.".into());
+            }
+            let cleaned = lingxi_core::host::goal::canonicalize_goal_proposal_condition(
+                &reason.string_units("").unwrap_or_default(),
+            );
+            let reason = cleaned
+                .split(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{2800}')
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if reason.is_empty() {
+                return Err("The reason is empty once whitespace and invisible characters are removed. Give a visible reason.".into());
+            }
+            goal.paused_reason = Some(reason.clone());
+            self.reset_goal_interruption();
+            (goal.condition.clone(), reason)
+        };
+        self.emit_goal_detail_notice(
+            "Goal paused · send a message to continue, or run /goal clear",
+            &format!("Claude's reason: {reason}"),
+        )
+        .await;
+        Ok(condition)
+    }
+
+    /// Publish the short notice and wrapped detail for a model-owned Goal operation.
+    pub async fn emit_goal_detail_notice(&self, heading: &str, detail: &str) {
+        let mut notice = heading.to_owned();
+        for line in wrap_goal_notice(detail) {
+            notice.push_str("\n│ ");
+            notice.push_str(&line);
+        }
+        self.output.emit_system_notice(&notice.into(), false).await;
+    }
+
+    /// Publish an already activated proposal as an ordinary automatic prompt.
+    ///
+    /// # Errors
+    /// Fails when the session queue is unavailable or its generation was retired.
+    pub async fn queue_goal_approval_message(
+        &self,
+        condition: Utf16JsonProjection,
+        set_at: SystemTime,
+        epoch: u64,
+    ) -> Result<(), String> {
+        self.enqueue_goal_proposal_message(
+            condition,
+            GoalOrigin::ProposalApproved,
+            epoch,
+            Some(set_at),
+        )
+        .await
+    }
+
+    /// Whether a queued manual goal command requires asking before direct set.
+    pub async fn has_queued_manual_goal(&self) -> bool {
+        if let Some(source) = self.mid_turn_input.get() {
+            source.has_queued_manual_goal().await
+        } else {
+            false
+        }
+    }
+
     /// Queue the ordinary `/goal` command. This does not mutate the active goal;
     /// the normal command dispatcher owns activation, hooks and persistence.
     ///
@@ -153,6 +272,17 @@ impl ConversationOrchestrator {
         condition: Utf16JsonProjection,
         origin: GoalOrigin,
         epoch: u64,
+    ) -> Result<(), String> {
+        self.enqueue_goal_proposal_message(condition, origin, epoch, None)
+            .await
+    }
+
+    async fn enqueue_goal_proposal_message(
+        &self,
+        condition: Utf16JsonProjection,
+        origin: GoalOrigin,
+        epoch: u64,
+        activated_at: Option<SystemTime>,
     ) -> Result<(), String> {
         let source = self
             .mid_turn_input
@@ -170,11 +300,18 @@ impl ConversationOrchestrator {
             if state.closed || state.epoch != epoch || state.cancel.is_cancelled() {
                 return Err("The goal proposal belongs to a previous session.".into());
             }
-            state.queued_origin = Some((condition.clone(), origin, id.clone()));
-            state.queued_ids.insert(id.clone());
+            if activated_at.is_none() {
+                state.queued_origin = Some((condition.clone(), origin, id.clone()));
+            }
+            state.queued_ids.insert(id.clone(), activated_at);
             state.cancel.clone()
         };
-        let mut units = "/goal ".encode_utf16().collect::<Vec<_>>();
+        let prefix = if activated_at.is_some() {
+            "Goal set: "
+        } else {
+            "/goal "
+        };
+        let mut units = prefix.encode_utf16().collect::<Vec<_>>();
         units.extend(condition.string_units("").unwrap_or_default());
         let body = Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
             .expect("goal command is a source string");
@@ -199,6 +336,39 @@ impl ConversationOrchestrator {
         }
         result
     }
+}
+
+fn wrap_goal_notice(text: &str) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    const COLUMNS: usize = 48;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut width = 0;
+    for word in text.split(' ') {
+        let word_width = word.width();
+        if width != 0 && width + 1 + word_width > COLUMNS {
+            lines.push(std::mem::take(&mut line));
+            width = 0;
+        }
+        if width != 0 {
+            line.push(' ');
+            width += 1;
+        }
+        for cluster in word.graphemes(true) {
+            let next = cluster.width();
+            if width + next > COLUMNS {
+                lines.push(std::mem::take(&mut line));
+                width = 0;
+            }
+            line.push_str(cluster);
+            width += next;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 #[cfg(test)]

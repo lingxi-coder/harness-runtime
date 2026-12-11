@@ -68,6 +68,7 @@ async fn set_goal_with_origin(
 async fn set_goal(orch: &ConversationOrchestrator, iterations: u64) {
     let mut s = orch.session.lock().await;
     s.active_goal = Some(lingxi_core::session::ActiveGoalState {
+        paused_reason: None,
         condition: "ship the release".into(),
         set_at: std::time::SystemTime::now(),
         last_reason: None,
@@ -308,6 +309,7 @@ async fn only_a_real_verdict_bumps_the_iteration_count() {
         let (bus, sink) = bus_and_sink().await;
         let orch = orch(bus);
         let goal = lingxi_core::session::ActiveGoalState {
+            paused_reason: None,
             condition: "ship the release".into(),
             set_at: std::time::SystemTime::now(),
             last_reason: None,

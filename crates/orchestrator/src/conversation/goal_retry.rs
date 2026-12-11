@@ -13,6 +13,7 @@ pub(crate) struct GoalRetryState {
     goal: Option<GoalIdentity>,
     retries: u32,
     announced: Option<&'static str>,
+    paused: Option<goal_interruption::PauseCause>,
     pending: Option<CancellationToken>,
     queued_id: Option<String>,
     checkin: Option<(String, CancellationToken, GoalIdentity)>,
@@ -51,6 +52,7 @@ impl GoalRetryState {
         self.goal = None;
         self.retries = 0;
         self.announced = None;
+        self.paused = None;
     }
 }
 
@@ -61,6 +63,19 @@ impl ConversationOrchestrator {
             .lifecycle_runtime
             .goal_retry_owner
             .set(Arc::downgrade(self));
+    }
+
+    pub(crate) fn goal_interruption_reason(&self, set_at: SystemTime) -> Option<&'static str> {
+        let state = self
+            .lifecycle_runtime
+            .goal_retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (owner, _) = state.goal.as_ref()?;
+        if *owner != set_at {
+            return None;
+        }
+        state.paused?.text().split(" · ").nth(1)
     }
 
     pub(crate) fn reset_goal_interruption(&self) {
@@ -144,9 +159,11 @@ impl ConversationOrchestrator {
                         return true;
                     }
                     state.announced = Some(cause.key());
+                    state.paused = Some(cause);
                     (cause.text().into(), false)
                 }
                 GoalInterruption::Retry(cause) => {
+                    state.paused = None;
                     if state.pending.is_some() {
                         return true;
                     }
@@ -260,7 +277,7 @@ impl ConversationOrchestrator {
 
     /// Inspect a retry without consuming it before profile persistence.
     pub(crate) async fn goal_retry_is_valid(&self, id: &str) -> bool {
-        if !self.goal_retry_enabled(id) {
+        if !self.goal_retry_enabled(id) || !self.goal_workspace_allows_continuation().await {
             return false;
         }
         let session = self.session.lock().await;
@@ -279,6 +296,8 @@ impl ConversationOrchestrator {
     /// A discarded stale check-in must not block future check-ins. Recheck
     /// under the state lock and report an entry that has become valid again.
     pub(crate) async fn recheck_goal_retry_or_discard_stale(&self, id: &str) -> bool {
+        let enabled =
+            self.goal_retry_enabled(id) && self.goal_workspace_allows_continuation().await;
         let session = self.session.lock().await;
         let current = session
             .active_goal
@@ -289,7 +308,6 @@ impl ConversationOrchestrator {
             .goal_retry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let enabled = self.goal_retry_enabled(id);
         if enabled && state.retry_is_valid(id, current.as_ref()) {
             return true;
         }
@@ -310,7 +328,7 @@ impl ConversationOrchestrator {
     /// Drop invalidated queued retries at the actual turn gate, including races
     /// where the host already dequeued one before a human message or goal clear.
     pub(crate) async fn admit_goal_retry(&self, id: &str) -> bool {
-        if !self.goal_retry_enabled(id) {
+        if !self.goal_retry_enabled(id) || !self.goal_workspace_allows_continuation().await {
             self.reset_goal_interruption();
             return false;
         }

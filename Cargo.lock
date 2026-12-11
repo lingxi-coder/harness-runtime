@@ -3596,7 +3596,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-android"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=224cc6b272e1e8ee4385a03efd34bd79b18fd8ce#224cc6b272e1e8ee4385a03efd34bd79b18fd8ce"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e3aa9fae09eabcb49ceec11fb077280cfb3e88b1#e3aa9fae09eabcb49ceec11fb077280cfb3e88b1"
 dependencies = [
  "async-trait",
  "mobile-linux-api",
@@ -3610,7 +3610,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-api"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=224cc6b272e1e8ee4385a03efd34bd79b18fd8ce#224cc6b272e1e8ee4385a03efd34bd79b18fd8ce"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e3aa9fae09eabcb49ceec11fb077280cfb3e88b1#e3aa9fae09eabcb49ceec11fb077280cfb3e88b1"
 dependencies = [
  "async-trait",
  "serde",
@@ -3620,7 +3620,7 @@ dependencies = [
 [[package]]
 name = "mobile-linux-core"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=224cc6b272e1e8ee4385a03efd34bd79b18fd8ce#224cc6b272e1e8ee4385a03efd34bd79b18fd8ce"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e3aa9fae09eabcb49ceec11fb077280cfb3e88b1#e3aa9fae09eabcb49ceec11fb077280cfb3e88b1"
 dependencies = [
  "mobile-linux-api",
  "serde",
@@ -4784,7 +4784,7 @@ dependencies = [
 [[package]]
 name = "platform-pty"
 version = "0.12.0"
-source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=224cc6b272e1e8ee4385a03efd34bd79b18fd8ce#224cc6b272e1e8ee4385a03efd34bd79b18fd8ce"
+source = "git+https://github.com/lingxi-coder/mobile-linux-runtime.git?rev=e3aa9fae09eabcb49ceec11fb077280cfb3e88b1#e3aa9fae09eabcb49ceec11fb077280cfb3e88b1"
 dependencies = [
  "anyhow",
  "filedescriptor",

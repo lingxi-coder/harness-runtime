@@ -1258,6 +1258,11 @@ pub struct StreamJsonStream {
     policy_helper_refusal: std::sync::OnceLock<crate::desktop::PolicyHelperRefusalProbe>,
 }
 
+enum LocalCommandResult {
+    Compact,
+    Goal { available: bool },
+}
+
 impl StreamJsonStream {
     /// Internal constructor — builds the struct with a fresh unbounded mpsc channel.
     /// The drain task is NOT started here; call `ensure_drain_started()` before
@@ -2128,6 +2133,69 @@ impl StreamJsonStream {
         })
     }
 
+    /// Emit the native synthetic assistant row for a local Goal result.
+    pub async fn emit_goal_command_output(
+        &self,
+        args: Option<&Utf16JsonProjection>,
+        display: &Utf16JsonProjection,
+    ) {
+        if self.suppress_frames {
+            return;
+        }
+        let session_id = self.session_id.lock().await.clone();
+        let timestamp = format!("{:.3}", jiff::Timestamp::now());
+        if self.output_mode == StreamJsonOutputMode::Ndjson {
+            self.enqueue(&json!({
+                "type": "system",
+                "subtype": "ui_invalidate",
+                "event": "ui.render",
+                "uuid": uuid::Uuid::new_v4().to_string(),
+                "session_id": session_id,
+                "written_at": timestamp,
+            }));
+        }
+        let mut frame = Self::build_compact_error_frame(
+            &session_id,
+            &uuid::Uuid::new_v4().to_string(),
+            &uuid::Uuid::new_v4().to_string(),
+            &timestamp,
+            "",
+            false,
+        );
+        let row = frame
+            .as_object_mut()
+            .expect("local command row is an object");
+        row.shift_remove("is_meta");
+        if let Some(usage) = frame["message"]["usage"].as_object_mut() {
+            usage.insert("fallback_credit".into(), Value::Null);
+        }
+        if args.is_some() {
+            frame["local_command_run"] = json!({"command":"goal","args":null});
+        } else {
+            frame["local_command_outcome"] = json!({"kind":"unavailable_headless"});
+        }
+        let mut projection = project_json_value(&frame);
+        let mut units: Vec<u16> = "<local-command-stdout>".encode_utf16().collect();
+        units.extend(display.string_units("").unwrap_or_default());
+        units.extend("</local-command-stdout>".encode_utf16());
+        let local = Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
+            .expect("local command stdout is a source string");
+        for (pointer, value) in [
+            ("/message/content/0/text", display.clone()),
+            ("/local_command_source", local),
+        ] {
+            projection
+                .replace_pointer_projection(pointer, value)
+                .expect("synthetic assistant frame has these fields");
+        }
+        if let Some(args) = args {
+            projection
+                .replace_pointer_projection("/local_command_run/args", args.clone())
+                .expect("available local command frame has arguments");
+        }
+        self.enqueue_projected(&projection);
+    }
+
     /// Emit only /compact's local command transcript. Failed compaction is a
     /// completed command with a synthetic notice, not a failed provider turn.
     pub async fn emit_compact_command_output(
@@ -2188,6 +2256,42 @@ impl StreamJsonStream {
         duration_ms: u64,
         failure: Option<&str>,
     ) {
+        let result_text = failure
+            .filter(|display| *display != "Error: No messages to compact")
+            .unwrap_or_default();
+        self.emit_local_command_result(
+            cost,
+            duration_ms,
+            &result_text.into(),
+            LocalCommandResult::Compact,
+        )
+        .await;
+    }
+
+    /// Emit a successful local Goal response with zero model turns.
+    pub async fn emit_goal_command_result(
+        &self,
+        cost: &CostSnapshot,
+        duration_ms: u64,
+        display: &Utf16JsonProjection,
+        available: bool,
+    ) {
+        self.emit_local_command_result(
+            cost,
+            duration_ms,
+            display,
+            LocalCommandResult::Goal { available },
+        )
+        .await;
+    }
+
+    async fn emit_local_command_result(
+        &self,
+        cost: &CostSnapshot,
+        duration_ms: u64,
+        display: &Utf16JsonProjection,
+        command: LocalCommandResult,
+    ) {
         let params = self.init_params.lock().await.clone();
         let Some(params) = params else {
             return;
@@ -2222,19 +2326,44 @@ impl StreamJsonStream {
         if let Some(reason) = params.fast_mode_disabled_reason {
             result.insert("fast_mode_disabled_reason".into(), json!(reason));
         }
+        if matches!(command, LocalCommandResult::Goal { .. }) {
+            let stats = frame.get("subagent_stats").cloned().unwrap_or_else(|| {
+                let owner = lingxi_core::host::agent_statistics::AgentSessionStatistics::default();
+                json!(owner.snapshot())
+            });
+            result.insert("subagent_stats".into(), stats);
+            result.insert(
+                "safety_stops".into(),
+                json!(cost.safety_stops.unwrap_or_default()),
+            );
+        }
         result.insert("subtype".into(), json!("success"));
-        // An empty session is rejected before compaction starts and leaves
-        // result empty. Attempted compaction failures expose their notice to
-        // SDK callers even though the local command itself completed.
-        let result_text = failure
-            .filter(|display| *display != "Error: No messages to compact")
-            .unwrap_or_default();
-        result.insert("result".into(), json!(result_text));
+        result.insert(
+            "result".into(),
+            json!(display.string_at("").unwrap_or_default()),
+        );
+        if matches!(command, LocalCommandResult::Goal { available: true }) {
+            result.insert("local_command".into(), json!("goal"));
+        }
         result.insert("type".into(), json!("result"));
         result.insert("duration_ms".into(), json!(duration_ms));
         result.insert("uuid".into(), frame["uuid"].clone());
-        result.insert("queued_turn_count".into(), json!(0));
-        self.enqueue_result_frame(&Value::Object(result), None)
+        if matches!(command, LocalCommandResult::Goal { .. }) {
+            result.insert(
+                "queued_turn_count".into(),
+                frame["queued_turn_count"].clone(),
+            );
+            result.insert("result_index".into(), frame["result_index"].clone());
+            if self.output_mode == StreamJsonOutputMode::Ndjson {
+                result.insert(
+                    "written_at".into(),
+                    json!(format!("{:.3}", jiff::Timestamp::now())),
+                );
+            }
+        } else {
+            result.insert("queued_turn_count".into(), json!(0));
+        }
+        self.enqueue_result_frame(&Value::Object(result), Some(display))
             .await;
     }
 
@@ -5949,6 +6078,55 @@ mod tests {
         assert!(
             line.contains(&format!("\"content\":{native_content_source}")),
             "the actual sink line retains the Native raw content token: {line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn goal_local_command_publishes_zero_turn_result_and_preserves_source_text() {
+        let stream = StreamJsonStream::new(make_params("s"), Output::new(tokio::io::sink()));
+        let mut receiver = stream.drain_rx.lock().await.take().unwrap();
+        let args = Utf16JsonProjection::parse(r#""cleared\ud800""#).unwrap();
+        stream.emit_goal_command_output(Some(&args), &args).await;
+        stream
+            .emit_goal_command_result(&CostSnapshot::default(), 3, &args, true)
+            .await;
+        let OutboundMsg::Line(invalidate) = receiver.try_recv().unwrap() else {
+            panic!("expected the Goal UI invalidation");
+        };
+        assert!(invalidate.contains(r#""subtype":"ui_invalidate""#));
+        let OutboundMsg::Line(assistant) = receiver.try_recv().unwrap() else {
+            panic!("expected the local Goal assistant envelope");
+        };
+        let assistant = Utf16JsonProjection::parse(assistant.trim_end()).unwrap();
+        assert_eq!(
+            assistant.string_at("/local_command_run/command"),
+            Some("goal")
+        );
+        assert_eq!(
+            assistant.string_units("/message/content/0/text"),
+            args.string_units("")
+        );
+        assert_eq!(
+            assistant.string_units("/local_command_run/args"),
+            args.string_units("")
+        );
+        let OutboundMsg::Line(result) = receiver.try_recv().unwrap() else {
+            panic!("expected the local Goal result");
+        };
+        let result = Utf16JsonProjection::parse(result.trim_end()).unwrap();
+        assert_eq!(result.string_at("/local_command"), Some("goal"));
+        assert_eq!(result.string_units("/result"), args.string_units(""));
+        assert_eq!(
+            result
+                .get_property("num_turns")
+                .and_then(|value| value.as_number()),
+            Some(0.0)
+        );
+        assert_eq!(
+            result
+                .get_property("safety_stops")
+                .and_then(|value| value.as_number()),
+            Some(0.0)
         );
     }
 

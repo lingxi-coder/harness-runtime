@@ -91,6 +91,63 @@ impl ResultUsageSource for Source {
     }
 }
 
+#[tokio::test]
+async fn goal_local_frames_match_claude_code_2_1_345() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../command-api/tests/fixtures/goal_2_1_345_live.json"
+    ))
+    .unwrap();
+    for (name, available) in [("status", true), ("disabled", false)] {
+        let bytes = Arc::new(StdMutex::new(Vec::new()));
+        let id = SessionId::new().as_uuid().to_string();
+        let mut params = super::tests::make_params(&id);
+        params.fast_mode_disabled_reason = Some("sdk_opt_in_required".into());
+        let stream = StreamJsonStream::new(
+            params,
+            Output::new(super::verbose_json_tests::CapturedWriter(bytes.clone())),
+        );
+        stream.set_result_usage_source(Arc::new(Source::default()));
+        let display = Utf16JsonProjection::from(fixture["command_outputs"][name].as_str().unwrap());
+        let args = Utf16JsonProjection::from("");
+        stream
+            .emit_goal_command_output(available.then_some(&args), &display)
+            .await;
+        stream
+            .emit_goal_command_result(&CostSnapshot::default(), 1, &display, available)
+            .await;
+        stream.finish().await.unwrap();
+        let raw = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        let actual: Vec<String> = raw
+            .lines()
+            .map(|line| {
+                let mut row: Value = serde_json::from_str(line).unwrap();
+                for key in [
+                    "session_id",
+                    "uuid",
+                    "timestamp",
+                    "written_at",
+                    "duration_ms",
+                ] {
+                    if row.get(key).is_some() {
+                        row[key] = json!(format!("<{key}>"));
+                    }
+                }
+                if row["message"]["model"] == "<synthetic>" {
+                    row["message"]["id"] = json!("<message_id>");
+                }
+                serde_json::to_string(&row).unwrap()
+            })
+            .collect();
+        let expected: Vec<&str> = fixture["local_frames"][name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_str().unwrap())
+            .collect();
+        assert_eq!(actual, expected, "{name} local stream frames");
+    }
+}
+
 fn row(provider: &str, input: i128) -> ResultModelUsage {
     ResultModelUsage {
         model: "shared".into(),

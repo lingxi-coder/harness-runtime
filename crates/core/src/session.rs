@@ -142,6 +142,9 @@ impl GoalOrigin {
 /// Active session-scoped `/goal` state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveGoalState {
+    /// Model pause reason, scoped to the live session until a human submits input.
+    #[serde(skip)]
+    pub paused_reason: Option<String>,
     /// User-supplied goal condition.
     #[serde(with = "crate::types::utf16_json::raw_json_serde")]
     pub condition: Utf16JsonProjection,
@@ -157,7 +160,7 @@ pub struct ActiveGoalState {
     /// Number of completed Stop evaluations for this goal.
     #[serde(default)]
     pub iterations: u64,
-    /// Cumulative session tokens when the goal was set.
+    /// Cumulative session output tokens when the goal was set.
     #[serde(default)]
     pub tokens_at_start: u64,
     /// How the goal became active. Upstream keeps `origin` on the in-memory
@@ -1015,6 +1018,7 @@ mod m4_04_session_extension_tests {
         let reason_units = vec![b'r' as u16, 0xdfff];
         let mut session = SessionState::empty(SessionId::nil(), "x".into());
         session.active_goal = Some(ActiveGoalState {
+            paused_reason: None,
             condition: source_text(condition_units.clone()),
             set_at: SystemTime::UNIX_EPOCH,
             last_reason: Some(source_text(reason_units.clone())),

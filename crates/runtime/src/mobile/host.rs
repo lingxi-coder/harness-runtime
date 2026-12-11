@@ -183,6 +183,7 @@ use automation::{
 mod configuration_admin;
 mod fast_mode_preference;
 mod goal_proposal;
+mod goal_workspace_trust;
 mod model_preference;
 mod permission_preference;
 mod settings_commands;
@@ -3680,6 +3681,10 @@ impl orchestrator::prompt::mid_turn_input::MidTurnInputSource for MobileMsgQueue
             .await;
         Ok(())
     }
+    async fn has_queued_manual_goal(&self) -> bool {
+        self.queue.has_queued_manual_goal().await
+    }
+
     fn supports_goal_retries(&self) -> bool {
         true
     }
@@ -6648,7 +6653,45 @@ impl MobileEngineHandle {
         // A queued item always remains attached to the active owner's session.
         // The loop transition guard prevents a concurrent New/Resume retarget
         // between choosing that session and durably admitting the operation.
-        if let Some(active) = self.active_cancel.lock().await.clone() {
+        let active = self.active_cancel.lock().await.clone();
+        if let Some(active) = active {
+            if command_api::builtins::is_goal_clear_command(&raw_source) {
+                // Retire the evaluator before this turn reaches its next Stop hook.
+                let result = self
+                    .inner
+                    .dispatcher
+                    .dispatch(raw_source, CancellationToken::new())
+                    .await;
+                use lingxi_core::host::SlashDispatchResult;
+                let (display, is_error) = match &result {
+                    SlashDispatchResult::Handled { display }
+                    | SlashDispatchResult::Unknown { display, .. } => {
+                        let is_error = matches!(&result, SlashDispatchResult::Unknown { .. });
+                        (
+                            ClientTextDto::from_projection(display)
+                                .expect("slash command output is a text source"),
+                            is_error,
+                        )
+                    }
+                    SlashDispatchResult::Failed { diagnostic } => {
+                        let display = diagnostic
+                            .string_units("/message")
+                            .or_else(|| diagnostic.string_units(""))
+                            .map(ClientTextDto::from_code_units)
+                            .unwrap_or_else(|| "command settings failed".into());
+                        (display, true)
+                    }
+                    _ => ("Goal clear was not handled".into(), true),
+                };
+                self.event_sink
+                    .emit(ClientEvent::SlashCommandResult {
+                        turn_id: client_turn_id,
+                        display,
+                        is_error,
+                    })
+                    .await;
+                return Ok(());
+            }
             self.persist_and_enqueue_mobile_slash(
                 &active.session_id,
                 client_turn_id,
@@ -7187,11 +7230,11 @@ impl MobileEngineHandle {
             }
         }
 
-        let result = self
+        let dispatch = self
             .inner
             .dispatcher
-            .dispatch(raw.clone(), owner.cancel.clone())
-            .await;
+            .dispatch(raw.clone(), owner.cancel.clone());
+        let result = lingxi_core::host::goal::with_native_goal_trust_prompt(dispatch).await;
         if owner.cancel.is_cancelled() {
             let result = self
                 .settle_interrupted_slash_owner(&owner, checkpoint.turn_id)

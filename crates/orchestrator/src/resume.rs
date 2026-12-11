@@ -2960,16 +2960,34 @@ fn goal_state_from_message(message: &JsonlMessage) -> Option<Option<ActiveGoalSt
             if terminal {
                 return Some(None);
             }
-            return status.goal_state.map(|goal| {
-                Some(ActiveGoalState {
+            if let Some(goal) = status.goal_state {
+                return Some(Some(ActiveGoalState {
+                    paused_reason: None,
                     condition: goal.condition,
                     set_at: goal.set_at,
                     last_reason: goal.last_reason,
                     iterations: goal.iterations,
                     tokens_at_start: goal.tokens_at_start,
                     origin: GoalOrigin::Restored,
-                })
-            });
+                }));
+            }
+            if status.sentinel == Some(true) {
+                return Some(Some(ActiveGoalState {
+                    paused_reason: None,
+                    condition: status.condition,
+                    set_at: message
+                        .timestamp
+                        .parse::<jiff::Timestamp>()
+                        .ok()
+                        .and_then(|timestamp| std::time::SystemTime::try_from(timestamp).ok())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                    last_reason: None,
+                    iterations: 0,
+                    tokens_at_start: 0,
+                    origin: GoalOrigin::Restored,
+                }));
+            }
+            return None;
         }
     }
     if message.message_type != "system" {
@@ -4044,6 +4062,7 @@ impl ConversationOrchestrator {
             }
         }
         self.set_permission_mode(permission_mode.wire_str()).await?;
+        self.restart_restored_goal_metrics().await;
         self.sync_active_goal_stop_hook_for_current_state().await;
         self.restore_resume_runtime_metadata(messages).await;
         self.restore_resume_prompt_metadata(entries).await;
@@ -4534,6 +4553,7 @@ impl ConversationOrchestrator {
             orch.initialize_conversation_mode()
                 .await
                 .map_err(|error| ResumeError::Profile(error.to_string()))?;
+            orch.restart_restored_goal_metrics().await;
             orch.sync_active_goal_stop_hook_for_current_state().await;
             orch.restore_file_read_state().await;
             orch.restore_historical_read_fences_from_sidecars();

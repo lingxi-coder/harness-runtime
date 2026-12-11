@@ -1,9 +1,9 @@
-//! Session Goal command, checked against Claude Code 2.1.322.
+//! Session Goal command, checked against Claude Code 2.1.345.
 //!
 //! Display and model directive retain their original UTF-16 code units. The
 //! accepted-set display uses the host's system-notice channel; the directive
 //! follows the ordinary injected-turn path. Source receipts and replay cases
-//! live in `scripts/tests/goal_322_oracle.mjs`.
+//! live in `scripts/tests/goal_345_live_oracle.py`.
 
 use crate::model::{
     source_concat, source_from_units, trim_source_text, BuiltinCommandHandler, CommandResult,
@@ -11,9 +11,7 @@ use crate::model::{
 };
 use crate::parser::ParsedSlashCommand;
 use async_trait::async_trait;
-#[cfg(test)]
-use lingxi_core::host::ActiveGoalSnapshot;
-use lingxi_core::host::OrchestratorHandle;
+use lingxi_core::host::{ActiveGoalSnapshot, OrchestratorHandle};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use std::sync::Arc;
 #[cfg(test)]
@@ -26,6 +24,30 @@ const MAX_CONDITION_CHARS: usize = 4000;
 /// task spec (not independently re-derived from the binary beyond the
 /// located `trr(n)` call site).
 const CLEAR_TOKENS: &[&str] = &["clear", "stop", "off", "reset", "none", "cancel"];
+
+tokio::task_local! {
+    static GOAL_NOTICE_EMITTED_BY_HOST: ();
+}
+
+/// Let a structured host publish the Goal set notice in its native envelope.
+pub async fn with_goal_notice_emitted_by_host<F: std::future::Future>(future: F) -> F::Output {
+    GOAL_NOTICE_EMITTED_BY_HOST.scope((), future).await
+}
+
+fn is_clear_argument(argument: &Utf16JsonProjection) -> bool {
+    argument
+        .string_at("")
+        .is_some_and(|value| CLEAR_TOKENS.contains(&value.to_lowercase().as_str()))
+}
+
+/// Whether the source is a /goal clear request that has no model turn.
+#[must_use]
+pub fn is_goal_clear_command(source: &Utf16JsonProjection) -> bool {
+    crate::parser::parse_slash_command(source).is_some_and(|parsed| {
+        parsed.name.string_at("") == Some("goal")
+            && is_clear_argument(&trim_source_text(&parsed.raw_args))
+    })
+}
 
 /// Literal, shared by both the "no active goal" status branch and the "clear
 /// with nothing to clear" branch (binary: `o===null?"No goal set"`, and the
@@ -96,51 +118,42 @@ impl GoalHandler {
         Self { handle }
     }
 
-    /// The empty-arg status branch — 2.1.266 `src_185633862.js`:
-    ///
-    /// ```js
-    /// let r=t.iterations===0?"not yet evaluated":`${t.iterations} ${x(t.iterations,"turn")}`,
-    ///     n=t.lastReason?`\nLast check: ${Hr(t.lastReason.trim())}`:"";
-    /// return{type:"text",value:`Goal active: ${t.condition} (${r})${n}`}
-    /// ```
-    ///
-    /// The parenthetical is the ITERATION COUNT, not elapsed time, there is no
-    /// `Evaluations:` line, and the last reason is truncated to its first line
-    /// by `Hr`. The earlier port guessed all three (its module doc flagged the
-    /// `lastReason` suffix as unverified); the executable settles them.
     async fn status(&self) -> Utf16JsonProjection {
+        let non_interactive = self.handle.goal_is_non_interactive();
         let Some(goal) = self.handle.get_active_goal().await else {
+            if !non_interactive {
+                return self.handle.last_achieved_goal().await.as_ref().map_or_else(
+                    || "Goal\n\n  No goal set\n  /goal <condition> to set one".into(),
+                    achieved_status,
+                );
+            }
             return NO_GOAL_SET_USAGE.into();
         };
-        let evaluations = match goal.iterations {
-            0 => "not yet evaluated".to_owned(),
-            1 => "1 turn".to_owned(),
-            count => format!("{count} turns"),
-        };
-        let status = source_concat([
-            PromptPart::Text("Goal active: "),
-            PromptPart::Source(&goal.condition),
-            PromptPart::Text(&format!(" ({evaluations})")),
-        ]);
-        let Some(reason) = goal.last_reason.as_ref().filter(|reason| {
-            reason
-                .string_units("")
-                .is_some_and(|units| !units.is_empty())
-        }) else {
-            return status;
-        };
-        let trimmed = trim_source_text(reason);
-        let units = trimmed.string_units("").unwrap_or_default();
-        let first_line_end = units
-            .iter()
-            .position(|unit| *unit == 0x0a)
-            .unwrap_or(units.len());
-        let reason = source_from_units(units[..first_line_end].to_vec());
-        source_concat([
-            PromptPart::Source(&status),
-            PromptPart::Text("\nLast check: "),
-            PromptPart::Source(&reason),
-        ])
+        let pause_reason = self.handle.active_goal_pause_reason(goal.set_at).await;
+        let reason = last_check(&goal);
+        if non_interactive {
+            return sdk_active_status(&goal, pause_reason.as_deref(), reason.as_ref());
+        }
+
+        let interruption = self
+            .handle
+            .active_goal_interruption_reason(goal.set_at)
+            .await;
+        let elapsed_ms = goal.set_at.elapsed().unwrap_or_default().as_millis();
+        let tokens = self
+            .handle
+            .snapshot_cost()
+            .await
+            .output_tokens
+            .saturating_sub(goal.tokens_at_start);
+        interactive_active_status(
+            &goal,
+            u64::try_from(elapsed_ms).unwrap_or(u64::MAX),
+            tokens,
+            pause_reason.as_deref(),
+            interruption,
+            reason.as_ref(),
+        )
     }
 
     async fn clear(&self) -> Utf16JsonProjection {
@@ -156,44 +169,208 @@ impl GoalHandler {
         }
     }
 
-    async fn set(&self, condition: &Utf16JsonProjection) -> CommandResult {
-        // 2.1.270 `ust`: hooks restrictions take precedence over trust.
-        if self.handle.hooks_restricted().await {
-            self.handle.retire_goal_set_origin(condition).await;
-            telemetry::emit_command_failed(TELEMETRY_GOAL_SET_EVENT, "hooks_gate");
-            return CommandResult::Done {
-                display: Some((HOOKS_RESTRICTED_MESSAGE.to_string()).into()),
-            };
+    async fn goal_hook_rejection(&self, condition: &Utf16JsonProjection) -> Option<CommandResult> {
+        let (message, reason) = if self.handle.hooks_restricted().await {
+            (HOOKS_RESTRICTED_MESSAGE, "hooks_gate")
+        } else if self.handle.goal_hooks_held().await {
+            (HOOKS_HELD_MESSAGE, "hooks_held")
+        } else {
+            return None;
+        };
+        self.handle.retire_goal_set_origin(condition).await;
+        telemetry::emit_command_failed(TELEMETRY_GOAL_SET_EVENT, reason);
+        Some(CommandResult::Done {
+            display: Some(message.into()),
+        })
+    }
+
+    async fn set(
+        &self,
+        condition: &Utf16JsonProjection,
+        cancel: lingxi_core::host::CancellationToken,
+    ) -> CommandResult {
+        if let Some(rejection) = self.goal_hook_rejection(condition).await {
+            return rejection;
         }
-        if self.handle.goal_hooks_held().await {
-            self.handle.retire_goal_set_origin(condition).await;
-            telemetry::emit_command_failed(TELEMETRY_GOAL_SET_EVENT, "hooks_held");
-            return CommandResult::Done {
-                display: Some(HOOKS_HELD_MESSAGE.into()),
+        if !self.handle.goal_is_non_interactive() && !self.handle.goal_workspace_trusted().await {
+            let trust = if lingxi_core::host::goal::native_goal_trust_prompt_allowed() {
+                self.handle.goal_workspace_trust()
+            } else {
+                None
             };
+            let approved = match trust {
+                Some(trust) => trust.confirm(cancel.clone()).await,
+                None => false,
+            };
+            if !approved || cancel.is_cancelled() || !self.handle.goal_workspace_trusted().await {
+                self.handle.retire_goal_set_origin(condition).await;
+                telemetry::emit_command_failed(TELEMETRY_GOAL_SET_EVENT, "trust_gate");
+                return CommandResult::Done {
+                    display: Some(TRUST_GATE_MESSAGE.into()),
+                };
+            }
+            // Settings can change while the native confirmation is open.
+            if let Some(rejection) = self.goal_hook_rejection(condition).await {
+                return rejection;
+            }
         }
-        if !self.handle.goal_is_non_interactive() && !self.handle.workspace_trusted().await {
+        if cancel.is_cancelled() {
             self.handle.retire_goal_set_origin(condition).await;
-            telemetry::emit_command_failed(TELEMETRY_GOAL_SET_EVENT, "trust_gate");
-            return CommandResult::Done {
-                display: Some((TRUST_GATE_MESSAGE.to_string()).into()),
-            };
+            return CommandResult::Done { display: None };
         }
         self.handle.set_active_goal(condition).await;
         let display = source_concat([
             PromptPart::Text("Goal set: "),
             PromptPart::Source(condition),
         ]);
-        self.handle.emit_background_system_notice(&display).await;
+        if GOAL_NOTICE_EMITTED_BY_HOST.try_with(|()| ()).is_err() {
+            self.handle.emit_background_system_notice(&display).await;
+        }
         CommandResult::InjectMessage {
             content: directive_for(condition).into(),
         }
     }
 }
 
+fn last_check(goal: &ActiveGoalSnapshot) -> Option<Utf16JsonProjection> {
+    let reason = goal.last_reason.as_ref()?;
+    if reason.string_units("").is_none_or(|units| units.is_empty()) {
+        return None;
+    }
+    let trimmed = trim_source_text(reason);
+    let mut units = trimmed.string_units("").unwrap_or_default();
+    if let Some(end) = units.iter().position(|unit| *unit == 0x0a) {
+        units.truncate(end);
+    }
+    Some(source_from_units(units))
+}
+
+fn goal_turns(turns: u64) -> String {
+    let unit = if turns == 1 { "turn" } else { "turns" };
+    format!("{turns} {unit}")
+}
+
+fn sdk_active_status(
+    goal: &ActiveGoalSnapshot,
+    pause_reason: Option<&str>,
+    reason: Option<&Utf16JsonProjection>,
+) -> Utf16JsonProjection {
+    let evaluations = if goal.iterations == 0 {
+        "not yet evaluated".to_owned()
+    } else {
+        goal_turns(goal.iterations)
+    };
+    let evaluations = format!(" ({evaluations})");
+    let heading = if pause_reason.is_some() {
+        "Goal paused: "
+    } else {
+        "Goal active: "
+    };
+    let mut parts = vec![
+        PromptPart::Text(heading),
+        PromptPart::Source(&goal.condition),
+        PromptPart::Text(&evaluations),
+    ];
+    if let Some(reason) = reason {
+        parts.extend([
+            PromptPart::Text("\nLast check: "),
+            PromptPart::Source(reason),
+        ]);
+    }
+    if let Some(reason) = pause_reason {
+        parts.extend([
+            PromptPart::Text(
+                "\nSend a message to continue, or run /goal clear.\nClaude's reason: ",
+            ),
+            PromptPart::Text(reason),
+        ]);
+    }
+    source_concat(parts)
+}
+
+fn interactive_active_status(
+    goal: &ActiveGoalSnapshot,
+    elapsed_ms: u64,
+    tokens: u64,
+    pause_reason: Option<&str>,
+    interruption: Option<&str>,
+    reason: Option<&Utf16JsonProjection>,
+) -> Utf16JsonProjection {
+    let paused = pause_reason.is_some() || interruption.is_some();
+    let mut metrics = Vec::new();
+    if !paused {
+        metrics.push(format!(
+            "running {}",
+            cost::render::format_duration_ms(elapsed_ms)
+        ));
+    }
+    if goal.iterations != 0 {
+        metrics.push(goal_turns(goal.iterations));
+    }
+    if tokens != 0 {
+        metrics.push(format!(
+            "{} tokens",
+            cost::render::format_token_count(tokens)
+        ));
+    }
+    let metrics = metrics.join(" · ");
+    let heading = if paused { "Goal paused" } else { "Goal active" };
+    let mut parts = vec![PromptPart::Text(heading), PromptPart::Text("\n")];
+    if !metrics.is_empty() {
+        parts.extend([PromptPart::Text(&metrics), PromptPart::Text("\n")]);
+    }
+    parts.extend([
+        PromptPart::Text("\nGoal: "),
+        PromptPart::Source(&goal.condition),
+    ]);
+    if let Some(reason) = pause_reason {
+        parts.extend([
+            PromptPart::Text("\nClaude's reason: "),
+            PromptPart::Text(reason),
+        ]);
+    } else if let Some(reason) = interruption {
+        parts.extend([PromptPart::Text("\nReason: "), PromptPart::Text(reason)]);
+    }
+    if let Some(reason) = reason {
+        parts.extend([
+            PromptPart::Text("\nLast check: "),
+            PromptPart::Source(reason),
+        ]);
+    }
+    parts.push(PromptPart::Text(if pause_reason.is_some() {
+        "\n\n  Your next message continues the goal, and /goal clear ends it."
+    } else {
+        "\n\n  /goal clear to stop this goal early"
+    }));
+    source_concat(parts)
+}
+
+fn achieved_status(goal: &lingxi_core::host::GoalStatusAttachment) -> Utf16JsonProjection {
+    let metrics = cost::render::format_goal_metrics(
+        goal.duration_ms.unwrap_or(0),
+        goal.iterations.unwrap_or(0),
+        goal.tokens.unwrap_or(0),
+    );
+    let summary = format!("Goal\n{metrics}\n\n  ✔ Goal achieved\n");
+    source_concat([
+        PromptPart::Text(&summary),
+        PromptPart::Source(&goal.condition),
+        PromptPart::Text("\n\n  /goal <condition> to set another goal"),
+    ])
+}
+
 #[async_trait]
 impl BuiltinCommandHandler for GoalHandler {
     async fn handle(&self, args: &ParsedSlashCommand) -> CommandResult {
+        self.handle_with_cancel(args, lingxi_core::host::CancellationToken::new())
+            .await
+    }
+
+    async fn handle_with_cancel(
+        &self,
+        args: &ParsedSlashCommand,
+        cancel: lingxi_core::host::CancellationToken,
+    ) -> CommandResult {
         let source = lingxi_core::host::goal::current_goal_command_source();
         if source.dispatched_over_bridge
             && source.submission_verified_slack_human_turn
@@ -216,10 +393,7 @@ impl BuiltinCommandHandler for GoalHandler {
         }
 
         // 2) case-insensitive clear token → clear.
-        let is_clear = trimmed
-            .string_at("")
-            .is_some_and(|value| CLEAR_TOKENS.contains(&value.to_lowercase().as_str()));
-        if is_clear {
+        if is_clear_argument(&trimmed) {
             return CommandResult::Done {
                 display: Some(self.clear().await),
             };
@@ -235,7 +409,7 @@ impl BuiltinCommandHandler for GoalHandler {
         }
 
         // 4) else → gate + set.
-        self.set(&trimmed).await
+        self.set(&trimmed, cancel).await
     }
 
     fn name(&self) -> &str {
@@ -257,6 +431,47 @@ mod tests {
     use super::*;
     use crate::model::SourceTextTestExt;
     use orchestrator::test_support::MockOrchestratorHandle;
+
+    #[test]
+    fn interactive_status_matches_native_active_and_paused_panel_text() {
+        let mut goal = ActiveGoalSnapshot {
+            condition: "Fixture completion requires verified evidence.".into(),
+            set_at: SystemTime::UNIX_EPOCH,
+            last_reason: None,
+            iterations: 0,
+            tokens_at_start: 0,
+        };
+        assert_eq!(
+            interactive_active_status(&goal, 20, 0, None, None, None).string_at(""),
+            Some("Goal active\nrunning 0s\n\nGoal: Fixture completion requires verified evidence.\n\n  /goal clear to stop this goal early"),
+        );
+        goal.iterations = 1;
+        let reason = "Missing fixture evidence.".into();
+        assert_eq!(
+            interactive_active_status(&goal, 320, 20, Some("Provide the missing fixture evidence."), None, Some(&reason)).string_at(""),
+            Some("Goal paused\n1 turn · 20 tokens\n\nGoal: Fixture completion requires verified evidence.\nClaude's reason: Provide the missing fixture evidence.\nLast check: Missing fixture evidence.\n\n  Your next message continues the goal, and /goal clear ends it."),
+        );
+        goal.iterations = 9;
+        assert_eq!(
+            interactive_active_status(&goal, 330, 115, None, Some("goal checks kept finding it unmet this turn"), Some(&reason)).string_at(""),
+            Some("Goal paused\n9 turns · 115 tokens\n\nGoal: Fixture completion requires verified evidence.\nReason: goal checks kept finding it unmet this turn\nLast check: Missing fixture evidence.\n\n  /goal clear to stop this goal early"),
+        );
+    }
+
+    #[test]
+    fn achieved_status_matches_native_panel_text() {
+        let goal = lingxi_core::host::GoalStatusAttachment::achieved(
+            "Fixture completion requires verified evidence.".into(),
+            Some("Fixture complete.".into()),
+            1,
+            32,
+            48,
+        );
+        assert_eq!(
+            achieved_status(&goal).string_at(""),
+            Some("Goal\n0s · 1 turn · 48 tokens\n\n  ✔ Goal achieved\nFixture completion requires verified evidence.\n\n  /goal <condition> to set another goal"),
+        );
+    }
 
     #[test]
     fn goal_directive_matches_latest_oracle_bytes() {
@@ -293,7 +508,12 @@ mod tests {
     async fn empty_arg_with_no_goal_reports_no_goal_set() {
         // The STATUS branch carries the usage hint; only the CLEAR branch is the
         // bare "No goal set" (2.1.266 `src_185633862.js`).
-        let h = handler();
+        let (handle, h) = mock_handler();
+        assert_eq!(
+            h.status().await.string_at(""),
+            Some("Goal\n\n  No goal set\n  /goal <condition> to set one"),
+        );
+        handle.set_goal_non_interactive(true);
         match h.handle(&args("")).await {
             CommandResult::Done { display: Some(s) } => {
                 assert_eq!(s, "No goal set. Usage: `/goal <condition>`".into());
@@ -364,6 +584,7 @@ mod tests {
     #[tokio::test]
     async fn latest_oracle_uses_javascript_trim_and_reason_truthiness() {
         let (handle, h) = mock_handler();
+        handle.set_goal_non_interactive(true);
         assert!(matches!(
             h.handle(&args("\u{feff}clear\u{feff}")).await,
             CommandResult::Done { .. }
@@ -461,7 +682,8 @@ mod tests {
         // The full lifecycle through the SAME handler instance a registry
         // would hold: set → status reflects it → clear removes it → status
         // reports none again.
-        let h = handler();
+        let (handle, h) = mock_handler();
+        handle.set_goal_non_interactive(true);
 
         match h.handle(&args("finish the migration")).await {
             CommandResult::InjectMessage { content } => {
@@ -501,6 +723,7 @@ mod tests {
     #[tokio::test]
     async fn status_pluralizes_turns_and_separates_last_check() {
         let (handle, h) = mock_handler();
+        handle.set_goal_non_interactive(true);
         handle.set_active_goal_snapshot(Some(ActiveGoalSnapshot {
             condition: "ship".into(),
             set_at: SystemTime::now(),
@@ -608,6 +831,13 @@ mod tests {
                 raw_args: case.at_pointer("/args").unwrap().to_projection().unwrap(),
                 positional_args: Vec::new(),
             };
+            if trim_source_text(&args.raw_args).string_at("") == Some("")
+                && case.string_at("/expected/value").is_some_and(|text| {
+                    text.starts_with("Goal active: ") || text == NO_GOAL_SET_USAGE
+                })
+            {
+                handle.set_goal_non_interactive(true);
+            }
             let result = with_goal_command_source(source, handler.handle(&args)).await;
             telemetry::test_set_flag("tengu_mellow_sunset", true);
             let expected_value = case

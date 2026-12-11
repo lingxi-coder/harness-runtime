@@ -74,7 +74,16 @@ impl GoalProposalHost for DesktopGoalProposalHost {
     async fn state(&self) -> GoalProposalState {
         self.inner.state().await
     }
-    async fn submit(&self, condition: Utf16JsonProjection, ask_user: bool) -> Result<(), String> {
+    async fn active_goal(&self) -> Option<lingxi_core::host::ActiveGoalSnapshot> {
+        self.inner.active_goal().await
+    }
+    async fn pause_reason(&self, set_at: std::time::SystemTime) -> Option<String> {
+        self.inner.pause_reason(set_at).await
+    }
+    async fn pause(&self, reason: Utf16JsonProjection) -> Result<Utf16JsonProjection, String> {
+        self.inner.pause(reason).await
+    }
+    async fn submit(&self, condition: Utf16JsonProjection, ask_user: bool) -> Result<bool, String> {
         self.inner.submit(condition, ask_user).await
     }
 }
@@ -82,7 +91,8 @@ impl GoalProposalHost for DesktopGoalProposalHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const PENDING_MESSAGE: &str = "A goal proposal is already awaiting the user's decision. Keep working; if it is approved you will receive a kickoff message.";
+    const PENDING_MESSAGE: &str =
+        "The user has not yet answered an earlier question about the goal.";
     use lingxi_core::settings::{schema::SettingsJson, SettingsRawLayer};
 
     fn settings(layers: &[(Source, &str)]) -> EffectiveSettings {
@@ -255,6 +265,7 @@ mod tests {
                 Arc::new(StaticMemoryProvider::empty()),
                 root.path().to_owned(),
             )
+            .with_workspace_trusted(true)
             .with_mid_turn_input(queue.clone()),
         );
         let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
@@ -286,9 +297,17 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_host_returns_while_approval_is_pending_and_only_queues_after_approval() {
+        let captured = Utf16JsonProjection::parse(include_str!(
+            "../../../tools/ui/tests/fixtures/goal-tools-2.1.345.json"
+        ))
+        .unwrap();
+        let kickoff = captured
+            .string_at("/approved_kickoff/content/0/text")
+            .unwrap();
+        let replacement = kickoff.strip_prefix("Goal set: ").unwrap();
         let mut f = fixture().await;
         f.owner.set_active_goal(&"old goal".into()).await;
-        f.host.submit("new goal".into(), true).await.unwrap();
+        assert!(f.host.submit(replacement.into(), false).await.unwrap());
         assert!(f.queue.0.lock().unwrap().is_empty());
         assert_eq!(
             f.owner
@@ -304,14 +323,14 @@ mod tests {
             PENDING_MESSAGE
         );
         let (questions, answer) = f.requests.recv().await.unwrap();
-        assert_eq!(questions[0].question.string_at(""), Some("new goal"));
+        assert_eq!(questions[0].question.string_at(""), Some(replacement));
         answer
             .send(vec![(questions[0].question.clone(), "Approve".into())])
             .unwrap();
         wait_for_pending_to_settle(&f.host).await;
         let queued = f.queue.0.lock().unwrap();
         assert_eq!(queued.len(), 1);
-        assert_eq!(queued[0].1.string_at(""), Some("/goal new goal"));
+        assert_eq!(queued[0].1.string_at(""), Some(kickoff));
         assert_eq!(queued[0].2, GoalOrigin::ProposalApproved);
         assert_eq!(
             f.owner
@@ -320,17 +339,18 @@ mod tests {
                 .unwrap()
                 .condition
                 .string_at(""),
-            Some("old goal")
+            Some(replacement)
         );
     }
 
     #[tokio::test]
-    async fn proposal_host_direct_path_queues_without_opening_a_dialog() {
+    async fn proposal_host_direct_path_activates_without_a_dialog_or_wake() {
         let mut f = fixture().await;
-        f.host.submit("direct goal".into(), false).await.unwrap();
+        assert!(!f.host.submit("direct goal".into(), false).await.unwrap());
         assert!(f.requests.try_recv().is_err());
-        assert_eq!(f.queue.0.lock().unwrap()[0].2, GoalOrigin::ProposalDirect);
-        assert!(f.owner.get_active_goal().await.is_none());
+        assert!(f.queue.0.lock().unwrap().is_empty());
+        let goal = f.owner.get_active_goal().await.unwrap();
+        assert_eq!(goal.condition.string_at(""), Some("direct goal"));
     }
 
     #[tokio::test]
@@ -386,7 +406,7 @@ mod tests {
         wait_for_pending_to_settle(&f.host).await;
         let queued = f.queue.0.lock().unwrap();
         assert_eq!(queued.len(), 1);
-        assert_eq!(queued[0].1.string_at(""), Some("/goal new session"));
+        assert_eq!(queued[0].1.string_at(""), Some("Goal set: new session"));
         assert!(f.root.path().exists());
     }
 }

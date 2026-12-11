@@ -10,7 +10,7 @@ use orchestrator::ConversationOrchestrator;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tool_ui::ask_user_question::{AskUserQuestionResolver, Question, QuestionOption};
 
-const PENDING_MESSAGE: &str = "A goal proposal is already awaiting the user's decision. Keep working; if it is approved you will receive a kickoff message.";
+const PENDING_MESSAGE: &str = "The user has not yet answered an earlier question about the goal.";
 const NO_DIALOG_MESSAGE: &str = "Goal proposals need an interactive session to render the approval prompt; none is available here.";
 const HOOKS_MESSAGE: &str = "/goal can't run while hooks are restricted (disableAllHooks or allowManagedHooksOnly is set in settings or by policy).";
 const HELD_MESSAGE: &str = "/goal can't run yet: your organization's settings haven't been read, so it isn't known whether it allows hooks.";
@@ -96,7 +96,7 @@ impl SessionGoalProposalHost {
             Some(HOOKS_MESSAGE.to_owned())
         } else if owner.goal_hooks_held().await {
             Some(HELD_MESSAGE.to_owned())
-        } else if !owner.workspace_trusted().await {
+        } else if !owner.goal_workspace_trusted().await {
             Some(TRUST_MESSAGE.to_owned())
         } else {
             None
@@ -131,7 +131,25 @@ impl GoalProposalHost for SessionGoalProposalHost {
         }
     }
 
-    async fn submit(&self, condition: Utf16JsonProjection, ask_user: bool) -> Result<(), String> {
+    async fn active_goal(&self) -> Option<lingxi_core::host::ActiveGoalSnapshot> {
+        self.owner()?.get_active_goal().await
+    }
+
+    async fn pause_reason(&self, set_at: std::time::SystemTime) -> Option<String> {
+        self.owner()?.active_goal_pause_reason(set_at).await
+    }
+
+    async fn pause(&self, reason: Utf16JsonProjection) -> Result<Utf16JsonProjection, String> {
+        const UNAVAILABLE: &str = "Pausing a goal is only available in interactive local sessions, and only while model-proposed goals are on.";
+        let owner = self
+            .owner()
+            .filter(|_| self.is_available())
+            .ok_or(UNAVAILABLE)?;
+        let (epoch, _) = owner.goal_proposal_scope();
+        owner.pause_active_goal(&reason, epoch).await
+    }
+
+    async fn submit(&self, condition: Utf16JsonProjection, ask_user: bool) -> Result<bool, String> {
         let owner = self.owner().ok_or(NO_DIALOG_MESSAGE)?;
         let resolver = self.resolver.clone().ok_or(NO_DIALOG_MESSAGE)?;
         if !owner.goal_proposal_queue_available() {
@@ -153,10 +171,20 @@ impl GoalProposalHost for SessionGoalProposalHost {
                 return Err(PENDING_MESSAGE.into());
             }
         }
-        if !ask_user {
-            return owner
-                .queue_goal_proposal_kickoff(condition, GoalOrigin::ProposalDirect, epoch)
+        if !ask_user
+            && !owner.has_queued_manual_goal().await
+            && owner
+                .activate_goal_for_origin(&condition, GoalOrigin::ProposalDirect, Some(epoch))
+                .await?
+                .is_some()
+        {
+            owner
+                .emit_goal_detail_notice(
+                    "Claude set a goal · /goal clear ends it",
+                    condition.string_at("").unwrap_or_default(),
+                )
                 .await;
+            return Ok(false);
         }
         let id = uuid::Uuid::new_v4();
         {
@@ -226,21 +254,37 @@ impl GoalProposalHost for SessionGoalProposalHost {
                             == Some((id, epoch));
                     if is_current {
                         let setting = policy.setting(&owner);
-                        if setting == ModelProposedGoals::Disabled {
+                        let refusal = if setting == ModelProposedGoals::Disabled {
                             decision = "approved_disabled";
+                            Some("Goal not set · Claude-proposed goals are now off")
                         } else if owner.permission_mode().as_deref() == Some("plan") {
                             decision = "approved_plan_mode";
+                            Some("Goal not set · plan mode is on")
+                        } else if owner.hooks_restricted().await {
+                            Some(HOOKS_MESSAGE)
+                        } else if owner.goal_hooks_held().await {
+                            Some(HELD_MESSAGE)
+                        } else if !owner.goal_workspace_trusted().await {
+                            Some(TRUST_MESSAGE)
                         } else {
                             decision = "approved";
+                            None
+                        };
+                        if let Some(reason) = refusal {
+                            owner.emit_background_system_notice(&reason.into()).await;
+                        } else if let Ok(Some(set_at)) = owner
+                            .activate_goal_for_origin(
+                                &condition,
+                                GoalOrigin::ProposalApproved,
+                                Some(epoch),
+                            )
+                            .await
+                        {
                             if let Err(error) = owner
-                                .queue_goal_proposal_kickoff(
-                                    condition,
-                                    GoalOrigin::ProposalApproved,
-                                    epoch,
-                                )
+                                .queue_goal_approval_message(condition, set_at, epoch)
                                 .await
                             {
-                                tracing::debug!(%error, "goal proposal kickoff was retired");
+                                tracing::debug!(%error, "goal approval notification was retired");
                             }
                         }
                     }
@@ -259,6 +303,6 @@ impl GoalProposalHost for SessionGoalProposalHost {
                 *pending = None;
             }
         });
-        Ok(())
+        Ok(true)
     }
 }

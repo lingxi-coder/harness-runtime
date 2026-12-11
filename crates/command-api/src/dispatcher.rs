@@ -1477,6 +1477,43 @@ impl RegistrySlashDispatcher {
                 }
             }
             CommandResult::InjectMessage { content } => {
+                if command.source == CommandSource::Builtin
+                    && command.name.string_at("") == Some("goal")
+                {
+                    // This local command embeds a literal condition. Native
+                    // emits its command markup and stdout before the directive.
+                    let command_row = source_concat([
+                        PromptPart::Text(
+                            "<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>",
+                        ),
+                        PromptPart::Source(&parsed.raw_args),
+                        PromptPart::Text("</command-args>"),
+                    ]);
+                    let stdout = source_concat([
+                        PromptPart::Text("<local-command-stdout>Goal set: "),
+                        PromptPart::Source(&parsed.raw_args),
+                        PromptPart::Text("</local-command-stdout>\n"),
+                    ]);
+                    let body = Utf16JsonProjection::array(
+                        [stdout, content]
+                            .into_iter()
+                            .map(|text| {
+                                Utf16JsonProjection::object(vec![
+                                    ("type".into(), "text".into()),
+                                    ("text".into(), text),
+                                ])
+                                .expect("Goal kickoff is a valid text block")
+                            })
+                            .collect(),
+                    )
+                    .expect("Goal kickoff blocks serialize");
+                    return SlashDispatchResult::RunSkillAsTurn {
+                        command: command_row,
+                        body,
+                        hook_messages: Vec::new(),
+                        skill: None,
+                    };
+                }
                 // Non-Native-Prompt local injectors may own raw shell blocks.
                 // Native prompt output is scanned only when its source producer
                 // explicitly declares that preparation. Other Native prompts
@@ -4532,6 +4569,86 @@ mod tests {
             }
         }
         assert!(provider.seen_allowed.lock().unwrap().is_empty());
+        assert!(provider.shell_commands.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "builtin-handlers")]
+    async fn goal_kickoff_matches_native_345_source_blocks() {
+        let mut registry = CommandRegistry::new();
+        let host = Arc::new(orchestrator::test_support::MockOrchestratorHandle::new());
+        registry.register_builtin_handler(Arc::new(crate::builtins::GoalHandler::new(host)));
+        let dispatcher = RegistrySlashDispatcher::new(Arc::new(RwLock::new(registry)));
+        let result = dispatcher
+            .dispatch(
+                "/goal make it work".into(),
+                lingxi_core::host::CancellationToken::new(),
+            )
+            .await;
+        let SlashDispatchResult::RunSkillAsTurn {
+            command,
+            body,
+            skill: None,
+            ..
+        } = result
+        else {
+            panic!("expected a Goal kickoff, got {result:?}");
+        };
+        let fixture =
+            Utf16JsonProjection::parse(include_str!("../tests/fixtures/goal_2_1_345_live.json"))
+                .unwrap();
+        // The request normalizer adds the newline where these two user rows meet.
+        assert_eq!(
+            command.string_at(""),
+            fixture
+                .string_at("/kickoff_blocks/0")
+                .unwrap()
+                .strip_suffix('\n')
+        );
+        assert_eq!(
+            body.string_at("/0/text"),
+            fixture.string_at("/kickoff_blocks/1")
+        );
+        assert_eq!(
+            body.string_at("/1/text"),
+            fixture.string_at("/kickoff_blocks/2")
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "builtin-handlers")]
+    async fn goal_condition_keeps_shell_markup_literal() {
+        let mut registry = CommandRegistry::new();
+        let host = Arc::new(orchestrator::test_support::MockOrchestratorHandle::new());
+        registry.register_builtin_handler(Arc::new(crate::builtins::GoalHandler::new(host)));
+        let provider = Arc::new(FakeProvider::new(false));
+        let dispatcher = RegistrySlashDispatcher::new(Arc::new(RwLock::new(registry)))
+            .with_injected_messages_as_turns()
+            .with_shell_expansion(provider.clone());
+        let result = dispatcher
+            .dispatch(
+                "/goal verify the literal !`echo should-not-run`".into(),
+                lingxi_core::host::CancellationToken::new(),
+            )
+            .await;
+        let SlashDispatchResult::RunSkillAsTurn {
+            command,
+            body,
+            skill: None,
+            ..
+        } = result
+        else {
+            panic!("expected a Goal kickoff, got {result:?}");
+        };
+        assert!(prompt_text(&command).contains("!`echo should-not-run`"));
+        assert!(body
+            .string_at("/0/text")
+            .unwrap()
+            .contains("!`echo should-not-run`"));
+        assert!(body
+            .string_at("/1/text")
+            .unwrap()
+            .contains("!`echo should-not-run`"));
         assert!(provider.shell_commands.lock().unwrap().is_empty());
     }
 

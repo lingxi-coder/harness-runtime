@@ -4084,7 +4084,6 @@ fn build_lifecycle_envelope_body(
     match event {
         HookEvent::Stop { .. } => {
             let payload = StopPayload {
-                hook_event_name: HookEventNameStop,
                 session_id: b.session_id,
                 transcript_path: b.transcript_path,
                 cwd: b.cwd,
@@ -4093,6 +4092,16 @@ fn build_lifecycle_envelope_body(
                 agent_id: b.agent_id,
                 agent_type: b.agent_type,
                 effort: b.effort,
+                model: ctx
+                    .model_selection
+                    .as_ref()
+                    .map(|selection| selection.model.clone()),
+                context_window: ctx.stop_context_window_tokens.map(|context_window_size| {
+                    crate::hook_payload::HookContextWindow {
+                        context_window_size,
+                    }
+                }),
+                hook_event_name: HookEventNameStop,
                 stop_hook_active: ctx.stop_hook_active,
                 last_assistant_message: ctx.last_assistant_message.clone(),
                 background_tasks: ctx.background_tasks.clone(),

@@ -745,6 +745,112 @@ fn compact_command_instructions(prompt: &str) -> Option<&str> {
     (tail.is_empty() || tail.starts_with(char::is_whitespace)).then(|| tail.trim())
 }
 
+pub(super) fn parse_goal_command(
+    input: &Utf16JsonProjection,
+) -> Option<command_api::ParsedSlashCommand> {
+    command_api::parse_slash_command(input)
+        .filter(|parsed| parsed.name.string_at("") == Some("goal"))
+}
+
+enum StreamGoalDispatch {
+    Local {
+        display: Utf16JsonProjection,
+        available: bool,
+    },
+    Kickoff(Vec<orchestrator::QueuedPromptInput>),
+}
+
+async fn dispatch_stream_goal(
+    runtime: &Runtime,
+    stream: &StreamJsonStream,
+    input: Utf16JsonProjection,
+    args: Utf16JsonProjection,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<StreamGoalDispatch, orchestrator::OrchestratorError> {
+    let context = command_api::ModCommandRunContext {
+        origin: json!({"kind":"sdk"}),
+        is_fullscreen: false,
+        columns: 80,
+    };
+    let result = command_api::builtins::goal::with_goal_notice_emitted_by_host(
+        command_api::with_mod_command_context(
+            context,
+            runtime.dispatcher.dispatch_headless(input, cancel),
+        ),
+    )
+    .await;
+    match result {
+        SlashDispatchResult::Handled { display } => {
+            stream.emit_goal_command_output(Some(&args), &display).await;
+            Ok(StreamGoalDispatch::Local {
+                display,
+                available: true,
+            })
+        }
+        SlashDispatchResult::RunSkillAsTurn {
+            command,
+            body,
+            hook_messages,
+            skill,
+        } => {
+            let mut units: Vec<u16> = "Goal set: ".encode_utf16().collect();
+            units.extend(args.string_units("").unwrap_or_default());
+            let display = Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
+                .expect("Goal set notice is a source string");
+            stream.emit_goal_command_output(Some(&args), &display).await;
+            Ok(StreamGoalDispatch::Kickoff(
+                orchestrator::skill_prompt_inputs(command, body, hook_messages, skill),
+            ))
+        }
+        SlashDispatchResult::Unknown { .. } => {
+            let display = "/goal isn't available in this environment.".into();
+            stream.emit_goal_command_output(None, &display).await;
+            Ok(StreamGoalDispatch::Local {
+                display,
+                available: false,
+            })
+        }
+        SlashDispatchResult::Failed { diagnostic } => {
+            Err(orchestrator::OrchestratorError::Internal(
+                diagnostic
+                    .string_at("/message")
+                    .or_else(|| diagnostic.string_at(""))
+                    .unwrap_or("Goal command failed")
+                    .to_owned(),
+            ))
+        }
+        _ => Err(orchestrator::OrchestratorError::Internal(
+            "Goal command was not handled".into(),
+        )),
+    }
+}
+
+#[inline(never)]
+fn run_stream_goal_kickoff(
+    runtime: &Runtime,
+    inputs: Vec<orchestrator::QueuedPromptInput>,
+    cancel: tokio_util::sync::CancellationToken,
+    no_stream: bool,
+) -> futures::future::BoxFuture<
+    '_,
+    Result<orchestrator::TurnOutcome, orchestrator::OrchestratorError>,
+> {
+    Box::pin(orchestrator::native_user_message_source::with_sdk_source(
+        orchestrator::mod_prompt_origin::with_origin(json!({"kind":"sdk"}), async move {
+            if no_stream {
+                Box::pin(
+                    runtime
+                        .orchestrator
+                        .run_queued_prompt_batch_batched(inputs, cancel),
+                )
+                .await
+            } else {
+                Box::pin(runtime.orchestrator.run_queued_prompt_batch(inputs, cancel)).await
+            }
+        }),
+    ))
+}
+
 async fn run_stream_compact_command(
     argv: &Argv,
     runtime: &Runtime,
@@ -868,9 +974,12 @@ async fn run_stream_json_print_inner(
     stream.begin_query_timing();
     let _ = stream.begin_request_markers(None, Vec::new(), false);
 
-    // /compact is a local SDK command with compaction status and replay frames.
-    // Other local-command transports retain their existing dispatch policy.
-    if prompt.starts_with('/') && compact_command_instructions(&prompt).is_none() {
+    let goal_source = Utf16JsonProjection::from(prompt.as_str());
+    let goal_command = parse_goal_command(&goal_source);
+    if prompt.starts_with('/')
+        && compact_command_instructions(&prompt).is_none()
+        && goal_command.is_none()
+    {
         let _ = runtime
             .output
             .write_line("lingxi-cli: slash commands not supported in stream-json mode")
@@ -1022,68 +1131,70 @@ async fn run_stream_json_print_inner(
     } else {
         None
     };
-    let turn_result =
-        if let (Some(slot), Some(_schema)) = (&runtime.structured_output_slot, &argv.json_schema) {
-            match execute_structured_output(
-                runtime,
-                &prompt,
-                argv.prompt_images.clone(),
-                None,
-                None,
-                slot,
-                argv.max_budget_usd,
-                runtime.turn_cancel(),
-                None,
-            )
+    let turn_result = if let Some(goal) = goal_command {
+        let started = std::time::Instant::now();
+        let cancel = runtime.turn_cancel();
+        match dispatch_stream_goal(runtime, &stream, goal_source, goal.raw_args, cancel.clone())
             .await
-            {
-                Ok(value) => {
-                    stream.set_structured_output(value).await;
-                    Ok(orchestrator::TurnOutcome::EndTurn)
-                }
-                Err(error) => Err(error),
+        {
+            Ok(StreamGoalDispatch::Local { display, available }) => {
+                stream
+                    .emit_goal_command_result(
+                        &runtime.orchestrator.snapshot_cost().await,
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        &display,
+                        available,
+                    )
+                    .await;
+                let _ = stream.flush().await;
+                return exit_codes::SUCCESS;
             }
-        } else if argv.no_stream {
-            let prompt_source = Utf16JsonProjection::from(prompt.as_str());
-            if argv.prompt_images.is_empty() {
-                orchestrator::native_user_message_source::with_sdk_source(
-                    orchestrator::mod_prompt_origin::with_origin(
-                        json!({"kind":"sdk"}),
-                        runtime
-                            .orchestrator
-                            .run_turn_with_cancel(prompt_source, runtime.turn_cancel()),
-                    ),
-                )
-                .await
-            } else {
-                orchestrator::native_user_message_source::with_sdk_source(
-                    orchestrator::mod_prompt_origin::with_origin(
-                        json!({"kind":"sdk"}),
-                        runtime.orchestrator.run_turn_with_cancel_image_sources(
-                            prompt_source,
-                            argv.prompt_images.clone(),
-                            runtime.turn_cancel(),
-                        ),
-                    ),
-                )
-                .await
+            Ok(StreamGoalDispatch::Kickoff(inputs)) => {
+                run_stream_goal_kickoff(runtime, inputs, cancel, argv.no_stream).await
             }
-        } else {
+            Err(error) => Err(error),
+        }
+    } else if argv.no_stream {
+        let prompt_source = Utf16JsonProjection::from(prompt.as_str());
+        if argv.prompt_images.is_empty() {
             orchestrator::native_user_message_source::with_sdk_source(
                 orchestrator::mod_prompt_origin::with_origin(
                     json!({"kind":"sdk"}),
                     runtime
                         .orchestrator
-                        .run_turn_streaming_with_cancel_image_sources_and_message_id(
-                            &prompt,
-                            argv.prompt_images.clone(),
-                            runtime.turn_cancel(),
-                            turn_message_id,
-                        ),
+                        .run_turn_with_cancel(prompt_source, runtime.turn_cancel()),
                 ),
             )
             .await
-        };
+        } else {
+            orchestrator::native_user_message_source::with_sdk_source(
+                orchestrator::mod_prompt_origin::with_origin(
+                    json!({"kind":"sdk"}),
+                    runtime.orchestrator.run_turn_with_cancel_image_sources(
+                        prompt_source,
+                        argv.prompt_images.clone(),
+                        runtime.turn_cancel(),
+                    ),
+                ),
+            )
+            .await
+        }
+    } else {
+        orchestrator::native_user_message_source::with_sdk_source(
+            orchestrator::mod_prompt_origin::with_origin(
+                json!({"kind":"sdk"}),
+                runtime
+                    .orchestrator
+                    .run_turn_streaming_with_cancel_image_sources_and_message_id(
+                        &prompt,
+                        argv.prompt_images.clone(),
+                        runtime.turn_cancel(),
+                        turn_message_id,
+                    ),
+            ),
+        )
+        .await
+    };
     let betas = argv.betas.clone().unwrap_or_default();
     let prompt_suggestions = runtime.prompt_suggestions.clone();
     let mut publisher = NativeQueryResultPublisher {
@@ -1845,8 +1956,75 @@ async fn run_stream_json_input_loop_inner(
         // Probe handle: after the turn, `is_cancelled()` distinguishes an
         // interrupt-aborted turn from a completed one (binary `mCo(reason)`).
         let cancel_probe = cancel.clone();
+        let goal_source = if turn.content_projection.string_units("").is_some() {
+            Some(turn.content_projection.clone())
+        } else if turn.content_projection.array_len("") == Some(1)
+            && turn.content_projection.string_at("/0/type") == Some("text")
+        {
+            turn.content_projection.subprojection("/0/text").ok()
+        } else {
+            None
+        };
+        let goal = goal_source
+            .and_then(|source| parse_goal_command(&source).map(|parsed| (source, parsed.raw_args)));
+        let goal_started = std::time::Instant::now();
+        let goal_dispatch = if let Some((source, args)) = goal {
+            Some(dispatch_stream_goal(runtime, &stream, source, args, cancel.clone()).await)
+        } else {
+            None
+        };
+        let goal_dispatch = match goal_dispatch {
+            Some(Ok(StreamGoalDispatch::Local { display, available })) => {
+                let _ = stream.begin_request_markers(None, Vec::new(), false);
+                set_result_position(
+                    runtime,
+                    &stream,
+                    input_rx.len().await,
+                    publisher.next_index,
+                    None,
+                    None,
+                )
+                .await;
+                stream
+                    .emit_goal_command_result(
+                        &runtime.orchestrator.snapshot_cost().await,
+                        u64::try_from(goal_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        &display,
+                        available,
+                    )
+                    .await;
+                publisher.next_index = publisher.next_index.saturating_add(1);
+                control_plane.clear_active_turn().await;
+                cancel_bridge.abort();
+                let _ = queue_lifecycle.queued.take_current_turn_uuids();
+                if let Some(uuid) = turn.uuid.as_deref() {
+                    if let Err(error) = queue_lifecycle
+                        .emit(uuid, crate::headless::queued_commands::LIFECYCLE_COMPLETED)
+                    {
+                        let _ = cancel_tx.send(false);
+                        last_turn_err =
+                            Some(orchestrator::OrchestratorError::Internal(error.to_string()));
+                        break;
+                    }
+                }
+                let _ = cancel_tx.send(false);
+                last_turn_err = None;
+                continue;
+            }
+            other => other,
+        };
         let turn_result = with_request_span("stream_json", async {
-            if let (Some(slot), Some(_schema)) =
+            if let Some(goal) = goal_dispatch {
+                match goal {
+                    Ok(StreamGoalDispatch::Kickoff(inputs)) => {
+                        run_stream_goal_kickoff(runtime, inputs, cancel, false).await
+                    }
+                    Err(error) => Err(error),
+                    Ok(StreamGoalDispatch::Local { .. }) => {
+                        unreachable!("local Goal was already published")
+                    }
+                }
+            } else if let (Some(slot), Some(_schema)) =
                 (&runtime.structured_output_slot, &argv.json_schema)
             {
                 match execute_structured_output(
@@ -3117,6 +3295,116 @@ mod result_publication_tests {
                 "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"
             );
         }
+    }
+
+    #[test]
+    fn goal_headless_kickoff_matches_345_at_the_provider_boundary() {
+        // Match the production CLI's stack for the full debug-mode run loop.
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(Box::pin(check_goal_headless_kickoff()));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn check_goal_headless_kickoff() {
+        use lingxi_core::types::{ContentBlock, ConversationMessage};
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../command-api/tests/fixtures/goal_2_1_345_live.json"
+        ))
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (output, receive) = tokio::io::duplex(128 * 1024);
+        let stream = Arc::new(StreamJsonStream::new_placeholder(Output::new(output)));
+        let mut runtime = super::tests::fixture_runtime(stream.clone(), root.path()).await;
+        let api = Arc::new(MockStreamingApiClient::with_turns(vec![vec![
+            message_start("msg_fixture", "claude-sonnet-4-6"),
+            content_block_start_text(0),
+            text_delta(0, "Fixture progress."),
+            content_block_stop(0),
+            message_delta_stop("end_turn"),
+            message_stop(),
+        ]]));
+        let orchestrator = orchestrator::ConversationOrchestrator::into_shared(
+            orchestrator::ConversationOrchestrator::new_with_streaming(
+                Default::default(),
+                Arc::new(MockApiClient::new(vec![])),
+                api.clone(),
+                Arc::new(tool_api::ToolRegistry::new()),
+                noop_hook_executor(),
+                Arc::new(NoOpPermissionGate),
+                stream.clone(),
+                Arc::new(StaticMemoryProvider::empty()),
+                root.path().join("project"),
+            )
+            .with_workspace_trusted(true),
+        );
+        runtime
+            .dispatcher
+            .registry()
+            .write()
+            .await
+            .register_builtin_handler(Arc::new(command_api::builtins::GoalHandler::new(
+                orchestrator.clone(),
+            )));
+        runtime.inner.orchestrator = orchestrator;
+        let code = Box::pin(run_stream_json_print(
+            &Argv {
+                prompt: Some("/goal make it work".into()),
+                ..Default::default()
+            },
+            &runtime,
+            stream.clone(),
+            permission::PermissionMode::Default,
+        ))
+        .await;
+        assert_eq!(code, exit_codes::SUCCESS);
+        let calls = api.captured_calls().await;
+        assert_eq!(calls.len(), 1);
+        let request = llm_runtime::convert::normalize_messages_for_api(calls[0].messages.clone());
+        let Some(ConversationMessage::User { content, .. }) = request.last() else {
+            panic!("expected a goal kickoff user request");
+        };
+        let actual: Vec<&str> = content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Text { text, .. } | ContentBlock::TextJsUtf16 { text, .. } => {
+                    text.as_str()
+                }
+                _ => panic!("expected a goal kickoff text block"),
+            })
+            .collect();
+        let expected: Vec<&str> = fixture["kickoff_blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| text.as_str().unwrap())
+            .collect();
+        assert!(
+            actual.ends_with(&expected),
+            "expected the native kickoff blocks, got {actual:?}"
+        );
+        stream.finish().await.unwrap();
+        let mut lines = tokio::io::BufReader::new(receive).lines();
+        let mut rows = Vec::new();
+        let result = next_result(&mut lines, &mut rows).await;
+        let notices: Vec<_> = rows
+            .iter()
+            .filter(|row| row["local_command_run"]["command"] == "goal")
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            notices[0]["message"]["content"][0]["text"],
+            fixture["set_notice"]
+        );
+        assert_eq!(result["result"], "Fixture progress.");
     }
 
     #[tokio::test]

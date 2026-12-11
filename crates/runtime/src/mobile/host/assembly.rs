@@ -969,7 +969,11 @@ pub(super) async fn build_mobile_inner_with_ask(
     let sandbox = platform.sandbox();
     let worktree = platform.worktree();
     // Each account credential read uses the native store or an explicit host injection.
-    let credentials = Arc::new(CredentialManager::new(storage, clock.clone(), http.clone()));
+    let credentials = Arc::new(CredentialManager::new(
+        storage.clone(),
+        clock.clone(),
+        http.clone(),
+    ));
     let llm_transport: Arc<dyn Transport> = Arc::new(
         platform_common::provider_transport()
             .map_err(|e| MobileBuildError::ApiBase(e.to_string()))?,
@@ -2777,7 +2781,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     let app_agent_catalog = Arc::new(std::sync::OnceLock::new());
     let side_chat_context = tool_ctx.clone();
     let shell_expansion_provider = tool_skill::build_prompt_shell_provider(&tool_ctx);
-    let ask_resolver = ask_user_question_tx.map(|tx| {
+    let ask_resolver = ask_user_question_tx.clone().map(|tx| {
         let timeout = tool_ui::ask_user_question::AskUserQuestionTimeout::parse_or_default(
             tool_ctx.ask_user_question_timeout.as_deref(),
         );
@@ -3360,6 +3364,17 @@ pub(super) async fn build_mobile_inner_with_ask(
         orch_inner.with_loop_wakeup_armed_slot(loop_wakeup_armed),
     );
     goal_proposal_host.bind(&orch);
+    if !cfg.app_agent_host && !cfg.scheduler_controller {
+        orch.bind_goal_workspace_trust(Arc::new(
+            super::goal_workspace_trust::MobileGoalWorkspaceTrust::new(
+                fs.clone(),
+                session_cwd.clone(),
+                cfg.lingxi_home.clone(),
+                storage.clone(),
+                ask_user_question_tx.filter(|_| interactive_launch),
+            ),
+        ));
+    }
     // Install before registry population: any later error or cancelled build
     // must drain this exact composition and break its handler back edges.
     let retirement = super::MobileSessionRetirement::new(
@@ -3465,7 +3480,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // orchestrator↔hook-executor reference cycle.
     hook_context_source.attach(&orch);
     hook_attachment_sink.attach(&orch);
-    hook_prompt_runner.attach(&orch);
+    hook_prompt_runner.attach_with_cost_tracking(&orch);
 
     // H-CHG-02: wire the enforcing gate's live `set_permission_mode` auto gate to
     // the LIVE `session.model` (mutated by `/model` switches / resume), so a

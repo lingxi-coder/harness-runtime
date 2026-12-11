@@ -460,7 +460,7 @@ pub struct ActiveGoalSnapshot {
     /// Number of Stop evaluations completed since the goal was set.
     #[serde(default)]
     pub iterations: u64,
-    /// Cumulative session tokens at activation time.
+    /// Cumulative session output tokens at activation time.
     #[serde(default)]
     pub tokens_at_start: u64,
 }
@@ -557,12 +557,6 @@ pub enum GoalStatusKind {
 /// the last record with `met && !sentinel`, which is why the sentinels must be
 /// distinguishable from a real evaluation.
 ///
-/// ## Divergence (reason)
-///
-/// [`Self::goal_state`] is a LingXi addition with no upstream counterpart: the
-/// port restores an active goal on resume by reading it back out of this
-/// attachment. It is `skip_serializing_if = "Option::is_none"`, so it never
-/// appears on the variants that carry no goal to restore.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalStatusAttachment {
@@ -604,7 +598,7 @@ pub struct GoalStatusAttachment {
     /// Tokens consumed since activation, on terminal records only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
-    /// LingXi-only: full active state for lossless resume. See the type docs.
+    /// Compatibility field for reading older LingXi Goal attachments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_state: Option<ActiveGoalSnapshot>,
 }
@@ -2999,6 +2993,11 @@ pub trait OrchestratorHandle: Send + Sync {
         None
     }
 
+    /// Most recent achieved Goal attachment for the active session's status display.
+    async fn last_achieved_goal(&self) -> Option<GoalStatusAttachment> {
+        None
+    }
+
     /// Admit a host-generated proposal kickoff exactly once, while the host
     /// holds its existing turn/session-switch dispatch slot.
     async fn claim_goal_proposal(&self, _id: &str) -> bool {
@@ -3025,9 +3024,35 @@ pub trait OrchestratorHandle: Send + Sync {
         true
     }
 
+    /// Optional native capability for workspace consent scoped to Goal.
+    fn goal_workspace_trust(&self) -> Option<&dyn super::goal::GoalWorkspaceTrust> {
+        None
+    }
+
+    /// Whether the user has trusted this workspace for Goal.
+    async fn goal_workspace_trusted(&self) -> bool {
+        if self.workspace_trusted().await {
+            return true;
+        }
+        match self.goal_workspace_trust() {
+            Some(trust) => trust.is_trusted().await,
+            None => false,
+        }
+    }
+
     /// Whether hook policy currently restricts `/goal`.
     async fn hooks_restricted(&self) -> bool {
         false
+    }
+
+    /// In-memory pause reason for this exact goal, if the model paused it.
+    async fn active_goal_pause_reason(&self, _set_at: std::time::SystemTime) -> Option<String> {
+        None
+    }
+
+    /// Reason Goal continuation paused after a hook, limit, or turn failure.
+    async fn active_goal_interruption_reason(&self, _set_at: SystemTime) -> Option<&'static str> {
+        None
     }
 
     /// Whether organization hook consent is still unanswered. A host without

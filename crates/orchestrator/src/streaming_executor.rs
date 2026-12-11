@@ -1614,6 +1614,8 @@ const SUBAGENT_RESTRICTED_TOOLS: &[&str] = &[
     "ScheduleWakeup",
     "ReadNotifications",
     "ProposeGoal",
+    "SetGoal",
+    "PauseGoal",
     "EndConversation",
 ];
 

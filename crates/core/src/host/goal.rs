@@ -38,6 +38,30 @@ pub fn current_goal_command_source() -> GoalCommandSource {
         .unwrap_or_default()
 }
 
+/// Mobile consent for running the built-in Goal evaluator in the current workspace.
+#[async_trait]
+pub trait GoalWorkspaceTrust: Send + Sync {
+    /// Whether the current workspace has a matching grant.
+    async fn is_trusted(&self) -> bool;
+    /// Ask the human to grant trust for Goal in the current workspace.
+    async fn confirm(&self, cancel: crate::host::CancellationToken) -> bool;
+}
+
+tokio::task_local! {
+    static NATIVE_GOAL_TRUST_PROMPT: ();
+}
+
+/// Permit trust confirmation during a native, user-submitted slash invocation.
+pub async fn with_native_goal_trust_prompt<F: std::future::Future>(dispatch: F) -> F::Output {
+    NATIVE_GOAL_TRUST_PROMPT.scope((), dispatch).await
+}
+
+/// Whether this dispatch may ask for a Goal workspace grant.
+#[must_use]
+pub fn native_goal_trust_prompt_allowed() -> bool {
+    NATIVE_GOAL_TRUST_PROMPT.try_with(|()| ()).is_ok()
+}
+
 /// Consent policy read only from trusted user, command-line and managed layers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ModelProposedGoals {
@@ -87,13 +111,31 @@ pub trait GoalProposalHost: Send + Sync {
     /// Refresh authoritative invocation-time policy and transport facts.
     async fn state(&self) -> GoalProposalState;
 
-    /// Start an approval or enqueue a direct kickoff, then return immediately.
-    /// The host atomically rejects a second pending proposal, rechecks policy
-    /// after approval, and discards stale decisions after a session switch.
+    /// Read the current goal owned by the mounted session.
+    async fn active_goal(&self) -> Option<super::ActiveGoalSnapshot> {
+        None
+    }
+
+    /// Read the pause reason only if it belongs to the specified goal.
+    async fn pause_reason(&self, _set_at: std::time::SystemTime) -> Option<String> {
+        None
+    }
+
+    /// Pause the current goal from the owning model turn.
+    ///
+    /// # Errors
+    /// Fails if the goal is absent, already paused or replaced mid-turn.
+    async fn pause(&self, _reason: Utf16JsonProjection) -> Result<Utf16JsonProjection, String> {
+        Err("Pausing a goal is only available in interactive local sessions, and only while model-proposed goals are on.".into())
+    }
+
+    /// Activate a direct goal or start a nonblocking approval.
+    /// Returns whether the user was asked, including when a goal already exists.
+    /// The host rechecks policy and session ownership after approval.
     ///
     /// # Errors
     /// Returns the exact model-facing refusal; no kickoff was accepted.
-    async fn submit(&self, condition: Utf16JsonProjection, ask_user: bool) -> Result<(), String>;
+    async fn submit(&self, condition: Utf16JsonProjection, ask_user: bool) -> Result<bool, String>;
 }
 
 /// Native `n3(H5e(condition)).trim()`: one display line, no invisible format,
@@ -146,6 +188,12 @@ pub fn canonicalize_goal_proposal_condition(units: &[u16]) -> String {
     expanded
         .trim_matches(|ch: char| (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}')
         .to_owned()
+}
+
+/// Measure canonical goal text in display columns for the approval dialog.
+#[must_use]
+pub fn goal_proposal_display_columns(condition: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(condition)
 }
 
 fn is_default_ignorable(ch: char) -> bool {

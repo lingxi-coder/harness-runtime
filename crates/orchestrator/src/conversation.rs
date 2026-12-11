@@ -972,7 +972,9 @@ impl GoalHookContinuation {
     fn owns(&self, session: &SessionState) -> bool {
         session.session_id == self.session_id
             && session.active_goal.as_ref().is_some_and(|goal| {
-                goal.set_at == self.goal.set_at && goal.condition == self.goal.condition
+                goal.set_at == self.goal.set_at
+                    && goal.condition == self.goal.condition
+                    && goal.paused_reason.is_none()
             })
     }
 }

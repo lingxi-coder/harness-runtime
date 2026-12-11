@@ -321,6 +321,22 @@ impl MessageQueueManager {
         })
         .await;
     }
+    /// Whether a main-session human goal command is waiting in the queue.
+    pub async fn has_queued_manual_goal(&self) -> bool {
+        self.peek(|command| {
+            command.is_main_thread()
+                && command.source == QueueSource::PromptInput
+                && command.is_slash_command()
+                && command
+                    .text_projection()
+                    .and_then(|value| value.string_at(""))
+                    .and_then(|value| value.split_whitespace().next())
+                    == Some("/goal")
+        })
+        .await
+        .is_some()
+    }
+
     /// Enqueue a proposal kickoff as an ordinary between-turn slash command.
     pub async fn enqueue_goal_proposal(
         &self,
@@ -486,6 +502,7 @@ impl MessageQueueManager {
             .get_by_max_priority(QueuePriority::Next, |command| {
                 command.is_main_thread()
                     && !command.is_slash_command()
+                    && !command.uuid.starts_with("goal-proposal:")
                     && command.priority == QueuePriority::Next
                     && !matches!(command.content, QueuedCommandContent::HandbackWake { .. })
             })
@@ -742,7 +759,7 @@ pub fn join_prompt_values(
     let mut uuids = Vec::new();
     let mut joined_any = false;
     for cmd in commands {
-        if cmd.is_slash_command() {
+        if cmd.is_slash_command() || cmd.uuid.starts_with("goal-proposal:") {
             break;
         }
         match cmd.text_projection() {
@@ -946,7 +963,7 @@ mod tests {
             queue
                 .enqueue_goal_proposal(
                     "goal-proposal:test".into(),
-                    "/goal ship it".into(),
+                    "Goal set: ship it".into(),
                     origin,
                     cancel.clone(),
                 )
@@ -956,7 +973,7 @@ mod tests {
             assert_eq!(commands.len(), 1);
             assert_eq!(commands[0].source, source);
             assert_eq!(commands[0].priority, QueuePriority::Later);
-            assert!(commands[0].is_slash_command());
+            assert!(!commands[0].is_slash_command());
             assert!(!commands[0].skip_slash_commands);
             assert!(!commands[0].is_meta);
             cancel.cancel();

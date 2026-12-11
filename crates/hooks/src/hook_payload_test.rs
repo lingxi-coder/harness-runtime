@@ -1298,6 +1298,8 @@ mod tests {
             agent_id: None,
             agent_type: None,
             effort: None,
+            model: None,
+            context_window: None,
             stop_hook_active: true,
             last_assistant_message: None,
             background_tasks: None,
@@ -1306,31 +1308,35 @@ mod tests {
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(
             s,
-            r#"{"hook_event_name":"Stop","session_id":"sess-1","transcript_path":"/tmp/t.jsonl","cwd":"/work","stop_hook_active":true}"#
+            r#"{"session_id":"sess-1","transcript_path":"/tmp/t.jsonl","cwd":"/work","hook_event_name":"Stop","stop_hook_active":true}"#
         );
     }
 
     #[test]
-    fn stop_payload_serializes_with_last_message() {
+    fn stop_payload_serializes_with_route_in_claude_code_2_1_345_order() {
         let p = StopPayload {
             hook_event_name: HookEventNameStop,
             session_id: "s".into(),
             transcript_path: "/t".into(),
             cwd: "/w".into(),
-            prompt_id: None,
+            prompt_id: Some("p".into()),
             permission_mode: Some("default".into()),
             agent_id: None,
             agent_type: None,
-            effort: None,
+            effort: Some(EffortLevel::new("high")),
+            model: Some("claude-sonnet-4-6".into()),
+            context_window: Some(HookContextWindow {
+                context_window_size: 200_000,
+            }),
             stop_hook_active: false,
             last_assistant_message: Some("done".into()),
-            background_tasks: None,
-            session_crons: None,
+            background_tasks: Some(vec![]),
+            session_crons: Some(vec![]),
         };
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(
             s,
-            r#"{"hook_event_name":"Stop","session_id":"s","transcript_path":"/t","cwd":"/w","permission_mode":"default","stop_hook_active":false,"last_assistant_message":"done"}"#
+            r#"{"session_id":"s","transcript_path":"/t","cwd":"/w","prompt_id":"p","permission_mode":"default","effort":{"level":"high"},"model":"claude-sonnet-4-6","context_window":{"context_window_size":200000},"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"done","background_tasks":[],"session_crons":[]}"#
         );
     }
 
@@ -1375,6 +1381,8 @@ mod tests {
             agent_id: None,
             agent_type: None,
             effort: None,
+            model: None,
+            context_window: None,
             stop_hook_active: false,
             last_assistant_message: None,
             background_tasks: Some(vec![HookBackgroundTask {
@@ -1399,7 +1407,7 @@ mod tests {
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(
             s,
-            r#"{"hook_event_name":"Stop","session_id":"s","transcript_path":"/t","cwd":"/w","stop_hook_active":false,"background_tasks":[{"id":"bt1","type":"shell","status":"running","description":"d","command":"ls"}],"session_crons":[{"id":"c1","schedule":"* * * * *","recurring":false,"prompt":"p"}]}"#
+            r#"{"session_id":"s","transcript_path":"/t","cwd":"/w","hook_event_name":"Stop","stop_hook_active":false,"background_tasks":[{"id":"bt1","type":"shell","status":"running","description":"d","command":"ls"}],"session_crons":[{"id":"c1","schedule":"* * * * *","recurring":false,"prompt":"p"}]}"#
         );
     }
 
@@ -1417,6 +1425,8 @@ mod tests {
             agent_id: None,
             agent_type: None,
             effort: None,
+            model: None,
+            context_window: None,
             stop_hook_active: false,
             last_assistant_message: None,
             background_tasks: Some(vec![]),
@@ -1425,7 +1435,7 @@ mod tests {
         let s = serde_json::to_string(&p).unwrap();
         assert_eq!(
             s,
-            r#"{"hook_event_name":"Stop","session_id":"s","transcript_path":"/t","cwd":"/w","stop_hook_active":false,"background_tasks":[],"session_crons":[]}"#
+            r#"{"session_id":"s","transcript_path":"/t","cwd":"/w","hook_event_name":"Stop","stop_hook_active":false,"background_tasks":[],"session_crons":[]}"#
         );
     }
 

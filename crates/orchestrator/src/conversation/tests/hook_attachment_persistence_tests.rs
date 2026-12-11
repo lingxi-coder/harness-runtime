@@ -502,6 +502,116 @@ fn orch_with_writer(dir: &std::path::Path, path: std::path::PathBuf) -> Conversa
     .with_jsonl_writer(writer)
 }
 
+#[tokio::test]
+async fn goal_attachments_match_native_bytes_after_restoring_usage_baseline() {
+    use lingxi_core::host::{GoalStatusKind, OrchestratorHandle};
+    use lingxi_core::session::GoalOrigin;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let orch = orch_with_writer(dir.path(), path.clone());
+    let session_id = orch.session.lock().await.session_id;
+    let (persist_tx, _persist_rx) = tokio::sync::mpsc::channel(16);
+    let tracker = Arc::new(cost::CostTracker::new(
+        session_id,
+        Arc::new(cost::PricingCatalog::builtin_reference()),
+        persist_tx,
+    ));
+    let orch = orch.with_cost_tracker(tracker.clone());
+    let observe_usage = |model: &str, output| {
+        let model_ref = cost::ModelRef {
+            provider: cost::ProviderId::Anthropic,
+            model: model.into(),
+        };
+        tracker.record_api_response(
+            model_ref,
+            cost::Usage {
+                tokens: cost::TokenUsage {
+                    input: 100,
+                    output,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            std::time::Duration::ZERO,
+            0,
+        )
+    };
+    observe_usage("claude-sonnet-4-6", 17).await;
+    orch.set_active_goal(&"make it work".into()).await;
+    {
+        let mut session = orch.session.lock().await;
+        let goal = session.active_goal.as_mut().unwrap();
+        goal.origin = GoalOrigin::Restored;
+        goal.tokens_at_start = 3;
+        goal.iterations = 4;
+        goal.last_reason = Some("Previous run".into());
+        goal.paused_reason = Some("Previous pause".into());
+    }
+    orch.restart_restored_goal_metrics().await;
+    let resumed = orch.get_active_goal().await.unwrap();
+    assert_eq!(resumed.iterations, 0);
+    assert_eq!(resumed.tokens_at_start, 17);
+    assert!(resumed.last_reason.is_none());
+    assert!(orch
+        .active_goal_pause_reason(resumed.set_at)
+        .await
+        .is_none());
+    for model in ["claude-sonnet-4-6", "claude-haiku-5-5"]
+        .into_iter()
+        .cycle()
+        .take(4)
+    {
+        observe_usage(model, 5).await;
+    }
+    let mut goal = {
+        let mut session = orch.session.lock().await;
+        session.active_goal.take().unwrap()
+    };
+    goal.iterations = 1;
+    goal.last_reason = Some("First reason.\nSecond reason.".into());
+    orch.persist_goal_status_attachment(GoalStatusKind::NotMet, Some(&goal))
+        .await;
+    goal.iterations = 2;
+    goal.last_reason = Some("Fixture verified.".into());
+    orch.persist_goal_status_attachment(GoalStatusKind::Achieved, Some(&goal))
+        .await;
+    orch.persist_goal_status_attachment(GoalStatusKind::Cleared, Some(&goal))
+        .await;
+    let achieved = orch.last_achieved_goal().await.unwrap();
+    let fixture: lingxi_core::types::utf16_json::Utf16JsonProjection =
+        lingxi_core::types::utf16_json::Utf16JsonProjection::parse(include_str!(
+            "../../../../command-api/tests/fixtures/goal_2_1_345_live.json"
+        ))
+        .unwrap();
+    let expected = |name| {
+        fixture
+            .subprojection(name)
+            .unwrap()
+            .to_json_string()
+            .unwrap()
+    };
+    let raw = std::fs::read_to_string(path).unwrap();
+    let mut attachments = raw
+        .lines()
+        .filter_map(|line| lingxi_core::types::utf16_json::Utf16JsonProjection::parse(line).ok())
+        .filter_map(|row| row.subprojection("/attachment").ok())
+        .filter(|attachment| attachment.string_at("/type") == Some("goal_status"));
+    assert_eq!(
+        attachments.next().unwrap().to_json_string().unwrap(),
+        expected("/set_attachment")
+    );
+    assert_eq!(
+        attachments.next().unwrap().to_json_string().unwrap(),
+        expected("/unmet_attachment")
+    );
+    let duration = format!("\"durationMs\":{}", achieved.duration_ms.unwrap());
+    let actual = serde_json::to_string(&achieved)
+        .unwrap()
+        .replace(&duration, "\"durationMs\":\"<duration_ms>\"");
+    assert_eq!(actual, expected("/achieved_attachment"));
+}
+
 /// A hook-run attachment lands as its own `type:"attachment"` transcript
 /// line whose payload rides in the `attachment` key BEFORE `type`, and it
 /// advances the chain so the next line parents to it.

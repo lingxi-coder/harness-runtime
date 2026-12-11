@@ -4847,8 +4847,9 @@ impl StreamingTurnDriver<'_> {
         } else {
             match queued_inputs {
                 Some(inputs) => {
-                    let requires_skill_header =
-                        inputs.iter().any(|input| input.skill_identity.is_some());
+                    let requires_skill_header = inputs.iter().any(|input| {
+                        input.skill_identity.is_some() || input.has_projected_companion()
+                    });
                     let mut admitted = Vec::with_capacity(inputs.len());
                     let image_owner = inputs.iter().position(|input| !input.is_meta).unwrap_or(0);
                     for (index, mut input) in inputs.into_iter().enumerate() {
@@ -4868,6 +4869,14 @@ impl StreamingTurnDriver<'_> {
                                 continue;
                             };
                             input.text = received;
+                        }
+                        if input.has_projected_companion() {
+                            admitted.push(input);
+                            mod_contexts.push(
+                                Utf16JsonProjection::array(Vec::new())
+                                    .expect("valid empty Mod context"),
+                            );
+                            continue;
                         }
                         match orch
                             .screen_mod_prompt_submit(
@@ -4958,13 +4967,8 @@ impl StreamingTurnDriver<'_> {
             Some(inputs) => {
                 let mut submissions = Vec::with_capacity(inputs.len());
                 for input in inputs {
-                    let mut message = super::user_message_from_projection(
-                        input.message_id.unwrap_or_default(),
-                        &input.text,
-                        input.is_meta,
-                        input.images.clone(),
-                        orch.is_persistent_app_chat(),
-                    );
+                    let mut message =
+                        super::queued_user_message(&input, orch.is_persistent_app_chat())?;
                     if input.prompt_ingress_kind
                         == Some(crate::request_context::PromptIngressKind::DirectBash)
                     {
@@ -4986,11 +4990,6 @@ impl StreamingTurnDriver<'_> {
                             }
                             preceding.extend(command);
                             *content = preceding;
-                        }
-                    }
-                    if input.turn_companion {
-                        if let ConversationMessage::User { turn_companion, .. } = &mut message {
-                            *turn_companion = Some(Some(true));
                         }
                     }
                     orch.apply_native_user_message_source(

@@ -510,6 +510,7 @@ fn resume_recovers_active_goal_from_compact_metadata_and_later_updates() {
     let line = |value: serde_json::Value| serde_json::from_value(value).unwrap();
     let set_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let compact_goal = ActiveGoalState {
+        paused_reason: None,
         condition: "ship it".into(),
         set_at,
         last_reason: Some("initial".into()),
@@ -521,6 +522,7 @@ fn resume_recovers_active_goal_from_compact_metadata_and_later_updates() {
         origin: GoalOrigin::User,
     };
     let updated_goal = ActiveGoalState {
+        paused_reason: None,
         condition: "ship it".into(),
         set_at,
         last_reason: Some("still working".into()),
@@ -654,6 +656,36 @@ fn resume_prefers_typed_goal_status_attachment_and_honors_achieved() {
         .active_goal
         .expect("a not-met record leaves the goal active");
     assert_eq!(still_running.iterations, 2);
+}
+
+#[test]
+fn resume_recovers_goal_from_native_sentinel_without_private_metadata() {
+    let sid = Uuid::new_v4();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../command-api/tests/fixtures/goal_2_1_345_live.json"
+    ))
+    .unwrap();
+    let row = |attachment: &serde_json::Value| {
+        serde_json::from_value(json!({
+            "type": "attachment",
+            "attachment": attachment,
+            "uuid": Uuid::new_v4().to_string(),
+            "parentUuid": null,
+            "sessionId": sid.to_string(),
+            "timestamp": "2026-07-19T00:00:00.000Z",
+            "cwd": "/tmp",
+            "version": "2.1.345",
+            "isSidechain": false
+        }))
+        .unwrap()
+    };
+    let set = row(&fixture["set_attachment"]);
+    let unmet = row(&fixture["unmet_attachment"]);
+    let goal = state_from_messages(sid, &[set, unmet]).active_goal.unwrap();
+    assert_eq!(goal.condition.string_at(""), Some("make it work"));
+    assert_eq!(goal.origin, GoalOrigin::Restored);
+    assert_eq!(goal.iterations, 0);
+    assert!(goal.last_reason.is_none());
 }
 
 #[test]

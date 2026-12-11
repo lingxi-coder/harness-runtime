@@ -6186,20 +6186,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // attribute, so a PreToolUse/PostToolUse hook's output joins to OTel
         // events at prompt grain.
         let prompt_id = orch.prompt_runtime.current_prompt_id.lock().await.clone();
-        let effort = (|| {
-            let snapshot = orch
-                .api
-                .effort_command_snapshot(
-                    &ctx.options.main_loop_model,
-                    ctx.options.model_profile.as_deref(),
-                )
-                .ok()??;
-            snapshot.capabilities.supported.then(|| {
-                hooks::hook_payload::EffortLevel::new(
-                    snapshot.displayed(std::env::var(branding::EFFORT_LEVEL_ENV).ok().as_deref()),
-                )
-            })
-        })();
+        let effort = orch.model_hook_effort(
+            &ctx.options.main_loop_model,
+            ctx.options.model_profile.as_deref(),
+        );
         let hook_ctx = HookContext {
             effort,
             mcp_deny_aliases: tool_handle.mcp_deny_aliases().to_vec(),

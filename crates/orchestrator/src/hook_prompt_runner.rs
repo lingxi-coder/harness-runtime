@@ -59,6 +59,7 @@ pub struct ApiClientHookPromptRunner {
     api: Arc<dyn OrchestratorApiClient>,
     model_resolution: Arc<dyn ModelResolutionContextProvider>,
     session: OnceLock<Arc<dyn HookSessionModel>>,
+    cost_owner: OnceLock<Weak<ConversationOrchestrator>>,
 }
 
 impl ApiClientHookPromptRunner {
@@ -74,6 +75,7 @@ impl ApiClientHookPromptRunner {
             api,
             model_resolution,
             session: OnceLock::new(),
+            cost_owner: OnceLock::new(),
         }
     }
 
@@ -83,6 +85,13 @@ impl ApiClientHookPromptRunner {
     /// orchestrator↔hook-executor cycle.
     pub fn attach(&self, orch: &Arc<ConversationOrchestrator>) {
         self.attach_session_model(Arc::new(Arc::downgrade(orch)));
+    }
+
+    /// Bind the session and settle prompt-hook responses for a host without a
+    /// provider attempt ledger, such as mobile.
+    pub fn attach_with_cost_tracking(&self, orch: &Arc<ConversationOrchestrator>) {
+        self.attach(orch);
+        let _ = self.cost_owner.set(Arc::downgrade(orch));
     }
 
     /// [`Self::attach`] with an arbitrary session-model source.
@@ -288,6 +297,15 @@ impl HookPromptRunner for ApiClientHookPromptRunner {
         };
         strip_transcript_thinking(&mut transcript);
         let budget = hook_transcript_budget(&selected.model_resolution_context);
+        let cost_owner = self.cost_owner.get().and_then(Weak::upgrade);
+        let cost_scope = match &cost_owner {
+            Some(orch) => orch
+                .compaction_cost_scope()
+                .await
+                .map_err(|error| PromptHookError::Query(error.to_string()))?,
+            None => None,
+        };
+        let started = std::time::Instant::now();
         let query = async {
             let mut messages = if last_usage <= budget {
                 transcript.clone()
@@ -342,6 +360,28 @@ impl HookPromptRunner for ApiClientHookPromptRunner {
         let response = tokio::time::timeout(req.timeout, query)
             .await
             .map_err(|_| PromptHookError::Timeout(req.timeout))??;
+        if let (Some(orch), Some(scope)) = (cost_owner, cost_scope) {
+            let usage = &response.usage;
+            let receipt = scope.submit_model_response(cost::CostModelResponse {
+                model_ref: crate::cost_wiring::model_ref_from_string(&model, profile.as_deref()),
+                usage: crate::cost_wiring::llm_usage_to_cost_usage(usage),
+                duration: started.elapsed(),
+                retries: response
+                    .diagnostics()
+                    .map_or(0, |diagnostics| diagnostics.retries),
+                cache_read_input_tokens: usage.counts().cache_read_tokens,
+                cache_creation_input_tokens: usage.counts().cache_write_tokens,
+                is_batch_request: false,
+                account: usage.account_usage.clone(),
+                bus: orch.model_runtime.analytics_bus.clone(),
+            });
+            orch.model_runtime
+                .api_calls_recorded
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Err(error) = receipt.settle().await.persistence_result() {
+                orch.note_cost_settlement_failure(error).await;
+            }
+        }
         Ok(Self::extract_text(&response))
     }
 }

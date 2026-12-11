@@ -54,6 +54,7 @@ pub fn compact_active_goal_into_engine(
     goal: CompactActiveGoalState,
 ) -> lingxi_core::session::ActiveGoalState {
     lingxi_core::session::ActiveGoalState {
+        paused_reason: None,
         condition: goal.condition,
         set_at: goal.set_at,
         last_reason: goal.last_reason,
@@ -453,6 +454,7 @@ mod tests {
     #[test]
     fn active_goal_conversion_is_typed_and_roundtrips() {
         let goal = lingxi_core::session::ActiveGoalState {
+            paused_reason: None,
             condition: "ship only when tests pass".into(),
             set_at: std::time::SystemTime::UNIX_EPOCH
                 + std::time::Duration::from_secs(1_700_000_000),
