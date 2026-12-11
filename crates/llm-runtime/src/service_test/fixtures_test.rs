@@ -135,18 +135,25 @@ async fn pooled_context_usage_survives_physical_account_selection(streaming: boo
     )
     .unwrap();
     assert_eq!(first.usage.context_tokens(), Some(127_967));
-    // Exercise the serialized replay boundary, including opaque provider
-    // blocks whose bytes are not proportional to measured occupancy.
+    // Exercise the serialized replay boundary. Visible retained text makes
+    // the cold estimate exceed the budget when the measured prefix is
+    // rejected. The ciphertext itself must not affect that estimate.
     let mut replay = initial;
     replay.push(ConversationMessage::Assistant {
         id: MessageId::new(),
-        content: vec![ContentBlock::ProviderContent {
-            protocol: "open_ai_responses".into(),
-            value: lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(
-                &serde_json::json!({"type":"reasoning","encrypted_content":"x".repeat(900_000)}),
-            )
-            .unwrap(),
-        }],
+        content: vec![
+            ContentBlock::ProviderContent {
+                protocol: "open_ai_responses".into(),
+                value: lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(
+                    &serde_json::json!({"type":"reasoning","encrypted_content":"x".repeat(1000)}),
+                )
+                .unwrap(),
+            },
+            ContentBlock::Text {
+                text: "retained text ".repeat(65_000),
+                citations: None,
+            },
+        ],
         stop_reason: Some("end_turn".into()),
         per_turn_effort: None,
         resumable: None,

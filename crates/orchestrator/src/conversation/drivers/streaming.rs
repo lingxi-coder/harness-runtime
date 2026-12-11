@@ -85,6 +85,47 @@ where
     request.await
 }
 
+// A provider can accept the connection, announce a response, then reject its
+// input before producing content. Look past that unmetered start only. The
+// pump must see all other events, including any usage or tool observations.
+async fn inspect_stream_start(
+    mut stream: futures::stream::BoxStream<'static, Result<HistoryEvent, LlmError>>,
+    recover_overflow: bool,
+    promote_first_error: bool,
+) -> Result<futures::stream::BoxStream<'static, Result<HistoryEvent, LlmError>>, LlmError> {
+    let mut start = None;
+    while let Some(item) = stream.next().await {
+        match item {
+            Err(error)
+                if (promote_first_error && start.is_none())
+                    || (recover_overflow
+                        && error.allows_automatic_replay()
+                        && error.context_recovery_token_gap().is_some()) =>
+            {
+                return Err(error);
+            }
+            Ok(HistoryEvent::MessageStart { ref response })
+                if recover_overflow
+                    && start.is_none()
+                    && response.content.is_empty()
+                    && response.stop_reason.is_none()
+                    && response.usage.report.usage.is_none()
+                    && response.usage.cost_estimate.is_none()
+                    && response.cost.is_none()
+                    && response.resumable.is_none() =>
+            {
+                start = Some(item);
+            }
+            item => {
+                return Ok(futures::stream::iter(start.into_iter().chain([item]))
+                    .chain(stream)
+                    .boxed());
+            }
+        }
+    }
+    Ok(futures::stream::iter(start).boxed())
+}
+
 async fn side_model_request<F: std::future::Future>(
     orch: &ConversationOrchestrator,
     cancel: &Option<CancellationToken>,
@@ -1313,7 +1354,11 @@ impl StreamingTurnDriver<'_> {
         // provider request so context-1m sessions are not preempted at the
         // default 200k boundary.
         let estimate = orch
-            .current_live_context_usage_for(&prepared.snapshot)
+            .current_live_context_usage_for_route(
+                &prepared.snapshot,
+                &prepared.model,
+                prepared.model_profile.as_deref(),
+            )
             .await;
         let (auto_compact_enabled, settings_window) =
             orch.auto_compact_settings_for(&prepared.model, prepared.model_profile.as_deref());
@@ -1635,6 +1680,10 @@ impl StreamingTurnDriver<'_> {
         let mut mod_model_state = None;
         let mut request_components = None;
         let mut mod_system_prompt = None;
+        let recover_early_overflow = orch.compaction_runtime.compaction.is_some()
+            && orch
+                .auto_compact_settings_for(&model, model_profile.as_deref())
+                .0;
         let stream_result = if let Some(host) = mod_host {
             let mut input = serde_json::json!({
                 "turnId":turn_id,
@@ -1651,7 +1700,7 @@ impl StreamingTurnDriver<'_> {
             {
                 input["effort"] = serde_json::json!(effort);
             }
-            let (mut stream, effective_model) = mod_turn_step_stream(
+            let (stream, effective_model) = mod_turn_step_stream(
                 orch.upgrade_streaming_tool_dispatch_owner()
                     .ok_or_else(|| {
                         OrchestratorError::StreamingProtocol(
@@ -1705,9 +1754,7 @@ impl StreamingTurnDriver<'_> {
                 scalar_user_content_ids.clone(),
             );
             mod_model_state = Some(effective_model.clone());
-            // Poll one item before returning so connect-phase provider errors
-            // still reach prompt-too-long and model-fallback handling below.
-            let first = stream.next().await;
+            let stream_result = inspect_stream_start(stream, recover_early_overflow, true).await;
             let physical_components = effective_model
                 .lock()
                 .unwrap()
@@ -1741,13 +1788,7 @@ impl StreamingTurnDriver<'_> {
                     .await?;
                 request_components = Some(components);
             }
-            match first {
-                Some(Ok(event)) => Ok(futures::stream::once(async move { Ok(event) })
-                    .chain(stream)
-                    .boxed()),
-                Some(Err(error)) => Err(error),
-                None => Ok(stream),
-            }
+            stream_result
         } else {
             crate::server_fallback::record_request_route_with_refusal_text(
                 orch,
@@ -1769,32 +1810,40 @@ impl StreamingTurnDriver<'_> {
             let request_dispatch_observer =
                 observe_main_dispatch(orch.turn_request_dispatch_observer(), &orch.output);
             orch.cancel_idle_compaction();
+            let request = retry_scope.run(orch.scope_main_request(
+                llm_runtime::native_stream_capture::scope_requested(
+                    orch.output.wants_native_stream_frames(),
+                    orch.streaming_api.stream_with_effort_override(
+                        &model,
+                        model_profile.as_deref(),
+                        system_prompt.as_ref(),
+                        snapshot,
+                        tool_declarations.clone(),
+                        max_output_budget,
+                        None,
+                        tool_result_reminder_suffixes.clone(),
+                        crate::config::sanitize_query_source(&orch.config.query_source),
+                        skip_global_cache_for_system_prompt,
+                        request_dispatch_admission,
+                        request_dispatch_observer,
+                        native_anthropic_request_context.clone(),
+                        typed_attachment_ids,
+                        task_deliveries,
+                        native_model_source.for_route(orch, &model, model_profile.as_deref()),
+                        scalar_user_content_ids.clone(),
+                    ),
+                ),
+            ));
             open_cancelable_stream(
                 user_cancel,
-                Box::pin(retry_scope.run(orch.scope_main_request(
-                    llm_runtime::native_stream_capture::scope_requested(
-                        orch.output.wants_native_stream_frames(),
-                        orch.streaming_api.stream_with_effort_override(
-                            &model,
-                            model_profile.as_deref(),
-                            system_prompt.as_ref(),
-                            snapshot,
-                            tool_declarations.clone(),
-                            max_output_budget,
-                            None,
-                            tool_result_reminder_suffixes.clone(),
-                            crate::config::sanitize_query_source(&orch.config.query_source),
-                            skip_global_cache_for_system_prompt,
-                            request_dispatch_admission,
-                            request_dispatch_observer,
-                            native_anthropic_request_context.clone(),
-                            typed_attachment_ids,
-                            task_deliveries,
-                            native_model_source.for_route(orch, &model, model_profile.as_deref()),
-                            scalar_user_content_ids.clone(),
-                        ),
-                    ),
-                ))),
+                Box::pin(async {
+                    let stream = request.await?;
+                    if recover_early_overflow {
+                        inspect_stream_start(stream, true, false).await
+                    } else {
+                        Ok(stream)
+                    }
+                }),
             )
             .await
             .map(|stream| {
@@ -1934,26 +1983,12 @@ impl StreamingTurnDriver<'_> {
                     }
                 }
             }
-            // #1 (main-loop parity): a connect-phase 413 / prompt-too-long
-            // surfaces HERE as `LlmError::ContextOverflow` — the adapter's
-            // `drive_stream` returns `Err` on connect status >= 400, so it
-            // never reaches the pump. The proactive blocking-limit preempt
-            // above undershot the server's own limit, so recover REACTIVELY
-            // via the SAME helper the batched path uses
-            // (`call_api_with_ptl_recovery`): summarize while preserving the
-            // original history, then retry. Local application input budgets
-            // use this same recovery without inventing provider overflow. On
-            // success we replay the recovered
-            // non-streaming response exactly like the 529 fallback below; on
-            // exhaustion we end the turn with the byte-exact prompt_too_long /
-            // rapid_refill copy — identical to the proactive preempt and the
-            // batched path. NOT gated on
-            // `LINGXI_DISABLE_NONSTREAMING_FALLBACK` (that flag governs
-            // the 529 overload fallback; PTL recovery is the always-on batched
-            // behavior). Previously a streaming 413 bubbled as a hard
-            // `OrchestratorError::Streaming` error (documented divergence).
+            // A context rejection before content delivery shares the batched
+            // compaction path. Keep local application-budget errors distinct
+            // from provider overflow and replay the saved history after compaction.
             Err(error)
-                if error.allows_automatic_replay() && error.context_recovery_token_gap().is_some() =>
+                if error.allows_automatic_replay()
+                    && error.context_recovery_token_gap().is_some() =>
             {
                 // Re-snapshot history — the per-turn `snapshot` was MOVED into
                 // the failed `stream()` call. Prepend the additional-context
@@ -2007,6 +2042,7 @@ impl StreamingTurnDriver<'_> {
                     native_anthropic_request_context.clone(),
                     user_cancel.as_ref(),
                     native_model_source.for_route(orch, recov_model, recov_profile),
+                    Some(error),
                 )
                 .await;
                 orch.record_native_afk_beta_rejection_if_any();

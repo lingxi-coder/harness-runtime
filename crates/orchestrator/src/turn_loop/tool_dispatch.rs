@@ -4126,7 +4126,9 @@ async fn read_context_room_for_query(
         }
     };
     let room = if let Some(threshold) = threshold {
-        let held = orch.current_live_context_usage_for(messages).await;
+        let held = orch
+            .current_live_context_usage_for_route(messages, model, profile)
+            .await;
         tracing::debug!(
             event = "read_context_room_created",
             model,
@@ -4235,8 +4237,15 @@ mod read_context_room_host_tests {
             Ok(Some(80_000))
         }
 
-        fn compact_threshold(&self, _model: &str, _profile: Option<&str>, budget: u64) -> u64 {
-            budget - 13_000
+        fn compact_threshold(
+            &self,
+            _model: &str,
+            _profile: Option<&str>,
+            _settings_window: Option<u64>,
+            _enabled: bool,
+        ) -> Result<Option<u64>, llm_runtime::LlmError> {
+            // Exercise a host threshold distinct from the generic 80k budget.
+            Ok(Some(67_000))
         }
     }
 
@@ -4372,8 +4381,20 @@ mod read_context_room_host_tests {
                 )
             }
 
-            fn compact_threshold(&self, model: &str, profile: Option<&str>, budget: u64) -> u64 {
-                crate::OrchestratorApiClient::compact_threshold(&RouteApi, model, profile, budget)
+            fn compact_threshold(
+                &self,
+                model: &str,
+                profile: Option<&str>,
+                settings_window: Option<u64>,
+                enabled: bool,
+            ) -> Result<Option<u64>, llm_runtime::LlmError> {
+                crate::OrchestratorApiClient::compact_threshold(
+                    &RouteApi,
+                    model,
+                    profile,
+                    settings_window,
+                    enabled,
+                )
             }
         }
 

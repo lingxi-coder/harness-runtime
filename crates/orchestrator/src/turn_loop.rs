@@ -818,6 +818,7 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                         native_anthropic_request_context.clone(),
                         None,
                         None,
+                        None,
                     ),
                 )
                 .await;

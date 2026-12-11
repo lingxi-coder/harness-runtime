@@ -189,8 +189,8 @@ pub enum AutoCompactWindowSource {
     Experiment,
     /// `"model-default"` — a per-model default window.
     ///
-    /// The 2.1.261 `Pko` restricted-window set, Sonnet 5's ordinary CLI table
-    /// default, or a registered native-1M model with auto-compact enabled.
+    /// A restricted 200k model window or the ordinary Claude Code 400k
+    /// window for a registered native-1M model with auto-compact enabled.
     ModelDefault,
     /// `"unknown-model"` (NEW in 2.1.238) — auto-compact will hold the session
     /// inside the window it *assumes* for a model this build does not recognize.
@@ -345,10 +345,9 @@ pub fn resolve_auto_compact_window(
     }
 }
 
-/// The locally decidable 2.1.261 `GS` model-default branches. `model_window`
-/// already incorporates explicit 1M opt-ins and the existing model registry.
-/// Remote Cowork / local-agent table rows and served clientdata belong to
-/// their hosts; the ordinary CLI uses Sonnet 5's table default of 1M.
+/// Claude Code 2.1.345's ordinary interactive defaults. The auto window
+/// controls compaction separately from the model's full context window.
+/// See https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds.
 fn model_default_compact_window(model: &str, model_window: u64, enabled: bool) -> Option<u64> {
     // Window policy uses the current catalog identity, keeping 5.5 distinct
     // from 5 and preserving hosted/date suffix matching.
@@ -369,6 +368,7 @@ fn model_default_compact_window(model: &str, model_window: u64, enabled: bool) -
             | "claude-opus-4-7"
             | "claude-opus-4-8"
             | "claude-opus-5"
+            | "claude-fable-5-2"
             | "claude-fable-5-1"
             | "claude-mythos-5-1"
             | "claude-mythos-preview"
@@ -382,12 +382,7 @@ fn model_default_compact_window(model: &str, model_window: u64, enabled: bool) -
     if !enabled {
         return None;
     }
-    // `Rko` is gated by auto-compact enabled; the CLI row is a configured
-    // 1M even if another input made the model's actual window smaller.
-    if canonical == "claude-sonnet-5" {
-        return Some(1_000_000);
-    }
-    (model_window >= 1_000_000 && native_1m && !disabled_1m).then_some(model_window)
+    (model_window >= 1_000_000 && native_1m && !disabled_1m).then_some(400_000)
 }
 
 /// Resolve the explicit window knob like Claude Code 2.1.319 `Wan` / `MQe`:
@@ -1163,15 +1158,16 @@ mod tests {
     }
 
     #[test]
-    fn oracle_261_cli_model_defaults_preserve_native_1m_windows() {
+    fn claude_345_cli_defaults_compact_native_1m_models_near_400k() {
         with_clean_env(|| {
             for (model, expected) in [
                 ("claude-sonnet-4-6", 200_000),
                 ("claude-opus-4-6", 200_000),
-                ("claude-opus-4-8", 1_000_000),
-                ("claude-opus-5", 1_000_000),
-                ("claude-opus-5-20260901", 1_000_000),
-                ("claude-sonnet-5", 1_000_000),
+                ("claude-opus-4-8", 400_000),
+                ("claude-opus-5", 400_000),
+                ("claude-opus-5-20260901", 400_000),
+                ("claude-sonnet-5", 400_000),
+                ("claude-fable-5-2", 400_000),
             ] {
                 let resolved = resolve_auto_compact_window(model, &[], None, true);
                 assert_eq!(
@@ -1185,6 +1181,15 @@ mod tests {
             let sonnet_disabled = resolve_auto_compact_window("claude-sonnet-5", &[], None, false);
             assert_eq!(sonnet_disabled.source, AutoCompactWindowSource::Auto);
             assert_eq!(sonnet_disabled.window, 1_000_000);
+            assert_eq!(auto_compact_threshold("claude-sonnet-5", &[]), 367_000);
+            let explicit =
+                resolve_auto_compact_window("claude-sonnet-5", &[], Some(1_000_000), true);
+            assert_eq!(explicit.source, AutoCompactWindowSource::Settings);
+            assert_eq!(explicit.window, 1_000_000);
+            assert_eq!(
+                native_threshold_for_input_budget(explicit.window - 20_000),
+                967_000
+            );
         });
     }
 
@@ -1265,7 +1270,7 @@ mod tests {
         with_clean_env(|| {
             for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
                 let resolved = resolve_auto_compact_window(model, &[], None, true);
-                assert_eq!(resolved.window, 1_000_000, "{model}");
+                assert_eq!(resolved.window, 400_000, "{model}");
                 assert_eq!(
                     resolved.source,
                     AutoCompactWindowSource::ModelDefault,

@@ -15,6 +15,7 @@ use futures::stream::BoxStream;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{ContentBlock, ConversationMessage};
 use llm_runtime::{HistoryEvent, HistoryResponse, LlmError, MediaDelegationAccounting};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 tokio::task_local! {
@@ -73,9 +74,8 @@ pub struct ProviderApiAdapter {
     fast_mode: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Native 2.1.319 Ure reserves min(model output, 20k), independently of the
-/// full output cap used by the SDK's main-request admission. Explicit provider
-/// input policy still bounds this selected route.
+/// Native reserves min(model output, 20k). The route's application policy
+/// bounds the proactive window separately from this model input ceiling.
 fn native_compact_input_budget(
     context: &llm_runtime::ResolvedContext,
     model: &str,
@@ -87,22 +87,87 @@ fn native_compact_input_budget(
     if let Some(limit) = context.max_input_tokens {
         budget = budget.min(limit);
     }
-    use lingxi_llm_client::protocol::ContextPolicy;
-    match context.policy {
-        ContextPolicy::Custom { input_tokens } => budget = budget.min(input_tokens),
-        ContextPolicy::Auto if context.policy_source != "default" => {
-            if let Some(limit) = context.standard_price_input_tokens {
-                budget = budget.min(limit);
-            }
-            if let Some(recommendation) = context.recommendation.as_ref() {
-                budget = budget.min(recommendation.input_tokens);
-            }
-        }
-        // The SDK's default price-aware Auto budget is application policy,
-        // not Native's model window. An explicit Auto selection still applies.
-        ContextPolicy::Auto | ContextPolicy::Long => {}
-    }
     budget.saturating_sub(context.safety_tokens)
+}
+
+/// The SDK identifies the physical model. An explicit 1M choice still belongs
+/// to the user's reference even when the SDK sends the base model ID.
+pub(crate) fn native_compact_model<'a>(requested: &str, canonical: &'a str) -> Cow<'a, str> {
+    use llm_runtime::model::context_window::has_1m_context;
+    if has_1m_context(requested) && !has_1m_context(canonical) {
+        Cow::Owned(format!("{canonical}[1m]"))
+    } else {
+        Cow::Borrowed(canonical)
+    }
+}
+
+struct NativeCompactBudget {
+    selected: u64,
+    actual: u64,
+}
+
+struct RouteCompactBudget {
+    provider: Option<u64>,
+    native: Option<NativeCompactBudget>,
+}
+
+impl RouteCompactBudget {
+    fn input_budget(&self) -> Option<u64> {
+        match &self.native {
+            Some(native) => Some(
+                self.provider
+                    .map_or(native.selected, |limit| limit.min(native.selected)),
+            ),
+            None => self.provider,
+        }
+    }
+
+    fn threshold(&self) -> Option<u64> {
+        use compaction::thresholds::{
+            native_threshold_for_input_budget, threshold_for_input_budget,
+        };
+        let provider_threshold = self.provider.map(threshold_for_input_budget);
+        match &self.native {
+            Some(native) => {
+                // Claude's selected window and the SDK's application ceiling
+                // each get their own headroom before taking the earlier trigger.
+                let native_threshold = native_threshold_for_input_budget(native.selected);
+                Some(
+                    provider_threshold
+                        .map_or(native_threshold, |limit| limit.min(native_threshold)),
+                )
+            }
+            None => provider_threshold,
+        }
+    }
+
+    fn warning(&self, tokens: u64, enabled: bool) -> compaction::thresholds::TokenWarningState {
+        use compaction::thresholds::{
+            native_threshold_for_input_budget, native_warning_for_input_budgets,
+            threshold_for_input_budget, warning_for_input_budget,
+        };
+        let mut provider_warning = warning_for_input_budget(tokens, self.provider);
+        provider_warning.is_above_auto_compact_threshold &= enabled;
+        let Some(native) = &self.native else {
+            return provider_warning;
+        };
+        let native_warning =
+            native_warning_for_input_budgets(tokens, native.selected, native.actual, enabled);
+        let application_is_earlier = self.provider.is_some_and(|budget| {
+            if enabled {
+                threshold_for_input_budget(budget)
+                    < native_threshold_for_input_budget(native.selected)
+            } else {
+                budget < native.selected
+            }
+        });
+        if application_is_earlier {
+            provider_warning.is_at_blocking_limit = native_warning.is_at_blocking_limit;
+            provider_warning
+        } else {
+            native_warning
+        }
+    }
 }
 
 impl ProviderApiAdapter {
@@ -117,6 +182,74 @@ impl ProviderApiAdapter {
             initial_effort: std::sync::RwLock::new(None),
             fast_mode: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn native_context_window(&self, context: &llm_runtime::ResolvedContext, model: &str) -> u64 {
+        use lingxi_llm_client::protocol::ContextWindowSource;
+        match context.context_window_tokens {
+            Some(window)
+                if !matches!(
+                    &context.context_window_source,
+                    ContextWindowSource::Catalog | ContextWindowSource::Observation
+                ) =>
+            {
+                window
+            }
+            // The native workflow window follows Claude's model and beta policy
+            // when the SDK has a catalog/observed default or no published window.
+            _ => llm_runtime::model::context_window::context_window_for_model(
+                model,
+                self.service.active_custom_betas(),
+            ),
+        }
+    }
+
+    fn route_compact_budget(
+        &self,
+        model: &str,
+        profile: Option<&str>,
+        settings_window: Option<u64>,
+        enabled: bool,
+    ) -> Result<RouteCompactBudget, LlmError> {
+        use compaction::thresholds::{resolve_auto_compact_window, AutoCompactWindowSource};
+        let context = self.service.resolve_context(model, profile)?;
+        let native = llm_runtime::model::context_window::is_claude_family(&context.request_model)
+            && self.is_first_party_route(model, profile);
+        let model = if native {
+            native_compact_model(model, &context.request_model)
+        } else {
+            Cow::Borrowed(model)
+        };
+        let configured = resolve_auto_compact_window(
+            &model,
+            self.service.active_custom_betas(),
+            settings_window.filter(|_| enabled),
+            enabled,
+        );
+        if !native {
+            return Ok(RouteCompactBudget {
+                provider: crate::conversation::compact_route_input_budget(&context, configured),
+                native: None,
+            });
+        }
+        let actual = self.native_context_window(&context, &model);
+        let window = match configured.source {
+            AutoCompactWindowSource::Auto | AutoCompactWindowSource::UnknownModel => actual,
+            AutoCompactWindowSource::ModelDefault
+                if actual >= 1_000_000 && crate::scheduled_turn::current().is_some() =>
+            {
+                actual
+            }
+            _ => actual.min(configured.configured),
+        };
+        let selected = native_compact_input_budget(&context, &model, window);
+        Ok(RouteCompactBudget {
+            provider: context.effective_input_budget,
+            native: Some(NativeCompactBudget {
+                selected,
+                actual: native_compact_input_budget(&context, &model, actual),
+            }),
+        })
     }
 
     /// Attach the embedding host's current refusal-fact resolver. Both main
@@ -655,65 +788,21 @@ impl OrchestratorApiClient for ProviderApiAdapter {
         settings_window: Option<u64>,
         enabled: bool,
     ) -> Result<Option<u64>, LlmError> {
-        let context = self.service.resolve_context(model, profile)?;
-        let configured = compaction::thresholds::resolve_auto_compact_window(
-            model,
-            self.service.active_custom_betas(),
-            settings_window.filter(|_| enabled),
-            enabled,
-        );
-        if !(self.is_first_party_route(model, profile)
-            && llm_runtime::model::context_window::is_claude_family(model))
-        {
-            return Ok(crate::conversation::compact_route_input_budget(
-                &context, configured,
-            ));
-        }
-        let actual = self.context_window_tokens(model, profile).unwrap_or(0);
-        let window = match configured.source {
-            compaction::thresholds::AutoCompactWindowSource::Auto
-            | compaction::thresholds::AutoCompactWindowSource::UnknownModel => actual,
-            _ => actual.min(configured.configured),
-        };
-        Ok(Some(native_compact_input_budget(&context, model, window)))
+        Ok(self
+            .route_compact_budget(model, profile, settings_window, enabled)?
+            .input_budget())
     }
 
-    fn compact_route_limit(
+    fn compact_threshold(
         &self,
         model: &str,
         profile: Option<&str>,
-    ) -> Option<(String, Option<u64>)> {
-        let context = self.service.resolve_context(model, profile).ok()?;
-        let reference = lingxi_core::host::qualified_model_ref(
-            &context.request_model,
-            Some(&context.profile_name),
-        );
-        let recommended = if self.is_first_party_route(model, profile) {
-            lingxi_core::host::auto_compact::anthropic_recommended_token_limit(
-                &context.request_model,
-            )
-        } else {
-            None
-        };
-        let maximum = context
-            .context_window_tokens
-            .filter(|window| *window > 0)
-            .or(context.max_input_tokens.filter(|limit| *limit > 0));
-        let default = match (recommended, maximum) {
-            (Some(recommended), Some(maximum)) => Some(recommended.min(maximum)),
-            (recommended, maximum) => recommended.or(maximum),
-        };
-        Some((reference, default))
-    }
-
-    fn compact_threshold(&self, model: &str, profile: Option<&str>, budget: u64) -> u64 {
-        if self.is_first_party_route(model, profile)
-            && llm_runtime::model::context_window::is_claude_family(model)
-        {
-            compaction::thresholds::native_threshold_for_input_budget(budget)
-        } else {
-            compaction::thresholds::threshold_for_input_budget(budget)
-        }
+        settings_window: Option<u64>,
+        enabled: bool,
+    ) -> Result<Option<u64>, LlmError> {
+        Ok(self
+            .route_compact_budget(model, profile, settings_window, enabled)?
+            .threshold())
     }
 
     fn compact_warning(
@@ -724,57 +813,20 @@ impl OrchestratorApiClient for ProviderApiAdapter {
         settings_window: Option<u64>,
         enabled: bool,
     ) -> Result<compaction::thresholds::TokenWarningState, LlmError> {
-        let budget = self.compact_input_budget(model, profile, settings_window, enabled)?;
-        if self.is_first_party_route(model, profile)
-            && llm_runtime::model::context_window::is_claude_family(model)
-        {
-            let context = self.service.resolve_context(model, profile)?;
-            let actual_window = self.context_window_tokens(model, profile).unwrap_or(0);
-            let actual_budget = native_compact_input_budget(&context, model, actual_window);
-            return Ok(compaction::thresholds::native_warning_for_input_budgets(
-                tokens,
-                budget.unwrap_or(actual_budget),
-                actual_budget,
-                enabled,
-            ));
-        }
-        let mut warning = compaction::thresholds::warning_for_input_budget(tokens, budget);
-        warning.is_above_auto_compact_threshold &= enabled;
-        Ok(warning)
+        Ok(self
+            .route_compact_budget(model, profile, settings_window, enabled)?
+            .warning(tokens, enabled))
     }
 
     fn context_window_tokens(&self, model: &str, profile: Option<&str>) -> Option<u64> {
         let context = self.service.resolve_context(model, profile).ok()?;
-        let native_claude = self.is_first_party_route(model, profile)
-            && llm_runtime::model::context_window::is_claude_family(model);
-        if !native_claude {
-            return context.context_window_tokens;
-        }
-
-        let native_window = || {
-            llm_runtime::model::context_window::context_window_for_model(
-                model,
-                self.service.active_custom_betas(),
-            )
-        };
-        match context.context_window_tokens {
-            Some(_)
-                if matches!(
-                    &context.context_window_source,
-                    lingxi_llm_client::protocol::ContextWindowSource::Catalog
-                        | lingxi_llm_client::protocol::ContextWindowSource::Observation
-                ) =>
-            {
-                // Catalog and provider-observation windows are route facts, but
-                // the first-party Claude workflow window follows Native's
-                // selected model and beta policy. This intentionally does not
-                // narrow ApiService's raw/effective context result.
-                Some(native_window())
-            }
-            Some(window) => Some(window),
-            // Preserve the established first-party fallback for profiles with
-            // no published context window, independent of provenance.
-            None => Some(native_window()),
+        if llm_runtime::model::context_window::is_claude_family(&context.request_model)
+            && self.is_first_party_route(model, profile)
+        {
+            let native_model = native_compact_model(model, &context.request_model);
+            Some(self.native_context_window(&context, &native_model))
+        } else {
+            context.context_window_tokens
         }
     }
 
@@ -5330,10 +5382,19 @@ mod tests {
     }
 
     #[test]
-    fn compact_route_limit_uses_official_recommendation_only_on_its_provider() {
-        let id = "claude-opus-4-6";
+    fn compact_claude_code_default_only_applies_to_native_route() {
+        let id = "claude-sonnet-5";
         let mut model = builtin_context_window_model(id);
+        let alias = "review-sonnet";
+        model.aliases.push(alias.into());
         model.metadata.context_window_tokens = Some(1_000_000);
+        model.metadata.context = Some(
+            serde_json::from_value(serde_json::json!({
+                "sharedWindow": true,
+                "application": {"mode": "long"}
+            }))
+            .unwrap(),
+        );
         let official = make_first_party_context_window_adapter(model.clone(), Vec::new());
         let custom = make_context_window_adapter_with_profile(
             "custom-claude",
@@ -5345,14 +5406,101 @@ mod tests {
             model,
             Vec::new(),
         );
+        let native = official
+            .compact_input_budget(id, Some("anthropic"), None, true)
+            .unwrap()
+            .unwrap();
+        for reference in [id, alias] {
+            assert_eq!(
+                official
+                    .compact_threshold(reference, Some("anthropic"), None, true)
+                    .unwrap(),
+                Some(367_000)
+            );
+            assert_eq!(
+                official.context_window_tokens(reference, Some("anthropic")),
+                Some(1_000_000)
+            );
+        }
+        assert!(
+            official
+                .compact_input_budget(id, Some("anthropic"), Some(1_000_000), true)
+                .unwrap()
+                .unwrap()
+                > native
+        );
+        let gateway = custom
+            .compact_input_budget(id, Some("custom-claude"), None, true)
+            .unwrap();
         assert_eq!(
-            official.compact_route_limit(id, Some("anthropic")),
-            Some(("anthropic/claude-opus-4-6".into(), Some(150_000))),
+            gateway,
+            custom
+                .context_budget(id, Some("custom-claude"))
+                .unwrap()
+                .unwrap()
+                .effective_input_budget
         );
         assert_eq!(
-            custom.compact_route_limit(id, Some("custom-claude")),
-            Some(("custom-claude/claude-opus-4-6".into(), Some(1_000_000))),
+            custom
+                .compact_threshold(alias, Some("custom-claude"), None, true)
+                .unwrap(),
+            gateway.map(compaction::thresholds::threshold_for_input_budget)
         );
+        assert!(gateway.unwrap() > native);
+    }
+
+    #[test]
+    fn compact_token_trigger_respects_resolved_provider_budgets() {
+        use crate::test_support::{
+            noop_hook_executor, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
+        };
+        use lingxi_core::host::auto_compact::{AutoCompactSettings, AutoCompactSettingsLayer};
+        use lingxi_core::settings::tracer::Source;
+
+        let providers = llm_runtime::builtin_presets()
+            .providers
+            .into_iter()
+            .filter(|provider| matches!(provider.profile_name.as_str(), "openai" | "gemini"))
+            .collect();
+        let service = ApiService::new(
+            Arc::new(ModelRuntime::from_config(ClientConfig { providers }).unwrap()),
+            owned_request_capture(),
+            SubscriberState::default(),
+            UserAgentEnv::default(),
+            "test",
+            None,
+            None,
+        );
+        let orch = crate::ConversationOrchestrator::new(
+            crate::OrchestratorConfig::default(),
+            Arc::new(ProviderApiAdapter::new(Arc::new(service))),
+            Arc::new(tool_api::registry::ToolRegistry::new()),
+            noop_hook_executor(),
+            Arc::new(NoOpPermissionGate),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            std::env::temp_dir(),
+        );
+        let trigger = |model, profile| {
+            orch.resolve_compact_token_limit(model, Some(profile), None, true)
+                .unwrap()
+        };
+        assert_eq!(trigger("gpt-6-astra", "openai"), Some(259_000));
+        assert_eq!(trigger("gemini-3.1-pro-preview", "gemini"), Some(187_000));
+
+        let configure = |setting| {
+            orch.refresh_auto_compact_settings(AutoCompactSettings {
+                layers: vec![AutoCompactSettingsLayer::from_projection(
+                    Source::User,
+                    &Utf16JsonProjection::parse(setting).unwrap(),
+                )],
+            });
+        };
+        configure(r#"{"compactTokenLimits":{"openai/gpt-6-astra":123456}}"#);
+        assert_eq!(trigger("gpt-6-astra", "openai"), Some(123_456));
+        assert_eq!(trigger("gemini-3.1-pro-preview", "gemini"), Some(187_000));
+        configure(r#"{"compactTokenLimits":{"openai/gpt-6-astra":900000}}"#);
+        assert_eq!(trigger("gpt-6-astra", "openai"), Some(259_000));
     }
 
     #[test]
@@ -5374,7 +5522,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(budget, 80_000);
-        assert_eq!(adapter.compact_threshold(model, profile, budget), 67_000);
+        assert_eq!(
+            adapter
+                .compact_threshold(model, profile, Some(100_000), true)
+                .unwrap(),
+            Some(67_000)
+        );
         assert!(
             !adapter
                 .compact_warning(66_999, model, profile, Some(100_000), true)
@@ -5411,7 +5564,24 @@ mod tests {
     }
 
     #[test]
-    fn compact_native_haiku_5_5_uses_model_window_instead_of_default_price_cap() {
+    fn compact_native_alias_preserves_the_explicit_1m_choice() {
+        let id = "claude-sonnet-4-6";
+        let alias = "review-sonnet[1m]";
+        let profile = Some("anthropic");
+        let mut model = builtin_context_window_model(id);
+        model.aliases.push(alias.into());
+        model.metadata.context_window_source = lingxi_core::host::ModelContextWindowSource::Catalog;
+        model.metadata.context_window_tokens = Some(1_000_000);
+        let adapter = make_first_party_context_window_adapter(model, Vec::new());
+        assert_eq!(adapter.context_window_tokens(id, profile), Some(200_000));
+        assert_eq!(
+            adapter.context_window_tokens(alias, profile),
+            Some(1_000_000)
+        );
+    }
+
+    #[test]
+    fn compact_native_haiku_5_5_respects_application_price_cap() {
         let id = "claude-haiku-5-5";
         let model = llm_runtime::builtin_presets()
             .providers
@@ -5437,14 +5607,22 @@ mod tests {
             .compact_input_budget(id, Some("anthropic"), None, true)
             .unwrap()
             .unwrap();
-        assert_eq!(budget, 980_000);
+        assert_eq!(budget, 100_000);
         assert_eq!(
-            adapter.compact_threshold(id, Some("anthropic"), budget),
-            967_000
+            adapter
+                .compact_threshold(id, Some("anthropic"), None, true)
+                .unwrap(),
+            Some(90_000)
+        );
+        assert!(
+            !adapter
+                .compact_warning(89_999, id, Some("anthropic"), None, true)
+                .unwrap()
+                .is_above_auto_compact_threshold
         );
         assert!(
             adapter
-                .compact_warning(967_000, id, Some("anthropic"), None, true)
+                .compact_warning(90_000, id, Some("anthropic"), None, true)
                 .unwrap()
                 .is_above_auto_compact_threshold
         );
@@ -5477,6 +5655,47 @@ mod tests {
             Some(100_000),
             "an explicitly selected price-aware Auto policy remains authoritative"
         );
+    }
+
+    #[test]
+    fn compact_native_small_application_budget_keeps_hard_blocking_separate() {
+        let id = "claude-sonnet-4-6";
+        let profile = Some("anthropic");
+        for (budget, trigger) in [
+            (2_000, 1_800),
+            (13_000, 11_700),
+            (13_001, 11_701),
+            (16_000, 14_400),
+        ] {
+            let mut model = builtin_context_window_model(id);
+            model.metadata.context = Some(
+                serde_json::from_value(serde_json::json!({
+                    "sharedWindow": true,
+                    "application": {"mode": "custom", "input_tokens": budget}
+                }))
+                .unwrap(),
+            );
+            let adapter = make_first_party_context_window_adapter(model, Vec::new());
+            assert_eq!(
+                adapter
+                    .compact_input_budget(id, profile, None, true)
+                    .unwrap(),
+                Some(budget)
+            );
+            assert_eq!(
+                adapter.compact_threshold(id, profile, None, true).unwrap(),
+                Some(trigger)
+            );
+            let below = adapter
+                .compact_warning(trigger - 1, id, profile, None, true)
+                .unwrap();
+            let reached = adapter
+                .compact_warning(trigger, id, profile, None, true)
+                .unwrap();
+            assert!(!below.is_above_auto_compact_threshold);
+            assert!(reached.is_above_auto_compact_threshold);
+            assert!(!reached.is_at_blocking_limit);
+        }
     }
 
     #[test]

@@ -7,33 +7,6 @@ use crate::settings::tracer::Source;
 use crate::types::utf16_json::Utf16JsonProjection;
 use serde::{Deserialize, Serialize};
 
-/// Default Messages API trigger for models with published threshold compaction.
-#[must_use]
-pub fn anthropic_recommended_token_limit(model: &str) -> Option<u64> {
-    // https://platform.claude.com/docs/en/build-with-claude/compaction
-    let model = model.trim_end_matches("[1m]");
-    matches!(
-        model,
-        "claude-fable-5"
-            | "claude-fable-5-1"
-            | "claude-fable-5-2"
-            | "claude-mythos-5"
-            | "claude-mythos-5-1"
-            | "claude-mythos-5-2"
-            | "claude-mythos-preview"
-            | "claude-opus-4-6"
-            | "claude-opus-4-7"
-            | "claude-opus-4-8"
-            | "claude-opus-5"
-            | "claude-opus-5-5"
-            | "claude-sonnet-4-6"
-            | "claude-sonnet-5"
-            | "claude-sonnet-5-5"
-            | "claude-haiku-5-5"
-    )
-    .then_some(150_000)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParsedAutoCompactSize {
     InRange(u64),

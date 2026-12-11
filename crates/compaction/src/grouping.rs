@@ -132,6 +132,17 @@ fn estimate_block_tokens(block: &ContentBlock) -> u64 {
         ContentBlock::Thinking { thinking, .. } => estimate_content_tokens(thinking),
         ContentBlock::RedactedThinking { data } => estimate_content_tokens(data),
         ContentBlock::Image { .. } | ContentBlock::Document { .. } => 2_000,
+        ContentBlock::ProviderContent { protocol, value }
+            if protocol == "open_ai_responses" && value.string_at("/type") == Some("reasoning") =>
+        {
+            // A cold transcript may have no usage anchor. Estimate the visible
+            // item fields without treating the replay ciphertext as prompt text.
+            let mut visible = value.clone();
+            visible
+                .remove_field("encrypted_content")
+                .expect("a typed reasoning item is a JSON object");
+            units_to_tokens(source_json_units(&visible))
+        }
         // Remaining provider blocks use the oracle's JSON-string fallback.
         _ => {
             let mut counter = JsonUnitCounter::default();
@@ -321,6 +332,23 @@ mod tests {
         };
         let expected = estimate_content_tokens(&serde_json::to_string(&block).unwrap());
         assert_eq!(estimate_block_tokens(&block), expected);
+    }
+
+    #[test]
+    fn responses_reasoning_transcript_estimate_uses_visible_content() {
+        let block = |ciphertext: &str, summary: &str| ContentBlock::ProviderContent {
+            protocol: "open_ai_responses".into(),
+            value: source(&serde_json::json!({
+                "type":"reasoning", "encrypted_content":ciphertext,
+                "summary":[{"type":"summary_text", "text":summary}]
+            })),
+        };
+        let baseline = estimate_block_tokens(&block("x", "reasoning summary"));
+        assert_eq!(
+            estimate_block_tokens(&block(&"x".repeat(120_000), "reasoning summary")),
+            baseline
+        );
+        assert!(estimate_block_tokens(&block("x", &"visible".repeat(100))) > baseline);
     }
 
     #[test]

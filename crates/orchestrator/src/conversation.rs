@@ -403,23 +403,22 @@ pub trait OrchestratorApiClient: Send + Sync {
         }
     }
 
-    /// Resolved provider/model identity and its catalog-backed default trigger.
-    fn compact_route_limit(
+    /// Default trigger for the selected route and settings window.
+    fn compact_threshold(
         &self,
-        _model: &str,
-        _profile: Option<&str>,
-    ) -> Option<(String, Option<u64>)> {
-        None
-    }
-
-    /// Keep small provider windows usable; Native Claude overrides this with
-    /// its exact 13k buffer, including explicitly configured 100k windows.
-    fn compact_threshold(&self, model: &str, profile: Option<&str>, budget: u64) -> u64 {
-        if matches!(self.context_budget(model, profile), Ok(None)) {
-            compaction::thresholds::native_threshold_for_input_budget(budget)
+        model: &str,
+        profile: Option<&str>,
+        settings_window: Option<u64>,
+        enabled: bool,
+    ) -> Result<Option<u64>, LlmError> {
+        let threshold = if self.context_budget(model, profile)?.is_none() {
+            compaction::thresholds::native_threshold_for_input_budget
         } else {
-            compaction::thresholds::threshold_for_input_budget(budget)
-        }
+            compaction::thresholds::threshold_for_input_budget
+        };
+        Ok(self
+            .compact_input_budget(model, profile, settings_window, enabled)?
+            .map(threshold))
     }
 
     /// Pressure reporting shares the automatic compactor's selected budget.

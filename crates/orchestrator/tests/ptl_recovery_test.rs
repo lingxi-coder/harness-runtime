@@ -312,7 +312,12 @@ fn input_budget_error() -> LlmError {
 #[tokio::test]
 async fn soft_input_budget_recovers_accumulated_history_in_both_drivers() {
     for streaming in [false, true] {
-        let mut api = PtlMockApi::new(vec![Err(input_budget_error()), ok_text("recovered")]);
+        let responses = if streaming {
+            vec![ok_text("recovered")]
+        } else {
+            vec![Err(input_budget_error()), ok_text("recovered")]
+        };
+        let mut api = PtlMockApi::new(responses);
         let profiles = lingxi_llm_client::builtin_providers().unwrap();
         let profile = profiles
             .iter()
@@ -378,8 +383,8 @@ async fn soft_input_budget_recovers_accumulated_history_in_both_drivers() {
         }
         assert_eq!(
             api.call_lens().await.len(),
-            2,
-            "one successful retry after summarization"
+            if streaming { 1 } else { 2 },
+            "the pre-compaction error is observed only once"
         );
         if let Some(stream_api) = stream_api {
             assert_eq!(stream_api.captured_calls().await.len(), 1);

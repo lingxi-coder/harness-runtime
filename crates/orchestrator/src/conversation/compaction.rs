@@ -1499,6 +1499,38 @@ impl ConversationOrchestrator {
         }
     }
 
+    /// Select the serving route before the context check. A query-local fallback
+    /// takes precedence over a scheduled override and the session model.
+    pub(super) async fn next_main_model_call_route(&self) -> crate::query_model::ModelRoute {
+        if let Some(route) = crate::query_model::current() {
+            return route;
+        }
+        if let Some(settings) = crate::scheduled_turn::current() {
+            return crate::query_model::ModelRoute {
+                model: settings.model,
+                profile: Some(settings.provider),
+            };
+        }
+        let (model, profile, history) = {
+            let session = self.session.lock().await;
+            (
+                session.model.clone(),
+                session.model_profile.clone(),
+                (session.user_model_setting.is_some()
+                    && self.model_resolution_context_provider.is_some())
+                .then(|| session.model_context_history()),
+            )
+        };
+        let (model, profile) = match history {
+            Some(history) => {
+                self.effective_main_loop_selection_for(&model, profile.as_deref(), &history, true)
+                    .await
+            }
+            None => (model, profile),
+        };
+        crate::query_model::ModelRoute { model, profile }
+    }
+
     /// Clone the current session request state and run the shared pre-call
     /// preparation hook, if one is wired.
     pub(crate) async fn prepare_model_call_snapshot(
@@ -1509,35 +1541,13 @@ impl ConversationOrchestrator {
         >,
         cancel: Option<&CancellationToken>,
     ) -> Result<PreparedModelCall, OrchestratorError> {
-        let mut draft = {
-            let s = self.session.lock().await;
-            PreparedModelCall {
-                history_snapshot: s.model_context_history(),
-                model: s.model.clone(),
-                model_profile: s.model_profile.clone(),
-                outgoing_history_rewriter: None,
-            }
+        let route = self.next_main_model_call_route().await;
+        let draft = PreparedModelCall {
+            history_snapshot: self.session.lock().await.model_context_history(),
+            model: route.model,
+            model_profile: route.profile,
+            outgoing_history_rewriter: None,
         };
-        let scheduled_override = crate::scheduled_turn::current();
-        let query_override = crate::query_model::current();
-        if scheduled_override.is_none() && query_override.is_none() {
-            (draft.model, draft.model_profile) = self
-                .effective_main_loop_selection_for(
-                    &draft.model,
-                    draft.model_profile.as_deref(),
-                    &draft.history_snapshot,
-                    true,
-                )
-                .await;
-        }
-        if let Some(settings) = scheduled_override {
-            draft.model = settings.model;
-            draft.model_profile = Some(settings.provider);
-        }
-        if let Some(route) = query_override {
-            draft.model = route.model;
-            draft.model_profile = route.profile;
-        }
         let prepared = match self.model_runtime.model_call_preparer.as_ref() {
             Some(preparer) => {
                 preparer
@@ -4269,17 +4279,16 @@ impl ConversationOrchestrator {
             }
 
             // Snapshot history + estimate tokens WITHOUT holding the lock across
-            // the (possibly networked) compaction call. The session's CURRENT model
-            // rides along for the threshold resolution below.
+            // the (possibly networked) compaction call. The pending model call
+            // and its summary use the route selected by preparation.
             let pending_ingress_prompt_id = crate::request_context::pending_ingress_prompt_id();
-            let (snapshot, last_assistant_at, model, model_profile, usage_metadata) = {
+            let (model, model_profile) = self.current_prompt_route().await;
+            let (snapshot, last_assistant_at, usage_metadata) = {
                 let s = self.session.lock().await;
                 let snapshot = s.model_context_history();
                 (
                     snapshot,
                     s.message_timing.last_assistant_at,
-                    s.model.clone(),
-                    s.model_profile.clone(),
                     s.native_request_history.clone(),
                 )
             };
@@ -4312,8 +4321,12 @@ impl ConversationOrchestrator {
                 }
             };
 
-            let (live_context_tokens, estimate) =
-                context_usage::context_token_counts_for_compaction(&snapshot, &usage_metadata);
+            let usage = context_usage::context_token_counts_for_compaction(
+                &snapshot,
+                &usage_metadata,
+                Some((&model, model_profile.as_deref())),
+            );
+            let estimate = usage.admission;
             // hxr includes server-cleared context in its larger-model test;
             // reactive allowLastResort below deliberately uses retained Ff.
             let candidate_blocking = self
@@ -4358,7 +4371,7 @@ impl ConversationOrchestrator {
             let blocking = self
                 .api
                 .compact_warning(
-                    live_context_tokens,
+                    usage.live,
                     &model,
                     model_profile.as_deref(),
                     settings_window,
@@ -4423,10 +4436,13 @@ impl ConversationOrchestrator {
             // on the auto path; only the reactive PTL path surfaces it to the user as
             // `compactionImpossible`. `totalInput` is the last response's input total
             // (the `Xtt` snapshot); `0` until the first call ⇒ a strict no-op.
-            let total_input = self
-                .compaction_runtime
-                .last_response_input_tokens
-                .load(std::sync::atomic::Ordering::Relaxed);
+            let total_input = if usage.measured {
+                self.compaction_runtime
+                    .last_response_input_tokens
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            } else {
+                0
+            };
             let message_estimate = compaction::grouping::estimate_tokens_for_range(&snapshot);
             let (doc_blocks, img_blocks) = count_document_and_image_blocks(&snapshot);
             if let Some(overflow) = compaction::compaction_prefix_overflow(
@@ -4454,6 +4470,16 @@ impl ConversationOrchestrator {
             // The proactive trigger is always the `auto` arm. TS precomputed arm: a
             // blocking PreCompact hook logs `Precomputed compact blocked by
             // PreCompact hook: <blockedBy>` and skips compaction (history untouched).
+            tracing::info!(
+                model = %model,
+                profile = ?model_profile,
+                trigger = if force_idle { "idle" } else if candidate_blocking { "blocking_limit" } else { "threshold" },
+                estimated_tokens = estimate,
+                has_provider_usage = usage.measured,
+                threshold_tokens = threshold,
+                input_budget = ?self.api.input_context_budget(&model, model_profile.as_deref()),
+                "automatic compaction triggered"
+            );
             let compact_started = std::time::Instant::now();
             self.output.emit_compaction_started().await;
             let idle_hook_owner =
@@ -4518,8 +4544,9 @@ impl ConversationOrchestrator {
             let compact_for_core = compactor.clone();
             let phase_output = self.output.clone();
             let last_assistant_at_for_core = last_assistant_at;
+            let compact_model = self.auto_compact_window_model(&model, model_profile.as_deref());
             let threshold_source = compaction::thresholds::resolve_auto_compact_window(
-                &model,
+                &compact_model,
                 &self.api.active_betas(),
                 settings_window,
                 auto_compact_enabled,
@@ -4560,6 +4587,8 @@ impl ConversationOrchestrator {
             let operation_cancel_for_core = operation_cancel.clone();
             let token_budget = api_attempts_left;
             let model_override_for_core = model_override.clone();
+            let admission_model = model.clone();
+            let admission_profile = model_profile.clone();
             let core: SessionCompactCore = std::sync::Arc::new(
                 move |source_messages, instructions| {
                     let cancel = operation_cancel_for_core.clone();
@@ -4576,11 +4605,13 @@ impl ConversationOrchestrator {
                     });
                     let token_budget = token_budget.clone();
                     let queued_human_commands = queued_human_commands.clone();
-                    let (tokens_before, context_tokens) =
-                        context_usage::context_token_counts_for_compaction(
-                            &source_messages,
-                            &usage_metadata,
-                        );
+                    let usage = context_usage::context_token_counts_for_compaction(
+                        &source_messages,
+                        &usage_metadata,
+                        Some((&admission_model, admission_profile.as_deref())),
+                    );
+                    let tokens_before = usage.live;
+                    let context_tokens = usage.admission;
                     Box::pin(async move {
                         phase_output.emit_compaction_phase("summarizing").await;
                         let api_started = std::time::Instant::now();
@@ -4762,7 +4793,9 @@ impl ConversationOrchestrator {
                     "proactive session.compact Mod supplied replacement without running core"
                 );
             }
-            let estimate = self.current_live_context_usage_for(&snapshot).await;
+            let estimate = self
+                .current_live_context_usage_for_route(&snapshot, &model, model_profile.as_deref())
+                .await;
             let messages_before = u32::try_from(snapshot.len()).unwrap_or(u32::MAX);
             let bytes_before: u64 = snapshot
                 .iter()
@@ -5251,13 +5284,14 @@ mod larger_compact_model_tests {
         fn compact_warning(
             &self,
             tokens: u64,
-            _model: &str,
-            _profile: Option<&str>,
+            model: &str,
+            profile: Option<&str>,
             _settings_window: Option<u64>,
             enabled: bool,
         ) -> Result<compaction::thresholds::TokenWarningState, llm_runtime::LlmError> {
+            let budget = self.context_window_tokens(model, profile).unwrap() - 20_000;
             Ok(compaction::thresholds::native_warning_for_input_budgets(
-                tokens, 180_000, 180_000, enabled,
+                tokens, budget, budget, enabled,
             ))
         }
     }
@@ -5382,7 +5416,7 @@ mod larger_compact_model_tests {
         {
             let mut state = orch.session.lock().await;
             state.model_profile = Some("same-provider".into());
-            state.history = history.clone();
+            state.history = history[..2].to_vec();
         }
         slot.save(sidequery::CacheSafeParams {
             model_source: None,
@@ -5416,9 +5450,9 @@ mod larger_compact_model_tests {
         })
         .await;
         orch.record_main_loop_assistant_usage_for_request(
-            &history[3],
-            "served-large",
-            "large",
+            &history[1],
+            "served-small",
+            "small",
             Some("same-provider"),
             Some(&llm_runtime::ExecutionUsage::from_counts(
                 lingxi_llm_client::protocol::Usage {
@@ -5429,7 +5463,149 @@ mod larger_compact_model_tests {
             )),
         )
         .await;
+        orch.session.lock().await.history = history.clone();
+        // A larger-model query was requested, but contributed no input
+        // measurement. It can be selected to summarize independently proven
+        // pressure on the small route.
+        orch.record_main_loop_assistant_usage_for_request(
+            &history[3],
+            "served-large",
+            "large",
+            Some("same-provider"),
+            Some(&llm_runtime::ExecutionUsage::from_counts(Default::default())),
+        )
+        .await;
         (orch, client, slot, history)
+    }
+
+    #[tokio::test]
+    async fn scheduled_preparation_compacts_on_the_selected_route() {
+        for should_compact in [false, true] {
+            let (orch, summaries, _, _) = fixture(0).await;
+            if should_compact {
+                orch.session.lock().await.history[0] =
+                    ConversationMessage::user(MessageId::new(), "earlier history ".repeat(400));
+            }
+            let prepared = crate::scheduled_turn::SETTINGS
+                .scope(
+                    crate::scheduled_turn::ScheduledSettings {
+                        model: "large".into(),
+                        provider: "same-provider".into(),
+                        reasoning: lingxi_core::host::ReasoningSelection::Automatic,
+                        thinking: llm_runtime::model::thinking::ThinkingConfig::Disabled,
+                        effort: None,
+                    },
+                    orch.prepare_turn_step(ModelCallPath::Streaming, None, false, false, None),
+                )
+                .await
+                .unwrap();
+            assert_eq!(prepared.model, "large");
+            assert_eq!(prepared.model_profile.as_deref(), Some("same-provider"));
+            assert_eq!(
+                prepared
+                    .snapshot
+                    .iter()
+                    .any(compaction::is_compact_boundary),
+                should_compact
+            );
+            assert_eq!(orch.session.lock().await.model, "small");
+            let summaries = summaries.seen.lock().unwrap();
+            assert_eq!(summaries.len(), usize::from(should_compact));
+            if let Some(summary) = summaries.first() {
+                assert_eq!(summary.model, "large");
+                assert_eq!(summary.profile.as_deref(), Some("same-provider"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_model_fallback_compacts_only_for_selected_route_pressure() {
+        use lingxi_core::host::auto_compact::{AutoCompactSettings, AutoCompactSettingsLayer};
+        use lingxi_core::settings::tracer::Source;
+
+        for should_compact in [false, true] {
+            let (mut orch, summaries, _, history) = fixture(0).await;
+            let compactor = Arc::into_inner(orch.compaction_runtime.compaction.take().unwrap())
+                .expect("the fixture owns its compactor");
+            let orch = orch.with_compaction(Arc::new(compactor.with_model_derived_threshold()));
+            orch.refresh_auto_compact_settings(AutoCompactSettings {
+                layers: vec![AutoCompactSettingsLayer::from_projection(
+                    Source::User,
+                    &CompactSource::parse(r#"{"compactTokenLimits":{"same-provider/small":1000}}"#)
+                        .unwrap(),
+                )],
+            });
+            {
+                let mut session = orch.session.lock().await;
+                session.model = "large".into();
+                if should_compact {
+                    session.history[0] =
+                        ConversationMessage::user(MessageId::new(), "earlier history ".repeat(400));
+                }
+                let request = llm_runtime::LlmRequest::new("large").with_profile("same-provider");
+                let prefix = llm_runtime::context_usage::ContextUsagePrefix::capture(
+                    &request,
+                    &session.history[..3],
+                )
+                .unwrap();
+                session.native_request_history.assistant_usage.insert(
+                    history[3].id(),
+                    CompactSource::from_serde_value(&serde_json::json!({
+                        "requestedModel":"large", "requestedProfile":"same-provider",
+                        "usage":{"input_tokens":220000,"output_tokens":100,"lingxi_context_usage_prefix":prefix}
+                    })).unwrap(),
+                );
+            }
+            let mut primary = orch
+                .prepare_turn_step(ModelCallPath::Streaming, None, false, false, None)
+                .await
+                .unwrap();
+            assert!(!primary.snapshot.iter().any(compaction::is_compact_boundary));
+            assert!(summaries.seen.lock().unwrap().is_empty());
+            let reminder =
+                ConversationMessage::user_meta(MessageId::new(), "prepared context".into());
+            primary.deferred_reminder = Some(reminder.clone());
+
+            let fallback = crate::query_model::ROUTE
+                .scope(
+                    Some(crate::query_model::ModelRoute {
+                        model: "small".into(),
+                        profile: Some("same-provider".into()),
+                    }),
+                    orch.reprepare_model_fallback(
+                        primary.effective_system_prompt.as_ref(),
+                        None,
+                        &primary,
+                    ),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(fallback.model, "small");
+            assert_eq!(fallback.model_profile.as_deref(), Some("same-provider"));
+            assert_eq!(
+                fallback
+                    .snapshot
+                    .iter()
+                    .any(compaction::is_compact_boundary),
+                should_compact
+            );
+            assert_eq!(
+                fallback
+                    .snapshot
+                    .iter()
+                    .filter(|row| row.id() == reminder.id())
+                    .count(),
+                1
+            );
+            assert_eq!(orch.session.lock().await.model, "large");
+            let summaries = summaries.seen.lock().unwrap();
+            assert_eq!(summaries.len(), usize::from(should_compact));
+            if let Some(summary) = summaries.first() {
+                assert_eq!(summary.model, "small");
+                assert_eq!(summary.profile.as_deref(), Some("same-provider"));
+            }
+        }
     }
 
     #[tokio::test]
@@ -5463,33 +5639,23 @@ mod larger_compact_model_tests {
     #[tokio::test]
     async fn larger_model_candidate_accounts_for_server_cleared_context() {
         let (orch, client, _, history) = fixture(0).await;
-        orch.record_main_loop_assistant_usage_for_request(
-            &history[3],
-            "served-large",
-            "large",
-            Some("same-provider"),
-            Some(&llm_runtime::ExecutionUsage::from_counts(
-                lingxi_llm_client::protocol::Usage {
-                    input_tokens: 170_000,
-                    output_tokens: 100,
-                    ..Default::default()
-                },
-            )),
-        )
-        .await;
-        orch.session.lock().await.native_request_history.assistant_usage
-            .get_mut(&history[3].id()).unwrap()
-            .set_field("contextManagement", CompactSource::from_serde_value(&serde_json::json!({
-                "applied_edits":[{"type":"clear_tool_uses_20250919","cleared_input_tokens":10000}]
-            })).unwrap()).unwrap();
-        let state = orch.session.lock().await;
-        assert!(
-            context_usage::live_context_tokens(&history, &state.native_request_history) < 177_000
+        let mut state = orch.session.lock().await;
+        state.native_request_history.assistant_usage.insert(
+            history[1].id(),
+            CompactSource::parse(r#"{
+                "requestedModel":"small",
+                "requestedProfile":"same-provider",
+                "usage":{"input_tokens":170000,"output_tokens":100},
+                "contextManagement":{"applied_edits":[{"type":"clear_tool_uses_20250919","cleared_input_tokens":10000}]}
+            }"#).unwrap(),
         );
-        assert!(
-            context_usage::context_tokens_for_compaction(&history, &state.native_request_history)
-                >= 177_000
+        let usage = context_usage::context_token_counts_for_compaction(
+            &history,
+            &state.native_request_history,
+            Some(("small", Some("same-provider"))),
         );
+        assert!(usage.live < 177_000);
+        assert!(usage.admission >= 177_000);
         drop(state);
         orch.maybe_compact_before_call(None).await;
         assert_eq!(client.seen.lock().unwrap()[0].model, "large");

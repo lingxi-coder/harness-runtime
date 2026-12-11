@@ -79,22 +79,33 @@ fn provider_id<'a>(
         .and_then(|source| source.string_at("/providerMessageId"))
 }
 
-fn usage_anchor(
+type RequestedRoute<'a> = (&'a str, Option<&'a str>);
+
+struct UsageAnchor<'a> {
+    index: usize,
+    tokens: u64,
+    source: Option<&'a Source>,
+}
+
+fn usage_anchor<'a>(
     history: &[ConversationMessage],
-    metadata: &NativeRequestHistoryMetadata,
-) -> Option<(usize, u64)> {
+    metadata: &'a NativeRequestHistoryMetadata,
+) -> Option<UsageAnchor<'a>> {
     for (index, message) in history.iter().enumerate().rev() {
         if compaction::is_compact_boundary(message) {
-            return Some((index, 0));
+            return Some(UsageAnchor {
+                index,
+                tokens: 0,
+                source: None,
+            });
         }
         if !matches!(message, ConversationMessage::Assistant { .. }) {
             continue;
         }
-        let Some(usage) = metadata
-            .assistant_usage
-            .get(&message.id())
-            .and_then(normalized_usage)
-        else {
+        let Some(source) = metadata.assistant_usage.get(&message.id()) else {
+            continue;
+        };
+        let Some(usage) = normalized_usage(source) else {
             continue;
         };
         let tokens = token_count(crate::resume::native_usage_context_tokens_from_projection(
@@ -112,7 +123,11 @@ fn usage_anchor(
                 }
             }
         }
-        return Some((anchor, tokens));
+        return Some(UsageAnchor {
+            index: anchor,
+            tokens,
+            source: Some(source),
+        });
     }
     None
 }
@@ -123,33 +138,43 @@ pub(crate) fn has_measured_usage(
     history: &[ConversationMessage],
     metadata: &NativeRequestHistoryMetadata,
 ) -> bool {
-    usage_anchor(history, metadata).is_some_and(|(_, tokens)| tokens > 0)
+    usage_anchor(history, metadata).is_some_and(|anchor| anchor.tokens > 0)
 }
 
-fn measured_route_matches(
+fn measured_route_matches(source: &Source, (model, profile): RequestedRoute<'_>) -> bool {
+    source.string_at("/requestedModel") == Some(model)
+        && source.string_at("/requestedProfile") == profile
+}
+
+const USAGE_PREFIX: &str = "/usage/lingxi_context_usage_prefix";
+
+fn measured_prefix(source: &Source) -> Option<llm_runtime::context_usage::ContextUsagePrefix> {
+    let prefix = source.subprojection(USAGE_PREFIX).ok()?;
+    serde_json::from_str(&prefix.to_json_string().ok()?).ok()
+}
+
+fn measured_context_matches(
+    source: &Source,
     history: &[ConversationMessage],
-    metadata: &NativeRequestHistoryMetadata,
-    model: &str,
-    profile: Option<&str>,
+    route: RequestedRoute<'_>,
 ) -> bool {
-    // The route must belong to the positive usage anchor. A later zero-usage
-    // placeholder on another model must not relabel an older model's count.
-    for message in history.iter().rev() {
-        if compaction::is_compact_boundary(message) {
-            return false;
-        }
-        if !matches!(message, ConversationMessage::Assistant { .. }) {
-            continue;
-        }
-        let Some(source) = metadata.assistant_usage.get(&message.id()) else {
-            continue;
-        };
-        if normalized_usage(source).is_some() {
-            return source.string_at("/requestedModel") == Some(model)
-                && source.string_at("/requestedProfile") == profile;
-        }
-    }
-    false
+    // Old route-tagged usage can still guide compaction. Once a prefix has
+    // been recorded, a rewrite or invalid prefix invalidates the observation.
+    measured_route_matches(source, route)
+        && (source.at_pointer(USAGE_PREFIX).is_none()
+            || measured_prefix(source).is_some_and(|prefix| prefix.matches_history(history)))
+}
+
+fn usage_anchor_for_route<'a>(
+    history: &[ConversationMessage],
+    metadata: &'a NativeRequestHistoryMetadata,
+    route: RequestedRoute<'_>,
+) -> Option<UsageAnchor<'a>> {
+    usage_anchor(history, metadata).filter(|anchor| {
+        anchor
+            .source
+            .is_none_or(|source| measured_context_matches(source, history, route))
+    })
 }
 
 /// Current retained context, falling back to message estimates without usage.
@@ -157,12 +182,28 @@ pub(crate) fn live_context_tokens(
     history: &[ConversationMessage],
     metadata: &NativeRequestHistoryMetadata,
 ) -> u64 {
-    match usage_anchor(history, metadata) {
-        Some((index, tokens)) => tokens.saturating_add(
-            compaction::grouping::estimate_tokens_for_range(&history[index + 1..]),
-        ),
-        None => compaction::grouping::estimate_tokens_for_range(history),
-    }
+    live_tokens_after_anchor(history, usage_anchor(history, metadata).as_ref())
+}
+
+fn live_tokens_after_anchor(
+    history: &[ConversationMessage],
+    anchor: Option<&UsageAnchor<'_>>,
+) -> u64 {
+    let (start, tokens) = anchor.map_or_else(
+        || {
+            (
+                history
+                    .iter()
+                    .rposition(compaction::is_compact_boundary)
+                    .map_or(0, |index| index + 1),
+                0,
+            )
+        },
+        |anchor| (anchor.index + 1, anchor.tokens),
+    );
+    tokens.saturating_add(compaction::grouping::estimate_tokens_for_range(
+        &history[start..],
+    ))
 }
 
 fn source_nonnegative(source: &Source, path: &str) -> Option<f64> {
@@ -255,6 +296,7 @@ fn followed_by_interruption(
 fn server_cleared_tokens(
     history: &[ConversationMessage],
     metadata: &NativeRequestHistoryMetadata,
+    route: Option<RequestedRoute<'_>>,
 ) -> u64 {
     for (index, message) in history.iter().enumerate().rev() {
         if compaction::is_compact_boundary(message) {
@@ -269,6 +311,9 @@ fn server_cleared_tokens(
         if normalized_usage(source).is_none() {
             continue;
         }
+        if route.is_some_and(|route| !measured_route_matches(source, route)) {
+            return 0;
+        }
         let context = source
             .subprojection("/contextManagement")
             .ok()
@@ -282,7 +327,10 @@ fn server_cleared_tokens(
         {
             continue;
         }
-        return context.as_ref().map_or(0, cleared_input_tokens);
+        return context
+            .as_ref()
+            .filter(|_| route.is_none_or(|route| measured_context_matches(source, history, route)))
+            .map_or(0, cleared_input_tokens);
     }
     0
 }
@@ -294,7 +342,13 @@ pub(crate) fn context_tokens_for_compaction(
     history: &[ConversationMessage],
     metadata: &NativeRequestHistoryMetadata,
 ) -> u64 {
-    context_token_counts_for_compaction(history, metadata).1
+    context_token_counts_for_compaction(history, metadata, None).admission
+}
+
+pub(crate) struct CompactionContextTokens {
+    pub live: u64,
+    pub admission: u64,
+    pub measured: bool,
 }
 
 /// Retained and admission counts for one snapshot, sharing the retained-context
@@ -302,12 +356,24 @@ pub(crate) fn context_tokens_for_compaction(
 pub(crate) fn context_token_counts_for_compaction(
     history: &[ConversationMessage],
     metadata: &NativeRequestHistoryMetadata,
-) -> (u64, u64) {
-    let live = live_context_tokens(history, metadata);
-    (
+    route: Option<RequestedRoute<'_>>,
+) -> CompactionContextTokens {
+    let anchor = match route {
+        Some(route) => usage_anchor_for_route(history, metadata, route),
+        None => usage_anchor(history, metadata),
+    };
+    let live = live_tokens_after_anchor(history, anchor.as_ref());
+    let measured = anchor.is_some_and(|anchor| anchor.source.is_some());
+    let cleared = if measured {
+        server_cleared_tokens(history, metadata, route)
+    } else {
+        0
+    };
+    CompactionContextTokens {
         live,
-        live.saturating_add(server_cleared_tokens(history, metadata)),
-    )
+        admission: live.saturating_add(cleared),
+        measured,
+    }
 }
 
 fn synthetic_first_text(content: &[ContentBlock]) -> bool {
@@ -394,8 +460,7 @@ pub(crate) fn latest_requested_model<'a>(
     history: &[ConversationMessage],
     metadata: &'a NativeRequestHistoryMetadata,
 ) -> Option<(&'a str, Option<&'a str>)> {
-    let (_, tokens) = usage_anchor(history, metadata)?;
-    if tokens == 0 {
+    if usage_anchor(history, metadata)?.tokens == 0 {
         return None;
     }
     for message in history.iter().rev() {
@@ -537,19 +602,15 @@ impl ConversationOrchestrator {
         };
         llm_runtime::context_usage::ContextUsageEstimator::with_prefix(
             move |model, profile, history| {
-                if !measured_route_matches(history, &metadata, model, profile) {
+                let anchor = usage_anchor(history, &metadata)?;
+                let source = anchor.source?;
+                if !measured_route_matches(source, (model, profile)) {
                     return None;
                 }
-                let (index, _) = usage_anchor(history, &metadata)?;
-                let source = metadata.assistant_usage.get(&history[index].id())?;
-                let prefix_source = source
-                    .subprojection("/usage/lingxi_context_usage_prefix")
-                    .ok()?;
-                let prefix: llm_runtime::context_usage::ContextUsagePrefix =
-                    serde_json::from_str(&prefix_source.to_json_string().ok()?).ok()?;
+                let prefix = measured_prefix(source)?;
                 prefix
                     .matches_history(history)
-                    .then(|| (live_context_tokens(history, &metadata), prefix))
+                    .then(|| (live_tokens_after_anchor(history, Some(&anchor)), prefix))
             },
         )
     }
@@ -577,6 +638,18 @@ impl ConversationOrchestrator {
         history: &[ConversationMessage],
     ) -> u64 {
         live_context_tokens(history, &self.session.lock().await.native_request_history)
+    }
+
+    pub(crate) async fn current_live_context_usage_for_route(
+        &self,
+        history: &[ConversationMessage],
+        model: &str,
+        profile: Option<&str>,
+    ) -> u64 {
+        let session = self.session.lock().await;
+        let anchor =
+            usage_anchor_for_route(history, &session.native_request_history, (model, profile));
+        live_tokens_after_anchor(history, anchor.as_ref())
     }
 }
 
@@ -649,6 +722,23 @@ mod tests {
             Some(127_969)
         );
         assert_eq!(orch.current_live_context_usage_for(&history).await, 127_969);
+        assert_eq!(
+            orch.current_live_context_usage_for_route(&history, "requested", Some("openai"))
+                .await,
+            127_969
+        );
+        let estimated = compaction::grouping::estimate_tokens_for_range(&history);
+        for (model, profile) in [("other", Some("openai")), ("requested", Some("other"))] {
+            let usage = orch.session.lock().await;
+            let counts = context_token_counts_for_compaction(
+                &history,
+                &usage.native_request_history,
+                Some((model, profile)),
+            );
+            assert_eq!(counts.live, estimated);
+            assert_eq!(counts.admission, estimated);
+            assert!(!counts.measured);
+        }
         assert_eq!(estimator.estimate("other", Some("openai"), &history), None);
         assert_eq!(
             estimator.estimate("requested", Some("other"), &history),
@@ -671,6 +761,11 @@ mod tests {
         assert_eq!(
             estimator.estimate("requested", Some("openai"), &rewritten),
             None
+        );
+        assert_eq!(
+            orch.current_live_context_usage_for_route(&rewritten, "requested", Some("openai"))
+                .await,
+            compaction::grouping::estimate_tokens_for_range(&rewritten)
         );
 
         let mut grown = history;
@@ -719,6 +814,12 @@ mod tests {
             r#"{"requestedModel":"m","requestedProfile":"p","usage":{"input_tokens":100,"output_tokens":2}}"#,
         ).unwrap());
         assert_eq!(orch.current_live_context_usage_for(&history).await, 102);
+        assert_eq!(
+            orch.current_live_context_usage_for_route(&history, "m", Some("p"))
+                .await,
+            102,
+            "legacy occupancy remains available on its recorded route"
+        );
         assert_eq!(
             orch.main_context_usage_estimator()
                 .await
@@ -774,7 +875,8 @@ mod tests {
                 history.push(message);
             }
             let expected = &case["expected"];
-            let anchor = usage_anchor(&history, &metadata);
+            let anchor =
+                usage_anchor(&history, &metadata).map(|anchor| (anchor.index, anchor.tokens));
             let expected_anchor = expected["anchor"].is_object().then(|| {
                 (
                     expected["anchor"]["anchorIndex"].as_u64().unwrap() as usize,
@@ -782,15 +884,15 @@ mod tests {
                 )
             });
             assert_eq!(anchor, expected_anchor, "{} anchor", case["name"]);
-            let (live, admission) = context_token_counts_for_compaction(&history, &metadata);
+            let counts = context_token_counts_for_compaction(&history, &metadata, None);
             assert_eq!(
-                live,
+                counts.live,
                 expected["liveTokens"].as_u64().unwrap(),
                 "{} retained pair",
                 case["name"]
             );
             assert_eq!(
-                admission,
+                counts.admission,
                 expected["triggerTokens"].as_u64().unwrap(),
                 "{} admission pair",
                 case["name"]
@@ -802,7 +904,7 @@ mod tests {
                 case["name"]
             );
             assert_eq!(
-                server_cleared_tokens(&history, &metadata),
+                server_cleared_tokens(&history, &metadata, None),
                 expected["serverClearedTokens"].as_u64().unwrap(),
                 "{} cleared",
                 case["name"]
@@ -828,11 +930,9 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(server_cleared_tokens(&history, &metadata), 500);
-        assert_eq!(
-            context_token_counts_for_compaction(&history, &metadata),
-            (u64::MAX, u64::MAX)
-        );
+        assert_eq!(server_cleared_tokens(&history, &metadata, None), 500);
+        let counts = context_token_counts_for_compaction(&history, &metadata, None);
+        assert_eq!((counts.live, counts.admission), (u64::MAX, u64::MAX));
     }
 
     #[tokio::test]

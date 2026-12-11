@@ -2334,7 +2334,7 @@ impl ConversationOrchestrator {
         if self.model_runtime.cache_safe_slot.is_none() {
             return Ok(());
         }
-        let model = self.session.lock().await.model.clone();
+        let (model, _) = self.current_prompt_route().await;
         let tools = self.build_wire_tools().await?.0;
         self.save_cache_safe_params(system, &model, &tools).await
     }

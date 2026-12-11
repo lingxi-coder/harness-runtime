@@ -285,8 +285,9 @@ fn sidequery_model_table() -> Vec<ModelProfile> {
 
 /// Decode an [`llm_runtime::HistoryResponse`] into the side-query response shape.
 ///
-/// * `Text` blocks are concatenated into the flattened `text`, except compact
-///   responses, where cc 2.1.261 N0e selects the first text block only.
+/// * `Text` blocks are concatenated into the flattened `text`, unless the
+///   caller requests the first text block. Fork compaction can select a
+///   different candidate from the complete response.
 /// * `ToolCall` blocks become `{"id", "name", "input"}` JSON in `tool_calls`.
 /// * Other block kinds (reasoning, server tool use, connector text, advisor
 ///   tool result, redacted thinking) are ignored for side queries.
@@ -437,18 +438,26 @@ fn decode_fork_response(
     let request_id = resp
         .provider_metadata
         .string_at("/llm_client/http_request_id");
-    let single_assistant = resp
+    let non_streaming = resp
         .provider_metadata
         .bool_at("/llm_client/non_streaming_response")
         .unwrap_or(false);
     let assistant_content = crate::fork_response::translate_response_blocks(&resp.content);
+    let final_answers = if compaction && non_streaming {
+        responses_final_answers(&resp)
+    } else {
+        None
+    };
+    let single_assistant = non_streaming && final_answers.is_none();
     // Native streaming emits one assistant row per completed content block.
     // I(M) selects that row's first text block, so each text block is a distinct
     // candidate; candidates must never be concatenated before normalization.
-    let mut candidates: Vec<_> = assistant_content
-        .iter()
-        .filter_map(source_text_candidate)
-        .collect();
+    let mut candidates = final_answers.unwrap_or_else(|| {
+        assistant_content
+            .iter()
+            .filter_map(source_text_candidate)
+            .collect()
+    });
     // Native's non-streaming fallback yields one assistant containing all
     // blocks; I(M) reads only its first text block in that transport branch.
     if single_assistant {
@@ -456,7 +465,8 @@ fn decode_fork_response(
     }
     // Claude Code 2.1.318 lRe/uRe selects the last assistant with a summary,
     // falling back to the last text assistant. Streaming emits one such row
-    // per completed text block; a non-streaming fallback has a single row.
+    // per completed text block. A Responses fallback can deliver separate
+    // commentary and final-answer items in a single response.
     let compact_text = if compaction && !single_assistant {
         let summary_open = "<summary>".encode_utf16().collect::<Vec<_>>();
         candidates
@@ -485,6 +495,75 @@ fn decode_fork_response(
         candidates,
         request_id,
     }
+}
+
+fn responses_final_answers(
+    response: &llm_runtime::HistoryResponse,
+) -> Option<Vec<Utf16JsonProjection>> {
+    use lingxi_core::types::utf16_json::JsonValueView;
+    let has_final_answer = response.content.iter().any(|block| {
+        matches!(
+            block,
+            llm_runtime::ContentBlock::ProviderContent {
+                protocol,
+                value,
+            } if protocol == "open_ai_responses"
+                && value.string_at("/type").as_deref() == Some("responses_message_phase")
+                && value.string_at("/phase").as_deref() == Some("final_answer")
+        )
+    });
+    if !has_final_answer {
+        return None;
+    }
+
+    // The provider response already retained the exact output array. Its item
+    // boundaries survive even when an adjacent message omitted its phase.
+    let output = response
+        .provider_metadata
+        .payload_at("/output")
+        .and_then(|output| Utf16JsonProjection::parse(output.as_json_source()).ok());
+    let mut answers = Vec::new();
+    if let Some((_, messages)) = output
+        .as_ref()
+        .and_then(|output| output.at_pointer(""))
+        .and_then(JsonValueView::array_entries)
+    {
+        for (_, message) in messages {
+            if message.get_property("type").and_then(JsonValueView::as_str) != Some("message")
+                || message
+                    .get_property("phase")
+                    .and_then(JsonValueView::as_str)
+                    != Some("final_answer")
+            {
+                continue;
+            }
+            let Some((_, parts)) = message
+                .get_property("content")
+                .and_then(JsonValueView::array_entries)
+            else {
+                continue;
+            };
+            let units: Vec<u16> = parts
+                .into_iter()
+                .map(|(_, part)| part)
+                .filter(|part| {
+                    part.get_property("type").and_then(JsonValueView::as_str) == Some("output_text")
+                })
+                .filter_map(|part| {
+                    part.get_property("text")
+                        .and_then(JsonValueView::code_units)
+                })
+                .flatten()
+                .copied()
+                .collect();
+            if let Ok(answer) =
+                Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
+            {
+                answers.push(answer);
+            }
+        }
+    }
+    Some(answers)
 }
 
 fn trim_compact_candidate(source: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
@@ -3309,6 +3388,101 @@ mod tests {
             .expect("unregistered WireAttempt observed before finish");
         assert_eq!((usage.tokens.input, usage.tokens.output), (42, 7));
         assert_eq!(response.response.usage, usage);
+    }
+
+    #[tokio::test]
+    async fn non_stream_responses_compaction_prefers_the_phased_final_answer() {
+        let model = "gpt-6-luna";
+        let first_text = "  commentary before the answer  ";
+        let summary =
+            Utf16JsonProjection::parse(r#""<summary>retained \ud800work</summary>""#).unwrap();
+        for (with_final_phase, with_commentary_phase) in
+            [(true, true), (true, false), (false, false)]
+        {
+            let message = |id: &str, phase: &str, parts: &[&str]| {
+                let content: Vec<_> = parts
+                    .iter()
+                    .map(|text| serde_json::json!({"type":"output_text", "text":text}))
+                    .collect();
+                let mut item = serde_json::json!({
+                    "type":"message", "id":id, "role":"assistant", "status":"completed",
+                    "content":content
+                });
+                if (phase == "final_answer" && with_final_phase)
+                    || (phase == "commentary" && with_commentary_phase)
+                {
+                    item["phase"] = serde_json::json!(phase);
+                }
+                item
+            };
+            let body = serde_json::json!({
+                "id":"resp_compact", "model":model, "status":"completed",
+                "output":[
+                    message("msg_start", "commentary", &[first_text]),
+                    message("msg_summary", "final_answer", &[" <sum", "mary>retained work</summary> "]),
+                    message("msg_progress", "commentary", &["<summary>progress update</summary>"]),
+                ],
+                "usage":{"input_tokens":42,"output_tokens":7,"total_tokens":49}
+            });
+            let transport = Arc::new(StubTransport::new(
+                body.to_string()
+                    .replace("retained work", r"retained \ud800work"),
+            ));
+            let mut provider = llm_runtime::builtin_presets()
+                .providers
+                .into_iter()
+                .find(|provider| {
+                    provider.profile_name == "openai"
+                        && provider.protocol == ProtocolFamily::OpenAiResponses
+                })
+                .expect("OpenAI Responses profile");
+            provider.auth = AuthStrategy::None;
+            provider.credential = CredentialConfig::None;
+            provider.supports_websockets = false;
+            provider.models = vec![ModelProfile {
+                request_model: model.into(),
+                display_model: model.into(),
+                billing_model: model.into(),
+                aliases: Vec::new(),
+                description: None,
+                metadata: Default::default(),
+                capabilities: Capabilities {
+                    streaming: false,
+                    ..Default::default()
+                },
+            }];
+            let runtime = ModelRuntime::from_config(ClientConfig {
+                providers: vec![provider],
+            })
+            .unwrap();
+            let service = ApiService::new(
+                Arc::new(runtime),
+                transport.clone(),
+                Default::default(),
+                Default::default(),
+                "test",
+                None,
+                None,
+            );
+            let client = ProviderSideQueryClient::from_service(Arc::new(service));
+            let mut request = req(None);
+            request.model = model.into();
+            request.profile = Some("openai".into());
+            request.temperature = None;
+            request.query_source = QuerySource::Compaction;
+            let response = client.query(request).await.unwrap();
+
+            let expected_units = if with_final_phase {
+                summary.string_units("").unwrap()
+            } else {
+                first_text.encode_utf16().collect()
+            };
+            assert_eq!(
+                response.text.unwrap().string_units(""),
+                Some(expected_units)
+            );
+            assert_eq!(transport.received.lock().unwrap().len(), 1);
+        }
     }
 
     #[tokio::test]

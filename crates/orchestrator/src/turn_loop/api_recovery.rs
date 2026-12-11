@@ -83,8 +83,8 @@ fn context_recovery_exhausted(
     }
 }
 
-/// Wrap the batched `messages_create` with the 413 / prompt-too-long reactive
-/// recovery loop (In-Loop Compaction Batch 5, BATCHED path only).
+/// Recover a rejected main request, or handle a prompt-too-long result from
+/// the initial batched request.
 ///
 /// TS refs: `query.ts:628-648` (blocking-limit preempt),
 /// Claude Code 2.1.261 retries context-collapse projections first, then makes
@@ -132,6 +132,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
     // The exact source captured by the physical request's owner. Recovery
     // retains it without reconstructing a Native selection from a model name.
     model_source: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    prior_context_error: Option<LlmError>,
 ) -> Result<PtlCallOutcome, OrchestratorError> {
     let request_dispatch_observer = orch.turn_request_dispatch_observer();
     macro_rules! side_request {
@@ -188,9 +189,15 @@ pub(crate) async fn call_api_with_ptl_recovery(
     // `token_usage >= effective_window − MANUAL_COMPACT_BUFFER_TOKENS`
     // (`autoCompact.ts` `calculateTokenWarningState`). `auto_compact_enabled`
     // is `true` to mirror the always-on default of this port (no GrowthBook).
-    let estimate = orch.current_live_context_usage_for(&history_snapshot).await;
+    let estimate = orch
+        .current_live_context_usage_for_route(&history_snapshot, model, profile)
+        .await;
     let active_betas = orch.api.active_betas();
     let (auto_compact_enabled, settings_window) = orch.auto_compact_settings_for(model, profile);
+    // With an enabled compactor, reuse the streaming request's context
+    // rejection and compact before dispatching another generation request.
+    let prior_context_error = prior_context_error
+        .filter(|_| auto_compact_enabled && orch.compaction_runtime.compaction.is_some());
     let warning = orch
         .api
         .compact_warning(
@@ -268,7 +275,10 @@ pub(crate) async fn call_api_with_ptl_recovery(
         .emit_context_pressure(banner, used_fraction, estimate, context_window)
         .await;
 
-    if warning.is_at_blocking_limit && !compaction::is_context_collapse_enabled() {
+    if prior_context_error.is_none()
+        && warning.is_at_blocking_limit
+        && !compaction::is_context_collapse_enabled()
+    {
         tracing::warn!(
             estimate,
             model,
@@ -349,9 +359,16 @@ pub(crate) async fn call_api_with_ptl_recovery(
         side_cancel,
     );
     let request_history = request.messages.clone();
-    let first =
-        side_request!(orch.scope_main_request(crate::native_computer::call_model(orch, request)));
-    orch.record_native_afk_beta_rejection_if_any();
+    let first = match prior_context_error {
+        Some(error) => Err(error),
+        None => {
+            let result = side_request!(
+                orch.scope_main_request(crate::native_computer::call_model(orch, request))
+            );
+            orch.record_native_afk_beta_rejection_if_any();
+            result
+        }
+    };
 
     // An assembled request can cross its local soft budget before the
     // history-only proactive estimate reaches the compaction threshold. Give
@@ -654,6 +671,33 @@ pub(crate) async fn call_api_with_ptl_recovery(
         // hook: <blockedBy>` and aborts recovery — with no compaction the prompt
         // is still over the limit, so we surface the prompt-too-long outcome
         // (the same value this fn falls through to).
+        match input_budget_error
+            .as_ref()
+            .map(LlmError::classification_source)
+        {
+            Some(LlmError::InputBudgetExceeded {
+                input_tokens,
+                budget,
+                estimated,
+            }) => {
+                tracing::info!(
+                    model,
+                    profile,
+                    trigger = "input_budget",
+                    input_tokens,
+                    budget,
+                    estimated,
+                    "automatic compaction triggered"
+                );
+            }
+            _ => tracing::info!(
+                model,
+                profile,
+                trigger = "context_overflow",
+                token_gap,
+                "automatic compaction triggered"
+            ),
+        }
         let compact_started = std::time::Instant::now();
         orch.output.emit_compaction_started().await;
         let pre_compact = orch.fire_pre_compact("auto", None).await;

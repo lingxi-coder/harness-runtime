@@ -1,4 +1,5 @@
 use super::*;
+use lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput;
 
 /// Everything one model step needs, collected exactly once.
 ///
@@ -140,17 +141,72 @@ fn classify_prompt_ingress_history(
 }
 
 impl ConversationOrchestrator {
+    async fn prepare_model_call_after_auto_compact(
+        &self,
+        path: ModelCallPath,
+        system: Option<&SystemPromptInput>,
+        cancel: Option<&CancellationToken>,
+        previous: Option<&PreparedTurnStep>,
+    ) -> Result<(PreparedModelCall, Option<SystemPromptInput>), OrchestratorError> {
+        let route = self.next_main_model_call_route().await;
+        crate::query_model::ROUTE
+            .scope(
+                Some(route),
+                crate::turn_loop::boxed_turn_future(|| async {
+                    let routed_system = if self.model_runtime.cache_safe_slot.is_some()
+                        || previous.is_some()
+                    {
+                        let policy = self.current_prompt_policy().await?;
+                        let prior = match previous {
+                            Some(previous)
+                                if previous.prompt_policy.fingerprint() == policy.fingerprint() =>
+                            {
+                                previous.effective_system_prompt.as_ref()
+                            }
+                            Some(_) => None,
+                            None => system,
+                        };
+                        let system = self.system_prompt_for_policy(&policy, prior).await?;
+                        self.seed_compact_cache_safe_params(system.as_ref()).await?;
+                        system
+                    } else {
+                        None
+                    };
+                    self.maybe_compact_before_call(cancel).await;
+                    if previous.is_none() {
+                        // Commit the peer inbox once, before capturing the outgoing history.
+                        let _ = self.drain_peer_inbox(false).await;
+                    }
+                    let call = self
+                        .prepare_model_call_snapshot(
+                            path,
+                            routed_system.as_ref().or(system),
+                            cancel,
+                        )
+                        .await?;
+                    Ok((call, routed_system))
+                }),
+            )
+            .await
+    }
+
     /// Model-chain advancement keeps consume-once context from the same step,
     /// while model-aware preparation receives the new serving route.
     pub(crate) async fn reprepare_model_fallback(
         &self,
-        system: Option<&lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput>,
+        system: Option<&SystemPromptInput>,
         cancel: Option<&CancellationToken>,
         previous: &PreparedTurnStep,
     ) -> Result<PreparedTurnStep, OrchestratorError> {
-        let call = self
-            .prepare_model_call_snapshot(ModelCallPath::Streaming, system, cancel)
+        let (call, routed_system) = self
+            .prepare_model_call_after_auto_compact(
+                ModelCallPath::Streaming,
+                system,
+                cancel,
+                Some(previous),
+            )
             .await?;
+        let system = routed_system.as_ref().or(system);
         let route = crate::query_model::ModelRoute {
             model: call.model.clone(),
             profile: call.model_profile.clone(),
@@ -436,15 +492,10 @@ impl ConversationOrchestrator {
         };
         let instruction_reason = self.frozen_instruction_refresh_reason();
 
-        self.seed_compact_cache_safe_params(system).await?;
-        self.maybe_compact_before_call(user_cancel).await;
-        // 2.1.232: accepted peer inbox → user-role `<cross-session-message>`
-        // before the outgoing snapshot is cloned from history.
-        let _ = self.drain_peer_inbox(false).await;
-
-        let prepared_call = self
-            .prepare_model_call_snapshot(path, system, user_cancel)
+        let (prepared_call, routed_system) = self
+            .prepare_model_call_after_auto_compact(path, system, user_cancel, None)
             .await?;
+        let system = routed_system.as_ref().or(system);
         let route = crate::query_model::ModelRoute {
             model: prepared_call.model.clone(),
             profile: prepared_call.model_profile.clone(),

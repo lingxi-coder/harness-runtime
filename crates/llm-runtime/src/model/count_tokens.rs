@@ -140,7 +140,7 @@ pub(crate) fn approximate_tokens_for_route(
         for (message_index, message) in input.messages.iter().enumerate() {
             byte_len = byte_len.saturating_add(serialized_len(&message.role));
             for (block_index, block) in message.content.iter().enumerate() {
-                byte_len = byte_len.saturating_add(estimated_block_bytes(block));
+                byte_len = byte_len.saturating_add(estimated_block_bytes(block, protocol));
                 use lingxi_llm_client::protocol::ContentBlock;
                 let exact_text = match block {
                     ContentBlock::Text { text, .. } => Some(("text", serialized_len(text))),
@@ -249,7 +249,10 @@ fn serialized_len<T: serde::Serialize>(value: &T) -> u64 {
     serde_json::to_vec(value).map_or(0, |bytes| bytes.len() as u64)
 }
 
-fn estimated_block_bytes(block: &lingxi_llm_client::protocol::ContentBlock) -> u64 {
+fn estimated_block_bytes(
+    block: &lingxi_llm_client::protocol::ContentBlock,
+    route_protocol: crate::ProtocolFamily,
+) -> u64 {
     use lingxi_llm_client::protocol::{ContentBlock, DocumentSource, ImageSource};
     let media_bytes = APPROX_MEDIA_TOKENS * REQUEST_BYTES_PER_TOKEN;
     match block {
@@ -270,6 +273,23 @@ fn estimated_block_bytes(block: &lingxi_llm_client::protocol::ContentBlock) -> u
         } => media_bytes.max(data.len() as u64),
         ContentBlock::Document { .. } | ContentBlock::Video { .. } | ContentBlock::Audio { .. } => {
             media_bytes
+        }
+        ContentBlock::ProviderContent {
+            protocol: crate::ProtocolFamily::OpenAiResponses,
+            value,
+        } if route_protocol == crate::ProtocolFamily::OpenAiResponses
+            && value.string_at("/type").as_deref() == Some("reasoning") =>
+        {
+            // Ciphertext is replay transport data. Its byte length does not
+            // estimate the provider's reconstituted reasoning tokens. Keep
+            // the summary, visible reasoning text, and other item fields.
+            match value.without_object_field("encrypted_content") {
+                Ok(value) => serialized_len(&ContentBlock::ProviderContent {
+                    protocol: route_protocol,
+                    value,
+                }),
+                Err(_) => serialized_len(block),
+            }
         }
         // `content` repeats `blocks` as one JSON string, so only the blocks
         // count, and media inside them counts like top-level media.
@@ -443,11 +463,56 @@ mod tests {
     fn approximate_tokens_uses_ceiling_division() {
         let req = LlmRequest::new("model").with_user_text("12345");
         let byte_len = serialized_len(&req.input.messages[0].role)
-            + estimated_block_bytes(&req.input.messages[0].content[0]);
+            + estimated_block_bytes(
+                &req.input.messages[0].content[0],
+                ProtocolFamily::AnthropicMessages,
+            );
         assert_eq!(
             approximate_tokens(&req),
             byte_len.div_ceil(REQUEST_BYTES_PER_TOKEN)
         );
+    }
+
+    #[test]
+    fn approximate_tokens_discounts_only_responses_reasoning_ciphertext() {
+        use lingxi_llm_client::protocol::{ContentBlock, JsonPayload};
+
+        let responses = ProtocolFamily::OpenAiResponses;
+        let other = ProtocolFamily::AnthropicMessages;
+        let large = "x".repeat(3000);
+        let block = |protocol, item_type, encrypted_content: &str, summary: &str, text: &str| {
+            ContentBlock::ProviderContent {
+                protocol,
+                value: JsonPayload::from_generated_value(&serde_json::json!({
+                    "type": item_type,
+                    "id": "rs_1",
+                    "encrypted_content": encrypted_content,
+                    "summary": [{"type": "summary_text", "text": summary}],
+                    "content": [{"type": "reasoning_text", "text": text}],
+                }))
+                .unwrap(),
+            }
+        };
+        let small = block(responses, "reasoning", "x", "", "");
+        let large_encrypted = block(responses, "reasoning", &large, "", "");
+        let baseline = estimated_block_bytes(&small, responses);
+
+        assert_eq!(estimated_block_bytes(&large_encrypted, responses), baseline);
+        for visible in [
+            block(responses, "reasoning", "x", &large, ""),
+            block(responses, "reasoning", "x", "", &large),
+            block(responses, "message", &large, "", ""),
+            block(other, "reasoning", &large, "", ""),
+        ] {
+            assert!(estimated_block_bytes(&visible, responses) > baseline + 2000);
+        }
+        assert!(estimated_block_bytes(&large_encrypted, other) > baseline + 2000);
+
+        let mut tool_result = tool_result_request(serde_json::json!([
+            {"type": "text", "text": large}
+        ]));
+        tool_result.execution.input_protocol = Some(responses);
+        assert!(approximate_tokens(&tool_result) >= 1000);
     }
 
     #[test]

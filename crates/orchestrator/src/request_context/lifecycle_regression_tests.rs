@@ -1919,7 +1919,7 @@ async fn check_reactive_compact_keeps_delivered_prefetch_acks(streaming: bool) {
     let api = Arc::new(MockApiClient::new(replies(4)));
     let batched = Arc::new(OverflowOnceApi {
         inner: api.clone(),
-        first: AtomicBool::new(true),
+        first: AtomicBool::new(!streaming),
     });
     let stream = Arc::new(MockStreamingApiClient::with_open_error(
         llm_runtime::LlmError::ContextOverflow { token_gap: 100 },
@@ -1996,26 +1996,28 @@ async fn check_reactive_compact_keeps_delivered_prefetch_acks(streaming: bool) {
         .await
         .unwrap();
     assert!(orch.snapshot_history().await.iter().any(|row| matches!(row, ConversationMessage::System {subtype: Some(kind), ..} if kind == "compact_boundary")));
-    if streaming {
-        assert_eq!(stream.captured_calls().await.len(), 1);
-    }
     let calls = api.captured_msgs().await;
-    assert_eq!(calls.len(), 2);
+    let stream_calls = stream.captured_calls().await;
+    let (initial, retry) = if streaming {
+        assert_eq!(stream_calls.len(), 1);
+        assert_eq!(calls.len(), 1);
+        (stream_calls[0].messages.as_slice(), calls[0].as_slice())
+    } else {
+        assert_eq!(calls.len(), 2);
+        (calls[0].as_slice(), calls[1].as_slice())
+    };
     let has_boundary = |rows: &[ConversationMessage]| {
         rows.iter().any(|row| matches!(row, ConversationMessage::System {subtype: Some(kind), ..} if kind == "compact_boundary"))
     };
-    assert!(!has_boundary(&calls[0]));
-    assert!(has_boundary(&calls[1]));
+    assert!(!has_boundary(initial));
+    assert!(has_boundary(retry));
     for marker in ["REACTIVE_MEMORY", "REACTIVE_SKILL"] {
-        let ids = calls
-            .iter()
-            .map(|rows| {
-                rows.iter()
-                    .filter(|row| row.text_content().contains(marker))
-                    .map(ConversationMessage::id)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+        let ids = [initial, retry].map(|rows| {
+            rows.iter()
+                .filter(|row| row.text_content().contains(marker))
+                .map(ConversationMessage::id)
+                .collect::<Vec<_>>()
+        });
         assert_eq!(ids[0].len(), 1, "{marker}");
         assert_eq!(
             ids[0], ids[1],

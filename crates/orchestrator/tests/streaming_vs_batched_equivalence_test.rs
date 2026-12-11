@@ -783,3 +783,106 @@ fn streaming_connect_413_recovers_via_reactive_ptl() {
         );
     });
 }
+
+#[test]
+fn streaming_overflow_compacts_before_replay_and_keeps_saved_tool_pair() {
+    use llm_runtime::LlmError;
+
+    let overflow = LlmError::ContextOverflow { token_gap: 100 };
+    let streaming_clients = [
+        MockStreamingApiClient::with_open_error(overflow.clone(), Vec::new()),
+        MockStreamingApiClient::with_fallible_turns(vec![vec![Err(overflow.clone())]]),
+        MockStreamingApiClient::with_fallible_turns(vec![vec![
+            Ok(message_start("resp_overflow", "gpt-6-astra")),
+            Err(overflow),
+        ]]),
+    ];
+    for streaming in streaming_clients {
+        run_with_large_stack(move || async move {
+            use lingxi_core::types::{MessageId, ToolUseId};
+
+            let streaming = Arc::new(streaming);
+            let batched = Arc::new(MockApiClient::new(vec![batched_response("recovered")]));
+            let output = Arc::new(MockOutputStream::new());
+            let orch = ConversationOrchestrator::into_shared(
+                orchestrator::test_support::with_scripted_compactor(
+                    ConversationOrchestrator::new_with_streaming(
+                        OrchestratorConfig::default(),
+                        batched.clone(),
+                        streaming.clone(),
+                        Arc::new(ToolRegistry::new()),
+                        orchestrator::test_support::noop_hook_executor(),
+                        Arc::new(NoOpPermissionGate),
+                        output.clone(),
+                        Arc::new(StaticMemoryProvider::empty()),
+                        PathBuf::from("/tmp"),
+                    ),
+                    "retained context",
+                ),
+            );
+            let tool_id = ToolUseId::from("toolu_completed");
+            let user = |text: &str| ConversationMessage::user(MessageId::new(), text.into());
+            let assistant = |content, reason: &str| ConversationMessage::Assistant {
+                id: MessageId::new(),
+                content,
+                stop_reason: Some(reason.into()),
+                per_turn_effort: None,
+                resumable: None,
+            };
+            let mut saved_result = user("");
+            let ConversationMessage::User { content, .. } = &mut saved_result else {
+                unreachable!();
+            };
+            *content = vec![ContentBlock::ToolResult {
+                tool_use_id: tool_id.clone(),
+                content: "saved output".into(),
+                is_error: Some(false),
+                provider_tool_use_id: None,
+                content_blocks: None,
+            }];
+            orch.session().lock().await.history = vec![
+                user("earlier request"),
+                assistant(
+                    vec![ContentBlock::Text {
+                        text: "earlier reply".into(),
+                        citations: None,
+                    }],
+                    "end_turn",
+                ),
+                user("read a file"),
+                assistant(
+                    vec![ContentBlock::ToolUse {
+                        id: tool_id,
+                        name: "Read".into(),
+                        input: Utf16JsonProjection::parse(r#"{"file_path":"/tmp/fixture.txt"}"#)
+                            .unwrap(),
+                        provider_id: None,
+                    }],
+                    "tool_use",
+                ),
+                saved_result.clone(),
+            ];
+
+            let outcome = orch.run_turn_streaming("continue").await.unwrap();
+            assert!(matches!(outcome, ConversationOutcome::EndTurn { .. }));
+            assert_eq!(streaming.captured_calls().await.len(), 1);
+            let replay = batched.captured_msgs().await;
+            assert_eq!(replay.len(), 1);
+            assert!(replay[0]
+                .iter()
+                .any(|row| row.text_content().contains("retained context")));
+            assert_eq!(
+                replay[0]
+                    .iter()
+                    .filter(|row| row.id() == saved_result.id())
+                    .count(),
+                1
+            );
+            assert_eq!(replay[0].iter().filter(|row| row.has_tool_use()).count(), 1);
+            assert_eq!(
+                output.compaction_phase_snapshot().await,
+                ["preparing", "summarizing", "restoring", "complete"]
+            );
+        });
+    }
+}

@@ -535,12 +535,26 @@ async fn context_policy_measured_prefix_ignores_opaque_bytes_but_admits_new_inpu
     use lingxi_core::types::{ContentBlock, MessageId};
 
     let (service, transport) = context_policy_fixture(272_000);
+    let encrypted = "x".repeat(900_000);
+    *transport.responses.lock().unwrap() = vec![FakeResponse::Ok(ProviderResponse::json(
+        200,
+        serde_json::json!({
+            "id":"replayed", "object":"response", "model":"m", "status":"completed",
+            "output":[{
+                "type":"message", "id":"answer", "role":"assistant", "status":"completed",
+                "content":[{"type":"output_text","text":"ok","annotations":[]}]
+            }],
+        }),
+    ))];
     let old = ConversationMessage::Assistant {
         id: MessageId::new(),
         content: vec![ContentBlock::ProviderContent {
             protocol: "open_ai_responses".into(),
             value: lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(
-                &serde_json::json!({"type":"reasoning", "encrypted_content":"x".repeat(900_000)}),
+                &serde_json::json!({
+                    "type":"reasoning", "id":"rs_old", "summary":[],
+                    "encrypted_content": &encrypted,
+                }),
             )
             .unwrap(),
         }],
@@ -584,7 +598,7 @@ async fn context_policy_measured_prefix_ignores_opaque_bytes_but_admits_new_inpu
             })
             .await
             .unwrap();
-        assert!(approximate_tokens(&request) > 272_000);
+        assert!(approximate_tokens(&request) < 127_969);
         assert_eq!(estimate_input_tokens(&request), 127_969);
         service.ensure_context_fit(&request, false).await.unwrap();
 
@@ -607,15 +621,47 @@ async fn context_policy_measured_prefix_ignores_opaque_bytes_but_admits_new_inpu
         let (unmeasured, _) = service
             .build_main_message_request(make_request("tailtail".into()), stream)
             .unwrap();
+        assert!(unmeasured.execution.context_usage_estimate.is_none());
+        service
+            .ensure_context_fit(&unmeasured, false)
+            .await
+            .unwrap();
+        if !stream {
+            service
+                .execute_non_stream_request(
+                    unmeasured,
+                    NonStreamingRequestClass::Main,
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            let sent = transport.seen_body(0);
+            assert_eq!(
+                sent.string_at("/input/0/type").as_deref(),
+                Some("reasoning")
+            );
+            assert!(
+                sent.string_at("/input/0/encrypted_content").as_deref() == Some(encrypted.as_str()),
+                "token estimation must preserve ciphertext in the dispatched request"
+            );
+        }
+
+        let (large_unmeasured, _) = service
+            .build_main_message_request(make_request("visible text ".repeat(70_000)), stream)
+            .unwrap();
         assert!(matches!(
-            service.ensure_context_fit(&unmeasured, false).await,
-            Err(LlmError::InputBudgetExceeded { .. })
+            service.ensure_context_fit(&large_unmeasured, false).await,
+            Err(LlmError::InputBudgetExceeded {
+                budget: 272_000,
+                estimated: true,
+                ..
+            })
         ));
     }
     assert_eq!(
         transport.seen_count(),
-        0,
-        "no generation or counting calls for local admission"
+        1,
+        "only the admitted replay should dispatch"
     );
 }
 

@@ -2,6 +2,7 @@
 
 use super::*;
 use lingxi_core::host::auto_compact::{AutoCompactCommandSnapshot, AutoCompactWindow};
+use std::borrow::Cow;
 
 impl ConversationOrchestrator {
     /// Refresh admitted auto-compaction settings following a host settings edit.
@@ -48,6 +49,22 @@ impl ConversationOrchestrator {
         (enabled, window.and_then(AutoCompactWindow::tokens))
     }
 
+    pub(super) fn auto_compact_window_model<'a>(
+        &self,
+        model: &'a str,
+        profile: Option<&str>,
+    ) -> Cow<'a, str> {
+        if self.api.is_first_party_route(model, profile) {
+            if let Ok(Some(route)) = self.api.context_budget(model, profile) {
+                return Cow::Owned(
+                    crate::provider_adapter::native_compact_model(model, &route.request_model)
+                        .into_owned(),
+                );
+            }
+        }
+        Cow::Borrowed(model)
+    }
+
     /// New overrides are literal input-token triggers. Legacy window settings
     /// only participate when the exact trigger has not been set.
     pub(crate) fn resolve_compact_token_limit(
@@ -58,7 +75,11 @@ impl ConversationOrchestrator {
         enabled: bool,
     ) -> Result<Option<u64>, llm_runtime::LlmError> {
         if enabled {
-            if let Some((reference, default)) = self.api.compact_route_limit(model, profile) {
+            if let Some(route) = self.api.context_budget(model, profile)? {
+                let reference = lingxi_core::host::qualified_model_ref(
+                    &route.request_model,
+                    Some(&route.profile_name),
+                );
                 let token_limit = self
                     .model_runtime
                     .native_model_settings
@@ -66,29 +87,16 @@ impl ConversationOrchestrator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .auto_compact
                     .token_limit_for(&reference);
-                if token_limit.is_some() {
-                    return Ok(token_limit);
-                }
-                let window = compaction::thresholds::resolve_auto_compact_window(
-                    model,
-                    &self.api.active_betas(),
-                    settings_window,
-                    enabled,
-                );
-                if default.is_some()
-                    && !matches!(
-                        window.source,
-                        compaction::thresholds::AutoCompactWindowSource::Env
-                            | compaction::thresholds::AutoCompactWindowSource::Settings
-                    )
-                {
-                    return Ok(default);
+                if let Some(limit) = token_limit {
+                    let ceiling = route
+                        .effective_input_budget
+                        .map(compaction::thresholds::threshold_for_input_budget);
+                    return Ok(Some(ceiling.map_or(limit, |ceiling| ceiling.min(limit))));
                 }
             }
         }
         self.api
-            .compact_input_budget(model, profile, settings_window, enabled)
-            .map(|budget| budget.map(|budget| self.api.compact_threshold(model, profile, budget)))
+            .compact_threshold(model, profile, settings_window, enabled)
     }
 
     pub(crate) async fn current_auto_compact_command_snapshot(
@@ -104,9 +112,10 @@ impl ConversationOrchestrator {
             .effort_command_snapshot(&model, profile.as_deref())
             .map_err(|error| lingxi_core::host::HandleError::ActionFailed(error.to_string()))?
             .is_some();
+        let compact_model = self.auto_compact_window_model(&model, profile.as_deref());
         let (enabled, settings_window) = self.auto_compact_settings_for(&model, profile.as_deref());
         let mut resolved = compaction::thresholds::resolve_auto_compact_window(
-            &model,
+            &compact_model,
             &self.api.active_betas(),
             settings_window,
             enabled,
@@ -124,7 +133,7 @@ impl ConversationOrchestrator {
             resolved.window = model_window.min(resolved.configured);
         }
         let tuned = compaction::thresholds::resolve_auto_compact_window(
-            &model,
+            &compact_model,
             &self.api.active_betas(),
             None,
             enabled,
