@@ -788,7 +788,13 @@ enum StreamGoalDispatch {
         display: Utf16JsonProjection,
         available: bool,
     },
-    Kickoff(Vec<orchestrator::QueuedPromptInput>),
+    Kickoff(StreamGoalKickoff),
+}
+
+struct StreamGoalKickoff {
+    inputs: Vec<orchestrator::QueuedPromptInput>,
+    args: Utf16JsonProjection,
+    display: Utf16JsonProjection,
 }
 
 async fn dispatch_stream_goal(
@@ -828,10 +834,11 @@ async fn dispatch_stream_goal(
             units.extend(args.string_units("").unwrap_or_default());
             let display = Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
                 .expect("Goal set notice is a source string");
-            stream.emit_goal_command_output(Some(&args), &display).await;
-            Ok(StreamGoalDispatch::Kickoff(
-                orchestrator::skill_prompt_inputs(command, body, hook_messages, skill),
-            ))
+            Ok(StreamGoalDispatch::Kickoff(StreamGoalKickoff {
+                inputs: orchestrator::skill_prompt_inputs(command, body, hook_messages, skill),
+                args,
+                display,
+            }))
         }
         SlashDispatchResult::Unknown { .. } => {
             let display = "/goal isn't available in this environment.".into();
@@ -859,26 +866,38 @@ async fn dispatch_stream_goal(
 #[inline(never)]
 fn run_stream_goal_kickoff(
     runtime: &Runtime,
-    inputs: Vec<orchestrator::QueuedPromptInput>,
+    stream: Arc<StreamJsonStream>,
+    kickoff: StreamGoalKickoff,
     cancel: tokio_util::sync::CancellationToken,
     no_stream: bool,
 ) -> futures::future::BoxFuture<
     '_,
     Result<orchestrator::TurnOutcome, orchestrator::OrchestratorError>,
 > {
+    let StreamGoalKickoff { inputs, args, display } = kickoff;
+    let kickoff_cancel = cancel.clone();
+    let notification = async move {
+        if !kickoff_cancel.is_cancelled() {
+            stream.emit_goal_command_output(Some(&args), &display).await;
+        }
+    };
+    let turn = async move {
+        if no_stream {
+            Box::pin(
+                runtime
+                    .orchestrator
+                    .run_queued_prompt_batch_batched(inputs, cancel),
+            )
+            .await
+        } else {
+            Box::pin(runtime.orchestrator.run_queued_prompt_batch(inputs, cancel)).await
+        }
+    };
     Box::pin(orchestrator::native_user_message_source::with_sdk_source(
-        orchestrator::mod_prompt_origin::with_origin(json!({"kind":"sdk"}), async move {
-            if no_stream {
-                Box::pin(
-                    runtime
-                        .orchestrator
-                        .run_queued_prompt_batch_batched(inputs, cancel),
-                )
-                .await
-            } else {
-                Box::pin(runtime.orchestrator.run_queued_prompt_batch(inputs, cancel)).await
-            }
-        }),
+        orchestrator::mod_prompt_origin::with_origin(
+            json!({"kind":"sdk"}),
+            orchestrator::mod_prompt_origin::with_prompt_admitted(notification, turn),
+        ),
     ))
 }
 
@@ -1180,8 +1199,8 @@ async fn run_stream_json_print_inner(
                 let _ = stream.flush().await;
                 return exit_codes::SUCCESS;
             }
-            Ok(StreamGoalDispatch::Kickoff(inputs)) => {
-                run_stream_goal_kickoff(runtime, inputs, cancel, argv.no_stream).await
+            Ok(StreamGoalDispatch::Kickoff(kickoff)) => {
+                run_stream_goal_kickoff(runtime, stream.clone(), kickoff, cancel, argv.no_stream).await
             }
             Err(error) => Err(error),
         }
@@ -2044,8 +2063,8 @@ async fn run_stream_json_input_loop_inner(
         let turn_result = with_request_span("stream_json", async {
             if let Some(goal) = goal_dispatch {
                 match goal {
-                    Ok(StreamGoalDispatch::Kickoff(inputs)) => {
-                        run_stream_goal_kickoff(runtime, inputs, cancel, false).await
+                    Ok(StreamGoalDispatch::Kickoff(kickoff)) => {
+                        run_stream_goal_kickoff(runtime, stream.clone(), kickoff, cancel, false).await
                     }
                     Err(error) => Err(error),
                     Ok(StreamGoalDispatch::Local { .. }) => {
@@ -3335,14 +3354,30 @@ mod result_publication_tests {
                     .enable_all()
                     .build()
                     .unwrap()
-                    .block_on(Box::pin(check_goal_headless_kickoff()));
+                    .block_on(Box::pin(check_goal_headless_kickoff(false)));
             })
             .unwrap()
             .join()
             .unwrap();
     }
 
-    async fn check_goal_headless_kickoff() {
+    #[test]
+    fn interrupted_goal_kickoff_skips_the_success_notice() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(Box::pin(check_goal_headless_kickoff(true)));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn check_goal_headless_kickoff(interrupt_before_hook_completion: bool) {
         use lingxi_core::types::{ContentBlock, ConversationMessage};
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../command-api/tests/fixtures/goal_2_1_345_live.json"
@@ -3383,6 +3418,31 @@ mod result_publication_tests {
                 orchestrator.clone(),
             )));
         runtime.inner.orchestrator = orchestrator;
+        if interrupt_before_hook_completion {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let dispatch = dispatch_stream_goal(
+                &runtime,
+                &stream,
+                "/goal make it work".into(),
+                "make it work".into(),
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+            let StreamGoalDispatch::Kickoff(kickoff) = dispatch else {
+                panic!("expected a Goal kickoff");
+            };
+            cancel.cancel();
+            let _ = run_stream_goal_kickoff(&runtime, stream.clone(), kickoff, cancel, false).await;
+            assert!(api.captured_calls().await.is_empty());
+            stream.finish().await.unwrap();
+            let mut lines = tokio::io::BufReader::new(receive).lines();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                assert_ne!(frame["local_command_run"]["command"], "goal");
+            }
+            return;
+        }
         let code = Box::pin(run_stream_json_print(
             &Argv {
                 prompt: Some("/goal make it work".into()),

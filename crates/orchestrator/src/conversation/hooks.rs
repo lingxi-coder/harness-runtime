@@ -2179,6 +2179,9 @@ impl ConversationOrchestrator {
             }
             self.output.emit_text(&warning.into_projection()).await;
         }
+        if !blocked {
+            crate::mod_prompt_origin::notify_prompt_admitted().await;
+        }
         blocked
     }
 
