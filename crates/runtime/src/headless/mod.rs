@@ -595,7 +595,7 @@ async fn run_owned(
         && options.prompt.as_deref().is_some_and(|prompt| {
             prompt.starts_with('/')
                 && prompt.split_whitespace().next() != Some("/compact")
-                && !run::is_goal_prompt(prompt.as_str())
+                && !run::is_goal_prompt(prompt)
         });
     let stream = match options.output_format {
         OutputFormat::Text if !local_text_command => Some(Arc::new(
