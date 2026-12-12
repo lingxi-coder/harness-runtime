@@ -3437,7 +3437,10 @@ mod result_publication_tests {
             assert!(api.captured_calls().await.is_empty());
             stream.finish().await.unwrap();
             let mut lines = tokio::io::BufReader::new(receive).lines();
-            while let Some(line) = lines.next_line().await.unwrap() {
+            // finish drains all queued frames. The fixture still owns the
+            // output handle, so read available lines without waiting for EOF.
+            while let Some(result) = futures::FutureExt::now_or_never(lines.next_line()) {
+                let Some(line) = result.unwrap() else { break };
                 let frame: Value = serde_json::from_str(&line).unwrap();
                 assert_ne!(frame["local_command_run"]["command"], "goal");
             }
