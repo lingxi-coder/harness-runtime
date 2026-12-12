@@ -1938,7 +1938,7 @@ impl HookExecutorImpl {
             ) {
                 Some((model_selection, transcript, metadata)) => {
                     ctx.model_selection = Some(model_selection);
-                    ctx.prompt_transcript = Some(transcript);
+                    ctx.prompt_transcript = Some(Arc::new(transcript));
                     ctx.last_assistant_message = metadata.last_assistant_message;
                     if let Some(depth) = metadata.depth {
                         ctx.agent_depth = Some(depth);

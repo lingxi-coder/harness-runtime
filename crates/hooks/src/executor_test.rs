@@ -5602,7 +5602,7 @@ mod prompt_dispatch_tests {
             },
             HookContext {
                 session_id: session,
-                prompt_transcript: Some(snapshot("parent must not leak")),
+                prompt_transcript: Some(Arc::new(snapshot("parent must not leak"))),
                 model_selection: Some(crate::HookModelSelection {
                     model: "parent-model".into(),
                     model_profile: Some("parent-provider".into()),

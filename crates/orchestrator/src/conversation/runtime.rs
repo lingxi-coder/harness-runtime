@@ -158,6 +158,27 @@ impl Drop for SessionToolHookGeneration {
     }
 }
 
+pub(crate) struct LastAchievedGoal {
+    pub(crate) session_id: String,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) status: Option<lingxi_core::host::GoalStatusAttachment>,
+}
+
+impl LastAchievedGoal {
+    pub(crate) fn from_row(row: &session::JsonlMessage) -> Option<lingxi_core::host::GoalStatusAttachment> {
+        if row.message_type != "attachment" {
+            return None;
+        }
+        let attachment = row.attachment_projection.as_ref()?;
+        if attachment.string_at("/type") != Some("goal_status") {
+            return None;
+        }
+        let status: lingxi_core::host::GoalStatusAttachment =
+            serde_json::from_str(&attachment.to_json_string().ok()?).ok()?;
+        (status.met && status.sentinel != Some(true)).then_some(status)
+    }
+}
+
 /// Transcript persistence and the side tables consumed while serializing a turn.
 pub(crate) struct TranscriptStore {
     /// One Native synthetic construction per outer UUID: independent inner
@@ -173,6 +194,7 @@ pub(crate) struct TranscriptStore {
     pub(crate) storage_pauses:
         Mutex<std::collections::HashMap<String, super::storage_recovery::StoragePause>>,
     pub(crate) storage_append_lock: Mutex<()>,
+    pub(crate) last_achieved_goal: Mutex<Option<LastAchievedGoal>>,
     /// Logical JSONL tip, including rows retained during a disk-full pause.
     /// Used for `parentUuid`; writer acknowledgments alone prove durability.
     /// Reset to `None` for fresh sessions.
@@ -342,6 +364,7 @@ impl TranscriptStore {
             jsonl_writer: None,
             storage_pauses: Mutex::new(std::collections::HashMap::new()),
             storage_append_lock: Mutex::new(()),
+            last_achieved_goal: Mutex::new(None),
             last_jsonl_uuid: Arc::new(Mutex::new(None)),
             tool_denial_kinds: Mutex::new(std::collections::HashMap::new()),
             plan_classifier_history: std::sync::Mutex::new(Default::default()),

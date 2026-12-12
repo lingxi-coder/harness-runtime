@@ -89,7 +89,7 @@ pub struct PromptHookRequest {
     /// Host-owned route of the immediate agent whose transcript is evaluated.
     pub model_selection: Option<crate::registry::HookModelSelection>,
     /// Current host history, including messages not yet persisted.
-    pub transcript: Option<PromptHookTranscript>,
+    pub transcript: Option<Arc<PromptHookTranscript>>,
     /// Host-provided transcript path from the event envelope, never hook output.
     pub transcript_path: Option<std::path::PathBuf>,
     /// The user-turn prompt: the hook's `prompt` with `$ARGUMENTS` substituted
@@ -215,7 +215,7 @@ pub(crate) struct PromptExecutionOutcome {
 
 pub(crate) struct PromptExecutor {
     pub(crate) model_selection: Option<crate::registry::HookModelSelection>,
-    pub(crate) transcript: Option<PromptHookTranscript>,
+    pub(crate) transcript: Option<Arc<PromptHookTranscript>>,
     pub(crate) runner: Option<Arc<dyn HookPromptRunner>>,
     pub(crate) timeout: Duration,
 }
@@ -613,14 +613,14 @@ mod tests {
     async fn evaluator_forwards_live_history_outside_the_hook_payload() {
         let runner = MockRunner::ok(r#"{"ok":true,"reason":"yes"}"#);
         let mut exec = PromptExecutor::new(Some(runner.clone()), Duration::from_secs(5));
-        exec.transcript = Some(PromptHookTranscript {
+        exec.transcript = Some(Arc::new(PromptHookTranscript {
             messages: vec![lingxi_core::types::ConversationMessage::user(
                 lingxi_core::types::MessageId::new(),
                 "live evidence".into(),
             )],
             last_usage_tokens: 123,
             ..Default::default()
-        });
+        }));
         exec.execute(
             &make_prompt_hook(),
             &"evaluate".into(),

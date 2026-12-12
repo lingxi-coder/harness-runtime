@@ -2503,7 +2503,7 @@ mod persistent_chat_context;
 pub use persistent_chat_context::PersistentChatContextConfig;
 
 use drivers_impl::parse_generated_session_name;
-pub(crate) use runtime_impl::TurnTimingCapture;
+pub(crate) use runtime_impl::{LastAchievedGoal, TurnTimingCapture};
 use runtime_impl::{
     camelize_json_keys, compact_file_reference_body, extend_session_memory_fork_context,
     find_unresolved_tool_use_in_history, CompactionRuntime, LifecycleRuntime, ModelRuntime,

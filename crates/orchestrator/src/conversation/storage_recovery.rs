@@ -180,6 +180,19 @@ impl ConversationOrchestrator {
         result
     }
 
+    async fn remember_achieved_goal(
+        &self,
+        row: &JsonlMessage,
+        status: lingxi_core::host::GoalStatusAttachment,
+        path: std::path::PathBuf,
+    ) {
+        *self.transcript.last_achieved_goal.lock().await = Some(super::LastAchievedGoal {
+            session_id: row.session_id.clone(),
+            path,
+            status: Some(status),
+        });
+    }
+
     async fn append_transcript_row_locked(
         &self,
         writer: &session::jsonl::JsonlWriter,
@@ -196,9 +209,15 @@ impl ConversationOrchestrator {
             self.retain_storage_row(row).await;
             return Err(lingxi_core::host::FsError::Io(DISK_FULL_PAUSE.into()).into());
         }
+        let achieved = super::LastAchievedGoal::from_row(&row).map(|status| (status, writer.active_path()));
         let result = writer.append(&row).await;
         if result.is_ok() {
             *self.transcript.last_jsonl_uuid.lock().await = Some(row.uuid.clone());
+            if let Some((status, path)) = achieved {
+                if writer.active_path() == path {
+                    self.remember_achieved_goal(&row, status, path).await;
+                }
+            }
         } else if result
             .as_ref()
             .is_err_and(|error| cost::persistence::is_disk_full(&error.to_string()))
@@ -232,7 +251,16 @@ impl ConversationOrchestrator {
                 lingxi_core::host::FsError::Io(DISK_FULL_PAUSE.into()).into(),
             ));
         }
+        let path = writer.active_path();
         let result = writer.append_batch(rows).await;
+        let written = result.as_ref().err().map_or(rows.len(), |(prefix, _)| *prefix);
+        if let Some((row, status)) = rows[..written].iter().rev()
+            .find_map(|row| Some((row, super::LastAchievedGoal::from_row(row)?)))
+        {
+            if writer.active_path() == path {
+                self.remember_achieved_goal(row, status, path).await;
+            }
+        }
         if let Err((prefix, error)) = &result {
             if cost::persistence::is_disk_full(&error.to_string()) {
                 for row in &rows[*prefix..] {

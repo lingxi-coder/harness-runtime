@@ -2243,11 +2243,12 @@ impl ConversationOrchestrator {
         // `rRe`: `i("tengu_stop_hook_added",{promptLength,via:_("goal"),origin})`
         // (`src_160454523.js`). Queued proposals retain their trusted origin.
         if let Some(bus) = self.model_runtime.analytics_bus.as_ref() {
+            bus.log_event_lazy("tengu_stop_hook_added", || {
             let mut metadata = telemetry::LogEventMetadata::new();
             metadata.insert(
                 "promptLength".into(),
                 telemetry::AnalyticsValue::Int(
-                    condition.string_units("").map_or(0, |units| units.len()) as i64,
+                    condition.at_pointer("").and_then(|value| value.code_units().map(<[u16]>::len)).unwrap_or(0) as i64,
                 ),
             );
             metadata.insert(
@@ -2258,7 +2259,8 @@ impl ConversationOrchestrator {
                 "origin".into(),
                 telemetry::AnalyticsValue::String(origin.as_str().to_owned()),
             );
-            bus.log_event("tengu_stop_hook_added", metadata).await;
+            metadata
+            }).await;
         }
         Ok(Some(set_at))
     }
@@ -2431,26 +2433,42 @@ impl OrchestratorHandle for ConversationOrchestrator {
     async fn last_achieved_goal(&self) -> Option<lingxi_core::host::GoalStatusAttachment> {
         let writer = self.transcript.jsonl_writer.as_ref()?;
         let session_id = self.session.lock().await.session_id.as_uuid().to_string();
-        let path = writer.active_path();
-        let rows = session::jsonl::reader::JsonlReader::new(path, writer.filesystem_handle())
-            .read_all()
-            .await
-            .ok()?;
-        if self.session.lock().await.session_id.as_uuid().to_string() != session_id {
-            return None;
-        }
-        rows.into_iter().rev().find_map(|row| {
-            if row.session_id != session_id || row.message_type != "attachment" {
-                return None;
+        let status = {
+            let mut cache = self.transcript.last_achieved_goal.lock().await;
+            let path = writer.active_path();
+            if let Some(entry) = cache.as_ref().filter(|entry| {
+                entry.session_id == session_id && entry.path == path
+            }) {
+                entry.status.clone()
+            } else {
+                use session::jsonl::reader::{JsonlReader, ReaderError};
+                let rows = match JsonlReader::new(path.clone(), writer.filesystem_handle())
+                    .read_all()
+                    .await
+                {
+                    Ok(rows) => rows,
+                    Err(ReaderError::Fs(lingxi_core::host::FsError::NotFound(_))) => Vec::new(),
+                    Err(_) => return None,
+                };
+                if writer.active_path() != path {
+                    return None;
+                }
+                let status = rows.iter().rev().find_map(|row| {
+                    (row.session_id == session_id)
+                        .then(|| crate::conversation::LastAchievedGoal::from_row(row))
+                        .flatten()
+                });
+                *cache = Some(crate::conversation::LastAchievedGoal {
+                    session_id: session_id.clone(),
+                    path,
+                    status: status.clone(),
+                });
+                status
             }
-            let attachment = row.attachment_projection?;
-            if attachment.string_at("/type") != Some("goal_status") {
-                return None;
-            }
-            let status: lingxi_core::host::GoalStatusAttachment =
-                serde_json::from_str(&attachment.to_json_string().ok()?).ok()?;
-            (status.met && status.sentinel != Some(true)).then_some(status)
-        })
+        };
+        (self.session.lock().await.session_id.as_uuid().to_string() == session_id)
+            .then_some(status)
+            .flatten()
     }
 
     async fn active_goal_pause_reason(&self, set_at: SystemTime) -> Option<String> {

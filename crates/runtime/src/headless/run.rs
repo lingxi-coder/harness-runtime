@@ -745,7 +745,38 @@ fn compact_command_instructions(prompt: &str) -> Option<&str> {
     (tail.is_empty() || tail.starts_with(char::is_whitespace)).then(|| tail.trim())
 }
 
-pub(super) fn parse_goal_command(
+pub(super) fn may_be_goal_prompt(text: &str) -> bool {
+    use lingxi_core::host::effort::javascript_whitespace;
+    text.trim_start_matches(javascript_whitespace)
+        .strip_prefix("/goal")
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with(javascript_whitespace))
+}
+
+pub(super) fn is_goal_prompt(text: &str) -> bool {
+    may_be_goal_prompt(text) && parse_goal_command(&text.into()).is_some()
+}
+
+fn goal_content_pointer(input: &Utf16JsonProjection) -> Option<&'static str> {
+    const GOAL: &[u16] = &[47, 103, 111, 97, 108];
+    let pointer = if input.array_len("") == Some(1)
+        && input.string_at("/0/type") == Some("text")
+    {
+        "/0/text"
+    } else {
+        ""
+    };
+    let value = input.at_pointer(pointer)?;
+    let units = value.code_units()?;
+    let is_space = |unit| {
+        char::from_u32(u32::from(unit))
+            .is_some_and(lingxi_core::host::effort::javascript_whitespace)
+    };
+    let start = units.iter().position(|unit| !is_space(*unit))?;
+    let tail = units[start..].strip_prefix(GOAL)?;
+    tail.first().is_none_or(|unit| is_space(*unit)).then_some(pointer)
+}
+
+fn parse_goal_command(
     input: &Utf16JsonProjection,
 ) -> Option<command_api::ParsedSlashCommand> {
     command_api::parse_slash_command(input)
@@ -974,8 +1005,8 @@ async fn run_stream_json_print_inner(
     stream.begin_query_timing();
     let _ = stream.begin_request_markers(None, Vec::new(), false);
 
-    let goal_source = Utf16JsonProjection::from(prompt.as_str());
-    let goal_command = parse_goal_command(&goal_source);
+    let goal_command = may_be_goal_prompt(&prompt).then(|| Utf16JsonProjection::from(prompt.as_str()))
+        .and_then(|source| parse_goal_command(&source).map(|goal| (source, goal.raw_args)));
     if prompt.starts_with('/')
         && compact_command_instructions(&prompt).is_none()
         && goal_command.is_none()
@@ -1131,10 +1162,10 @@ async fn run_stream_json_print_inner(
     } else {
         None
     };
-    let turn_result = if let Some(goal) = goal_command {
+    let turn_result = if let Some((goal_source, goal_args)) = goal_command {
         let started = std::time::Instant::now();
         let cancel = runtime.turn_cancel();
-        match dispatch_stream_goal(runtime, &stream, goal_source, goal.raw_args, cancel.clone())
+        match dispatch_stream_goal(runtime, &stream, goal_source, goal_args, cancel.clone())
             .await
         {
             Ok(StreamGoalDispatch::Local { display, available }) => {
@@ -1956,17 +1987,14 @@ async fn run_stream_json_input_loop_inner(
         // Probe handle: after the turn, `is_cancelled()` distinguishes an
         // interrupt-aborted turn from a completed one (binary `mCo(reason)`).
         let cancel_probe = cancel.clone();
-        let goal_source = if turn.content_projection.string_units("").is_some() {
-            Some(turn.content_projection.clone())
-        } else if turn.content_projection.array_len("") == Some(1)
-            && turn.content_projection.string_at("/0/type") == Some("text")
-        {
-            turn.content_projection.subprojection("/0/text").ok()
-        } else {
-            None
-        };
-        let goal = goal_source
-            .and_then(|source| parse_goal_command(&source).map(|parsed| (source, parsed.raw_args)));
+        let goal = goal_content_pointer(&turn.content_projection).and_then(|pointer| {
+            let source = if pointer.is_empty() {
+                turn.content_projection.clone()
+            } else {
+                turn.content_projection.subprojection(pointer).ok()?
+            };
+            parse_goal_command(&source).map(|parsed| (source, parsed.raw_args))
+        });
         let goal_started = std::time::Instant::now();
         let goal_dispatch = if let Some((source, args)) = goal {
             Some(dispatch_stream_goal(runtime, &stream, source, args, cancel.clone()).await)

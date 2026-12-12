@@ -240,14 +240,15 @@ impl ApiClientHookPromptRunner {
 /// signature only its own models produce, and `DeepSeek` / `Kimi` traces never
 /// carry one. An assistant message left empty keeps the placeholder the
 /// signature-recovery path uses, so no message goes out without content.
+fn is_thinking(block: &lingxi_core::types::ContentBlock) -> bool {
+    matches!(
+        block,
+        lingxi_core::types::ContentBlock::Thinking { .. }
+            | lingxi_core::types::ContentBlock::RedactedThinking { .. }
+    )
+}
+
 fn strip_transcript_thinking(messages: &mut [ConversationMessage]) {
-    let is_thinking = |block: &lingxi_core::types::ContentBlock| {
-        matches!(
-            block,
-            lingxi_core::types::ContentBlock::Thinking { .. }
-                | lingxi_core::types::ContentBlock::RedactedThinking { .. }
-        )
-    };
     for message in messages {
         let ConversationMessage::Assistant { content, .. } = message else {
             continue;
@@ -287,15 +288,18 @@ impl HookPromptRunner for ApiClientHookPromptRunner {
         // hook prompt; the fixed evaluation system prompt is passed via
         // `system`. No tools are advertised — the prompt hook only needs the
         // model's `{ok, reason?}` JSON text (`execPromptHook.ts:62-100`).
-        let hooks::PromptHookTranscript {
-            messages: mut transcript,
-            last_usage_tokens: last_usage,
-            message_grouping,
-        } = match req.transcript {
+        let snapshot = match req.transcript {
             Some(transcript) => transcript,
-            None => load_hook_transcript(req.transcript_path.as_deref()).await?,
+            None => Arc::new(load_hook_transcript(req.transcript_path.as_deref()).await?),
         };
-        strip_transcript_thinking(&mut transcript);
+        let last_usage = snapshot.last_usage_tokens;
+        let message_grouping = &snapshot.message_grouping;
+        let mut transcript = std::borrow::Cow::Borrowed(snapshot.messages.as_slice());
+        if transcript.iter().any(|message| {
+            matches!(message, ConversationMessage::Assistant { content, .. } if content.iter().any(is_thinking))
+        }) {
+            strip_transcript_thinking(transcript.to_mut());
+        }
         let budget = hook_transcript_budget(&selected.model_resolution_context);
         let cost_owner = self.cost_owner.get().and_then(Weak::upgrade);
         let cost_scope = match &cost_owner {
@@ -308,9 +312,9 @@ impl HookPromptRunner for ApiClientHookPromptRunner {
         let started = std::time::Instant::now();
         let query = async {
             let mut messages = if last_usage <= budget {
-                transcript.clone()
+                transcript.to_vec()
             } else {
-                bound_hook_transcript(&transcript, budget, &message_grouping)
+                bound_hook_transcript(&transcript, budget, message_grouping)
             };
             messages.push(Self::user_message_from_projection(&req.prompt));
             let response = self
@@ -333,9 +337,9 @@ impl HookPromptRunner for ApiClientHookPromptRunner {
                         ) =>
                 {
                     let mut messages = if last_usage <= budget / 2 {
-                        transcript.clone()
+                        transcript.to_vec()
                     } else {
-                        bound_hook_transcript(&transcript, budget / 2, &message_grouping)
+                        bound_hook_transcript(&transcript, budget / 2, message_grouping)
                     };
                     messages.push(Self::user_message_from_projection(&req.prompt));
                     self.api
@@ -1232,11 +1236,11 @@ mod tests {
                 resumable: None,
             },
         ];
-        request.transcript = Some(hooks::PromptHookTranscript {
+        request.transcript = Some(Arc::new(hooks::PromptHookTranscript {
             messages: messages.clone(),
             last_usage_tokens: 300_000,
             ..Default::default()
-        });
+        }));
         runner.run(request).await.unwrap();
         let recorded = api.recorded.lock().unwrap();
         assert_eq!(&recorded[0].3[..2], messages.as_slice());
@@ -1572,7 +1576,7 @@ mod tests {
         let api = MockApi::text("x", r#"{"ok": true}"#);
         let runner = test_runner(api.clone());
         let mut request = req("judge", None);
-        request.transcript = Some(hooks::PromptHookTranscript {
+        request.transcript = Some(Arc::new(hooks::PromptHookTranscript {
             messages: vec![
                 ConversationMessage::user(MessageId::new(), "run tests".into()),
                 ConversationMessage::Assistant {
@@ -1612,7 +1616,7 @@ mod tests {
             ],
             last_usage_tokens: 10,
             ..Default::default()
-        });
+        }));
 
         runner.run(request).await.unwrap();
 

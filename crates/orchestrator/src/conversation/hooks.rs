@@ -1999,7 +1999,7 @@ impl ConversationOrchestrator {
     }
 
     /// Snapshot at dispatch, rather than racing the asynchronous JSONL writer.
-    pub(crate) async fn prompt_hook_transcript(&self) -> hooks::PromptHookTranscript {
+    pub(crate) async fn prompt_hook_transcript(&self) -> Arc<hooks::PromptHookTranscript> {
         let (messages, message_grouping) = {
             let session = self.session.lock().await;
             (
@@ -2015,11 +2015,11 @@ impl ConversationOrchestrator {
             .compaction_runtime
             .last_response_output_tokens
             .load(std::sync::atomic::Ordering::Relaxed);
-        hooks::PromptHookTranscript {
+        Arc::new(hooks::PromptHookTranscript {
             messages,
             message_grouping,
             last_usage_tokens: usize::try_from(input.saturating_add(output)).unwrap_or(usize::MAX),
-        }
+        })
     }
 
     fn last_assistant_message_for_hooks(

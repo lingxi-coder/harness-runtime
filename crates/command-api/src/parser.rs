@@ -49,8 +49,8 @@ impl ParsedSlashCommand {
 /// trim both ends of the raw argument tail.
 #[must_use]
 pub fn parse_slash_command(input: &Utf16JsonProjection) -> Option<ParsedSlashCommand> {
-    let input_units = input.string_units("")?;
-    let units = trim_js_whitespace_units(&input_units);
+    let input_value = input.at_pointer("")?;
+    let units = trim_js_whitespace_units(input_value.code_units()?);
     if units.first().copied()? != b'/' as u16 {
         return None;
     }

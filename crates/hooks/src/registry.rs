@@ -62,7 +62,7 @@ pub struct HookContext {
     /// standalone hook calls leave it absent.
     pub publication_guard: Option<Arc<dyn crate::attachment::HookPublicationGuard>>,
     /// Live history for prompt evaluation; never serialized into command/HTTP input.
-    pub prompt_transcript: Option<crate::PromptHookTranscript>,
+    pub prompt_transcript: Option<Arc<crate::PromptHookTranscript>>,
     /// Provenance from the actual MCP tool catalog entry. Never populate this
     /// by splitting a tool name: configured names can impersonate SDK prefixes.
     pub mcp_server: Option<crate::hook_payload::HookMcpServerProvenance>,

@@ -2326,7 +2326,7 @@ async fn run_subagent_inner(
             agent_depth: Some(hook_depth),
             inherit: hook_inherit,
             permission_mode: hook_permission_mode,
-            prompt_transcript: Some(live_hook_transcript),
+            prompt_transcript: Some(std::sync::Arc::new(live_hook_transcript)),
             model_selection: Some(live_hook_model_selection.clone()),
             session_id,
             agent_id: Some(agent_id),

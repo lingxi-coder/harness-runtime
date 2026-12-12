@@ -6,6 +6,31 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[test]
+fn borrowed_goal_probe_preserves_exact_command_source() {
+    for (source, candidate, is_goal) in [
+        (r#""/goal""#, true, true),
+        (r#""\ufeff\u00a0/goal\u2028\ud800""#, true, true),
+        (r#"[{"type":"text","text":"/goal STOP"}]"#, true, true),
+        (r#""/goal (MCP) value""#, true, false),
+        (r#""/Goal stop""#, false, false),
+        (r#""/goals stop""#, false, false),
+        (r#""/goal\u0085 stop""#, false, false),
+        (r#"[{"type":"text","text":"/goal"},{"type":"image"}]"#, false, false),
+    ] {
+        let content = Utf16JsonProjection::parse(source).unwrap();
+        let pointer = goal_content_pointer(&content);
+        assert_eq!(pointer.is_some(), candidate, "{source}");
+        let parsed = pointer
+            .and_then(|pointer| content.subprojection(pointer).ok())
+            .and_then(|value| parse_goal_command(&value));
+        assert_eq!(parsed.is_some(), is_goal, "{source}");
+        if content.string_at("").is_some_and(|value| value.contains("(MCP)")) {
+            assert!(!is_goal_prompt(content.string_at("").unwrap()));
+        }
+    }
+}
+
+#[test]
 fn unknown_command_attachment_omits_absent_suggestion_and_preserves_source_units() {
     let catalog = command_api::HeadlessCommandCatalog {
         prompt_command_names: vec!["clear".into()],

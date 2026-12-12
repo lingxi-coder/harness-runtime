@@ -43,10 +43,13 @@ impl MobileGoalWorkspaceTrust {
         }
     }
 
-    fn workspace(&self) -> Option<(PathBuf, String)> {
-        let logical = self.cwd.cwd();
-        let translated = self
-            .filesystem
+    async fn workspace(&self) -> Option<(PathBuf, String)> {
+        let filesystem = self.filesystem.clone();
+        let cwd = self.cwd.clone();
+        let config_home = self.config_home.clone();
+        tokio::task::spawn_blocking(move || {
+            let logical = cwd.cwd();
+            let translated = filesystem
             .translate_model_path(logical.to_str()?, false)
             .ok()?;
         let host = std::fs::canonicalize(translated.map_or_else(|| logical.clone(), PathBuf::from))
@@ -57,7 +60,7 @@ impl MobileGoalWorkspaceTrust {
         }
         let mut key = Sha256::new();
         // Bind approval to this brand, exact path, and directory identity.
-        for path in [&self.config_home, &host] {
+        for path in [&config_home, &host] {
             let bytes = path.as_os_str().as_bytes();
             key.update(bytes.len().to_le_bytes());
             key.update(bytes);
@@ -65,13 +68,18 @@ impl MobileGoalWorkspaceTrust {
         key.update(metadata.dev().to_le_bytes());
         key.update(metadata.ino().to_le_bytes());
         Some((logical, format!("{:x}", key.finalize())))
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|(logical, _)| *logical == self.cwd.cwd())
     }
 }
 
 #[async_trait::async_trait]
 impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
     async fn is_trusted(&self) -> bool {
-        let Some((_, key)) = self.workspace() else {
+        let Some((_, key)) = self.workspace().await else {
             return false;
         };
         if self
@@ -82,7 +90,7 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
         {
             return true;
         }
-        self.storage.is_encrypted()
+        let approved = self.storage.is_encrypted()
             && self
                 .storage
                 .retrieve(SERVICE, &key)
@@ -90,11 +98,18 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
                 .is_ok_and(|grant| {
                     grant.is_some_and(|grant| grant.expose_secret_bytes() == b"approved")
                 })
-            && self.workspace().is_some_and(|(_, current)| current == key)
+            && self.workspace().await.is_some_and(|(_, current)| current == key);
+        if approved {
+            self.approved_here
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key);
+        }
+        approved
     }
 
     async fn confirm(&self, cancel: CancellationToken) -> bool {
-        let Some((workspace, key)) = self.workspace() else {
+        let Some((workspace, key)) = self.workspace().await else {
             return false;
         };
         let Some(questions) = &self.questions else {
@@ -131,7 +146,7 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
         });
         if !approved
             || cancel.is_cancelled()
-            || self.workspace().is_none_or(|(_, current)| current != key)
+            || self.workspace().await.is_none_or(|(_, current)| current != key)
         {
             return false;
         }
@@ -148,7 +163,7 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
                 tracing::warn!(%error, "could not retain Goal workspace trust across launches");
             }
         }
-        if cancel.is_cancelled() || self.workspace().is_none_or(|(_, current)| current != key) {
+        if cancel.is_cancelled() || self.workspace().await.is_none_or(|(_, current)| current != key) {
             return false;
         }
         self.approved_here

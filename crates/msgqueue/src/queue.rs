@@ -30,7 +30,7 @@ use lingxi_core::types::{
     AgentId, HookId, MessageId, ToolUseId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::{Notify, RwLock};
@@ -280,6 +280,8 @@ pub enum QueueSource {
 pub struct MessageQueueManager {
     queue: Arc<RwLock<VecDeque<QueuedCommand>>>,
     notify: Arc<Notify>,
+    // Accessed under the queue write lock so a watcher belongs to one enqueue.
+    goal_watchers: Arc<std::sync::Mutex<HashMap<String, Arc<CancellationToken>>>>,
     /// Optional crash-recovery operation recorder. `None` = log to nowhere
     /// (the default; tests and embedders that don't replay).
     recorder: Arc<RwLock<Option<Arc<dyn QueueOperationRecorder>>>>,
@@ -345,8 +347,8 @@ impl MessageQueueManager {
         origin: lingxi_core::session::GoalOrigin,
         cancel: CancellationToken,
     ) {
-        self.enqueue(QueuedCommand {
-            uuid: uuid.clone(),
+        self.enqueue_watched_goal(QueuedCommand {
+            uuid,
             content: QueuedCommandContent::UserInput { text: body },
             priority: QueuePriority::Later,
             queued_at: SystemTime::now(),
@@ -360,13 +362,7 @@ impl MessageQueueManager {
             is_meta: false,
             scheduled_task_id: None,
             scheduled_fire_id: None,
-        })
-        .await;
-        let queue = self.clone();
-        tokio::spawn(async move {
-            cancel.cancelled().await;
-            queue.remove(&[uuid], "goal proposal invalidated").await;
-        });
+        }, cancel, "goal proposal invalidated").await;
     }
 
     /// Enqueue a passive goal retry through the ordinary host turn lifecycle.
@@ -376,8 +372,8 @@ impl MessageQueueManager {
         body: Utf16JsonProjection,
         cancel: CancellationToken,
     ) {
-        self.enqueue(QueuedCommand {
-            uuid: uuid.clone(),
+        self.enqueue_watched_goal(QueuedCommand {
+            uuid,
             content: QueuedCommandContent::UserInput { text: body },
             priority: QueuePriority::Later,
             queued_at: SystemTime::now(),
@@ -387,13 +383,51 @@ impl MessageQueueManager {
             is_meta: true,
             scheduled_task_id: None,
             scheduled_fire_id: None,
-        })
-        .await;
+        }, cancel, "goal retry invalidated").await;
+    }
+
+    async fn enqueue_watched_goal(
+        &self,
+        cmd: QueuedCommand,
+        cancel: CancellationToken,
+        reason: &'static str,
+    ) {
+        let removed = Arc::new(CancellationToken::new());
+        let uuid = cmd.uuid.clone();
+        self.enqueue_with_watcher(cmd, Some(removed.clone())).await;
         let queue = self.clone();
         tokio::spawn(async move {
-            cancel.cancelled().await;
-            queue.remove(&[uuid], "goal retry invalidated").await;
+            tokio::select! {
+                biased;
+                () = removed.cancelled() => {}
+                () = cancel.cancelled() => {
+                    let deleted = {
+                        let mut commands = queue.queue.write().await;
+                        let mut watchers = queue.goal_watchers.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if !watchers.get(&uuid).is_some_and(|watcher| Arc::ptr_eq(watcher, &removed)) {
+                            return;
+                        }
+                        watchers.remove(&uuid);
+                        let len = commands.len();
+                        commands.retain(|command| command.uuid != uuid);
+                        commands.len() != len
+                    };
+                    if deleted {
+                        queue.record(QueueOperation::Remove { uuid, reason: reason.into() }).await;
+                    }
+                }
+            }
         });
+    }
+
+    fn finish_goal_watcher(&self, uuid: &str) {
+        if let Some(watcher) = self.goal_watchers.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(uuid)
+        {
+            watcher.cancel();
+        }
     }
 
     /// Construct an empty queue with no operation recorder and no active turn.
@@ -402,6 +436,7 @@ impl MessageQueueManager {
         Self {
             queue: Arc::new(RwLock::new(VecDeque::new())),
             notify: Arc::new(Notify::new()),
+            goal_watchers: Arc::default(),
             recorder: Arc::new(RwLock::new(None)),
             active_turn: Arc::new(RwLock::new(None)),
             on_now_abort: Arc::new(RwLock::new(None)),
@@ -420,6 +455,7 @@ impl MessageQueueManager {
         Self {
             queue: Arc::new(RwLock::new(VecDeque::new())),
             notify: Arc::new(Notify::new()),
+            goal_watchers: Arc::default(),
             recorder: Arc::new(RwLock::new(Some(recorder))),
             active_turn: Arc::new(RwLock::new(None)),
             on_now_abort: Arc::new(RwLock::new(None)),
@@ -533,6 +569,10 @@ impl MessageQueueManager {
     /// is fired so the in-flight turn aborts and the run loop drains the urgent
     /// command (twin of print.ts:1858-1863).
     pub async fn enqueue(&self, cmd: QueuedCommand) {
+        self.enqueue_with_watcher(cmd, None).await;
+    }
+
+    async fn enqueue_with_watcher(&self, cmd: QueuedCommand, watcher: Option<Arc<CancellationToken>>) {
         let is_now = cmd.priority == QueuePriority::Now;
         let op = QueueOperation::Enqueue {
             uuid: cmd.uuid.clone(),
@@ -541,6 +581,14 @@ impl MessageQueueManager {
         };
         {
             let mut q = self.queue.write().await;
+            if let Some(watcher) = watcher {
+                if let Some(previous) = self.goal_watchers.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(cmd.uuid.clone(), watcher)
+                {
+                    previous.cancel();
+                }
+            }
             q.push_back(cmd);
         }
         self.record(op).await;
@@ -572,6 +620,7 @@ impl MessageQueueManager {
         let idx = Self::best_index(&q, &filter)?;
         let cmd = q.remove(idx)?;
         let uuid = cmd.uuid.clone();
+        self.finish_goal_watcher(&uuid);
         drop(q);
         self.record(QueueOperation::Dequeue { uuid }).await;
         Some(cmd)
@@ -635,6 +684,9 @@ impl MessageQueueManager {
         {
             let mut q = self.queue.write().await;
             q.retain(|c| !uuids.contains(&c.uuid));
+            for uuid in uuids {
+                self.finish_goal_watcher(uuid);
+            }
         }
         for uuid in uuids {
             self.record(QueueOperation::Remove {
@@ -662,6 +714,12 @@ impl MessageQueueManager {
     pub async fn clear(&self) -> Vec<QueuedCommand> {
         let drained: Vec<QueuedCommand> = {
             let mut q = self.queue.write().await;
+            for watcher in self.goal_watchers.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain().map(|(_, watcher)| watcher)
+            {
+                watcher.cancel();
+            }
             q.drain(..).collect()
         };
         if !drained.is_empty() {
