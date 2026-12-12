@@ -1347,6 +1347,106 @@ static READ_MCP_RESOURCE_SCHEMA: Lazy<lingxi_core::types::utf16_json::Utf16JsonP
         }))
     });
 
+// The three resource helpers share the headless schema family. Their ordinary
+// schemas (including server_name for list/read) remain the execution contract.
+const LIST_RESOURCE_DESCRIPTION: &str = concat!(
+    "\nList available resources from configured MCP servers.\n",
+    "Each returned resource will include all standard MCP resource fields plus a 'server' field \n",
+    "indicating which server the resource belongs to.\n\nParameters:\n",
+    "- server (optional): The name of a specific MCP server to get resources from. If not provided,\n",
+    "  resources from all servers will be returned.\n",
+);
+const READ_RESOURCE_DESCRIPTION: &str = concat!(
+    "\nReads a specific resource from an MCP server, identified by server name and resource URI.\n\n",
+    "Parameters:\n- server (required): The name of the MCP server from which to read the resource\n",
+    "- uri (required): The URI of the resource to read\n",
+);
+
+fn resource_schema(uri: Option<&str>) -> UJP {
+    let server = if uri.is_some() {
+        "The MCP server name"
+    } else {
+        "Optional server name to filter resources by"
+    };
+    let mut schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {"server": {"description": server, "type": "string"}},
+    });
+    if let Some(description) = uri {
+        schema["properties"]["uri"] = json!({"description": description, "type": "string"});
+        schema["required"] = json!(["server", "uri"]);
+    }
+    schema["additionalProperties"] = json!(false);
+    generated_json_projection(&schema)
+}
+
+/// Only the selected headless request and its corresponding dispatch use this schema.
+pub fn headless_resource_schema(name: &str) -> Option<&'static UJP> {
+    static LIST: Lazy<UJP> = Lazy::new(|| resource_schema(None));
+    static READ: Lazy<UJP> = Lazy::new(|| resource_schema(Some("The resource URI to read")));
+    static DIR: Lazy<UJP> =
+        Lazy::new(|| resource_schema(Some("The directory resource URI to list")));
+    match name {
+        LIST_MCP_RESOURCES_TOOL_NAME => Some(&LIST),
+        READ_MCP_RESOURCE_TOOL_NAME => Some(&READ),
+        crate::read_mcp_resource_dir::READ_MCP_RESOURCE_DIR_TOOL_NAME => Some(&DIR),
+        _ => None,
+    }
+}
+
+pub(crate) fn project_resource_wire(
+    tool: &dyn Tool,
+    bare: bool,
+    options: &PromptOptions,
+    definition: &mut lingxi_core::host::SourceToolWireDefinition,
+) {
+    let name = tool.name();
+    let Some(schema) = headless_resource_schema(name) else {
+        return;
+    };
+    definition.input_schema = schema.clone();
+    let text = if bare {
+        tool.search_hint()
+    } else {
+        match name {
+            LIST_MCP_RESOURCES_TOOL_NAME => Some(LIST_RESOURCE_DESCRIPTION.into()),
+            READ_MCP_RESOURCE_TOOL_NAME => Some(READ_RESOURCE_DESCRIPTION.into()),
+            _ => None, // Directory reads already have the full description.
+        }
+    };
+    if let Some(text) = text {
+        definition.description = tool_api::apply_prompt_tool_override(name, options, text);
+    }
+}
+
+/// Validate the model's advertised shape before translating only the local
+/// execution copy. An invalid filter must never become an all-server lookup.
+pub fn headless_resource_input(
+    name: &str,
+    input: &UJP,
+) -> Result<Option<UJP>, tool_api::native_schema::NativeSchemaError> {
+    let Some(schema) = headless_resource_schema(name) else {
+        return Ok(None);
+    };
+    tool_api::native_schema::validate_flat_input(name, schema, input)
+        .expect("resource schemas contain only flat string properties")?;
+    if !matches!(
+        name,
+        LIST_MCP_RESOURCES_TOOL_NAME | READ_MCP_RESOURCE_TOOL_NAME
+    ) || !input.contains_property("server")
+    {
+        return Ok(None);
+    }
+    let server = input.subprojection("/server").expect("validated server");
+    let mut local = input.clone();
+    local.remove_field("server").expect("validated object");
+    local
+        .set_field("server_name", server)
+        .expect("validated object");
+    Ok(Some(local))
+}
+
 /// Capture the invocation's admitted route before its MCP call can detach.
 /// A boot model or an unscoped registry lookup cannot establish which account
 /// is allowed to receive the returned tool data.
@@ -2815,6 +2915,81 @@ impl Tool for McpAuthTool {
     }
 }
 
+tokio::task_local! {
+    static HEADLESS_RESOURCE_LIST: bool;
+}
+
+/// Bind the model-facing list format to this dispatch, including parser-backed
+/// calls. A nested call on a different route supplies its own selection.
+pub async fn scope_resource_list<F: std::future::Future>(headless: bool, call: F) -> F::Output {
+    HEADLESS_RESOURCE_LIST.scope(headless, call).await
+}
+
+#[derive(Default)]
+struct ResourceList {
+    host: Vec<UJP>,
+    model: Option<Vec<UJP>>,
+}
+
+impl ResourceList {
+    fn new() -> Self {
+        let headless = HEADLESS_RESOURCE_LIST.try_with(|v| *v).unwrap_or(false);
+        Self {
+            host: Vec::new(),
+            model: headless.then(Vec::new),
+        }
+    }
+
+    fn push(&mut self, resource: &lingxi_core::host::McpResourceDto, server: &str) {
+        self.host.push(tag_resource_with_server(resource, server));
+        let Some(model) = &mut self.model else { return };
+        if resource
+            .uri
+            .string_at("")
+            .is_some_and(|uri| uri.starts_with("ui://"))
+        {
+            return;
+        }
+        let mut fields = vec![
+            ("name".into(), resource.name.clone()),
+            ("uri".into(), resource.uri.clone()),
+        ];
+        if let Some(description) = &resource.description {
+            fields.push(("description".into(), description.clone()));
+        }
+        if let Some(mime) = &resource.mime_type {
+            fields.push(("mimeType".into(), mime.as_str().into()));
+        }
+        fields.push(("server".into(), server.into()));
+        model.push(source_object(fields));
+    }
+
+    fn finish(self, target: Option<String>) -> ToolCallResult {
+        let model_content = self.model.map(|rows| {
+            if rows.is_empty() {
+                UJP::from("No resources found. MCP servers may still provide tools even if they have no resources.")
+            } else {
+                UJP::from(source_array(rows).to_json_string().expect("valid resource projections"))
+            }
+        });
+        ToolCallResult {
+            data: source_object(vec![
+                (
+                    "server_name".into(),
+                    target.map_or_else(source_null, UJP::from),
+                ),
+                ("resources".into(), source_array(self.host)),
+            ]),
+            model_content,
+            new_messages: vec![],
+            context_modifier: None,
+            is_error: false,
+            mcp_meta: None,
+            subagent_hooks_fired: false,
+        }
+    }
+}
+
 // -- impl Tool for ListMcpResourcesTool --------------------------------------
 
 #[async_trait]
@@ -2830,6 +3005,15 @@ impl Tool for ListMcpResourcesTool {
     fn search_hint(&self) -> Option<UJP> {
         Some("list resources from connected MCP servers".into())
     }
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        project_resource_wire(self, bare, options, definition);
+    }
+
     fn input_schema(&self) -> &UJP {
         &LIST_MCP_RESOURCES_SCHEMA
     }
@@ -2934,6 +3118,15 @@ impl Tool for ListMcpResourcesTool {
                         ],
                     )
                     .await;
+                    if HEADLESS_RESOURCE_LIST.try_with(|v| *v).unwrap_or(false) {
+                        let available = resource_capable_server_names(registry).await.join(", ");
+                        return Err(ToolError::InvalidInput(
+                            format!(
+                                "Server {requested:?} not found. Available servers: {available}"
+                            )
+                            .into(),
+                        ));
+                    }
                     return Err(ToolError::InvalidInput(
                         format!("ListMcpResourcesTool: MCP server {requested:?} is not registered")
                             .into(),
@@ -3089,11 +3282,11 @@ impl Tool for ListMcpResourcesTool {
                 }
             };
 
-            let mut resources: Vec<UJP> = Vec::new();
+            let mut resources = ResourceList::new();
             match client.list_resources().await {
                 Ok(list) => {
                     for r in list {
-                        resources.push(tag_resource_with_server(&r, &server_name));
+                        resources.push(&r, &server_name);
                     }
                 }
                 Err(_e) => {
@@ -3108,7 +3301,7 @@ impl Tool for ListMcpResourcesTool {
                     .await;
                 }
             }
-            let count = resources.len() as u64;
+            let count = resources.host.len() as u64;
             emit(
                 bus,
                 LIST_MCP_RESOURCES_COMPLETED,
@@ -3122,27 +3315,13 @@ impl Tool for ListMcpResourcesTool {
                 ],
             )
             .await;
-            return Ok(ToolCallResult {
-                data: source_object(vec![
-                    (
-                        "server_name".into(),
-                        target_server.clone().map_or_else(source_null, UJP::from),
-                    ),
-                    ("resources".into(), source_array(resources)),
-                ]),
-                model_content: None,
-                new_messages: vec![],
-                context_modifier: None,
-                is_error: false,
-                mcp_meta: None,
-                subagent_hooks_fired: false,
-            });
+            return Ok(resources.finish(target_server));
         }
 
         // All-servers path: enumerate every `Connected` OR `Cached`
         // resource-capable server, then fetch best-effort per server.
         let servers = resource_capable_server_names(registry).await;
-        let mut resources: Vec<UJP> = Vec::new();
+        let mut resources = ResourceList::new();
         for server in &servers {
             let client = match registry.ensure_connected_client(server).await {
                 Ok(client) => client,
@@ -3180,7 +3359,7 @@ impl Tool for ListMcpResourcesTool {
             match client.list_resources().await {
                 Ok(list) => {
                     for r in list {
-                        resources.push(tag_resource_with_server(&r, &server));
+                        resources.push(&r, &server);
                     }
                 }
                 Err(_e) => {
@@ -3201,7 +3380,7 @@ impl Tool for ListMcpResourcesTool {
             }
         }
 
-        let count = resources.len() as u64;
+        let count = resources.host.len() as u64;
         emit(
             bus,
             LIST_MCP_RESOURCES_COMPLETED,
@@ -3218,24 +3397,7 @@ impl Tool for ListMcpResourcesTool {
             ],
         )
         .await;
-        Ok(ToolCallResult {
-            // `resources` is now a flat array of `{uri, name, mimeType?, server}`
-            // objects (matches `ListMcpResourcesTool.ts:26-34` output rows). The
-            // optional `server_name` echo is retained for the single-server path.
-            data: source_object(vec![
-                (
-                    "server_name".into(),
-                    target_server.map_or_else(source_null, UJP::from),
-                ),
-                ("resources".into(), source_array(resources)),
-            ]),
-            model_content: None,
-            new_messages: vec![],
-            context_modifier: None,
-            is_error: false,
-            mcp_meta: None,
-            subagent_hooks_fired: false,
-        })
+        Ok(resources.finish(target_server))
     }
 }
 
@@ -3437,6 +3599,15 @@ impl Tool for ReadMcpResourceTool {
     fn search_hint(&self) -> Option<UJP> {
         Some("read a specific MCP resource by URI".into())
     }
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        project_resource_wire(self, bare, options, definition);
+    }
+
     fn input_schema(&self) -> &UJP {
         &READ_MCP_RESOURCE_SCHEMA
     }
@@ -3966,6 +4137,82 @@ mod tests {
 
     fn fixture_json(source: &str) -> UJP {
         UJP::parse(source).expect("test JSON source is valid")
+    }
+
+    #[tokio::test]
+    async fn headless_list_preserves_host_rows_and_isolates_provider_formats() {
+        fn result() -> ToolCallResult {
+            let mut list = ResourceList::new();
+            for uri in ["ui://app/panel", "file:///example"] {
+                list.push(
+                    &lingxi_core::host::McpResourceDto {
+                        name: "example".into(),
+                        uri: uri.into(),
+                        description: Some("a file".into()),
+                        mime_type: None,
+                        meta: None,
+                    },
+                    "local",
+                );
+            }
+            list.finish(None)
+        }
+        let ordinary = result();
+        assert!(ordinary.model_content.is_none());
+        let native = scope_resource_list(true, async {
+            assert!(scope_resource_list(false, async { result() })
+                .await
+                .model_content
+                .is_none());
+            result()
+        })
+        .await;
+        assert_eq!(native.data, ordinary.data);
+        assert_eq!(native.data.array_len("/resources"), Some(2));
+        assert_eq!(
+            native.model_content.unwrap().string_at(""),
+            Some(
+                r#"[{"name":"example","uri":"file:///example","description":"a file","server":"local"}]"#
+            )
+        );
+        assert!(result().model_content.is_none());
+    }
+
+    #[test]
+    fn headless_resource_alias_is_validated_before_local_dispatch() {
+        let list = LIST_MCP_RESOURCES_TOOL_NAME;
+        let read = READ_MCP_RESOURCE_TOOL_NAME;
+        let dir = crate::read_mcp_resource_dir::READ_MCP_RESOURCE_DIR_TOOL_NAME;
+        let original = fixture_json(r#"{"server":"one","uri":"fixture://\ud800"}"#);
+        let mapped = headless_resource_input(read, &original).unwrap().unwrap();
+        assert_eq!(mapped.string_at("/server_name"), Some("one"));
+        assert!(!mapped.contains_property("server"));
+        assert_eq!(mapped.string_units("/uri"), original.string_units("/uri"));
+        assert_eq!(original.string_at("/server"), Some("one"));
+        assert!(headless_resource_input(dir, &original).unwrap().is_none());
+        assert!(headless_resource_input(list, &fixture_json("{}"))
+            .unwrap()
+            .is_none());
+        assert!(headless_resource_input(read, &fixture_json("{}")).is_err());
+        for raw in [
+            r#"{"server":null}"#,
+            r#"{"server":"one","server_name":"two"}"#,
+            r#"{"server_name":"one"}"#,
+        ] {
+            assert!(headless_resource_input(list, &fixture_json(raw)).is_err());
+        }
+        assert!(headless_resource_schema("mcp__fixture__read").is_none());
+        assert!(LIST_MCP_RESOURCES_SCHEMA
+            .at_pointer("/properties/server_name")
+            .is_some());
+        assert!(READ_MCP_RESOURCE_SCHEMA
+            .at_pointer("/properties/server")
+            .is_none());
+        for name in [list, read, dir] {
+            let schema = headless_resource_schema(name).unwrap();
+            assert!(schema.to_json_string().unwrap().starts_with(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"server":{"description":"#));
+            assert!(schema.at_pointer("/properties/server_name").is_none());
+        }
     }
 
     #[tokio::test]

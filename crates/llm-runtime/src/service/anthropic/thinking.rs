@@ -730,6 +730,18 @@ impl ApiService {
             || request_type_disabled == Some(true);
         if configured_disabled {
             request.set_reasoning(None);
+            // Only explicit Off on the selected headless Haiku route has a
+            // disabled wire object. Leave mechanical/provider suppression alone.
+            if request_type_disabled == Some(true)
+                && crate::model::thinking::canonical(&route.request_model) == "claude-haiku-4-5"
+                && self.uses_headless_system_prompt(&request.input.model, Some(&profile_name))
+            {
+                request
+                    .input
+                    .thinking
+                    .get_or_insert_with(Default::default)
+                    .mode = Some(lingxi_llm_client::protocol::ThinkingMode::Disabled);
+            }
             request.execution.native_lsn_manual_budget = None;
             request.input.temperature =
                 if crate::model::thinking::model_sends_temperature(&route.request_model) {
@@ -1246,11 +1258,21 @@ impl ApiService {
             ),
         )
         .map_err(crate::upstream::error)?;
+        let model = &prepared.route.resolved_route.request_model;
+        let canonical = crate::model::thinking::canonical(model);
+        let extra_has_thinking = prepared.extra_body.as_ref().is_some_and(|extra| {
+            lingxi_llm_client::providers::anthropic::request_policy::has_field(extra, "thinking")
+        });
+        let headless_haiku = canonical == "claude-haiku-4-5"
+            && !extra_has_thinking
+            && self.headless_messages_selected(prepared);
+        // Key ordering is independent of experimental display admission.
+        if headless_haiku {
+            order_headless_haiku_budget(&mut prepared.provider_request.body_json)?;
+        }
         if crate::model::thinking_binding_controls::native_b6_disabled() {
             return Ok(false);
         }
-        let model = &prepared.route.resolved_route.request_model;
-        let canonical = crate::model::thinking::canonical(model);
         let interactive = self.interactive_session.unwrap_or_else(|| {
             !lingxi_core::host::session_flags::effective_non_interactive_session()
         });
@@ -1274,9 +1296,6 @@ impl ApiService {
             .map(crate::structured_output::bool_value)
             .unwrap_or(!(native_thinking_display_route && omit_default));
         let show_summaries = lingxi_core::host::session_flags::show_thinking_summaries();
-        let extra_has_thinking = prepared.extra_body.as_ref().is_some_and(|extra| {
-            lingxi_llm_client::providers::anthropic::request_policy::has_field(extra, "thinking")
-        });
         let simulated_proxy =
             crate::structured_output::bool_environment("CLAUDE_CODE_SIMULATE_PROXY_USAGE");
         let native_headless_default_omits_display = updates_setting.is_none()
@@ -1308,7 +1327,7 @@ impl ApiService {
             UpdatesAdmission {
                 mode,
                 supports_interleaved: !canonical.starts_with("claude-3-")
-                    && canonical != "claude-haiku-4-5",
+                    && (canonical != "claude-haiku-4-5" || headless_haiku),
                 extra_has_thinking,
                 simulated_proxy,
             },
@@ -1317,4 +1336,52 @@ impl ApiService {
         )
         .map_err(crate::upstream::error)
     }
+}
+
+#[test]
+fn headless_haiku_order_retains_budget_bytes_and_leaves_other_shapes_alone() {
+    use lingxi_llm_client::protocol::JsonPayload;
+    let mut body = JsonPayload::parse(
+        r#"{"thinking":{"type":"enabled","budget_tokens":4.096e3},"stream":true}"#,
+    )
+    .unwrap();
+    order_headless_haiku_budget(&mut body).unwrap();
+    assert_eq!(
+        body.as_json_source(),
+        r#"{"thinking":{"budget_tokens":4.096e3,"type":"enabled"},"stream":true}"#
+    );
+    for source in [
+        r#"{"thinking":{"type":"adaptive"}}"#,
+        r#"{"thinking":{"type":"disabled"}}"#,
+        r#"{"thinking":{"type":"enabled","budget_tokens":4096,"custom":true}}"#,
+        r#"{}"#,
+    ] {
+        let mut body = JsonPayload::parse(source).unwrap();
+        order_headless_haiku_budget(&mut body).unwrap();
+        assert_eq!(body.as_json_source(), source);
+    }
+}
+
+/// The SDK creates {type, budget_tokens}. The headless encoder spreads
+/// {budget_tokens, type} before automatic display is appended. Keep the
+/// original numeric payload and leave extended/caller-provided shapes alone.
+fn order_headless_haiku_budget(
+    body: &mut lingxi_llm_client::protocol::JsonPayload,
+) -> Result<(), LlmError> {
+    if body.object_len("/thinking") != Some(2)
+        || body.string_at("/thinking/type").as_deref() != Some("enabled")
+        || body.payload_at("/thinking/budget_tokens").is_none()
+    {
+        return Ok(());
+    }
+    let thinking = body.payload_at("/thinking").expect("checked object");
+    let kind = thinking.payload_at("/type").expect("checked type");
+    let ordered = thinking
+        .without_object_field("type")
+        .and_then(|value| value.with_object_field("type", &kind))
+        .map_err(crate::upstream::error)?;
+    *body = body
+        .with_object_field("thinking", &ordered)
+        .map_err(crate::upstream::error)?;
+    Ok(())
 }

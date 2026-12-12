@@ -2,7 +2,14 @@
 use lingxi_core::host::orchestrator::{AbandonedStreamBlocks, PartialStreamEventMetadata};
 use lingxi_core::host::OutputStream;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
+use lingxi_llm_client::protocol::JsonPayload;
 use llm_runtime::{ContentBlock, HistoryEvent};
+
+enum PartialStreamCloseReason {
+    Complete,
+    Abandoned,
+    Interrupted,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct PartialStreamClose {
@@ -11,12 +18,13 @@ pub(crate) struct PartialStreamClose {
     api_message_id: Option<Utf16JsonProjection>,
     next_block_index: u64,
     thinking_display: Option<String>,
+    native_start_usage: Option<JsonPayload>,
 }
 
 impl PartialStreamClose {
     pub(crate) fn observe_native_frame(
         &mut self,
-        event: &lingxi_llm_client::protocol::JsonPayload,
+        event: &JsonPayload,
         thinking_display: Option<&str>,
     ) -> PartialStreamEventMetadata {
         let kind = event.string_at("/type");
@@ -25,6 +33,9 @@ impl PartialStreamClose {
             Some("message_start") => {
                 self.message_open = true;
                 self.block = None;
+                self.native_start_usage = event
+                    .payload_at("/message/usage")
+                    .filter(JsonPayload::is_root_object);
                 self.api_message_id = event
                     .payload_at("/message/id")
                     .and_then(|id| id.root_string_code_units())
@@ -48,9 +59,11 @@ impl PartialStreamClose {
                     });
             }
             Some("content_block_stop") => self.block = None,
+            Some("message_delta") => self.native_start_usage = None,
             Some("message_stop") => {
                 self.message_open = false;
                 self.block = None;
+                self.native_start_usage = None;
             }
             _ => {}
         }
@@ -74,6 +87,7 @@ impl PartialStreamClose {
             HistoryEvent::MessageStart { response } => {
                 self.message_open = true;
                 self.block = None;
+                self.native_start_usage = None;
                 self.api_message_id = (!response.id.is_empty())
                     .then(|| Utf16JsonProjection::from(response.id.clone()));
                 self.thinking_display = response
@@ -95,9 +109,11 @@ impl PartialStreamClose {
                 self.block = Some((*index, tool));
             }
             HistoryEvent::ContentBlockStop { .. } => self.block = None,
+            HistoryEvent::MessageDelta { .. } => self.native_start_usage = None,
             HistoryEvent::MessageStop | HistoryEvent::Completed { .. } => {
                 self.message_open = false;
                 self.block = None;
+                self.native_start_usage = None;
             }
             _ => {}
         }
@@ -127,13 +143,17 @@ impl PartialStreamClose {
         self.next_block_index = self.next_block_index.max(u64::from(index) + 1);
     }
 
-    fn take_frames(&mut self, unfinished: bool) -> Vec<(String, PartialStreamEventMetadata)> {
+    fn take_frames(
+        &mut self,
+        reason: PartialStreamCloseReason,
+    ) -> Vec<(String, PartialStreamEventMetadata)> {
         if !self.message_open {
             return Vec::new();
         }
         self.message_open = false;
         let block = self.block.take();
-        let mut events = Vec::with_capacity(2);
+        let mut events = Vec::with_capacity(3);
+        let native_start_usage = self.native_start_usage.take();
         let mut metadata = PartialStreamEventMetadata {
             api_message_id: self.api_message_id.clone(),
             ..Default::default()
@@ -144,7 +164,11 @@ impl PartialStreamClose {
                 metadata.clone(),
             ));
         }
-        if unfinished {
+        if let (PartialStreamCloseReason::Interrupted, Some(usage)) = (&reason, native_start_usage)
+        {
+            events.push((interrupted_native_delta(&usage), metadata.clone()));
+        }
+        if !matches!(reason, PartialStreamCloseReason::Complete) {
             metadata.abandoned_blocks =
                 self.api_message_id
                     .as_ref()
@@ -158,8 +182,8 @@ impl PartialStreamClose {
     }
 
     #[cfg(test)]
-    fn take_events(&mut self) -> Vec<String> {
-        self.take_frames(true)
+    fn take_events(&mut self, reason: PartialStreamCloseReason) -> Vec<String> {
+        self.take_frames(reason)
             .into_iter()
             .map(|(event, _)| event)
             .collect()
@@ -168,20 +192,60 @@ impl PartialStreamClose {
     /// Close only forwarded frames. Synthetic block stops never reach the
     /// accumulator or executor and cannot complete an unfinished tool input.
     pub(crate) async fn close(&mut self, output: &dyn OutputStream) {
-        self.close_with_state(output, true).await;
+        self.close_with_reason(output, PartialStreamCloseReason::Abandoned)
+            .await;
     }
 
     pub(crate) async fn close_complete(&mut self, output: &dyn OutputStream) {
-        self.close_with_state(output, false).await;
+        self.close_with_reason(output, PartialStreamCloseReason::Complete)
+            .await;
     }
 
-    async fn close_with_state(&mut self, output: &dyn OutputStream, unfinished: bool) {
-        for (event, metadata) in self.take_frames(unfinished) {
+    pub(crate) async fn close_interrupted(&mut self, output: &dyn OutputStream) {
+        self.close_with_reason(output, PartialStreamCloseReason::Interrupted)
+            .await;
+    }
+
+    async fn close_with_reason(
+        &mut self,
+        output: &dyn OutputStream,
+        reason: PartialStreamCloseReason,
+    ) {
+        for (event, metadata) in self.take_frames(reason) {
             output
                 .emit_stream_event_with_metadata(&event, false, &metadata)
                 .await;
         }
     }
+}
+
+/// Native 2.1.346 closes an interrupted Anthropic stream with the usage known
+/// at message_start when the provider has not sent a message_delta.
+fn interrupted_native_delta(usage: &JsonPayload) -> String {
+    let count = |path| usage.unsigned_integer_at(path).unwrap_or_default();
+    let iterations = usage
+        .payload_at("/iterations")
+        .and_then(|value| serde_json::from_str(value.as_json_source()).ok())
+        .filter(serde_json::Value::is_array)
+        .unwrap_or_else(|| serde_json::json!([]));
+    serde_json::json!({
+        "type": "message_delta",
+        "context_management": null,
+        "delta": {"container": null, "stop_details": null, "stop_reason": null, "stop_sequence": null},
+        "usage": {
+            "output_tokens_details": {"thinking_tokens": count("/output_tokens_details/thinking_tokens")},
+            "cache_creation_input_tokens": count("/cache_creation_input_tokens"),
+            "cache_read_input_tokens": count("/cache_read_input_tokens"),
+            "input_tokens": count("/input_tokens"),
+            "iterations": iterations,
+            "output_tokens": count("/output_tokens"),
+            "server_tool_use": {
+                "web_search_requests": count("/server_tool_use/web_search_requests"),
+                "web_fetch_requests": count("/server_tool_use/web_fetch_requests")
+            },
+            "fallback_credit": null
+        }
+    }).to_string()
 }
 
 #[cfg(test)]
@@ -192,6 +256,50 @@ mod tests {
         content_block_stop, message_delta_stop, message_start, message_stop,
     };
     use serde_json::Value;
+
+    #[test]
+    fn native_346_interrupted_delta_carries_the_observed_usage_and_is_emitted_once() {
+        let start = JsonPayload::parse(
+            r#"{"type":"message_start","message":{"id":"fixture","usage":{"input_tokens":1,"output_tokens":0}}}"#,
+        ).unwrap();
+        let text = JsonPayload::parse(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        )
+        .unwrap();
+        let delta = JsonPayload::parse(r#"{"type":"message_delta"}"#).unwrap();
+        let mut state = PartialStreamClose::default();
+        state.observe_native_frame(&start, None);
+        state.observe_native_frame(&text, None);
+        let events = state.take_events(PartialStreamCloseReason::Interrupted);
+        assert_eq!(
+            events,
+            [
+                r#"{"type":"content_block_stop","index":0}"#,
+                concat!(
+                    r#"{"type":"message_delta","context_management":null,"delta":{"container":null,"stop_details":null,"stop_reason":null,"stop_sequence":null},"#,
+                    r#""usage":{"output_tokens_details":{"thinking_tokens":0},"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"input_tokens":1,"#,
+                    r#""iterations":[],"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"fallback_credit":null}}"#
+                ),
+                r#"{"type":"message_stop"}"#,
+            ]
+        );
+        assert!(state
+            .take_events(PartialStreamCloseReason::Interrupted)
+            .is_empty());
+
+        state.observe_native_frame(&start, None);
+        state.observe_native_frame(&delta, None);
+        assert_eq!(
+            state.take_events(PartialStreamCloseReason::Interrupted),
+            [r#"{"type":"message_stop"}"#]
+        );
+
+        state.observe_native_frame(&start, None);
+        assert_eq!(
+            state.take_events(PartialStreamCloseReason::Abandoned),
+            [r#"{"type":"message_stop"}"#]
+        );
+    }
 
     #[test]
     fn native_319_close_identity_abandonment_and_event_order_match_source() {
@@ -243,7 +351,12 @@ mod tests {
                     state.record_completed_block(index);
                 }
             }
-            let actual = state.take_frames(case["unfinished"].as_bool().unwrap());
+            let reason = if case["unfinished"].as_bool().unwrap() {
+                PartialStreamCloseReason::Abandoned
+            } else {
+                PartialStreamCloseReason::Complete
+            };
+            let actual = state.take_frames(reason);
             let expected = case["expected"].as_array().unwrap();
             assert_eq!(actual.len(), expected.len(), "{}", case["name"]);
             for ((event, metadata), row) in actual.iter().zip(expected) {
@@ -263,7 +376,9 @@ mod tests {
                     row["abandonedBlocks"]["fromBlockIndex"].as_u64()
                 );
             }
-            assert!(state.take_frames(true).is_empty());
+            assert!(state
+                .take_frames(PartialStreamCloseReason::Abandoned)
+                .is_empty());
         }
     }
 
@@ -317,7 +432,7 @@ mod tests {
             for event in 0..events.array_len("").unwrap() {
                 state.observe_native_frame(&events.array_item(event).unwrap(), None);
             }
-            let frames = state.take_frames(true);
+            let frames = state.take_frames(PartialStreamCloseReason::Abandoned);
             for (frame_index, (_, metadata)) in frames.iter().enumerate() {
                 let units = metadata
                     .api_message_id
@@ -417,12 +532,18 @@ mod tests {
                 state.observe(&event);
             }
             assert_eq!(
-                serde_json::json!(state.take_events()),
+                serde_json::json!(state.take_events(PartialStreamCloseReason::Abandoned)),
                 case["expected"]["eventJson"],
                 "{}",
                 case["name"]
             );
-            assert!(state.take_events().is_empty(), "{}", case["name"]);
+            assert!(
+                state
+                    .take_events(PartialStreamCloseReason::Abandoned)
+                    .is_empty(),
+                "{}",
+                case["name"]
+            );
         }
     }
 }

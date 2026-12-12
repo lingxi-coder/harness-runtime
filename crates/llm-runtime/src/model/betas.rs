@@ -647,6 +647,17 @@ fn model_betas_in(
     ctx: &BetaContext,
     env: BetaEnvironment,
 ) -> Vec<&'static str> {
+    ordered_model_betas(provider, ctx, env, None)
+}
+
+/// A selected headless gateway has a separate request-level beta list.
+/// Its CLI additions follow the model gates and precede token counting.
+fn ordered_model_betas(
+    provider: Provider,
+    ctx: &BetaContext,
+    env: BetaEnvironment,
+    gateway_betas: Option<&[String]>,
+) -> Vec<&'static str> {
     let model = &ctx.model;
     let exp = !env.disabled;
     let first_party = matches!(provider, Provider::Anthropic | Provider::Foundry);
@@ -673,11 +684,11 @@ fn model_betas_in(
         betas.push(REDACT_THINKING);
     }
     // 6. thinking-token-count: experimental ∧ thinking ∧ firstParty.
-    if exp
+    let thinking_token_count = exp
         && gkt
         && (provider == Provider::Anthropic
-            || provider == Provider::Bedrock && !older_than(model, "claude-opus-4-7"))
-    {
+            || provider == Provider::Bedrock && !older_than(model, "claude-opus-4-7"));
+    if thinking_token_count && gateway_betas.is_none() {
         betas.push(THINKING_TOKEN_COUNT);
     }
     // 7. narration_summaries (`pewter_owl_header` flag, default off) — skipped.
@@ -692,13 +703,14 @@ fn model_betas_in(
         betas.push(WEB_SEARCH);
     }
     // 11. prompt-caching-scope: experimental.
-    if first_party && exp {
+    if first_party && exp && gateway_betas.is_none() {
         betas.push(PROMPT_CACHING_SCOPE);
     }
     // 12. mid-conversation-system: nhn(model).
-    if env.force_mid_system
-        || beta_canonical(model) == "claude-mythos-5"
-        || first_party && mid_conversation_system(model)
+    if gateway_betas.is_none()
+        && (env.force_mid_system
+            || beta_canonical(model) == "claude-mythos-5"
+            || first_party && mid_conversation_system(model))
     {
         betas.push(MID_CONVERSATION_SYSTEM);
     }
@@ -734,6 +746,26 @@ fn model_betas_in(
             betas.push(INLINE_TOOLS_BETA);
         }
     }
+    if let Some(custom) = gateway_betas {
+        if is_haiku(model) {
+            betas.push(CLAUDE_CODE_BETA);
+        }
+        if custom.iter().any(|beta| beta == CONTEXT_1M) && !betas.contains(&CONTEXT_1M) {
+            betas.push(CONTEXT_1M);
+        }
+        if thinking_token_count {
+            betas.push(THINKING_TOKEN_COUNT);
+        }
+    }
+    // The headless gateway resolves tool search before attaching effort.
+    let search_beta = if first_party && exp {
+        ADVANCED_TOOL_USE_1P
+    } else {
+        TOOL_SEARCH_TOOL_3P
+    };
+    if ctx.tool_search && gateway_betas.is_some() {
+        betas.push(search_beta);
+    }
     if ctx.effort {
         betas.push(EFFORT);
     }
@@ -753,12 +785,8 @@ fn model_betas_in(
     }
     // claude.ts appends the provider-specific tool-search header after the
     // ordinary model/request beta list once `useToolSearch` is resolved.
-    if ctx.tool_search {
-        betas.push(if first_party && exp {
-            ADVANCED_TOOL_USE_1P
-        } else {
-            TOOL_SEARCH_TOOL_3P
-        });
+    if ctx.tool_search && gateway_betas.is_none() {
+        betas.push(search_beta);
     }
     betas
 }
@@ -884,6 +912,26 @@ pub fn apply_beta_header_with_auth_and_custom(
     is_oauth_subscriber: bool,
     custom_betas: &[String],
 ) {
+    apply_message_betas(
+        request,
+        provider,
+        endpoint,
+        ctx,
+        is_oauth_subscriber,
+        custom_betas,
+        false,
+    );
+}
+
+pub(crate) fn apply_message_betas(
+    request: &mut crate::ProviderRequest,
+    provider: Provider,
+    endpoint: Endpoint,
+    ctx: &BetaContext,
+    is_oauth_subscriber: bool,
+    custom_betas: &[String],
+    headless_gateway: bool,
+) {
     let native_per_turn = provider == Provider::Anthropic
         && ctx.effort
         && ctx.request_kind == Default::default()
@@ -892,9 +940,17 @@ pub fn apply_beta_header_with_auth_and_custom(
         Endpoint::MessagesCreate | Endpoint::MessagesCreateStream => custom_betas,
         Endpoint::CountTokens => &[],
     };
+    let ordered = if headless_gateway {
+        debug_assert_eq!(provider, Provider::Anthropic);
+        debug_assert_ne!(endpoint, Endpoint::CountTokens);
+        let additions = if is_oauth_subscriber { &[][..] } else { custom };
+        ordered_model_betas(provider, ctx, BetaEnvironment::read(), Some(additions)).join(",")
+    } else {
+        assemble_beta_header(provider, endpoint, ctx)
+    };
     lingxi_llm_client::providers::anthropic::request_policy::apply_ordered_message_betas(
         &mut request.headers,
-        assemble_beta_header(provider, endpoint, ctx),
+        ordered,
         native_per_turn,
         custom,
         is_oauth_subscriber,
@@ -904,6 +960,67 @@ pub fn apply_beta_header_with_auth_and_custom(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_gateway_orders_context_and_thinking_after_model_gates() {
+        let ctx = BetaContext::for_model("claude-sonnet-5-5")
+            .with_interactive(false)
+            .with_effort(true);
+        let env = BetaEnvironment {
+            force_mid_system: true,
+            ..Default::default()
+        };
+        let custom = [CONTEXT_1M.to_owned()];
+        assert_eq!(
+            ordered_model_betas(Provider::Anthropic, &ctx, env, Some(&custom)),
+            [
+                CLAUDE_CODE_BETA,
+                INTERLEAVED_THINKING,
+                CONTEXT_MANAGEMENT,
+                PER_TURN_CONTROL,
+                CONTEXT_1M,
+                THINKING_TOKEN_COUNT,
+                EFFORT,
+            ]
+        );
+        let standard = model_betas_in(Provider::Anthropic, &ctx, env);
+        assert!(standard.contains(&PROMPT_CACHING_SCOPE));
+        assert!(standard.contains(&MID_CONVERSATION_SYSTEM));
+    }
+
+    #[test]
+    fn headless_tool_search_precedes_effort_only_on_the_gateway() {
+        let ctx = BetaContext::for_model("claude-sonnet-5-5")
+            .with_tool_search(true)
+            .with_effort(true);
+        let env = BetaEnvironment::default();
+        let gateway = ordered_model_betas(Provider::Anthropic, &ctx, env, Some(&[]));
+        let ordinary = model_betas_in(Provider::Anthropic, &ctx, env);
+        assert!(gateway.ends_with(&[ADVANCED_TOOL_USE_1P, EFFORT]));
+        assert!(ordinary.ends_with(&[EFFORT, ADVANCED_TOOL_USE_1P]));
+    }
+
+    #[test]
+    fn headless_gateway_haiku_appends_cli_beta_even_when_experiments_are_disabled() {
+        let ctx = BetaContext::for_model("claude-haiku-4-5").with_interactive(false);
+        let gateway = |disabled| {
+            let env = BetaEnvironment {
+                disabled,
+                ..Default::default()
+            };
+            ordered_model_betas(Provider::Anthropic, &ctx, env, Some(&[]))
+        };
+        assert_eq!(
+            gateway(false),
+            [
+                INTERLEAVED_THINKING,
+                CONTEXT_MANAGEMENT,
+                CLAUDE_CODE_BETA,
+                THINKING_TOKEN_COUNT,
+            ]
+        );
+        assert_eq!(gateway(true), [INTERLEAVED_THINKING, CLAUDE_CODE_BETA]);
+    }
 
     /// The 2.1.287 fixture remains immutable. Exact 2.1.295 print captures
     /// override only their matching input tuples; TTY values come from the

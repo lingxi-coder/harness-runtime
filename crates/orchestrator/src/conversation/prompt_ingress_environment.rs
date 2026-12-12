@@ -96,15 +96,28 @@ impl ConversationOrchestrator {
             .filter(|path| path != &cwd)
             .map(|path| path.display().to_string())
             .collect();
+        let mut shell = environment_shell_description(
+            cfg!(windows) && self.tools.all_names().iter().any(|name| name == "Bash"),
+        );
+        if self.config.print && shell == "unknown" {
+            let (model, profile) = self.current_prompt_route().await;
+            if self
+                .api
+                .uses_headless_system_prompt(&model, profile.as_deref())
+            {
+                let path = lingxi_core::host::shell_support::resolve_shell_path();
+                if let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+                    shell = name.to_owned();
+                }
+            }
+        }
         let current = EnvironmentSnapshot {
             working_directory: Some(cwd_string),
             is_worktree: probe_cwd.join(".git").is_file(),
             is_git_repo: git_status.is_some(),
             additional_working_directories,
             platform: super::node_platform_name(std::env::consts::OS).to_owned(),
-            shell: Some(environment_shell_description(
-                cfg!(windows) && self.tools.all_names().iter().any(|name| name == "Bash"),
-            )),
+            shell: Some(shell),
             os_version: Some(crate::prompt::env_meta::os_version_string()),
             // This host currently has no session scratchpad allocator or
             // GitHub-proxy stand-in producer; keep these optional Native facts

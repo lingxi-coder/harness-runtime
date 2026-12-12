@@ -1167,8 +1167,6 @@ async fn run_stream_json_print_inner(
     stream.emit_init().await;
     runtime.activate_deferred_startup().await;
 
-    // Native 2.1.293 does not publish a requesting status before model input.
-
     // ③ Run the turn — streaming callbacks (emit_text / emit_tool_call /
     //    emit_message_start / emit_message_boundary) fire on the stream.
     // Preserve the prompt row identity for transcript and queue correlation.
@@ -1449,11 +1447,6 @@ async fn run_stream_json_input_loop_inner(
     // are emitted. All subsequent emit_* calls push onto the mpsc channel;
     // the drain task is the sole stdout writer.
     stream.ensure_drain_started().await;
-
-    // Defer the initial conversation frames until the first model turn.
-    // A leading /compact has its own status → init lifecycle and must not
-    // acquire an unrelated "requesting" status before it starts.
-    let mut emitted_initial_conversation_frames = false;
 
     // Phase 0 (0b): spawn the streaming stdin router. Frames arrive AS THEY
     // ARE SENT (not buffered to EOF), routed by type onto three channels:
@@ -1903,10 +1896,10 @@ async fn run_stream_json_input_loop_inner(
             .await;
         publisher.suggestion_turn_origin = None;
 
-        if !emitted_initial_conversation_frames && compact_command_instructions(&prompt).is_none() {
+        // Manual compact emits its own init at the compaction boundary.
+        if compact_command_instructions(&prompt).is_none() {
             stream.emit_init().await;
             runtime.activate_deferred_startup().await;
-            emitted_initial_conversation_frames = true;
         }
 
         // Under --replay-user-messages, re-emit the inbound user frame as
@@ -2167,9 +2160,14 @@ async fn run_stream_json_input_loop_inner(
         }
     }
 
-    if let StdinReaderStatus::Failed(error) = reader_status.borrow().clone() {
-        last_turn_err = Some(orchestrator::OrchestratorError::Internal(error.to_string()));
-    }
+    let malformed_startup_input = match reader_status.borrow().clone() {
+        StdinReaderStatus::Failed(error) => {
+            let malformed = matches!(error, super::stream_json_input::InputError::MalformedJson);
+            last_turn_err = Some(orchestrator::OrchestratorError::Internal(error.to_string()));
+            malformed && !had_any_turn && publisher.next_index == 0
+        }
+        _ => false,
+    };
     if explicit_end_session || last_turn_err.is_some() {
         prompt_suggestions.discard();
         stop_print_tasks(runtime).await;
@@ -2261,7 +2259,11 @@ async fn run_stream_json_input_loop_inner(
     }
 
     if let Some(err) = last_turn_err {
-        if !publisher.last_error_published {
+        if malformed_startup_input {
+            // The parser has already reported the error to stderr. No query
+            // was admitted, so there is no terminal result to publish.
+            runtime.record_execution_error(&err.to_string());
+        } else if !publisher.last_error_published {
             publisher.publish(&Err(err), input_rx.len().await).await;
         }
         exit_codes::RUNTIME_ERROR

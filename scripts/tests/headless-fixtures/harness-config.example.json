@@ -2,8 +2,10 @@
   "command": "/absolute/path/to/lingxi-cli",
   "args": [],
   "flags": [],
+  "provisionAnthropicAccount": true,
   "env": {
     "LINGXI_API_BASE_URL": "{{provider}}",
+    "LINGXI_NATIVE_ANTHROPIC_ENDPOINT": "{{provider}}",
     "LINGXI_CONFIG_DIR": "{{state}}"
   }
 }

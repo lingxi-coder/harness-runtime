@@ -21,10 +21,11 @@ export function providerBody(body, response, index) {
   events.push(sse('content_block_start', {type: 'content_block_start', index: 0, content_block: response.tool ? {...block, input: {}} : {type: 'text', text: ''}}));
   if (response.tool) events.push(sse('content_block_delta', {type: 'content_block_delta', index: 0, delta: {type: 'input_json_delta', partial_json: JSON.stringify(block.input)}}));
   else for (const text of response.chunks ?? [block.text]) events.push(sse('content_block_delta', {type: 'content_block_delta', index: 0, delta: {type: 'text_delta', text}}));
+  const firstDeltaEnd = response.holdAfterFirstDelta ? Buffer.byteLength(events.slice(0, 3).join('')) : undefined;
   events.push(sse('content_block_stop', {type: 'content_block_stop', index: 0}));
   events.push(sse('message_delta', {type: 'message_delta', delta: {stop_reason: stop, stop_sequence: null}, usage: {output_tokens: usage.output_tokens}}));
   events.push(sse('message_stop', {type: 'message_stop'}));
-  return {contentType: 'text/event-stream', bytes: Buffer.from(events.join(''))};
+  return {contentType: 'text/event-stream', bytes: Buffer.from(events.join('')), firstDeltaEnd};
 }
 
 // Research routes are selected from the actual last user message, so parallel
@@ -100,19 +101,24 @@ export async function startProvider() {
               }
             }
           } else { status = 404; state.unexpected.push(`unexpected-route:${method}:${url}`); }
-          const header = Buffer.from(`HTTP/1.1 ${status} ${status === 200 ? 'OK' : 'Fixture Error'}\r\nContent-Type: ${result.contentType}\r\nContent-Length: ${result.bytes.length}\r\nConnection: keep-alive\r\n\r\n`, 'latin1');
+          const noRetryHeader = responseFixture?.httpError?.noRetry ? 'x-should-retry: false\r\n' : '';
+          const header = Buffer.from(`HTTP/1.1 ${status} ${status === 200 ? 'OK' : 'Fixture Error'}\r\nContent-Type: ${result.contentType}\r\nContent-Length: ${result.bytes.length}\r\n${noRetryHeader}Connection: keep-alive\r\n\r\n`, 'latin1');
           const wire = Buffer.concat([header, result.bytes]);
           await writeFile(`${prefix}.offered-response.bin`, wire);
           const delay = responseFixture?.delayMs ?? state.fixture.providerDelayMs ?? 0;
           if (delay) await new Promise(resolve => setTimeout(resolve, delay));
           record.responseWriteWallMs = Date.now();
           record.responseWriteAttempted = !socket.destroyed;
-          if (record.responseWriteAttempted) socket.write(wire);
+          // The midstream interrupt fixture leaves the HTTP body open after
+          // its first delta. The child must observe the delta before cancelling.
+          const writtenBody = result.firstDeltaEnd === undefined ? result.bytes : result.bytes.subarray(0, result.firstDeltaEnd);
+          const writtenWire = writtenBody === result.bytes ? wire : Buffer.concat([header, writtenBody]);
+          if (record.responseWriteAttempted) socket.write(writtenWire);
           state.onResponseWrite?.(record);
           // An interrupted request can close before a response is written.
           // Preserve the offered fixture separately; response.bin contains
           // only bytes actually handed to the socket, or zero bytes if closed.
-          await Promise.all([writeFile(`${prefix}.response.bin`, record.responseWriteAttempted ? wire : Buffer.alloc(0)), writeFile(`${prefix}.response-body.bin`, record.responseWriteAttempted ? result.bytes : Buffer.alloc(0)), writeFile(`${prefix}.meta.json`, JSON.stringify(record, null, 2) + '\n')]);
+          await Promise.all([writeFile(`${prefix}.response.bin`, record.responseWriteAttempted ? writtenWire : Buffer.alloc(0)), writeFile(`${prefix}.response-body.bin`, record.responseWriteAttempted ? writtenBody : Buffer.alloc(0)), writeFile(`${prefix}.meta.json`, JSON.stringify(record, null, 2) + '\n')]);
         })();
         pending.add(task);
         task.catch(error => { state.unexpected.push(`provider-error:${String(error)}`); socket.destroy(); }).finally(() => pending.delete(task));

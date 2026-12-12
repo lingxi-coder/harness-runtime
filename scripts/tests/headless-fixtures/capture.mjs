@@ -1,9 +1,10 @@
 import {createHash} from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {StringDecoder} from 'node:string_decoder';
-import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
+import {lstat, mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import {dummyApiKey} from './loopback-provider.mjs';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -15,19 +16,66 @@ const jsonLine = row => Buffer.from(JSON.stringify(row) + '\n');
 const replace = (text, values) => text.replace(/\{\{(state|workspace|provider)\}\}/g, (_, key) => values[key]);
 export function environmentFor(engine, locations, provider) {
   const env = {
-    PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C.UTF-8', TMPDIR: locations.tmp, HOME: path.join(locations.state, 'isolated-home'),
+    PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C.UTF-8', TZ: 'UTC', TMPDIR: locations.tmp, HOME: path.join(locations.state, 'isolated-home'),
     CLAUDE_CONFIG_DIR: locations.state, ANTHROPIC_API_KEY: dummyApiKey, ANTHROPIC_BASE_URL: provider.baseUrl,
     DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
   };
   for (const [name, value] of Object.entries(engine.env ?? {})) {
-    if (/KEY|TOKEN|SECRET|PASSWORD|AUTH/i.test(name) && value !== dummyApiKey) throw new Error(`Only the dummy credential is allowed: ${name}`);
+    const thinkingBudget = name === 'MAX_THINKING_TOKENS' && typeof value === 'string' && /^\d{1,6}$/.test(value);
+    if (!thinkingBudget && /KEY|TOKEN|SECRET|PASSWORD|AUTH/i.test(name) && value !== dummyApiKey) throw new Error(`Only the dummy credential is allowed: ${name}`);
     if (['HOME', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'TMPDIR'].includes(name)) throw new Error(`Protected isolated environment variable ${name}`);
     if (typeof value !== 'string') throw new Error(`Environment ${name} must be a string`);
     const resolved = replace(value, {state: locations.state, workspace: locations.workspace, provider: provider.baseUrl});
-    if (/PROXY/i.test(name) || /BASE_URL/i.test(name) && resolved !== provider.baseUrl) throw new Error(`Only the loopback provider is allowed: ${name}`);
+    if (/PROXY/i.test(name) || /BASE_URL|LINGXI_NATIVE_ANTHROPIC_ENDPOINT/i.test(name) && resolved !== provider.baseUrl) throw new Error(`Only the loopback provider is allowed: ${name}`);
     env[name] = resolved;
   }
   return env;
+}
+
+const execFileAsync = promisify(execFile);
+
+export async function provisionAnthropicFixtureAccount(engine, locations, provider, captureDir, timeout) {
+  const env = environmentFor(engine, locations, provider);
+  await mkdir(env.HOME, {recursive: true});
+  await mkdir(captureDir, {recursive: true});
+  const args = [...engine.args ?? [], 'provider', 'accounts', 'add', 'anthropic', '--execution-binding', 'anthropic', '--name', 'Headless fixture', '--api-key-stdin', '--json'];
+  const process = execFileAsync(engine.command, args, {cwd: locations.workspace, env, timeout});
+  process.child.stdin.on('error', () => {}); // Process failure is reported by execFile.
+  process.child.stdin.end(`${dummyApiKey}\n`);
+  const receipt = {command: engine.command, args, isolatedConfig: locations.state};
+  try {
+    const {stdout} = await process;
+    if (JSON.parse(stdout).ok !== true) throw new Error('Account setup did not return success');
+    receipt.exitCode = 0;
+  } catch (error) {
+    receipt.exitCode = error.code ?? null;
+    receipt.signal = error.signal ?? null;
+    // Preserve the public machine-readable error code and never copy credential output.
+    try { receipt.errorCode = JSON.parse(error.stdout).error?.code; } catch { /* No structured receipt. */ }
+    throw new Error('Isolated provider account setup failed. See account-setup.json');
+  } finally {
+    await writeFile(path.join(captureDir, 'account-setup.json'), JSON.stringify(receipt, null, 2) + '\n');
+  }
+}
+
+export async function snapshotWorkspaceFiles(workspace, destination, names) {
+  const files = {};
+  for (const name of names) {
+    const source = path.join(workspace, name);
+    let info;
+    try { info = await lstat(source); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!info) {
+      files[name] = null;
+      continue;
+    }
+    if (!info.isFile()) throw new Error(`Fixture workspace artifact is not a regular file: ${name}`);
+    const bytes = await readFile(source);
+    const artifact = `workspace/${name}.bin`;
+    await mkdir(path.join(destination, 'workspace'), {recursive: true});
+    await writeFile(path.join(destination, artifact), bytes);
+    files[name] = {artifact, bytes: bytes.length, sha256: sha256(bytes)};
+  }
+  return files;
 }
 
 export async function snapshotSessions(stateDir, destination, sessionId) {
@@ -59,19 +107,23 @@ export async function snapshotSessions(stateDir, destination, sessionId) {
 export async function captureProcess({engine, fixture, captureDir, locations, provider, providerState, resume = false, timeoutMs}) {
   await mkdir(captureDir, {recursive: true});
   const sessionId = sessionIdFor(fixture.id);
-  const common = ['--print', '--output-format', fixture.format, '--model', 'claude-sonnet-5-5', '--system-prompt', 'You are a local deterministic headless fixture.', '--tools', fixture.tools, '--permission-mode', fixture.permission ?? 'dontAsk', '--permission-prompts', fixture.prompts ?? 'none'];
+  const common = ['--print', '--output-format', fixture.format, '--model', fixture.model ?? 'claude-sonnet-5-5'];
+  if (fixture.systemPrompt !== null) {
+    common.push('--system-prompt', fixture.systemPrompt ?? 'You are a local deterministic headless fixture.');
+  }
+  common.push('--tools', fixture.tools, '--permission-mode', fixture.permission ?? 'dontAsk', '--permission-prompts', fixture.prompts ?? 'none');
   if (fixture.format === 'stream-json' || fixture.verbose) common.push('--verbose');
   common.push(resume ? '--resume' : '--session-id', sessionId);
   if (resume && fixture.resumeFork) common.push('--fork-session');
   if (fixture.input) common.push('--input-format', fixture.input);
-  common.push(...fixture.flags ?? []);
+  common.push(...(resume ? fixture.resumeFlags ?? fixture.flags ?? [] : fixture.flags ?? []));
   if (fixture.startupHooks) common.push('--settings', JSON.stringify({hooks: {SessionStart: [{matcher: 'startup', hooks: [{type: 'command', command: 'printf HEADLESS_STARTUP_HOOK'}]}]}}));
   if (fixture.endHooks) {
     const quote = text => "'" + text.replaceAll("'", "'\\''") + "'";
     const markerScript = fileURLToPath(new URL('./lifecycle-marker.mjs', import.meta.url));
     common.push('--settings', JSON.stringify({hooks: {SessionEnd: [{hooks: [{type: 'command', command: `${quote(process.execPath)} ${quote(markerScript)}`}]}]}}));
   }
-  if (fixture.mcp) common.push('--strict-mcp-config', '--mcp-config', JSON.stringify({mcpServers: {fixture: {command: process.execPath, args: [fileURLToPath(new URL('./mcp-stdio-host.mjs', import.meta.url))]}}}));
+  if (fixture.mcp) common.push('--strict-mcp-config', '--mcp-config', JSON.stringify({mcpServers: {fixture: {command: process.execPath, args: [fileURLToPath(new URL('./mcp-stdio-host.mjs', import.meta.url)), ...(['probe-mcp-list-mixed', 'probe-mcp-list-empty', 'probe-mcp-list-text'].includes(fixture.id) ? [fixture.id] : [])]}}}));
   if (fixture.localPlugin) {
     const plugin = path.join(locations.state, 'local-plugin');
     await mkdir(path.join(plugin, '.claude-plugin'), {recursive: true});
@@ -82,7 +134,8 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
   const argv = [...engine.args ?? [], ...(engine.flags ?? []).filter(flag => fixture.bare !== false || flag !== '--bare'), ...common];
   const env = environmentFor({...engine, env: {...engine.env ?? {}, ...fixture.env ?? {}}}, locations, provider);
   await mkdir(env.HOME, {recursive: true});
-  await writeFile(path.join(captureDir, 'invocation.json'), JSON.stringify({command: engine.command, argv, cwd: locations.workspace, environment: {...env, ANTHROPIC_API_KEY: '<fixed-dummy>'}, inheritedEnvironment: false}, null, 2) + '\n');
+  const invocation = JSON.stringify({command: engine.command, argv, cwd: locations.workspace, environment: {...env, ANTHROPIC_API_KEY: '<fixed-dummy>'}, inheritedEnvironment: false}, null, 2) + '\n';
+  await writeFile(path.join(captureDir, 'invocation.json'), invocation);
   const child = spawn(engine.command, argv, {cwd: locations.workspace, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true});
   const stdout = [], stderr = [], stdin = [], events = [], results = [], controlResponses = [];
   const sessionIds = new Set([sessionId]); let primarySessionId = sessionId;
@@ -122,12 +175,13 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
     else endInput();
   };
   const signal = value => { if (typeof child.pid !== 'number') return; try { process.kill(-child.pid, value); } catch { child.kill(value); } };
-  providerState.onMessageRequest = () => {
-    if (fixture.interrupt && !interruptSent) {
-      interruptSent = true;
-      send(jsonLine({type: 'control_request', request_id: 'fixture-interrupt', request: {subtype: 'interrupt'}}));
-    }
+  const interruptTurn = () => {
+    if (interruptSent) return;
+    interruptSent = true;
+    event('fixture-interrupt', {phase: fixture.interrupt === true ? 'request' : fixture.interrupt});
+    send(jsonLine({type: 'control_request', request_id: 'fixture-interrupt', request: {subtype: 'interrupt'}}));
   };
+  providerState.onMessageRequest = fixture.interrupt === true ? interruptTurn : undefined;
   child.stdin.on('error', error => { event('stdin-error', {code: error.code}); });
   child.stdout.on('data', chunk => {
     stdout.push(chunk); event('stdout', {bytes: chunk.length});
@@ -135,6 +189,7 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
     while (lines.includes('\n')) {
       const end = lines.indexOf('\n'); const line = lines.slice(0, end); lines = lines.slice(end + 1);
       let row; try { row = JSON.parse(line); } catch { continue; }
+      if (fixture.interrupt === 'after-text-delta' && row.type === 'stream_event' && row.event?.type === 'content_block_delta' && row.event.delta?.type === 'text_delta') interruptTurn();
       if (row.type === 'system' && row.subtype === 'init' && typeof row.session_id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(row.session_id)) {
         primarySessionId = row.session_id; sessionIds.add(row.session_id);
       }
@@ -207,7 +262,7 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
     catch { lifecycleMarkers = null; }
     await writeFile(path.join(captureDir, 'lifecycle-markers.json'), JSON.stringify(lifecycleMarkers) + '\n');
   }
-  const observation = {argv, sessionId, primarySessionId, sessionIds: [...sessionIds], pid: child.pid, exit, timedOut, resultCount, resultSubtypes: results.map(row => row.subtype), permissionRequests: events.filter(row => row.kind === 'permission-request').length, controlResponses, initialized, interruptSent, sessions, ...fixture.endHooks ? {lifecycleMarkers, firstStdoutWallMs: events.find(row => row.kind === 'stdout')?.wallMs, closeWallMs: events.find(row => row.kind === 'close')?.wallMs} : {}, channels: Object.fromEntries(Object.entries(buffers).map(([name, bytes]) => [name, {bytes: bytes.length, sha256: sha256(bytes)}]))};
+  const observation = {argv, invocationSha256: sha256(invocation), sessionId, primarySessionId, sessionIds: [...sessionIds], pid: child.pid, exit, timedOut, resultCount, resultSubtypes: results.map(row => row.subtype), permissionRequests: events.filter(row => row.kind === 'permission-request').length, controlResponses, initialized, interruptSent, sessions, ...fixture.endHooks ? {lifecycleMarkers, firstStdoutWallMs: events.find(row => row.kind === 'stdout')?.wallMs, closeWallMs: events.find(row => row.kind === 'close')?.wallMs} : {}, channels: Object.fromEntries(Object.entries(buffers).map(([name, bytes]) => [name, {bytes: bytes.length, sha256: sha256(bytes)}]))};
   await writeFile(path.join(captureDir, 'observation.json'), JSON.stringify(observation, null, 2) + '\n');
   return observation;
 }

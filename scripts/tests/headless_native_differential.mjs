@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {fixtures, schemaProbes, lifecycleProbes, validateFixtures} from './headless-fixtures/matrix.mjs';
 import {startProvider} from './headless-fixtures/loopback-provider.mjs';
-import {captureProcess, sha256} from './headless-fixtures/capture.mjs';
+import {captureProcess, provisionAnthropicFixtureAccount, sha256, snapshotWorkspaceFiles} from './headless-fixtures/capture.mjs';
 import {compareBuffers, createComparisonContext} from './headless-byte-compare.mjs';
 import {compareMetadataWrapped, compareHttpWrapped, resolvePidSocketRules, mapForkSessionFiles, compareForkSessionHeaders} from './headless-fixtures/normalization-adapter.mjs';
 
@@ -56,11 +56,15 @@ if (!options.existing) {
 }
 let harness;
 let harnessBinary;
+let harnessConfigSha256;
 if (options.harnessConfig) {
-  harness = JSON.parse(await readFile(path.resolve(options.harnessConfig)));
+  const configBytes = await readFile(path.resolve(options.harnessConfig));
+  harness = JSON.parse(configBytes);
+  harnessConfigSha256 = sha256(configBytes);
   if (!harness.command || !path.isAbsolute(harness.command)) throw new Error('Harness command must be an absolute executable path');
   if (![harness.args ?? [], harness.flags ?? []].every(value => Array.isArray(value) && value.every(item => typeof item === 'string'))) throw new Error('Harness args/flags must be string arrays');
   if (harness.env && (typeof harness.env !== 'object' || Array.isArray(harness.env))) throw new Error('Harness env must be an object');
+  if (harness.provisionAnthropicAccount !== undefined && typeof harness.provisionAnthropicAccount !== 'boolean') throw new Error('provisionAnthropicAccount must be a boolean');
   const executable = await readFile(harness.command);
   harnessBinary = {path: harness.command, sha256: sha256(executable), bytes: executable.length};
   harness.flags = ['--bare', ...harness.flags ?? []].filter((flag, index, values) => flag !== '--bare' || values.indexOf(flag) === index);
@@ -70,22 +74,31 @@ if (rules.version !== 1) throw new Error('Rules version must equal 1');
 for (const key of Object.keys(rules)) if (!['version', 'nativeNative', 'nativeHarness', 'evidence', 'unresolved'].includes(key)) throw new Error(`Unknown rules field ${key}`);
 const root = options.existing ? path.resolve(options.existing) : options.output ? path.resolve(options.output) : await mkdtemp(path.join(tmpdir(), 'headless-native-differential-'));
 if (options.output) await mkdir(root); // Never overwrite an existing evidence directory.
-const provider = options.existing ? undefined : await startProvider();
-const report = {schemaVersion: 1, baseline, root, comparisonOnly: Boolean(options.existing), protocolContext: existingReport?.protocolContext ?? {schemaResearch: Boolean(options.schemaProbes), lifecycleResearch: Boolean(options.lifecycleProbes), nativeRepetitions: options.nativeOnce ? 1 : 2, startupSettleMs: options.startupSettleMs, textStdin: Boolean(options.textStdin), providerDelayMs: options.providerDelayMs}, provider: provider?.baseUrl ?? existingReport?.provider, inheritedEnvironment: false, credentialMode: 'fixed dummy only', nativeNativeCompletedBeforeHarness: false, fixtureIds: selected.map(f => f.id), captures: existingReport?.captures ?? {}, nativeNative: [], nativeHarness: [], scope: 'Raw stdin/stdout/stderr/exit, exact local HTTP request/response wire, and this fixture session JSONL. Native result is observed before EOF/drain. No raw data is canonicalized or discarded.'};
+let provider;
+let runtimeRoot;
+const report = {schemaVersion: 1, baseline, root, comparisonOnly: Boolean(options.existing), protocolContext: existingReport?.protocolContext ?? {schemaResearch: Boolean(options.schemaProbes), lifecycleResearch: Boolean(options.lifecycleProbes), nativeRepetitions: options.nativeOnce ? 1 : 2, startupSettleMs: options.startupSettleMs, textStdin: Boolean(options.textStdin), providerDelayMs: options.providerDelayMs}, provider: existingReport?.provider, inheritedEnvironment: false, credentialMode: 'fixed dummy only', nativeNativeCompletedBeforeHarness: false, fixtureIds: selected.map(f => f.id), captures: existingReport?.captures ?? {}, nativeNative: [], nativeHarness: [], scope: 'Raw stdin/stdout/stderr/exit, exact local HTTP request/response wire, and this fixture session JSONL. Native result is observed before EOF/drain. No raw data is canonicalized or discarded.'};
 report.harnessBinary = harnessBinary ?? existingReport?.harnessBinary;
+report.harnessConfigSha256 = harnessConfigSha256 ?? existingReport?.harnessConfigSha256;
 
 async function run(fixture, engine, label) {
   if (label === 'harness' && sha256(await readFile(engine.command)) !== harnessBinary.sha256) {
     throw new Error('Harness executable changed during the differential run');
   }
-  const fixtureRoot = path.join(root, fixture.id);
-  const locations = {workspace: path.join(fixtureRoot, 'workspace'), state: path.join(fixtureRoot, 'state'), tmp: path.join(fixtureRoot, 'tmp')};
-  // All these paths were allocated beneath this run's fresh evidence root.
-  // Reuse identical paths between native repetitions so path variation does
-  // not require a broad output replacement; remove only our transient state.
-  for (const dir of Object.values(locations)) { await rm(dir, {recursive: true, force: true}); await mkdir(dir, {recursive: true}); }
-  const captureDir = path.join(fixtureRoot, label);
+  const fixtureRoot = path.join(runtimeRoot, fixture.id);
+  const locations = {workspace: path.join(fixtureRoot, 'workspace'), state: path.join(fixtureRoot, 'state'), tmp: fixtureRoot};
+  // Keep the config inside the child's TMPDIR so the CLI uses its isolated
+  // credential store even when the evidence directory is in the user's home.
+  // Reuse the paths across repetitions and clear only this fixture's state.
+  await rm(fixtureRoot, {recursive: true, force: true});
+  await mkdir(locations.workspace, {recursive: true});
+  await mkdir(locations.state, {recursive: true});
+  const captureDir = path.join(root, fixture.id, label);
   const state = provider.begin(fixture, captureDir);
+  if (label === 'harness' && harness.provisionAnthropicAccount) {
+    await provisionAnthropicFixtureAccount(engine, locations, provider, captureDir, options.timeoutMs);
+    await provider.settle();
+    if (state.requests.length) throw new Error('Fixture account setup unexpectedly contacted the provider');
+  }
   const observations = [];
   observations.push(await captureProcess({engine, fixture, captureDir: path.join(captureDir, 'processes/0'), locations, provider, providerState: state, timeoutMs: options.timeoutMs}));
   await provider.settle();
@@ -95,7 +108,9 @@ async function run(fixture, engine, label) {
     await provider.settle();
   }
   const validation = observations.every((observation, index) => !observation.timedOut && !observation.exit.spawnError && (fixture.probe ? [0, 1].includes(observation.exit.code) : observation.exit.code === (fixture.expectedExit ?? (fixture.malformed ? 1 : 0))) && (fixture.format === 'text' || fixture.malformed || (index === 0 && fixture.acceptedResultCounts ? fixture.acceptedResultCounts.includes(observation.resultCount) : observation.resultCount === (index === 1 ? 1 : fixture.expectedResultCount ?? fixture.turns.length))) && (!fixture.expectedSubtype || observation.resultSubtypes.includes(fixture.expectedSubtype)) && (!fixture.approval || fixture.requirePermissionRequest === false || observation.permissionRequests > 0) && observation.controlResponses.length === (fixture.controls?.length ?? 0) + (fixture.afterResultControls?.length ?? 0) && (fixture.persistence === false ? observation.sessions.length === 0 : true)) && state.unexpected.length === 0;
-  const receipt = {fixture: fixture.id, label, captureDir, observations, provider: {requestCount: state.requests.length, messageCount: state.messageCount, unexpected: state.unexpected, socketErrors: state.socketErrors}, validation, validationMeaning: 'Capture/protocol completion only. This boolean is never a byte-parity result.'};
+  const workspaceFiles = fixture.workspaceFiles &&
+    await snapshotWorkspaceFiles(locations.workspace, captureDir, fixture.workspaceFiles);
+  const receipt = {fixture: fixture.id, fixtureSha256: sha256(JSON.stringify(fixture)), label, captureDir, observations, workspaceFiles, provider: {requestCount: state.requests.length, messageCount: state.messageCount, unexpected: state.unexpected, socketErrors: state.socketErrors}, validation, validationMeaning: 'Capture/protocol completion only. This boolean is never a byte-parity result.'};
   await writeFile(path.join(captureDir, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
   report.captures[`${fixture.id}/${label}`] = receipt;
   console.error(`${fixture.id}/${label}: exit=${observations.map(row => row.exit.code).join(',')} results=${observations.map(row => row.resultCount ?? 'n/a').join(',')} messages=${state.messageCount} capture=${validation ? 'complete' : 'incomplete'}`);
@@ -184,6 +199,13 @@ async function compare(fixture, leftLabel, rightLabel, phase) {
 }
 
 try {
+  if (!options.existing) {
+    // The macOS per-user temp path plus a fixture name can exceed the Unix
+    // socket path limit in the real shell supervisor. mkdtemp keeps it private.
+    runtimeRoot = await mkdtemp(path.join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'lx-headless-'));
+    provider = await startProvider();
+    report.provider = provider.baseUrl;
+  }
   // Complete the two native captures and native-native byte comparisons for
   // every selected fixture before any Harness process is launched.
   for (const fixture of selected) {
@@ -200,10 +222,11 @@ try {
     report.nativeHarness.push(comparison);
   }
 } finally {
-  if (provider) await provider.close();
-  // Raw captures survive; only our reproducible workspace/config/tmp are
-  // removed. Never remove another runner's root or a user cache/binary.
-  if (!options.existing) for (const fixture of selected) for (const name of ['workspace', 'state', 'tmp']) await rm(path.join(root, fixture.id, name), {recursive: true, force: true});
+  try {
+    if (provider) await provider.close();
+  } finally {
+    if (runtimeRoot) await rm(runtimeRoot, {recursive: true, force: true});
+  }
 }
 report.verdict = {
   nativeCapturesComplete: Object.entries(report.captures).filter(([key]) => key.includes('/native-')).every(([, receipt]) => receipt.validation),

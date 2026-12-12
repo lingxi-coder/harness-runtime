@@ -2482,6 +2482,22 @@ impl Tool for FileReadTool {
     fn search_hint(&self) -> Option<Utf16JsonProjection> {
         Some("read files, images, PDFs, notebooks".into())
     }
+
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        if bare {
+            definition.description = tool_api::apply_prompt_tool_override(
+                self.name(),
+                options,
+                self.search_hint().expect("Read has a search hint"),
+            );
+        }
+    }
+
     fn input_schema(&self) -> &Utf16JsonProjection {
         &INPUT_SCHEMA
     }
@@ -4780,6 +4796,31 @@ mod tests {
         assert!(
             !mc.contains("Truncated") && !mc.contains("File truncated"),
             "explicit limit must not emit a truncation note"
+        );
+    }
+
+    #[tokio::test]
+    async fn headless_read_changes_only_the_bare_description() {
+        let tmp = TempDir::new().unwrap();
+        let (ctx, _sink) = make_ctx(&tmp);
+        let tool = FileReadTool::new(ctx);
+        let options = PromptOptions::default();
+        let original = tool_api::wire::tool_to_wire(&tool, &options).await;
+        let mut projected = original.clone();
+        tool.project_headless_wire(false, &options, &mut projected);
+        assert_eq!(projected.description, original.description);
+        tool.project_headless_wire(true, &options, &mut projected);
+        assert_eq!(
+            projected.description.string_at(""),
+            Some("read files, images, PDFs, notebooks")
+        );
+        assert_ne!(projected.description, original.description);
+        assert_eq!(projected.input_schema, original.input_schema);
+        assert_eq!(
+            tool_api::wire::tool_to_wire(&tool, &options)
+                .await
+                .description,
+            original.description
         );
     }
 

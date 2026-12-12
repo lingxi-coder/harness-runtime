@@ -128,12 +128,23 @@ pub fn format_model_identity_with_rewrite(ctx: &SystemPromptContext, rewrite: bo
 /// Native `jCr`: stable model catalog and product guidance, without host facts.
 #[must_use]
 pub fn format_catalog(ctx: &SystemPromptContext, is_subagent: bool, rewrite: bool) -> String {
+    format_catalog_for_route(ctx, is_subagent, rewrite, false)
+}
+
+pub(super) fn format_catalog_for_route(
+    ctx: &SystemPromptContext,
+    is_subagent: bool,
+    rewrite: bool,
+    headless: bool,
+) -> String {
     let is_claude = lingxi_core::host::model_capabilities::normalize_model_id(&ctx.model)
         .starts_with("claude-");
     let mut sections = vec!["# Environment"];
     if is_claude {
         sections.push(if rewrite {
             MODEL_CATALOG_REWRITE
+        } else if headless {
+            include_str!("templates/claude-code-2.1.346/model-catalog-standard.md")
         } else {
             MODEL_CATALOG_STANDARD
         });

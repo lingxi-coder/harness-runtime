@@ -583,7 +583,11 @@ impl ConversationOrchestrator {
             id,
             row.payload.clone(),
             row.rendered.clone(),
-            "system",
+            if row.payload.string_at("/type") == Some("remote_session_change") {
+                "user"
+            } else {
+                "system"
+            },
         )
         .await;
         if let Some(kind) = row.payload.string_at("/type") {

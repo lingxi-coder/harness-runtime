@@ -1834,6 +1834,20 @@ pub async fn build_with_credential_stack(
     if cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli) {
         let ua = cfg.user_agent_environment.as_ref();
         let lookup = cfg.request_environment_lookup.as_ref();
+        let compatibility_version = cfg
+            .anthropic_compatible_version
+            .as_deref()
+            .unwrap_or(crate::headless::CLAUDE_CODE_REFERENCE_VERSION);
+        let identity = if compatibility_version == crate::headless::CLAUDE_CODE_REFERENCE_VERSION {
+            branding::native_sdk_prompt_role(
+                cfg.append_system_prompt
+                    .as_ref()
+                    .and_then(|prompt| prompt.string_at(""))
+                    .is_some_and(|text| !text.is_empty()),
+            )
+        } else {
+            orchestrator::prompt::locked_templates::HEADER
+        };
         let attribution_enabled = !lookup
             .and_then(|lookup| lookup.get("CLAUDE_CODE_ATTRIBUTION_HEADER"))
             .is_some_and(|value| {
@@ -1844,16 +1858,13 @@ pub async fn build_with_credential_stack(
             });
         service_built = service_built.with_native_system_prefix(
             lingxi_llm_client::providers::anthropic::system_prompt::NativeSystemPrefix {
-                compatibility_version: cfg
-                    .anthropic_compatible_version
-                    .clone()
-                    .unwrap_or_else(|| crate::headless::CLAUDE_CODE_REFERENCE_VERSION.into()),
+                compatibility_version: compatibility_version.to_owned(),
                 entrypoint: ua
                     .and_then(|ua| ua.entrypoint.clone())
                     .unwrap_or_else(|| "unknown".into()),
                 host_identity:
                     lingxi_llm_client::providers::anthropic::system_prompt::PromptText::from_string(
-                        orchestrator::prompt::locked_templates::HEADER,
+                        identity,
                     ),
                 attribution_enabled,
                 assume_first_party_base_url: lookup
@@ -1940,6 +1951,12 @@ pub async fn build_with_credential_stack(
     };
     let mut orch_cfg = OrchestratorConfig::default();
     orch_cfg.bare = cfg.customization_gates.bare;
+    if cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli) {
+        let settings = &effective_settings.settings;
+        orch_cfg.headless_git.attribution = settings.attribution.clone();
+        orch_cfg.headless_git.include_co_authored_by = settings.include_co_authored_by;
+        orch_cfg.headless_git.include_git_instructions = settings.include_git_instructions;
+    }
     orch_cfg.model_catalog_restriction =
         llm_runtime::model::allowlist::catalog_restriction_from_settings(
             !managed_snapshot.read_failed(),

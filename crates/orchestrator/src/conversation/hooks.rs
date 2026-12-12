@@ -1321,6 +1321,13 @@ impl ConversationOrchestrator {
         {
             return None;
         }
+        Self::render_hook_success(message_id, attachment)
+    }
+
+    pub(crate) fn render_hook_success(
+        message_id: MessageId,
+        attachment: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    ) -> Option<ConversationMessage> {
         let hook_name = ExactHookText::from_json_projection(attachment, "/hookName")?;
         let content = ExactHookText::from_json_projection(attachment, "/content")?;
         if content.is_empty() {

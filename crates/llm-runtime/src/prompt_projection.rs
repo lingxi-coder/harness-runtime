@@ -55,6 +55,15 @@ fn project_system(
         prompt::project_classifier_system_blocks(&request.input.system, profile, protocol, policy)
     } else {
         use lingxi_llm_client::providers::anthropic::request_policy::AnthropicRequestKind;
+        if request.execution.anthropic_request_kind == AnthropicRequestKind::Main
+            && protocol == wire::ProtocolFamily::AnthropicMessages
+        {
+            if let Some(blocks) =
+                project_gateway_boundary(context, profile, &request.input.model, &policy)
+            {
+                return Some(blocks);
+            }
+        }
         let include_native_identity = request.execution.anthropic_request_kind
             == AnthropicRequestKind::Main
             || (request.execution.anthropic_request_kind == AnthropicRequestKind::SideQuery
@@ -68,12 +77,19 @@ fn project_system(
             .and_then(|(prefix, attribution)| {
                 profile.map(|profile| {
                     if include_native_identity {
-                        prompt::prepend_native_system_prefix(
+                        let mut prefixed = prompt::prepend_native_system_prefix(
                             context.system.as_ref(),
                             prefix,
                             attribution,
                             profile,
-                        )
+                        );
+                        if request.execution.anthropic_request_kind == AnthropicRequestKind::Main
+                            && prefix.compatibility_version
+                                == crate::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION
+                        {
+                            remove_replaced_host_role(context.system.as_ref(), &mut prefixed);
+                        }
+                        prefixed
                     } else {
                         prompt::prepend_native_attribution(
                             context.system.as_ref(),
@@ -98,6 +114,101 @@ fn project_system(
             })
     };
     Some(projection)
+}
+
+/// The SDK prepends the wire role before the complete stored vector. A
+/// generated prompt can already start with its own typed host role. Remove
+/// just that element from the projection, preserving the original snapshot,
+/// caller-supplied text, and any later references to the host.
+fn remove_replaced_host_role(
+    source: Option<&prompt::SystemPromptInput>,
+    prefixed: &mut prompt::SystemPromptInput,
+) {
+    use prompt::SystemPromptInput::SourceVector;
+    let Some(SourceVector {
+        elements: original,
+        host_branding_identity: Some(role),
+        ..
+    }) = source
+    else {
+        return;
+    };
+    let SourceVector { elements, .. } = prefixed else {
+        return;
+    };
+    let Some(first) = elements.len().checked_sub(original.len()) else {
+        return;
+    };
+    if first > 0 && original.first() == Some(role) && elements.get(first) == Some(role) {
+        elements.remove(first);
+    }
+}
+
+/// An explicit boundary splits a custom gateway prompt into two cacheable
+/// blocks even when global cache scope is unavailable. Keep UTF-16 source
+/// units and the SDK's selected TTL for both measurement and generation.
+fn project_gateway_boundary(
+    context: &crate::PromptCacheRequestContext,
+    profile: Option<&wire::ProviderProfile>,
+    model: &str,
+    policy: &prompt::CachePolicy,
+) -> Option<Vec<prompt::EncodedSystemBlock>> {
+    let (prefix, attribution) = context.native_system_prefix.as_ref()?;
+    let profile = profile?;
+    let prompt::SystemPromptInput::CustomPrompt { text } = context.system.as_ref()? else {
+        return None;
+    };
+    if prefix.compatibility_version != crate::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION
+        || profile.provider_id.as_str() != "anthropic"
+        || prefix.checksum_placeholder_enabled(profile)
+        || !text.display_text().contains(prompt::DYNAMIC_BOUNDARY)
+    {
+        return None;
+    }
+    let parsed = crate::service::native_custom_system_prompt(text.clone());
+    let prompt::SystemPromptInput::NativeCustomPrompt {
+        source_elements, ..
+    } = &parsed
+    else {
+        return None;
+    };
+    // One-sided markers only remove the marker line. With two non-empty
+    // sides the cache points move from the role and body to the two sides.
+    let parts = match source_elements.as_slice() {
+        [before, boundary, after] if boundary.equals_ascii(prompt::DYNAMIC_BOUNDARY) => {
+            Some((before, after))
+        }
+        _ => None,
+    };
+    let source = prompt::prepend_native_system_prefix(
+        parts.is_none().then_some(&parsed),
+        prefix,
+        attribution,
+        profile,
+    );
+    let mut blocks = prompt::project_system_prompt(
+        &source,
+        Some(profile),
+        model,
+        profile.protocol,
+        policy.clone(),
+    );
+    if let Some((before, after)) = parts {
+        let cache = blocks.last_mut()?.cache_breakpoint.take();
+        let mut tail = vec![u16::from(b'\n'); 2];
+        tail.extend_from_slice(after.utf16_code_units());
+        for units in [before.utf16_code_units(), tail.as_slice()] {
+            let index = blocks.len();
+            blocks.push(prompt::EncodedSystemBlock {
+                block: wire::SystemBlock::from_utf16_code_units(units),
+                cache_breakpoint: cache.clone().map(|point| wire::CacheBreakpoint {
+                    position: wire::CachePosition::System { index },
+                    ..point
+                }),
+            });
+        }
+    }
+    Some(blocks)
 }
 
 /// Hashing/approximation needs only projected system text. Keep opaque message
@@ -187,4 +298,32 @@ pub(crate) fn for_count<'a>(
     let mut projected = request.clone();
     apply_system(&mut projected, profile, protocol, policy, false);
     Cow::Owned(projected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prompt::{PromptText, SystemPromptInput};
+    use super::remove_replaced_host_role;
+
+    #[test]
+    fn headless_role_replaces_only_the_declared_leading_host_identity() {
+        let host = PromptText::from_string("host role");
+        let wire = PromptText::from_string("wire role");
+        let original = SystemPromptInput::source_vector(
+            vec![host.clone(), host.clone()],
+            None,
+            Some(host.clone()),
+        );
+        let mut prefixed = SystemPromptInput::source_vector(
+            vec![wire.clone(), host.clone(), host.clone()],
+            None,
+            Some(wire.clone()),
+        );
+        remove_replaced_host_role(Some(&original), &mut prefixed);
+        let expected =
+            SystemPromptInput::source_vector(vec![wire.clone(), host.clone()], None, Some(wire));
+        assert_eq!(prefixed, expected);
+        remove_replaced_host_role(Some(&SystemPromptInput::custom_prompt(host)), &mut prefixed);
+        assert_eq!(prefixed, expected);
+    }
 }

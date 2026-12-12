@@ -289,6 +289,15 @@ impl Tool for ReadMcpResourceDirTool {
         Some("readMcpResourceDir")
     }
 
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        crate::mcp_tool::project_resource_wire(self, bare, options, definition);
+    }
+
     fn input_schema(&self) -> &UJP {
         &INPUT_SCHEMA
     }

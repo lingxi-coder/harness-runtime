@@ -64,6 +64,31 @@ impl hooks::HookAttachmentSink for JsonlHookAttachmentSink {
             tracing::warn!("discarding invalid exact hook attachment projection");
             return;
         }
+        if orch.config.print
+            && !orch.config.bare
+            && attachment.string_at("/type") == Some("hook_success")
+            && attachment.string_at("/hookEvent") == Some("SessionStart")
+        {
+            let (model, profile) = orch.current_prompt_route().await;
+            if orch
+                .api
+                .uses_headless_announcement_row(&model, profile.as_deref())
+            {
+                if let Some(row) = ConversationOrchestrator::render_hook_success(
+                    lingxi_core::types::MessageId::new(),
+                    &attachment,
+                ) {
+                    orch.register_mod_persisted_attachment(
+                        &row,
+                        "hook_success",
+                        serde_json::json!({"kind":"hook","event":"SessionStart"}),
+                    )
+                    .await;
+                    orch.persist_model_reminder(row, attachment).await;
+                    return;
+                }
+            }
+        }
         orch.persist_hook_attachment_to_jsonl(attachment).await;
     }
 

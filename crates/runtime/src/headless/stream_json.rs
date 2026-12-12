@@ -3,8 +3,8 @@
 //! Implements the `OutputStream` trait as a NDJSON writer that emits
 //! claude-code-compatible frames to stdout during a `-p` run:
 //!
-//! 1. `system/init`  — emitted once before the turn (call `emit_init()`).
-//! 2. `system/status` — emitted once before the API call (call `emit_status()`).
+//! 1. `system/init` — emitted before an admitted query.
+//! 2. `system/status` — emitted at provider dispatch when forwarding partial messages.
 //! 3. `assistant` — accepted rows stream per block with their durable transcript identity.
 //! 4. `user` — tool_result echo, emitted by `emit_tool_result()`.
 //! 5. `result` — emitted at the end via `emit_result_success()` / `emit_result_error()`.
@@ -1098,6 +1098,8 @@ pub struct StreamJsonResultMetadata {
 
 #[derive(Default)]
 struct QueryResponseTiming {
+    // Init supplies the session UUID before the synchronous dispatch observer runs.
+    requesting_session_id: Option<String>,
     started: Option<std::time::Instant>,
     first_request: Option<std::time::Instant>,
     first_confirmed_request: Option<std::time::Instant>,
@@ -1761,7 +1763,28 @@ impl StreamJsonStream {
     /// the real session_id, tool list, model, etc.
     pub async fn set_init_params(&self, params: StreamJsonInitParams) {
         *self.session_id.lock().await = params.session_id.clone();
+        if self.output_mode == StreamJsonOutputMode::Ndjson
+            && self.include_partial_messages.load(Ordering::Relaxed)
+        {
+            self.response_timing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .requesting_session_id = Some(params.session_id.clone());
+        }
         *self.init_params.lock().await = Some(params);
+    }
+
+    pub(super) fn emit_ui_invalidation(&self, session_id: &str, written_at: jiff::Timestamp) {
+        if self.output_mode == StreamJsonOutputMode::Ndjson {
+            self.enqueue(&json!({
+                "type": "system",
+                "subtype": "ui_invalidate",
+                "event": "ui.render",
+                "uuid": uuid::Uuid::new_v4().to_string(),
+                "session_id": session_id,
+                "written_at": format!("{written_at:.3}"),
+            }));
+        }
     }
 
     /// Emit the `system/init` frame. Called once before `run_turn`.
@@ -1885,23 +1908,15 @@ impl StreamJsonStream {
         }
     }
 
-    /// Emit the `system/status` frame (status: "requesting"). Called just
-    /// before the API turn starts.
-    /// No-op when `suppress_frames` is true.
-    pub async fn emit_status(&self) {
-        if self.suppress_frames {
-            return;
-        }
-        let uuid = uuid::Uuid::new_v4().to_string();
-        let session_id = self.session_id.lock().await.clone();
-        let frame = json!({
+    fn enqueue_requesting_status(&self, session_id: &str) {
+        self.enqueue(&json!({
             "type": "system",
             "subtype": "status",
             "status": "requesting",
-            "uuid": uuid,
-            "session_id": session_id
-        });
-        self.enqueue(&frame);
+            "session_id": session_id,
+            "uuid": uuid::Uuid::new_v4().to_string(),
+            "written_at": format!("{:.3}", jiff::Timestamp::now()),
+        }));
     }
 
     /// Claude Code 2.1.261 `$Ke` maps this explicit SDK subset in order.
@@ -2143,17 +2158,9 @@ impl StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        let timestamp = format!("{:.3}", jiff::Timestamp::now());
-        if self.output_mode == StreamJsonOutputMode::Ndjson {
-            self.enqueue(&json!({
-                "type": "system",
-                "subtype": "ui_invalidate",
-                "event": "ui.render",
-                "uuid": uuid::Uuid::new_v4().to_string(),
-                "session_id": session_id,
-                "written_at": timestamp,
-            }));
-        }
+        let written_at = jiff::Timestamp::now();
+        self.emit_ui_invalidation(&session_id, written_at);
+        let timestamp = format!("{written_at:.3}");
         let mut frame = Self::build_compact_error_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
@@ -3001,10 +3008,12 @@ impl StreamJsonStream {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
-        *self
+        let mut timing = self
             .response_timing
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = QueryResponseTiming {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *timing = QueryResponseTiming {
+            requesting_session_id: timing.requesting_session_id.take(),
             started: Some(std::time::Instant::now()),
             ..Default::default()
         };
@@ -3753,10 +3762,21 @@ impl OutputStream for StreamJsonStream {
             .is_some()
     }
     fn note_response_timing(&self, event: ResponseTimingEvent, at: std::time::Instant) {
-        self.response_timing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .observe(event, at);
+        let requesting_session_id = {
+            let mut timing = self
+                .response_timing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            timing.observe(event, at);
+            if event == ResponseTimingEvent::RequestStarted && timing.started.is_some() {
+                timing.requesting_session_id.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(session_id) = requesting_session_id {
+            self.enqueue_requesting_status(&session_id);
+        }
     }
     fn note_first_request_input_tokens(&self, input_tokens: u64) {
         let mut clock = self
@@ -9246,7 +9266,8 @@ mod verbose_json_tests {
         let bytes = Arc::new(StdMutex::new(Vec::new()));
         let stream =
             StreamJsonStream::new_json_mode_placeholder(Output::new(CapturedWriter(bytes.clone())));
-        stream.emit_status().await;
+        stream.begin_query_timing();
+        stream.note_response_timing(ResponseTimingEvent::RequestStarted, std::time::Instant::now());
         stream
             .emit_text(&Utf16JsonProjection::from("collected text"))
             .await;

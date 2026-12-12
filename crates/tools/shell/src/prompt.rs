@@ -735,8 +735,9 @@ fn commit_and_pr_instructions(
     precommit_suggestion: &str,
     attribution: &AttributionTexts,
     markers: &AttributionMarkers,
+    headless_git: Option<bool>,
 ) -> String {
-    if !should_include_git_instructions() {
+    if !headless_git.unwrap_or_else(should_include_git_instructions) {
         return String::new();
     }
 
@@ -748,17 +749,19 @@ fn commit_and_pr_instructions(
     // Note the THREE-space indent on both commit slots — the oracle indents them
     // to match the surrounding numbered-step / HEREDOC body, and the PR footer is
     // NOT indented.
-    let commit_marker = if attribution.commit_units.is_empty() {
+    let commit_marker = if headless_git.is_some() || attribution.commit_units.is_empty() {
         String::new()
     } else {
         markers.commit.clone()
     };
-    let pr_marker = if attribution.pr_units.is_empty() {
+    let pr_marker = if headless_git.is_some() || attribution.pr_units.is_empty() {
         String::new()
     } else {
         markers.pr.clone()
     };
-    let commit_step_suffix = if commit_marker.is_empty() {
+    let commit_step_suffix = if headless_git.is_some() {
+        ", ending with the attribution lines given in the conversation's system-reminder, when one is present.".to_owned()
+    } else if commit_marker.is_empty() {
         ".".to_string()
     } else {
         format!(" ending with:\n   {commit_marker}")
@@ -849,7 +852,7 @@ IMPORTANT: When the user asks you to create a pull request, follow these steps c
 3. Run the following commands in parallel:
    - Create new branch if needed
    - Push to remote with -u flag if needed
-   - Create PR using gh pr create with the format below. Use a HEREDOC to pass the body to ensure correct formatting.
+   - Create PR using gh pr create with the format below. Use a HEREDOC to pass the body to ensure correct formatting.{PR_GUIDANCE}
 <example>
 gh pr create --title \"the pr title\" --body \"$(cat <<'EOF'
 ## Summary
@@ -872,6 +875,9 @@ Important:
         .replace("{COMMIT_STEP_SUFFIX}", &commit_step_suffix)
         .replace("{COMMIT_HEREDOC_SUFFIX}", &commit_heredoc_suffix)
         .replace("{PR_BODY_SUFFIX}", &pr_body_suffix)
+        .replace("{PR_GUIDANCE}", if headless_git.is_some() {
+            " End the body with the attribution lines given in the conversation's system-reminder, when one is present."
+        } else { "" })
         .replace(
             "{PRECOMMIT_SUGGESTION}",
             &if precommit_suggestion.is_empty() {
@@ -890,13 +896,14 @@ Important:
 /// `BuiltinToolContext::sandbox_runtime`.
 #[must_use]
 pub fn simple_prompt(sandbox: &SandboxRuntimeConfig) -> Utf16JsonProjection {
-    simple_prompt_with_precommit(sandbox, "")
+    simple_prompt_with_precommit(sandbox, "", None)
 }
 
 /// Build the verbose Bash description with the session's precommit guidance.
 pub(crate) fn simple_prompt_with_precommit(
     sandbox: &SandboxRuntimeConfig,
     precommit_suggestion: &str,
+    headless_git: Option<bool>,
 ) -> Utf16JsonProjection {
     let attribution = attribution_texts();
     let sandbox_text = sandbox_section(sandbox);
@@ -982,7 +989,8 @@ pub(crate) fn simple_prompt_with_precommit(
     lines.extend(prepend_bullets(&instruction_items));
     lines.push(sandbox_text);
 
-    let git = commit_and_pr_instructions(precommit_suggestion, &attribution, &markers);
+    let git =
+        commit_and_pr_instructions(precommit_suggestion, &attribution, &markers, headless_git);
     if !git.is_empty() {
         lines.push(String::new());
         lines.push(git);
@@ -1030,8 +1038,9 @@ fn concise_git_section(
     precommit_suggestion: &str,
     attribution: &AttributionTexts,
     markers: &AttributionMarkers,
+    headless_git: Option<bool>,
 ) -> String {
-    if !should_include_git_instructions() {
+    if !headless_git.unwrap_or_else(should_include_git_instructions) {
         return String::new();
     }
     let mut section = format!("# Git\n\
@@ -1041,13 +1050,15 @@ fn concise_git_section(
      - Commit or push only when the user asks. If on the default branch, branch first.");
 
     let mut attribution_lines: Vec<String> = Vec::new();
-    if !attribution.commit_units.is_empty() {
+    if headless_git.is_some() {
+        attribution_lines.push("- End git commit messages and PR bodies with the attribution lines given in the conversation's system-reminder, when one is present.".into());
+    } else if !attribution.commit_units.is_empty() {
         attribution_lines.push(format!(
             "- End git commit messages with:\n{}",
             markers.commit
         ));
     }
-    if !attribution.pr_units.is_empty() {
+    if headless_git.is_none() && !attribution.pr_units.is_empty() {
         attribution_lines.push(format!("- End PR bodies with:\n{}", markers.pr));
     }
     if !attribution_lines.is_empty() {
@@ -1129,7 +1140,7 @@ pub(crate) fn simple_prompt_concise_with_precommit(
     sandbox: &SandboxRuntimeConfig,
     precommit_suggestion: &str,
 ) -> Utf16JsonProjection {
-    simple_prompt_concise_with_bundle(sandbox, precommit_suggestion, true)
+    simple_prompt_concise_with_bundle(sandbox, precommit_suggestion, true, None)
 }
 
 /// Generic Lean keeps explicit user attribution and supplies no Claude-branded
@@ -1138,6 +1149,7 @@ pub(crate) fn simple_prompt_concise_with_bundle(
     sandbox: &SandboxRuntimeConfig,
     precommit_suggestion: &str,
     native: bool,
+    headless_git: Option<bool>,
 ) -> Utf16JsonProjection {
     let attribution = if native {
         attribution_texts()
@@ -1190,7 +1202,7 @@ pub(crate) fn simple_prompt_concise_with_bundle(
     }
 
     // `n=$Up(e)` — CONCISE git section, preceded by a blank line when non-empty.
-    let git = concise_git_section(precommit_suggestion, &attribution, &markers);
+    let git = concise_git_section(precommit_suggestion, &attribution, &markers, headless_git);
     if !git.is_empty() {
         lines.push(String::new());
         lines.push(git);
@@ -1259,6 +1271,22 @@ mod tests {
     }
 
     #[test]
+    fn headless_git_uses_reminder_guidance_in_both_shell_templates() {
+        let sandbox = disabled_sandbox();
+        for text in [
+            simple_prompt_with_precommit(&sandbox, "", Some(true)),
+            simple_prompt_concise_with_bundle(&sandbox, "", true, Some(true)),
+        ] {
+            let body = text.string_at("").unwrap();
+            assert!(body.contains("attribution lines given in the conversation's system-reminder"));
+            assert!(!body.contains("Co-Authored-By:"));
+            assert!(!body.contains("Generated with ["));
+        }
+        let disabled = simple_prompt_concise_with_bundle(&sandbox, "", true, Some(false));
+        assert!(!disabled.string_at("").unwrap().contains("# Git"));
+    }
+
+    #[test]
     fn git_sections_match_native_319() {
         let _guard = env_lock();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -1281,9 +1309,9 @@ mod tests {
                 };
                 let markers = AttributionMarkers::choose(&[]);
                 let text = if lean {
-                    concise_git_section("", &attribution, &markers)
+                    concise_git_section("", &attribution, &markers, None)
                 } else {
-                    commit_and_pr_instructions("", &attribution, &markers)
+                    commit_and_pr_instructions("", &attribution, &markers, None)
                 };
                 let actual = prompt_text(project_prompt_with_attribution(
                     &text,
@@ -1924,12 +1952,12 @@ mod tests {
         lingxi_core::host::session_flags::set_attribution(None, None);
         lingxi_core::host::session_flags::set_include_co_authored_by(None);
         lingxi_core::host::session_flags::set_include_git_instructions(Some(true));
-        let generic = simple_prompt_concise_with_bundle(&disabled_sandbox(), "", false);
+        let generic = simple_prompt_concise_with_bundle(&disabled_sandbox(), "", false, None);
         lingxi_core::host::session_flags::set_attribution(
             Some("Co-Authored-By: Project Bot <bot@example.com>".into()),
             Some("Project PR footer".into()),
         );
-        let custom = simple_prompt_concise_with_bundle(&disabled_sandbox(), "", false);
+        let custom = simple_prompt_concise_with_bundle(&disabled_sandbox(), "", false, None);
         lingxi_core::host::session_flags::set_attribution(saved_attribution.0, saved_attribution.1);
         lingxi_core::host::session_flags::set_include_co_authored_by(saved_author);
         lingxi_core::host::session_flags::set_include_git_instructions(saved_git);

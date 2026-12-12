@@ -1,0 +1,16 @@
+{
+  "version": "2.1.346",
+  "platform": "darwin-arm64",
+  "binary": {
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.346/darwin-arm64/claude",
+    "sha256": "65f4f3b6c732e4207d2aec33a56242f7d56174de531c76ac7ac5af402dc62136",
+    "size": 319535184,
+    "verifiedVersionOutput": "2.1.346 (Claude Code)\n"
+  },
+  "provenance": {
+    "manifest": "https://downloads.claude.ai/claude-code-releases/2.1.346/manifest.json",
+    "manifestSha256": "f163870946678dae1a93b7361df2a312e90a81a5cd0f35b8eec02df7cc0eeb13",
+    "manifestSigner": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+    "platformSignatureVerified": true
+  }
+}

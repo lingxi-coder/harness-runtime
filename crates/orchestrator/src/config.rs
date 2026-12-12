@@ -151,6 +151,26 @@ pub fn sanitize_query_source(raw: &str) -> &str {
     }
 }
 
+/// Effective settings for request-local headless Git guidance.
+#[derive(Debug, Clone, Default)]
+pub struct HeadlessGitSettings {
+    pub attribution: Option<lingxi_core::settings::schema::Attribution>,
+    pub include_co_authored_by: Option<bool>,
+    pub include_git_instructions: Option<bool>,
+}
+
+impl HeadlessGitSettings {
+    #[must_use]
+    pub fn instructions_enabled(&self) -> bool {
+        let (product, legacy) = branding::git_instructions_env_keys();
+        lingxi_core::host::env::var_with_legacy(product, legacy)
+            .as_deref()
+            .map_or(self.include_git_instructions.unwrap_or(true), |value| {
+                !lingxi_core::host::env::is_env_truthy(Some(value))
+            })
+    }
+}
+
 /// Runtime configuration for [`crate::ConversationOrchestrator`].
 //
 // Independent feature/auth flags — claude-code carries these as separate
@@ -235,6 +255,10 @@ pub struct OrchestratorConfig {
     /// producers while retaining task completion delivery through its owner.
     #[serde(default)]
     pub bare: bool,
+
+    /// Host-owned snapshot, independent from provider profiles.
+    #[serde(skip)]
+    pub headless_git: HeadlessGitSettings,
 
     /// CLI `--exclude-dynamic-system-prompt-sections`. When `true`, the
     /// per-machine `env_block` (cwd / env info / git status / OS / shell) is
@@ -601,6 +625,7 @@ impl Default for OrchestratorConfig {
             append_system_prompt: None,
             context_rendering: lingxi_core::host::instructions::InstructionRendering::Announced,
             bare: false,
+            headless_git: Default::default(),
             exclude_dynamic_system_prompt_sections: false,
             interactive_permissions: false,
             interactive_session: false,
@@ -726,6 +751,7 @@ mod tests {
             append_system_prompt: Some("append".into()),
             context_rendering: lingxi_core::host::instructions::InstructionRendering::Announced,
             bare: false,
+            headless_git: Default::default(),
             exclude_dynamic_system_prompt_sections: false,
             interactive_permissions: true,
             interactive_session: true,

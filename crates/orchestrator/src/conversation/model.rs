@@ -3175,6 +3175,15 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
                         .to_string()
                     })
             }
+            LlmError::PermissionDenied { .. }
+                if err.http_status() == Some(403)
+                    && err.native_anthropic_error_facts().is_some_and(|facts| {
+                        facts.protocol == llm_runtime::ProtocolFamily::AnthropicMessages
+                            && facts.provider_id.as_str() == "anthropic"
+                    }) =>
+            {
+                format!("API Error: {}", llm_runtime::error_display_text(err))
+            }
             // TERMINAL 401/403 arm (@230607344). Every specific auth branch
             // above declined, so the oracle still renders an `API Error:` line
             // carrying the provider detail rather than falling through to the

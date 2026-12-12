@@ -2,8 +2,7 @@
 
 use crate::dispatch_header::{DispatchAttempt, DispatchHeaderState};
 use crate::model::betas::{
-    apply_beta_header_with_auth_and_custom, bedrock_extra_body_betas, BetaContext, Endpoint,
-    Provider,
+    apply_message_betas, bedrock_extra_body_betas, BetaContext, Endpoint, Provider,
 };
 use crate::service::anthropic::endpoint::{
     native_custom_beta_provider_route, native_mctc_disabled_by_process_mode,
@@ -255,6 +254,11 @@ impl ApiService {
         &self,
         prepared: &crate::PreparedLlmCall,
     ) -> Vec<String> {
+        if prepared.route.protocol == crate::ProtocolFamily::AnthropicMessages
+            && prepared.request_auth != crate::AuthStrategy::ApiKey
+        {
+            return Vec::new();
+        }
         let Some(provider) = native_custom_beta_provider_route(
             &prepared.route.resolved_route.provider_id,
             prepared.route.protocol,
@@ -377,13 +381,14 @@ impl ApiService {
             // structured-output beta belongs in this snapshot. The SDK's
             // fixed `iNe` registry still decides whether it can be rejected.
             let custom_betas = self.custom_cli_betas_for_header(prepared);
-            apply_beta_header_with_auth_and_custom(
+            apply_message_betas(
                 &mut candidate_request,
                 provider,
                 endpoint,
                 &context,
                 self.effective_subscriber().is_subscriber,
                 &custom_betas,
+                self.headless_gateway_betas(prepared),
             );
         }
 
@@ -536,6 +541,9 @@ impl ApiService {
     ) -> Option<lingxi_core::types::utf16_json::Utf16JsonProjection> {
         let route_admitted = prepared.route.protocol == crate::ProtocolFamily::FoundryClaude
             || self.native_anthropic_request_selected(prepared);
+        // Headless controls remain in effect until superseded. Carry the
+        // effective value into the assistant transcript even on later turns.
+        let inherit_history = self.headless_messages_selected(prepared);
         (prepared.anthropic_request_kind
             == lingxi_llm_client::providers::anthropic::request_policy::AnthropicRequestKind::Main
             && route_admitted
@@ -546,7 +554,9 @@ impl ApiService {
             crate::protocol::json_array_items(&prepared.provider_request.body_json, "/messages")?
                 .into_iter()
                 .rev()
-                .take_while(|message| message.string_at("/role").as_deref() != Some("user"))
+                .take_while(|message| {
+                    inherit_history || message.string_at("/role").as_deref() != Some("user")
+                })
                 .filter(|message| {
                     message.string_at("/role").as_deref() == Some("system")
                         && (prepared.route.protocol != crate::ProtocolFamily::FoundryClaude
@@ -640,6 +650,179 @@ impl ApiService {
                 &mut prepared.provider_request.json_string_overrides,
             )
             .map_err(crate::upstream::error)
+    }
+
+    pub(super) fn headless_messages_selected(&self, prepared: &crate::PreparedLlmCall) -> bool {
+        Self::is_main_anthropic_beta_request(prepared)
+            && self
+                .anthropic
+                .native_system_prefix
+                .as_ref()
+                .is_some_and(|prefix| {
+                    prefix.compatibility_version
+                        == crate::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION
+                })
+            && self.native_anthropic_request_selected(prepared)
+    }
+
+    /// The rejection snapshot and both dispatch paths must select the same list.
+    fn headless_gateway_betas(&self, prepared: &crate::PreparedLlmCall) -> bool {
+        self.headless_messages_selected(prepared)
+            && self
+                .anthropic
+                .native_system_prefix
+                .as_ref()
+                .is_some_and(|prefix| !prefix.assume_first_party_base_url)
+            && !Self::native_first_party_endpoint(prepared)
+    }
+
+    /// An announcement is a typed text block on its first send. Once an
+    /// assistant has answered it, the single unadorned text becomes scalar.
+    /// Keep extra attributes, cache markers and all caller overrides intact.
+    fn project_historical_announcement(
+        request: &mut crate::ProviderRequest,
+    ) -> Result<(), LlmError> {
+        use lingxi_llm_client::protocol::JsonPayload;
+        let Some(mut messages) = crate::protocol::json_array_items(&request.body_json, "/messages")
+        else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for index in 0..messages.len().saturating_sub(1) {
+            let row = &messages[index];
+            if row.string_at("/role").as_deref() != Some("system")
+                || row.string_at("/output_config/effort").is_none()
+                || row.array_len("/content") != Some(1)
+                || row.object_len("/content/0") != Some(2)
+                || row.string_at("/content/0/type").as_deref() != Some("text")
+                || messages[index + 1].string_at("/role").as_deref() != Some("assistant")
+            {
+                continue;
+            }
+            let Some(text) = row
+                .payload_at("/content/0/text")
+                .filter(JsonPayload::is_root_string)
+            else {
+                continue;
+            };
+            messages[index] = row
+                .with_object_field("content", &text)
+                .map_err(crate::upstream::error)?;
+            let path = format!("/messages/{index}/content");
+            if let Some(units) = request
+                .json_string_overrides
+                .remove(&format!("{path}/0/text"))
+            {
+                request.json_string_overrides.insert(path, units);
+            }
+            changed = true;
+        }
+        if changed {
+            let content = JsonPayload::array_from_items(&messages, request.json_encoding)
+                .map_err(crate::upstream::error)?;
+            request.body_json = request
+                .body_json
+                .with_object_field("messages", &content)
+                .map_err(crate::upstream::error)?;
+        }
+        Ok(())
+    }
+
+    /// On headless main turns with mid-conversation tool changes, the
+    /// deferred slot precedes the last inline tool (the cache boundary).
+    /// Add it after beta selection: it is neither a searchable tool nor a
+    /// reason to enable advanced tool use.
+    fn add_headless_deferred_slot(request: &mut crate::ProviderRequest) -> Result<(), LlmError> {
+        use super::foundry::{
+            NATIVE_DEFERRED_TOOL_PLACEHOLDER_DESCRIPTION as DESCRIPTION,
+            NATIVE_DEFERRED_TOOL_PLACEHOLDER_NAME as NAME,
+        };
+        use lingxi_llm_client::protocol::JsonPayload;
+        let Some(mut tools) = crate::protocol::json_array_items(&request.body_json, "/tools")
+        else {
+            return Ok(());
+        };
+        if tools.is_empty()
+            || tools.iter().any(|tool| {
+                tool.bool_at("/defer_loading") == Some(true)
+                    || tool.string_at("/name").as_deref() == Some(NAME)
+            })
+        {
+            return Ok(());
+        }
+        let slot = JsonPayload::from_generated_value(&serde_json::json!({
+            "name": NAME, "description": DESCRIPTION,
+            "input_schema": {"type": "object", "properties": {}},
+            "defer_loading": true
+        }))
+        .expect("static placeholder schema");
+        let last = tools.len() - 1;
+        tools.insert(last, slot);
+        let payload = JsonPayload::array_from_items(&tools, request.json_encoding)
+            .map_err(crate::upstream::error)?;
+        request.body_json = request
+            .body_json
+            .with_object_field("tools", &payload)
+            .map_err(crate::upstream::error)?;
+        // Only the last element moved. Preserve source-backed string units
+        // including any unpaired surrogate in a dynamic schema.
+        let prefix = format!("/tools/{last}/");
+        let moved = request
+            .json_string_overrides
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in moved {
+            if let Some(units) = request.json_string_overrides.remove(&key) {
+                let destination = format!("/tools/{}/{}", last + 1, &key[prefix.len()..]);
+                request.json_string_overrides.insert(destination, units);
+            }
+        }
+        Ok(())
+    }
+
+    /// Attach the headless entrypoint to the admitted Anthropic gateway request.
+    fn apply_gateway_entrypoint(
+        &self,
+        prepared: &mut crate::PreparedLlmCall,
+    ) -> Result<(), LlmError> {
+        use lingxi_llm_client::protocol::JsonPayload;
+
+        let Some(prefix) = self
+            .anthropic
+            .native_system_prefix
+            .as_ref()
+            .filter(|prefix| prefix.attribution_enabled && !prefix.assume_first_party_base_url)
+        else {
+            return Ok(());
+        };
+        if !self.native_anthropic_request_selected(prepared)
+            || Self::native_first_party_endpoint(prepared)
+        {
+            return Ok(());
+        }
+        let body = &mut prepared.provider_request.body_json;
+        let Some(metadata) = body.payload_at("/metadata") else {
+            return Ok(());
+        };
+        let Some(identity) = metadata
+            .string_at("/user_id")
+            .and_then(|source| JsonPayload::parse(&source).ok())
+            .filter(JsonPayload::is_root_object)
+        else {
+            return Ok(());
+        };
+        let identity = identity
+            .with_object_field("cc_entrypoint", &JsonPayload::string(&prefix.entrypoint))
+            .map_err(crate::upstream::error)?;
+        let metadata = metadata
+            .with_object_field("user_id", &JsonPayload::string(identity.as_json_source()))
+            .map_err(crate::upstream::error)?;
+        *body = body
+            .with_object_field("metadata", &metadata)
+            .map_err(crate::upstream::error)?;
+        Ok(())
     }
 
     /// Apply the main/side extra-body policy after automatic fields and beta
@@ -786,13 +969,15 @@ impl ApiService {
                     ),
             );
             let custom_betas = self.custom_cli_betas_for_header(prepared);
-            apply_beta_header_with_auth_and_custom(
+            let headless_gateway = self.headless_gateway_betas(prepared);
+            apply_message_betas(
                 &mut prepared.provider_request,
                 provider,
                 endpoint,
                 &ctx,
                 self.effective_subscriber().is_subscriber,
                 &custom_betas,
+                headless_gateway,
             );
         }
         Self::apply_structured_output_beta(prepared);
@@ -818,6 +1003,28 @@ impl ApiService {
             dispatch.context_hint_beta,
             display_updates_applied,
         )?;
+        self.apply_gateway_entrypoint(prepared)?;
+        if self.headless_messages_selected(prepared) {
+            Self::project_historical_announcement(&mut prepared.provider_request)?;
+            if !native_mctc_disabled_by_process_mode()
+                && prepared
+                    .provider_request
+                    .headers
+                    .get("anthropic-beta")
+                    .is_some_and(|header| {
+                        header
+                            .split(',')
+                            .any(|beta| beta == crate::model::betas::MID_CONVERSATION_TOOL_CHANGES)
+                    })
+                && !prepared.extra_body.as_ref().is_some_and(|extra| {
+                    lingxi_llm_client::providers::anthropic::request_policy::has_field(
+                        extra, "tools",
+                    )
+                })
+            {
+                Self::add_headless_deferred_slot(&mut prepared.provider_request)?;
+            }
+        }
         self.merge_extra_body(prepared)?;
         // Final resolved-route guard. `CLAUDE_CODE_EXTRA_BODY` is merged above,
         // so this must run last to prevent it from reintroducing first-party
@@ -830,5 +1037,86 @@ impl ApiService {
             );
         self.capture_planned_native_beta_context(prepared);
         Ok((attempt, server_fallback_parameter_added))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApiService;
+    use lingxi_llm_client::protocol::JsonPayload;
+
+    #[test]
+    fn headless_deferred_slot_is_wire_only_idempotent_and_preserves_units() {
+        let mut request = crate::ProviderRequest {
+            body_json: JsonPayload::parse(
+                r#"{"tools":[{"name":"A"},{"name":"B","description":"x"}]}"#,
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        request
+            .json_string_overrides
+            .insert("/tools/1/description".into(), vec![0xd800]);
+        ApiService::add_headless_deferred_slot(&mut request).unwrap();
+        assert_eq!(
+            request.body_json.string_at("/tools/1/name").as_deref(),
+            Some("DeferredToolPlaceholder")
+        );
+        assert_eq!(
+            request.body_json.string_at("/tools/2/name").as_deref(),
+            Some("B")
+        );
+        assert_eq!(
+            request.json_string_overrides["/tools/2/description"],
+            [0xd800]
+        );
+        let once = request.clone();
+        ApiService::add_headless_deferred_slot(&mut request).unwrap();
+        assert_eq!(request.body_json, once.body_json);
+        assert_eq!(request.json_string_overrides, once.json_string_overrides);
+        for source in [
+            r#"{"tools":[]}"#,
+            r#"{"tools":[{"name":"real","defer_loading":true}]}"#,
+        ] {
+            request.body_json = JsonPayload::parse(source).unwrap();
+            ApiService::add_headless_deferred_slot(&mut request).unwrap();
+            assert_eq!(request.body_json.as_json_source(), source);
+        }
+    }
+
+    #[test]
+    fn headless_history_compacts_only_plain_system_text_and_moves_exact_units() {
+        let mut request = crate::ProviderRequest {
+            body_json: JsonPayload::parse(r#"{"messages":[
+                {"role":"user","content":[{"type":"text","text":"unchanged"}]},
+                {"role":"system","content":[{"type":"text","text":"x"}],"output_config":{"effort":"low"}},
+                {"role":"assistant","content":[{"type":"text","text":"reply"}]},
+                {"role":"user","content":"next"},
+                {"role":"system","content":[{"type":"text","text":"y","cache_control":{"type":"ephemeral"}}],"output_config":{"effort":"high"}},
+                {"role":"assistant","content":[]}
+            ]}"#).unwrap(),
+            ..Default::default()
+        };
+        request
+            .json_string_overrides
+            .insert("/messages/1/content/0/text".into(), vec![0xd800]);
+        ApiService::project_historical_announcement(&mut request).unwrap();
+        assert_eq!(request.body_json.array_len("/messages/0/content"), Some(1));
+        assert_eq!(
+            request
+                .body_json
+                .string_at("/messages/1/content")
+                .as_deref(),
+            Some("x")
+        );
+        assert_eq!(request.body_json.array_len("/messages/4/content"), Some(1));
+        assert_eq!(request.json_string_overrides.len(), 1);
+        assert_eq!(
+            request.json_string_overrides["/messages/1/content"],
+            [0xd800]
+        );
+        let projected = request.clone();
+        ApiService::project_historical_announcement(&mut request).unwrap();
+        assert_eq!(request, projected);
     }
 }

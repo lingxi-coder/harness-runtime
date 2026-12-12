@@ -2183,6 +2183,7 @@ fn hook_attachment_message_for_api(
         | "language"
         | "edited_text_file"
         | "budget_usd"
+        | "remote_session_change"
         | "unknown_command_fallback" => {
             rendered_prompt_ingress_message_for_api(message, message_uuid)
         }

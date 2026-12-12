@@ -1,4 +1,4 @@
-//! Claude Code 2.1.319 prompt body renderers. Static text is separately versioned.
+//! Prompt body renderers. Static text is separately versioned per wire target.
 #![forbid(unsafe_code)]
 
 use super::{PromptSection, PromptSectionScope};
@@ -24,6 +24,8 @@ const STANDARD_REMINDER_TAGS: &str = "Tool results and user messages may include
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BodyRenderOptions {
+    /// The pinned headless protocol on an admitted native Claude Code route.
+    pub headless: bool,
     pub lean: bool,
     pub rewrite: bool,
     pub explains_system_turns: bool,
@@ -38,6 +40,7 @@ impl BodyRenderOptions {
         use lingxi_core::host::prompt_policy::SystemPromptBinding;
         match policy.system {
             SystemPromptBinding::ClaudeCode | SystemPromptBinding::ClaudeChat => Self {
+                headless: false,
                 lean: model_capabilities::claude_lean_prompt_for(&policy.target.canonical_model),
                 rewrite: model_capabilities::lean_rewrite_for(&policy.target.canonical_model),
                 explains_system_turns: model_capabilities::prompt_system_turns_for(
@@ -47,6 +50,7 @@ impl BodyRenderOptions {
                 fork_runs_in_background: false,
             },
             SystemPromptBinding::Template(_) => Self {
+                headless: false,
                 lean: true,
                 rewrite: false,
                 explains_system_turns: false,
@@ -59,6 +63,7 @@ impl BodyRenderOptions {
     pub(crate) fn for_model(model: &str) -> Self {
         let claude = model_capabilities::prompt_profile_for(model) != PromptProfile::FullHarness;
         Self {
+            headless: false,
             lean: claude && model_capabilities::claude_lean_prompt_for(model),
             rewrite: claude && model_capabilities::lean_rewrite_for(model),
             explains_system_turns: claude && model_capabilities::prompt_system_turns_for(model),
@@ -150,7 +155,12 @@ fn lean_body(output_style_active: bool, options: BodyRenderOptions) -> String {
     } else {
         "You are an agent working with the user toward their goals, using your own judgment along the way."
     };
-    template!("lean").replace("{{opening}}", opening).replace(
+    let body = if options.headless {
+        include_str!("templates/claude-code-2.1.346/lean.md")
+    } else {
+        template!("lean")
+    };
+    body.replace("{{opening}}", opening).replace(
         "{{system_turns}}",
         if options.explains_system_turns {
             LEAN_SYSTEM_TURNS
@@ -451,6 +461,8 @@ pub(crate) fn named_sections_with_options(
             format!("action_caution{suffix}"),
             if options.rewrite {
                 template!("action-caution-rewrite")
+            } else if options.headless {
+                include_str!("templates/claude-code-2.1.346/action-caution.md")
             } else {
                 template!("action-caution")
             },
@@ -689,6 +701,7 @@ mod tests {
     fn rewrite_fragments_match_native_319_renderers() {
         let fixture = fixture();
         let options = BodyRenderOptions {
+            headless: false,
             lean: true,
             rewrite: true,
             explains_system_turns: true,
@@ -732,6 +745,7 @@ mod tests {
                 .map(|value| value.as_str().unwrap().to_owned())
                 .collect::<Vec<_>>();
             let options = BodyRenderOptions {
+                headless: false,
                 lean: true,
                 rewrite: true,
                 explains_system_turns: case["traits"]["systemTurns"].as_bool().unwrap(),

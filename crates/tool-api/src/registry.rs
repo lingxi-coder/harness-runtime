@@ -376,6 +376,16 @@ impl ToolRegistry {
                 .is_some_and(std::collections::HashSet::is_empty)
     }
 
+    /// Consult just the explicit --tools selection for host helpers registered
+    /// dynamically. This does not grant access or change server tool dispatch.
+    #[must_use]
+    pub fn builtin_selection_includes(&self, name: &str) -> bool {
+        self.builtin_filter
+            .as_ref()
+            .and_then(|filter| filter.explicit_allowlist.as_ref())
+            .is_none_or(|allowed| allowed.contains(name))
+    }
+
     fn builtin_allowed(&self, name: &str) -> bool {
         self.session_allows(name)
             && (self.required_builtins.contains(name)
@@ -1638,6 +1648,30 @@ mod tests {
             .collect();
         // Builtin prefix (locale-sorted), then MCP (locale-sorted); no dup Bash.
         assert_eq!(names, vec!["Bash", "Write", "mcp__a", "mcp__b"]);
+    }
+
+    #[test]
+    fn headless_helper_selection_never_removes_dynamic_dispatch() {
+        let mut registry = ToolRegistry::new();
+        let helper = "ReadMcpResourceTool";
+        registry.register_mcp_tools(
+            McpConnectionId::new(),
+            vec![
+                Arc::new(NamedTool(helper)) as Arc<dyn Tool>,
+                Arc::new(NamedTool("mcp__server__read")) as Arc<dyn Tool>,
+            ],
+        );
+        for (selection, visible) in [
+            ("", false),
+            ("Bash", false),
+            ("Bash, ReadMcpResourceTool", true),
+            ("default", true),
+        ] {
+            registry.set_restricted_builtin_filter(Some(&[selection.to_owned()]));
+            assert_eq!(registry.builtin_selection_includes(helper), visible);
+            assert!(registry.find_by_name(helper).is_some());
+            assert!(registry.find_by_name("mcp__server__read").is_some());
+        }
     }
 
     #[test]

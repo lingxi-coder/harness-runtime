@@ -218,6 +218,56 @@ fn orchestrator(files: Vec<MemoryFile>, cwd: &std::path::Path) -> ConversationOr
     )
 }
 
+#[tokio::test]
+async fn headless_git_drops_only_typed_history_on_other_provider_routes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut orch = orchestrator(vec![], tmp.path());
+    orch.config.print = true;
+    let text = "<system-reminder>\nAttribution for git commits\n</system-reminder>";
+    let saved = ConversationMessage::user_meta(lingxi_core::types::MessageId::new(), text.into());
+    let user = ConversationMessage::user(lingxi_core::types::MessageId::new(), text.into());
+    let other = ConversationMessage::user_meta(lingxi_core::types::MessageId::new(), text.into());
+    orch.transcript
+        .model_reminder_attachments
+        .lock()
+        .unwrap()
+        .insert(
+            saved.id(),
+            source(&json!({"type":"remote_session_change","commit":"earlier","pr":""})),
+        );
+    let tools = [lingxi_core::host::SourceToolWireDefinition {
+        name: "Bash".into(),
+        description: "shell".into(),
+        input_schema: source(&json!({"type":"object"})),
+        strict: false,
+        defer_loading: false,
+    }];
+    let mut staged = Vec::new();
+    let mut snapshot = vec![saved.clone(), other.clone(), user.clone()];
+    orch.project_headless_git(
+        &mut snapshot,
+        &mut staged,
+        "claude-sonnet-5-5",
+        Some("openai"),
+        &tools,
+    )
+    .await;
+    assert_eq!(
+        snapshot
+            .iter()
+            .map(ConversationMessage::id)
+            .collect::<Vec<_>>(),
+        [other.id(), user.id()]
+    );
+    assert!(staged.is_empty());
+    assert!(orch
+        .transcript
+        .model_reminder_attachments
+        .lock()
+        .unwrap()
+        .contains_key(&saved.id()));
+}
+
 fn fixture_files(case: &Value) -> Vec<MemoryFile> {
     case["current"]
         .as_array()

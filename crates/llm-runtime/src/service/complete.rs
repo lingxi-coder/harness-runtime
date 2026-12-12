@@ -1072,12 +1072,14 @@ impl ApiService {
                                 return Err(decode_err.with_response_diagnostics(response_id, None));
                             }
                             // Capacity acceptance precedes retry-decline headers in native eWo.
-                            if account_coordinator.is_none() && crate::model::retry_scope::http_retry_decline_is_terminal(
+                            if self.native_gateway_forbids_permission_retry(
+                                &prepared, provider_resp.status, x_should_retry_false,
+                            ) || (account_coordinator.is_none() && crate::model::retry_scope::http_retry_decline_is_terminal(
                                 provider_resp.status,
                                 x_should_retry_false,
                                 lingxi_llm_client::providers::anthropic::response_policy::has_overload_payload(&provider_resp.body_json),
                                 crate::model::retry::retry_watchdog_from_env(),
-                            ) {
+                            )) {
                                 telemetry::emit_failed(
                                     &self.analytics,
                                     &req.input.model,

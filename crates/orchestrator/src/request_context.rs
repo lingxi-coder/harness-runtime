@@ -122,7 +122,10 @@ pub(crate) fn request_context_attachment_is_meta(
     payload: &Utf16JsonProjection,
     rendered_role: &str,
 ) -> bool {
-    payload.string_at("/type") == Some("unknown_command_fallback") || rendered_role == "system"
+    matches!(
+        payload.string_at("/type"),
+        Some("unknown_command_fallback" | "remote_session_change")
+    ) || rendered_role == "system"
 }
 
 struct PromptContext {

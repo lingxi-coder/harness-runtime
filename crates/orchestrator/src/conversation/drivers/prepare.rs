@@ -277,6 +277,14 @@ impl ConversationOrchestrator {
                         ).await {
                             deferred_context_announcement_rows.push((row.message, row.payload));
                         }
+                        self.project_headless_announcements(
+                            &mut snapshot, &deferred_context_announcement_rows,
+                            &call.model, call.model_profile.as_deref(),
+                        );
+                        self.project_headless_git(
+                            &mut snapshot, &mut deferred_context_announcement_rows,
+                            &call.model, call.model_profile.as_deref(), &wire_tools,
+                        ).await;
                         let snapshot = self
                             .prepare_persistent_chat_request(
                                 snapshot,
@@ -1177,6 +1185,14 @@ impl ConversationOrchestrator {
             deferred_context_announcement_rows.push((row.message, row.payload));
         }
         self.project_dynamic_memory_context(&mut snapshot).await;
+        self.project_headless_announcements(
+            &mut snapshot, &deferred_context_announcement_rows,
+            &prepared_call.model, prepared_call.model_profile.as_deref(),
+        );
+        self.project_headless_git(
+            &mut snapshot, &mut deferred_context_announcement_rows,
+            &prepared_call.model, prepared_call.model_profile.as_deref(), &wire_tools,
+        ).await;
         let snapshot = self
             .prepare_persistent_chat_request(
                 snapshot,
@@ -1250,7 +1266,10 @@ impl ConversationOrchestrator {
         for (message, attachment) in
             std::mem::take(&mut prepared.deferred_context_announcement_rows)
         {
-            if attachment.string_at("/type") == Some("model") {
+            if matches!(
+                attachment.string_at("/type"),
+                Some("model" | "remote_session_change")
+            ) {
                 if let Some(rendered) = crate::request_context::rendered_system_message(&message) {
                     self.persist_prompt_ingress_reminder(
                         &crate::request_context::PromptIngressAttachment {

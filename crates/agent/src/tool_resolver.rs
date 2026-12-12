@@ -544,6 +544,7 @@ pub async fn resolve_subagent_tools_with_handback_and_policy(
             workflow_authoring_available: false,
             bash_precommit_skills,
             bash_precommit_session_generation: registry.bash_precommit_session_generation(),
+            headless_git_instructions: None,
         },
     )
     .await;

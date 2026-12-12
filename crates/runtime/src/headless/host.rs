@@ -4,6 +4,7 @@
 //! host owns environment overlays, account metadata and background-job identity.
 
 use lingxi_core::host::OrchestratorHandle;
+use lingxi_llm_client::providers::anthropic::request_policy::AnthropicClientMetadata;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -155,7 +156,10 @@ pub fn configure_desktop_request_state(
     ua.agent_sdk_version = ua.agent_sdk_version.filter(|value| !value.is_empty());
     ua.client_app = ua.client_app.filter(|value| !value.is_empty());
     config.user_agent_environment = Some(ua);
-    config.anthropic_client_metadata = Some(lingxi_llm_client::providers::anthropic::request_policy::AnthropicClientMetadata::claude_code_2_1_293(std::env::consts::OS, std::env::consts::ARCH));
+    config.anthropic_client_metadata = Some(AnthropicClientMetadata {
+        runtime_version: "v26.12.1".into(),
+        ..AnthropicClientMetadata::claude_code_2_1_293(std::env::consts::OS, std::env::consts::ARCH)
+    });
     config.anthropic_compatible_version = Some(super::CLAUDE_CODE_REFERENCE_VERSION.into());
     let mut identity = host.request_identity();
     if let Some(identity) = &mut identity {
@@ -394,12 +398,15 @@ mod tests {
         });
         configure_desktop_request_state(&mut config, &host, &Default::default());
         let ua = config.user_agent_environment.as_ref().unwrap();
+        let metadata = config.anthropic_client_metadata.as_ref().unwrap();
+        assert_eq!(metadata.runtime_version, "v26.12.1");
+        assert_eq!(metadata.package_version, "0.128.0");
         assert_eq!(
             llm_runtime::model::user_agent::user_agent(
                 ua,
                 config.anthropic_compatible_version.as_deref().unwrap()
             ),
-            "claude-cli/2.1.322 (external, sdk-cli, agent-sdk/fixture, client-app/embedding)"
+            "claude-cli/2.1.346 (external, sdk-cli, agent-sdk/fixture, client-app/embedding)"
         );
         let identity = config.request_identity.unwrap();
         assert_eq!(
@@ -498,7 +505,7 @@ mod tests {
                 config.user_agent_environment.as_ref().unwrap(),
                 super::super::CLAUDE_CODE_REFERENCE_VERSION
             ),
-            "claude-cli/2.1.322 (external, sdk-cli)"
+            "claude-cli/2.1.346 (external, sdk-cli)"
         );
     }
     #[test]

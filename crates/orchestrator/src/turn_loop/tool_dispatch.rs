@@ -5974,6 +5974,31 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // the value for a future wiring.
         // A retained scheduler context may belong to a previous sibling call.
         // Only an explicitly associated current-call carrier is admitted here.
+        // Match the actual tool-call route, including a captured streaming
+        // context. Keep the original assistant block intact for history/replay.
+        let headless_resource =
+            if tool_mcp::mcp_tool::headless_resource_schema(tool_handle.name()).is_some() {
+                let (model, profile) = match inherited_context.as_ref() {
+                    Some(ctx) => (
+                        ctx.options.main_loop_model.clone(),
+                        ctx.options.model_profile.clone(),
+                    ),
+                    None => orch.current_prompt_route().await,
+                };
+                orch.use_headless_tools_for(&model, profile.as_deref())
+            } else {
+                false
+            };
+        let resource_input = if headless_resource {
+            tool_mcp::mcp_tool::headless_resource_input(tool_handle.name(), input)
+        } else {
+            Ok(None)
+        };
+        let (resource_input, shape_check) = match resource_input {
+            Ok(local) => (local, Ok(())),
+            Err(error) => (None, Err(error)),
+        };
+        let input = resource_input.as_ref().unwrap_or(input);
         let coerced_input = tool_handle.coerce_input(input);
         let input = coerced_input
             .as_ref()
@@ -5988,9 +6013,9 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // so the detail uses Claude's Zod `zue` grouping and JSON fallback. A
         // malformed tool schema is treated as PASS (logged) — see
         // [`crate::schema_validation::validate_tool_input_schema`].
-        if let Err(schema_error) =
+        if let Err(schema_error) = shape_check.and_then(|_| {
             crate::schema_validation::validate_tool_schema_projected(tool_handle.as_ref(), input)
-        {
+        }) {
             let detail = &schema_error.display;
             tool_handle
                 .on_input_schema_rejected(
@@ -7929,6 +7954,12 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                         .await
                                 }
                             };
+                            let physical_call = tool_mcp::mcp_tool::scope_resource_list(
+                                headless_resource
+                                    && tool_handle.name()
+                                        == tool_mcp::mcp_tool::LIST_MCP_RESOURCES_TOOL_NAME,
+                                physical_call,
+                            );
                             let tool_call = hooks::cwd_changed_firer::scope_cwd_change_authority(
                                 publication_fence.clone(),
                                 async {
@@ -8162,10 +8193,20 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     result.is_error,
                     result.mcp_meta.as_ref(),
                 );
-                let text = result
-                    .model_content
-                    .clone()
-                    .unwrap_or_else(|| source_tool_result_text(&result.data));
+                let text = result.model_content.clone().unwrap_or_else(|| {
+                    // Keep server_name and uri for the host and hooks. Only
+                    // this native Read request advertised the server alias.
+                    if resource_input.is_some()
+                        && tool_handle.name() == tool_mcp::mcp_tool::READ_MCP_RESOURCE_TOOL_NAME
+                        && !result.is_error
+                        && result.data.array_len("/contents").is_some()
+                    {
+                        if let Ok(payload) = result.data.pick_object_fields(&["contents"]) {
+                            return source_tool_result_text(&payload);
+                        }
+                    }
+                    source_tool_result_text(&result.data)
+                });
                 // SKILLEXEC.3 (Part A): stash any tool-injected conversation
                 // messages so the caller can append them after this batch's
                 // tool_result user message. Non-empty only for the Skill tool

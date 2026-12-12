@@ -6,6 +6,7 @@ use lingxi_core::host::instruction_announcements::{
     context_attachments, render_instruction_attachment,
 };
 use lingxi_core::host::instructions::InstructionRendering;
+use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
 
 #[derive(Clone)]
 pub(crate) struct PreparedContextAnnouncements {
@@ -60,7 +61,376 @@ pub(crate) fn context_attachment_projection(
     }
 }
 
+/// The typed sidecar, never the spelling of a user's message, authorizes
+/// removing a reminder envelope. Keep the exact text after Mod screening.
+fn announcement_body(row: &ConversationMessage, attachment: &Source) -> Option<Vec<u16>> {
+    let ConversationMessage::User {
+        is_meta: true,
+        content,
+        ..
+    } = row
+    else {
+        return None;
+    };
+    let [block] = content.as_slice() else {
+        return None;
+    };
+    let kind = attachment.string_at("/type")?;
+    match kind {
+        "environment" | "model" | "date" | "session_context" => {}
+        "hook_success" if attachment.string_at("/hookEvent") == Some("SessionStart") => {}
+        _ => return None,
+    }
+    let units = crate::streaming_loop::visible_text_projection(block)?.string_units("")?;
+    let opening = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+    let closing = "\n</system-reminder>".encode_utf16().collect::<Vec<_>>();
+    let mut body = units
+        .strip_prefix(opening.as_slice())?
+        .strip_suffix(closing.as_slice())?
+        .to_vec();
+    if body.is_empty() {
+        return None;
+    }
+    if kind == "environment" && attachment.at_pointer("/changes").is_none() {
+        body.extend(
+            "\n - In `curl`, send untrusted values with `--form-string`, not `-F`.".encode_utf16(),
+        );
+    }
+    Some(body)
+}
+
+#[cfg(test)]
+#[test]
+fn headless_announcement_requires_a_typed_meta_row_and_preserves_code_units() {
+    let date = Source::parse(r#"{"type":"date","date":"2026-12-12"}"#).unwrap();
+    let unknown = Source::parse(r#"{"type":"other"}"#).unwrap();
+    let text = "<system-reminder>\nexample\n</system-reminder>";
+    let user = ConversationMessage::user(MessageId::new(), text.into());
+    assert!(announcement_body(&user, &date).is_none());
+    let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+    units.push(0xd800);
+    units.extend("\n</system-reminder>".encode_utf16());
+    let meta = ConversationMessage::user_meta_js_utf16(
+        MessageId::new(),
+        String::from_utf16_lossy(&units),
+        units,
+    );
+    assert!(announcement_body(&meta, &unknown).is_none());
+    assert_eq!(announcement_body(&meta, &date), Some(vec![0xd800]));
+}
+
+/// Native stores the two attribution strings separately from the rendered
+/// reminder. Compare their exact UTF-16 values, never user-visible prose.
+fn git_attribution_row(
+    settings: &crate::config::HeadlessGitSettings,
+    model: &str,
+    prior: Option<&Source>,
+) -> Option<(ConversationMessage, Source)> {
+    let configured = settings.attribution.as_ref();
+    let disabled = configured.is_none() && settings.include_co_authored_by == Some(false);
+    let (default_commit, default_pr) = if disabled {
+        (String::new(), "")
+    } else {
+        branding::native_git_attribution_defaults(
+            crate::prompt::env_meta::marketing_name_for_model(model),
+        )
+    };
+    let commit = configured
+        .and_then(|a| a.commit.clone())
+        .unwrap_or_else(|| default_commit.into());
+    let pr = configured
+        .and_then(|a| a.pr.clone())
+        .unwrap_or_else(|| default_pr.into());
+    let commit_units = commit.string_units("")?;
+    let pr_units = pr.string_units("")?;
+    let clear = commit_units.is_empty() && pr_units.is_empty();
+    if prior.map_or(clear, |last| {
+        last.string_units("/commit").as_deref() == Some(commit_units.as_slice())
+            && last.string_units("/pr").as_deref() == Some(pr_units.as_slice())
+    }) {
+        return None;
+    }
+    let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+    units.extend(branding::native_git_attribution_preamble(clear).encode_utf16());
+    for (label, value) in [
+        ("\n- End git commit messages with:\n", commit_units),
+        ("\n- End pull request descriptions with:\n", pr_units),
+    ] {
+        if !value.is_empty() {
+            units.extend(label.encode_utf16());
+            units.extend(value);
+        }
+    }
+    units.extend("\n</system-reminder>".encode_utf16());
+    let message = ConversationMessage::user_meta_js_utf16(
+        MessageId::new(),
+        String::from_utf16_lossy(&units),
+        units,
+    );
+    let payload = Source::object(vec![
+        ("type".into(), "remote_session_change".into()),
+        ("url".into(), Source::plain(serde_json::Value::Null)),
+        ("commit".into(), commit),
+        ("pr".into(), pr),
+        (
+            "sendUserFileHint".into(),
+            Source::plain(serde_json::json!(false)),
+        ),
+        (
+            "managedCommit".into(),
+            Source::plain(serde_json::json!(false)),
+        ),
+        ("managedPr".into(), Source::plain(serde_json::json!(false))),
+    ])
+    .expect("typed attribution attachment");
+    Some((message, payload))
+}
+
+#[test]
+fn headless_git_uses_typed_values_for_resume_customization_and_clearing() {
+    let model = "claude-sonnet-5-5";
+    let mut settings = crate::config::HeadlessGitSettings::default();
+    let (message, payload) = git_attribution_row(&settings, model, None).unwrap();
+    assert!(message.is_meta());
+    assert_eq!(
+        payload.string_at("/commit"),
+        Some("Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>")
+    );
+    assert!(git_attribution_row(&settings, model, Some(&payload)).is_none());
+    assert!(git_attribution_row(&settings, "claude-haiku-4-5", Some(&payload)).is_some());
+    settings.include_co_authored_by = Some(false);
+    assert!(git_attribution_row(&settings, model, None).is_none());
+    let (clear, empty) = git_attribution_row(&settings, model, Some(&payload)).unwrap();
+    assert!(clear
+        .text_content()
+        .contains(branding::native_git_attribution_preamble(true)));
+    assert!(git_attribution_row(&settings, model, Some(&empty)).is_none());
+    settings.attribution = Some(lingxi_core::settings::schema::Attribution {
+        commit: Some(Source::parse(r#""custom\ud800""#).unwrap()),
+        pr: Some(Source::from("")),
+    });
+    let (custom, value) = git_attribution_row(&settings, model, Some(&empty)).unwrap();
+    let text = crate::request_context::rendered_system_message(&custom).unwrap();
+    assert!(text.string_units("/0/content").unwrap().contains(&0xd800));
+    assert!(!custom
+        .text_content()
+        .contains("End pull request descriptions"));
+    assert!(git_attribution_row(&settings, model, Some(&value)).is_none());
+}
+
+/// A typed catalog follows the Git block without the usual text-to-user
+/// separator. Preserve the serialized line ending only in the outgoing copy.
+fn before_catalog(message: &mut ConversationMessage) -> bool {
+    let ConversationMessage::User { content, .. } = message else {
+        return false;
+    };
+    let [block] = content.as_mut_slice() else {
+        return false;
+    };
+    let Some(mut units) = crate::streaming_loop::visible_text_projection(block)
+        .and_then(|text| text.string_units(""))
+    else {
+        return false;
+    };
+    if !units.ends_with(&[b'\n' as u16]) {
+        units.push(b'\n' as u16);
+        *block = lingxi_core::types::ContentBlock::TextJsUtf16 {
+            text: String::from_utf16_lossy(&units),
+            utf16_code_units: units,
+            citations: None,
+        };
+    }
+    true
+}
+
 impl ConversationOrchestrator {
+    /// Use the selected route and final visible tool pool. Keep prior rows in
+    /// the transcript but omit them from non-native request copies.
+    pub(crate) async fn project_headless_git(
+        &self,
+        messages: &mut Vec<ConversationMessage>,
+        staged: &mut Vec<(ConversationMessage, Source)>,
+        model: &str,
+        profile: Option<&str>,
+        tools: &[lingxi_core::host::SourceToolWireDefinition],
+    ) {
+        let admitted = !self.config.bare
+            && self.use_headless_tools_for(model, profile)
+            && tools.iter().any(|tool| tool.name == "Bash")
+            && self.config.headless_git.instructions_enabled();
+        let mut prior = None;
+        let mut first_catalog = None;
+        {
+            let attachments = self
+                .transcript
+                .model_reminder_attachments
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            messages.retain(|row| {
+                let Some(payload) = attachments.get(&row.id()) else {
+                    return true;
+                };
+                match payload.string_at("/type") {
+                    Some("remote_session_change") => {
+                        prior = Some(payload.clone());
+                        admitted
+                    }
+                    Some(
+                        "agent_listing_delta"
+                        | "skill_listing"
+                        | "mcp_instructions_delta"
+                        | "deferred_tools_delta",
+                    ) if row.is_meta() => {
+                        first_catalog.get_or_insert(row.id());
+                        true
+                    }
+                    _ => true,
+                }
+            });
+        }
+        if !admitted {
+            return;
+        }
+        // A continuation after a tool result must not introduce a second row.
+        let start = messages
+            .iter()
+            .rposition(|m| matches!(m, ConversationMessage::Assistant { .. }))
+            .map_or(0, |index| index + 1);
+        let Some(relative) = messages[start..].iter().position(|row| matches!(row,
+            ConversationMessage::User { is_meta: false, api_message_override: None, content, .. }
+            if !content.iter().any(|block| matches!(block, lingxi_core::types::ContentBlock::ToolResult { .. }))
+        )) else { return };
+        let Some((message, payload)) =
+            git_attribution_row(&self.config.headless_git, model, prior.as_ref())
+        else {
+            return;
+        };
+        if let Some(mut rendered) = self
+            .mod_prompt_attachment(
+                "remote_session_change",
+                message.clone(),
+                serde_json::json!({"kind":"engine"}),
+            )
+            .await
+        {
+            // Prefer the real user, after invisible session rows. In the
+            // grouped layout the Git block precedes any extra host catalogs.
+            // A typed attachment joins without the normal user-text newline.
+            let user = start + relative;
+            let index = first_catalog
+                .filter(|_| start == 0 && self.api.uses_headless_announcement_row(model, profile))
+                .and_then(|id| messages[..user].iter().position(|m| m.id() == id))
+                .filter(|_| before_catalog(&mut rendered))
+                .unwrap_or(user);
+            messages.insert(index, rendered);
+        }
+        staged.push((message, payload));
+    }
+
+    /// Group the initial announcements on the outgoing copy. The stored
+    /// source rows and their UUIDs remain available for resume and retries.
+    pub(crate) fn project_headless_announcements(
+        &self,
+        messages: &mut Vec<ConversationMessage>,
+        staged: &[(ConversationMessage, Source)],
+        model: &str,
+        profile: Option<&str>,
+    ) {
+        if self.config.bare || !self.config.print {
+            return;
+        }
+        let grouped = self.api.uses_headless_announcement_row(model, profile);
+        if !grouped && !self.use_headless_tools_for(model, profile) {
+            return;
+        }
+        let end = messages
+            .iter()
+            .position(|m| matches!(m, ConversationMessage::Assistant { .. }))
+            .unwrap_or(messages.len());
+        let Some(user) = messages[..end]
+            .iter()
+            .rfind(|m| {
+                matches!(
+                    m,
+                    ConversationMessage::User {
+                        is_meta: false,
+                        api_message_override: None,
+                        ..
+                    }
+                )
+            })
+            .map(ConversationMessage::id)
+        else {
+            return;
+        };
+        let sources = self
+            .transcript
+            .model_reminder_attachments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ids = HashSet::new();
+        let mut first = None;
+        let mut text = Vec::new();
+        for row in &mut messages[..end] {
+            let id = row.id();
+            let source = sources.get(&id).or_else(|| {
+                staged
+                    .iter()
+                    .find(|(msg, _)| msg.id() == id)
+                    .map(|(_, payload)| payload)
+            });
+            let Some(body) = source.and_then(|payload| announcement_body(row, payload)) else {
+                continue;
+            };
+            if !grouped {
+                // Haiku and earlier models keep each reminder inline. The
+                // environment guidance is the same on both wire layouts.
+                if source.is_some_and(|s| s.string_at("/type") == Some("environment")) {
+                    let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+                    units.extend(body);
+                    units.extend("\n</system-reminder>".encode_utf16());
+                    if let ConversationMessage::User { content, .. } = row {
+                        content[0] = lingxi_core::types::ContentBlock::TextJsUtf16 {
+                            text: String::from_utf16_lossy(&units),
+                            utf16_code_units: units,
+                            citations: None,
+                        };
+                    }
+                }
+                continue;
+            }
+            if !ids.insert(id) {
+                continue;
+            }
+            if !text.is_empty() {
+                text.extend("\n\n".encode_utf16());
+            }
+            first.get_or_insert(id);
+            text.extend(body);
+        }
+        drop(sources);
+        let Some(id) = first else { return };
+        messages.retain(|row| !ids.contains(&row.id()));
+        let index = messages
+            .iter()
+            .position(|row| row.id() == user)
+            .expect("retained user");
+        messages.insert(
+            index + 1,
+            ConversationMessage::api_system(
+                id,
+                lingxi_core::types::ApiSystemMessage {
+                    content: vec![lingxi_core::types::ContentBlock::TextJsUtf16 {
+                        text: String::from_utf16_lossy(&text),
+                        utf16_code_units: text,
+                        citations: None,
+                    }],
+                    output_config: None,
+                },
+            ),
+        );
+    }
+
     pub(crate) async fn current_context_rendering(&self) -> InstructionRendering {
         if self.config.context_rendering == InstructionRendering::Inline {
             return InstructionRendering::Inline;

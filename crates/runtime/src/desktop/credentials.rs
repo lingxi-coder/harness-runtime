@@ -824,8 +824,19 @@ pub(super) async fn resolve_llm_stack_with_credentials(
     } else {
         session_profile_auto_mode_provider
     };
-    if !cfg.custom_betas.is_empty() && (!has_api_key || !session_provider_first_party) {
-        return Err(BuildError::InvalidCustomBetas);
+    if !cfg.custom_betas.is_empty() {
+        // Accounts are selected after startup. Validate the resolved binding
+        // here and the actual request credential again at dispatch.
+        let named_api_key = account_metadata.iter().any(|account| {
+            account.enabled
+                && account.provider_id == "anthropic"
+                && account.execution_binding_id == *session_profile
+                && account.auth_kind
+                    == lingxi_core::host::provider_accounts::AccountAuthKind::ApiKey
+        });
+        if !session_provider_first_party || !(has_api_key || named_api_key) {
+            return Err(BuildError::InvalidCustomBetas);
+        }
     }
 
     let mut composite = provider_config::MultiCredentialProvider::new(credentials.clone())

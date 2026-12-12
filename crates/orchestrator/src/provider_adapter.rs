@@ -628,6 +628,14 @@ impl OrchestratorApiClient for ProviderApiAdapter {
             .unwrap_or(false)
     }
 
+    fn uses_headless_system_prompt(&self, model: &str, profile: Option<&str>) -> bool {
+        self.service.uses_headless_system_prompt(model, profile)
+    }
+
+    fn uses_headless_announcement_row(&self, model: &str, profile: Option<&str>) -> bool {
+        self.service.uses_headless_announcement_row(model, profile)
+    }
+
     fn protocol_for_model(
         &self,
         model: &str,

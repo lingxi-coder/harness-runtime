@@ -566,6 +566,15 @@ pub(crate) fn named_prompt_sections_for_mode(
     output_style: Option<ActiveOutputStyle<'_>>,
     mode: lingxi_core::host::session_context::ConversationMode,
 ) -> Vec<PromptSection> {
+    named_prompt_sections_for_route(ctx, output_style, mode, false)
+}
+
+pub(crate) fn named_prompt_sections_for_route(
+    ctx: &SystemPromptContext,
+    output_style: Option<ActiveOutputStyle<'_>>,
+    mode: lingxi_core::host::session_context::ConversationMode,
+    headless: bool,
+) -> Vec<PromptSection> {
     use lingxi_core::host::session_context::ConversationMode;
     let mode = ctx
         .prompt_policy
@@ -582,7 +591,8 @@ pub(crate) fn named_prompt_sections_for_mode(
         profile_header(mode).to_owned(),
         PromptSectionScope::Shared,
     )];
-    let body_options = body_render_options(ctx, &policy);
+    let mut body_options = body_render_options(ctx, &policy);
+    body_options.headless = headless && matches!(policy.system, SystemPromptBinding::ClaudeCode);
     match policy.system {
         SystemPromptBinding::ClaudeCode => {
             let has_agent = ctx.tool_names.iter().any(|tool| tool == "Agent");
@@ -676,7 +686,12 @@ pub(crate) fn named_prompt_sections_for_mode(
             } else {
                 "env_info_simple"
             },
-            env_block::format_catalog(&canonical_context, false, body_options.rewrite),
+            env_block::format_catalog_for_route(
+                &canonical_context,
+                false,
+                body_options.rewrite,
+                body_options.headless,
+            ),
             PromptSectionScope::Session,
         ));
     }

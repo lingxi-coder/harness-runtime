@@ -4281,6 +4281,14 @@ impl ConversationOrchestrator {
             ("rendered", rendered),
             ("renderedRole", Source::from(rendered_role)),
         ]);
+        if payload.string_at("/type") == Some("remote_session_change") {
+            extra
+                .set_field(
+                    "renderedBesideToolResult",
+                    Source::plain(serde_json::json!(true)),
+                )
+                .expect("extra metadata is an object");
+        }
         if marked_before_closing_line {
             extra
                 .set_field("placement", Source::from("before_closing_line"))
@@ -6101,7 +6109,13 @@ impl ConversationOrchestrator {
         if let Some(link) = &row.persisted_link {
             return Some(link.clone());
         }
-        if row.stop_reason.is_none() || row.is_api_error {
+        let interrupted_text = row.aborted_mid_stream
+            && self.config.print
+            && row.content.len() == 1
+            && row.content[0]
+                .visible_text()
+                .is_some_and(|text| !text.is_empty());
+        if (row.stop_reason.is_none() && !interrupted_text) || row.is_api_error {
             self.fail_local_app_publication_origins(
                 &row.content,
                 &row.row_id.as_uuid().to_string(),
@@ -6189,6 +6203,14 @@ impl ConversationOrchestrator {
         }
         jmsg.uuid.clone_from(&row_uuid);
         jmsg.timestamp.clone_from(&row.timestamp);
+        if interrupted_text {
+            jmsg.extra
+                .set_field(
+                    "isAbortedMidStream",
+                    Source::parse("true").expect("boolean"),
+                )
+                .expect("extra metadata is an object");
+        }
         let (requested_model, requested_profile) = self.requested_route_for_transcript().await;
         jmsg.extra
             .set_field("requestedModel", requested_model.into())
@@ -6964,6 +6986,7 @@ async fn native_session_append_presence_survives_durable_resume_and_anthropic_wi
         model: "claude-sonnet-4-5".into(),
         model_profile: None,
         is_api_error: false,
+        aborted_mid_stream: false,
         stop_reason: Some("tool_use".into()),
         resumable: None,
         stop_details: None,

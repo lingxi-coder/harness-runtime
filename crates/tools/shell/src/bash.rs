@@ -2632,6 +2632,55 @@ static INPUT_SCHEMA_NO_BACKGROUND: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     schema
 });
 
+/// 2.1.346 serializes draft metadata first and puts each field's
+/// description before its type. Spread the actual builtin schema so new
+/// constraints and configured timeouts survive the presentation change.
+fn headless_bash_schema(bare: bool, original: &Utf16JsonProjection) -> Utf16JsonProjection {
+    let mut schema = Utf16JsonProjection::plain(json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+    }));
+    schema
+        .merge_object_projection(original)
+        .expect("builtin object schema");
+    let mut properties = schema
+        .subprojection("/properties")
+        .expect("Bash properties");
+    if bare {
+        properties
+            .remove_field("run_in_background")
+            .expect("Bash properties object");
+    }
+    for name in [
+        "command",
+        "timeout",
+        "description",
+        "run_in_background",
+        "dangerouslyDisableSandbox",
+    ] {
+        let Ok(field) = properties.subprojection(&format!("/{name}")) else {
+            continue;
+        };
+        let mut ordered = Utf16JsonProjection::plain(json!({"description": ""}));
+        ordered
+            .merge_object_projection(&field)
+            .expect("Bash property schema");
+        if name == "run_in_background" {
+            let description = format!(
+                "{} If a command needs longer, split it or first tell the user, who can raise the max with BASH_MAX_TIMEOUT_MS.",
+                background_parameter_description()
+            );
+            ordered
+                .set_field("description", description.into())
+                .expect("background description");
+        }
+        properties.set_field(name, ordered).expect("Bash property");
+    }
+    schema
+        .set_field("properties", properties)
+        .expect("Bash properties");
+    schema
+}
+
 static SIDE_INPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     let mut schema = INPUT_SCHEMA_NO_BACKGROUND.clone();
     let mut timeout = schema
@@ -2655,6 +2704,25 @@ impl Tool for BashTool {
     fn name(&self) -> &str {
         TOOL_NAME
     }
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        if self.ctx.isolated_shell.is_some() || self.ctx.requires_inline_foreground() {
+            return;
+        }
+        if bare {
+            definition.description = tool_api::apply_prompt_tool_override(
+                self.name(),
+                options,
+                self.search_hint().expect("Bash has a search hint"),
+            );
+        }
+        definition.input_schema = headless_bash_schema(bare, &definition.input_schema);
+    }
+
     /// 2.1.206 tool-definition `searchHint` (byte-verified).
     fn search_hint(&self) -> Option<Utf16JsonProjection> {
         Some("execute shell commands".into())
@@ -3013,9 +3081,14 @@ impl Tool for BashTool {
                 &sandbox_runtime,
                 &precommit_suggestion,
                 tool_api::prompt_uses_native(opts),
+                opts.headless_git_instructions,
             )
         } else {
-            crate::prompt::simple_prompt_with_precommit(&sandbox_runtime, &precommit_suggestion)
+            crate::prompt::simple_prompt_with_precommit(
+                &sandbox_runtime,
+                &precommit_suggestion,
+                opts.headless_git_instructions,
+            )
         }
     }
 
@@ -4616,6 +4689,42 @@ mod tests {
         tool_api::test_support::fresh_ctx()
     }
 
+    #[test]
+    fn headless_bash_projects_only_the_wire_copy() {
+        let tool = bash_tool_noop();
+        let mut wire = lingxi_core::host::SourceToolWireDefinition {
+            name: tool.name().to_owned(),
+            description: "original".into(),
+            input_schema: INPUT_SCHEMA.clone(),
+            strict: false,
+            defer_loading: false,
+        };
+        let original = wire.clone();
+        tool.project_headless_wire(true, &PromptOptions::default(), &mut wire);
+        assert_eq!(
+            wire.description.string_at(""),
+            Some("execute shell commands")
+        );
+        let bytes = wire.input_schema.to_json_string().unwrap();
+        assert!(bytes.starts_with(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"command":{"description":"The command to execute","type":"string"}"#));
+        assert!(!bytes.contains("run_in_background"));
+        assert!(bytes.ends_with(r#""required":["command"],"additionalProperties":false}"#));
+        let mut full = original.clone();
+        tool.project_headless_wire(false, &PromptOptions::default(), &mut full);
+        assert_eq!(full.description, original.description);
+        assert!(full
+            .input_schema
+            .string_at("/properties/run_in_background/description")
+            .unwrap()
+            .ends_with("BASH_MAX_TIMEOUT_MS."));
+        assert_eq!(original.input_schema, *INPUT_SCHEMA);
+        assert!(original.input_schema.at_pointer("/$schema").is_none());
+        assert!(original
+            .input_schema
+            .at_pointer("/properties/run_in_background")
+            .is_some());
+    }
+
     #[tokio::test]
     async fn side_shell_rejects_background_and_keeps_main_schema() {
         let main = BashTool::new(shell_test_ctx(ProcessOutput {
@@ -4632,6 +4741,19 @@ mod tests {
         });
         context.side_chat = true;
         let side = BashTool::new(context);
+        let mut restricted = lingxi_core::host::SourceToolWireDefinition {
+            name: side.name().to_owned(),
+            description: "restricted shell".into(),
+            input_schema: side.input_schema().clone(),
+            strict: false,
+            defer_loading: false,
+        };
+        side.project_headless_wire(true, &PromptOptions::default(), &mut restricted);
+        assert_eq!(
+            restricted.description.string_at(""),
+            Some("restricted shell")
+        );
+        assert_eq!(&restricted.input_schema, side.input_schema());
         assert!(side
             .input_schema()
             .at_pointer("/properties/run_in_background")

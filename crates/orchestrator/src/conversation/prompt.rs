@@ -1008,7 +1008,26 @@ impl ConversationOrchestrator {
         lingxi_core::settings::SettingsError,
     > {
         let coordinator = self.coordinator_system_prompt_for_main().await;
-        if let Some(custom) = coordinator.as_ref().or(self.config.system_prompt_override.as_ref()) {
+        let custom = coordinator
+            .as_ref()
+            .or(self.config.system_prompt_override.as_ref());
+        let bare_prompt =
+            if record_pending_snapshot && custom.is_none() && self.config.bare && self.config.print
+            {
+                let (model, profile) = self.current_prompt_route().await;
+                self.api
+                    .uses_headless_system_prompt(&model, profile.as_deref())
+                    .then(|| {
+                        Utf16JsonProjection::from(format!(
+                            "CWD: {}\nDate: {}",
+                            self.session_cwd.cwd().display(),
+                            crate::prompt::env_meta::current_date_string(),
+                        ))
+                    })
+            } else {
+                None
+            };
+        if let Some(custom) = custom.or(bare_prompt.as_ref()) {
             if record_pending_snapshot {
                 crate::request_context::set_pending_prompt_source_vector(None);
                 *self
@@ -2445,7 +2464,15 @@ impl ConversationOrchestrator {
             .as_ref()
             .map(|policy| policy.target.mode)
             .unwrap_or(self.conversation_profile().await.mode);
-        let mut sections = crate::prompt::named_prompt_sections_for_mode(ctx, style, mode);
+        let headless = if self.config.print {
+            let (model, profile) = self.current_prompt_route().await;
+            self.api
+                .uses_headless_system_prompt(&model, profile.as_deref())
+        } else {
+            false
+        };
+        let mut sections =
+            crate::prompt::named_prompt_sections_for_route(ctx, style, mode, headless);
         let epoch = self.profile_epoch().await;
         if epoch > 0 {
             sections.push(crate::prompt::PromptSection::new(

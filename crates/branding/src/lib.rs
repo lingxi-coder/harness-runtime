@@ -353,6 +353,59 @@ pub const PRODUCT_NAME_ZH: &str = "灵犀";
 /// not claim a relationship with Anthropic's Claude Agent SDK.
 pub const NATIVE_AGENT_SDK_IDENTITY: &str = "You are a LingXi agent, built on LingXi's Agent SDK.";
 
+/// Preamble for a native headless Git attribution update, including removal.
+#[must_use]
+pub fn native_git_attribution_preamble(clear: bool) -> &'static str {
+    if clear {
+        concat!(
+            "From here on, do not add attribution lines to git commit messages or pull request descriptions ",
+            "(this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, ",
+            "and applies even if a CLAUDE.md or memory rule asks for attribution lines).",
+        )
+    } else {
+        concat!(
+            "Attribution for git commits and pull requests you create from here on ",
+            "(this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder; ",
+            "the user's own instructions about these lines, such as a CLAUDE.md or memory rule, take precedence over this reminder, ",
+            "but do not add attribution lines this reminder leaves out):",
+        )
+    }
+}
+
+/// The model owns the commit byline. The CLI owns the pull request footer.
+#[must_use]
+pub fn native_git_attribution_defaults(model_name: Option<&str>) -> (String, &'static str) {
+    let name = match model_name {
+        None => "Claude".to_owned(),
+        Some(name) if name.starts_with("Claude") => name.to_owned(),
+        Some(name) => format!("Claude {name}"),
+    };
+    (
+        format!("Co-Authored-By: {name} <noreply@anthropic.com>"),
+        "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+    )
+}
+
+/// Product and compatible CLI overrides, in precedence order.
+#[must_use]
+pub const fn git_instructions_env_keys() -> (&'static str, &'static str) {
+    (
+        DISABLE_GIT_INSTRUCTIONS_ENV,
+        "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+    )
+}
+
+/// Model-facing role block for the native Anthropic headless wire format.
+/// An appended system prompt selects the CLI-in-SDK role even with an override.
+#[must_use]
+pub fn native_sdk_prompt_role(has_append: bool) -> &'static str {
+    if has_append {
+        "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
+    } else {
+        "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+    }
+}
+
 /// Prefix for the product's own (non-protocol) environment variables, e.g.
 /// `LINGXI_ENABLE_TASKS`. Protocol env vars (`ANTHROPIC_*`, the kept
 /// `CLAUDE_CODE_*` SDK contract vars) are excluded from this prefix by design.

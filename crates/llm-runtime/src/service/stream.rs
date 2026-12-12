@@ -1099,6 +1099,9 @@ impl ApiService {
                                 .with_response_diagnostics(response_id, rate_limit_message));
                         }
                         if !allow_replay
+                            || self.native_gateway_forbids_permission_retry(
+                                &prepared, response_status, declined,
+                            )
                             || (account_coordinator.is_none() && crate::model::retry_scope::http_retry_decline_is_terminal(
                                 response_status,
                                 declined,

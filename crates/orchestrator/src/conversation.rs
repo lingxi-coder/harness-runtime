@@ -94,6 +94,15 @@ pub trait OrchestratorApiClient: Send + Sync {
         false
     }
 
+    /// Whether this route supplies the native headless system prefix.
+    fn uses_headless_system_prompt(&self, _model: &str, _profile: Option<&str>) -> bool {
+        false
+    }
+
+    fn uses_headless_announcement_row(&self, _model: &str, _profile: Option<&str>) -> bool {
+        false
+    }
+
     /// Exact selected wire protocol for this model/profile route. Unknown
     /// routes do not admit Native-only request context.
     fn protocol_for_model(

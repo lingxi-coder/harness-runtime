@@ -40,6 +40,34 @@ fn routed(mode: ConversationMode, provider: &str, model: &str) -> Arc<ResolvedPr
 }
 
 #[test]
+fn headless_code_templates_are_scoped_to_the_native_route() {
+    let mut ctx = context("claude-sonnet-5-5");
+    ctx.prompt_policy = Some(routed(ConversationMode::Code, "anthropic", &ctx.model));
+    ctx.memory_dir = Some(PathBuf::from("/workspace/actual-memory"));
+    let render = |ctx: &SystemPromptContext, headless| {
+        render_prompt_sections(&named_prompt_sections_for_route(
+            ctx,
+            None,
+            ConversationMode::Code,
+            headless,
+        ))
+    };
+    let headless = render(&ctx, true);
+    let existing = render(&ctx, false);
+    for token in [
+        "<pasted_content>",
+        "You must treat information",
+        "claude-fable-5-2",
+    ] {
+        assert!(headless.contains(token), "{token}");
+        assert!(!existing.contains(token), "{token}");
+    }
+    assert!(headless.contains("/workspace/actual-memory"));
+    let generic = context("gpt-5.5");
+    assert_eq!(render(&generic, true), render(&generic, false));
+}
+
+#[test]
 fn generic_chat_and_code_use_distinct_provider_neutral_templates() {
     let mut ctx = context("gpt-5.5");
     ctx.prompt_policy = Some(routed(ConversationMode::Chat, "openai", &ctx.model));

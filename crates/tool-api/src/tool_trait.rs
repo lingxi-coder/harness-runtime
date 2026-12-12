@@ -173,6 +173,17 @@ pub trait Tool: Send + Sync {
     /// Source-owned JSON Schema for the tool's input parameters.
     fn input_schema(&self) -> &Utf16JsonProjection;
 
+    /// Optional presentation for the selected native headless template.
+    /// Applied only to a request-local copy, before user and Mod overrides.
+    /// Never changes the tool's parser, validation schema or cached definition.
+    fn project_headless_wire(
+        &self,
+        _bare: bool,
+        _options: &PromptOptions,
+        _definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+    }
+
     /// Owned schema snapshot for capabilities that can change while a
     /// registry is live. The wire builder calls this for each model request,
     /// so a capability update cannot leave a stale action list in the schema
@@ -801,6 +812,8 @@ pub struct PromptOptions {
     /// Registry-owned session activation generation. Clear/resume increments
     /// it so a reused Bash tool starts a fresh precommit wording latch.
     pub bash_precommit_session_generation: u64,
+    /// Selected headless shell template only. Some(false) omits Git guidance.
+    pub headless_git_instructions: Option<bool>,
 }
 
 /// Information returned by [`Tool::is_search_or_read`] describing how an

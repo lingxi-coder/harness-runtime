@@ -662,6 +662,18 @@ impl ApiService {
         self.native_anthropic_request_selected(prepared)
     }
 
+    pub(in crate::service) fn native_gateway_forbids_permission_retry(
+        &self,
+        prepared: &crate::PreparedLlmCall,
+        status: u16,
+        declined: bool,
+    ) -> bool {
+        status == 403
+            && declined
+            && self.native_anthropic_request_selected(prepared)
+            && !Self::native_first_party_endpoint(prepared)
+    }
+
     pub(in crate::service) fn native_anthropic_request_selected(
         &self,
         prepared: &crate::PreparedLlmCall,
@@ -725,6 +737,33 @@ impl ApiService {
             && self
                 .native_anthropic_endpoint_fingerprint(model, profile)
                 .is_some()
+    }
+
+    /// Bare prompt defaults are specific to the selected headless endpoint.
+    pub fn uses_headless_system_prompt(&self, model: &str, profile: Option<&str>) -> bool {
+        self.anthropic
+            .native_system_prefix
+            .as_ref()
+            .is_some_and(|prefix| {
+                prefix.compatibility_version
+                    == crate::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION
+            })
+            && self.native_api_system_route(model, profile)
+    }
+
+    /// Headless announcements share an admitted per-message effort row.
+    pub fn uses_headless_announcement_row(&self, model: &str, profile: Option<&str>) -> bool {
+        self.uses_headless_system_prompt(model, profile)
+            && !crate::model::thinking_binding_controls::native_b6_disabled()
+            && self.supports_native_mid_conversation_system(model, profile)
+            && self
+                .client()
+                .resolve_media_route(model, profile)
+                .is_ok_and(|route| {
+                    lingxi_llm_client::providers::anthropic::supports_per_message_effort(
+                        &route.main.request_model,
+                    )
+                })
     }
 
     pub(in crate::service) fn native_per_turn_effort_route(

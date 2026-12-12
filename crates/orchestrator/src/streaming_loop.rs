@@ -162,6 +162,8 @@ pub(crate) struct CompletedAssistantRow {
     pub(crate) model_profile: Option<String>,
     /// Synthetic API-error rows are not candidates for native J stitching.
     pub(crate) is_api_error: bool,
+    /// The headless interrupt path finalized already-visible text locally.
+    pub(crate) aborted_mid_stream: bool,
     /// Terminal response fields copied onto every currently-live native row
     /// when MessageDelta arrives.
     pub(crate) stop_reason: Option<String>,
@@ -1936,6 +1938,7 @@ async fn pump_stream_inner(
     PumpFailure,
 > {
     let mut acc = BlockAccumulator::new();
+    let mut draining_interrupted_text = false;
     // P2-04: suppress live per-token text emission while a `MessageDisplay` hook
     // is registered (only the executor-driven pump carries the flag; the plain
     // `pump_stream` test helper defaults to `false` = live streaming).
@@ -2048,6 +2051,7 @@ async fn pump_stream_inner(
         // Ready provider events take precedence; otherwise a completed tool
         // wakes this loop without waiting for the provider's next event.
         let user_cancel = pump.as_ref().and_then(|p| p.user_cancel).cloned();
+        let drain_text = draining_interrupted_text && !pending_events.is_empty();
         let progress = pump
             .as_ref()
             .filter(|p| p.settlement.is_some())
@@ -2059,12 +2063,28 @@ async fn pump_stream_inner(
                     Some(cancel) => cancel.cancelled().await,
                     None => std::future::pending::<()>().await,
                 }
-            } => {
-                    // A user interrupt aborts the response, as Claude Code's
-                    // request AbortSignal and Codex's turn cancellation do.
-                    // Dropping the stream ends the request; only completed
-                    // blocks are kept, and the caller's abort checkpoint ends
-                    // the turn.
+            }, if !drain_text => {
+                    // The headless transcript keeps text already delivered to
+                    // the caller. Drain only locally assembled visible text
+                    // through the normal row writer. Never poll for another
+                    // provider delta or complete an unfinished tool input.
+                    if !draining_interrupted_text && !suppress_live_text && pending_events.is_empty() {
+                        if let Some(p) = pump.as_ref() {
+                            let orch = p.executor.orchestrator();
+                            if orch.config.print {
+                                let (model, profile) = orch.current_prompt_route().await;
+                                if orch.api.uses_headless_system_prompt(&model, profile.as_deref())
+                                    && queue_visible_transport_tail(&acc, &mut pending_events)
+                                {
+                                    if turn.usage.is_none() {
+                                        turn.usage.clone_from(&message_start_usage);
+                                    }
+                                    draining_interrupted_text = true;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     stop_on_transcript_error!(finish_pending_server_stitch(
                         &mut turn,
                         output,
@@ -2078,7 +2098,7 @@ async fn pump_stream_inner(
                     while let Some((_, pending, metadata)) = pending_native_stops.pop_front() {
                         output.emit_stream_event_with_metadata(&pending, false, &metadata).await;
                     }
-                    partial_close.close(output.as_ref()).await;
+                    partial_close.close_interrupted(output.as_ref()).await;
                     poll_ready_stream_tool_results(&mut pump).await;
                     return Ok((turn, futures::stream::empty().boxed()));
             }
@@ -2867,6 +2887,7 @@ async fn pump_stream_inner(
                     model: assistant_row_model.clone(),
                     model_profile: assistant_row_profile.clone(),
                     is_api_error: false,
+                    aborted_mid_stream: draining_interrupted_text,
                     stop_reason: None,
                     stop_details: None,
                     resumable: None,
@@ -2976,6 +2997,7 @@ async fn pump_stream_inner(
                     model: assistant_row_model.clone(),
                     model_profile: assistant_row_profile.clone(),
                     is_api_error: false,
+                    aborted_mid_stream: false,
                     stop_reason: None,
                     stop_details: None,
                     resumable: None,

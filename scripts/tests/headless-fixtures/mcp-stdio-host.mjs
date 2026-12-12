@@ -1,5 +1,12 @@
 // Owned local fixture server: no network, tools, filesystem reads or credentials.
 import {createInterface} from 'node:readline';
+const ui = {uri: 'ui://headless-fixture/readme', name: 'Local fixture', mimeType: 'text/plain'};
+const text = {uri: 'fixture://documents/test', name: 'Test document', description: 'Local text resource', mimeType: 'text/plain'};
+const resources = new Map([
+  ['probe-mcp-list-mixed', [ui, text]],
+  ['probe-mcp-list-text', [text]],
+  ['probe-mcp-list-empty', []],
+]).get(process.argv[2]) ?? [ui];
 for await (const line of createInterface({input: process.stdin})) {
   const request = JSON.parse(line);
   if (request.id === undefined) continue;
@@ -8,7 +15,7 @@ for await (const line of createInterface({input: process.stdin})) {
     case 'initialize': result = {protocolVersion: request.params.protocolVersion, capabilities: {resources: {}}, serverInfo: {name: 'headless-local-fixture', version: '1.0.0'}}; break;
     case 'tools/list': result = {tools: []}; break;
     case 'prompts/list': result = {prompts: []}; break;
-    case 'resources/list': result = {resources: [{uri: 'ui://headless-fixture/readme', name: 'Local fixture', mimeType: 'text/plain'}]}; break;
+    case 'resources/list': result = {resources}; break;
     case 'resources/templates/list': result = {resourceTemplates: []}; break;
     case 'resources/read': result = {contents: [{uri: request.params.uri, mimeType: 'text/plain', text: 'HEADLESS_LOCAL_RESOURCE'}]}; break;
     case 'ping': result = {}; break;

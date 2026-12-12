@@ -53,11 +53,17 @@ test('mixed plain stdin is captured unchanged beside the unchanged positional pr
 test('constructed environment excludes inherited credentials and remote overrides', () => {
   const locations = {state: '/owned/state', workspace: '/owned/workspace', tmp: '/owned/tmp'};
   const provider = {baseUrl: 'http://127.0.0.1:1234'};
-  const env = environmentFor({env: {LINGXI_DATA_DIR: '{{state}}', OPENAI_BASE_URL: '{{provider}}'}}, locations, provider);
+  const env = environmentFor({env: {LINGXI_DATA_DIR: '{{state}}', OPENAI_BASE_URL: '{{provider}}', LINGXI_NATIVE_ANTHROPIC_ENDPOINT: '{{provider}}'}}, locations, provider);
   assert.equal(env.HOME, path.join(locations.state, 'isolated-home'));
   assert.equal(env.ANTHROPIC_API_KEY, dummyApiKey);
   assert.equal(env.LINGXI_DATA_DIR, locations.state);
-  for (const extra of [{ANTHROPIC_API_KEY: 'real'}, {HOME: '/user'}, {ANTHROPIC_BASE_URL: 'http://remote'}, {OPENAI_BASE_URL: 'http://remote'}, {HTTPS_PROXY: 'http://remote'}]) assert.throws(() => environmentFor({env: extra}, locations, provider));
+  assert.equal(env.LINGXI_NATIVE_ANTHROPIC_ENDPOINT, provider.baseUrl);
+  const budget = value => environmentFor({env: {MAX_THINKING_TOKENS: value}}, locations, provider);
+  assert.equal(budget('4096').MAX_THINKING_TOKENS, '4096');
+  assert.equal(budget('0').MAX_THINKING_TOKENS, '0');
+  for (const value of ['secret', '1234567', '1e4', '']) assert.throws(() => budget(value));
+  assert.throws(() => environmentFor({env: {OTHER_TOKEN: '4096'}}, locations, provider));
+  for (const extra of [{ANTHROPIC_API_KEY: 'real'}, {HOME: '/user'}, {ANTHROPIC_BASE_URL: 'http://remote'}, {OPENAI_BASE_URL: 'http://remote'}, {LINGXI_NATIVE_ANTHROPIC_ENDPOINT: 'http://remote'}, {HTTPS_PROXY: 'http://remote'}]) assert.throws(() => environmentFor({env: extra}, locations, provider));
 });
 
 test('SSE fixture preserves deterministic message/tool framing and unicode', () => {
@@ -68,6 +74,10 @@ test('SSE fixture preserves deterministic message/tool framing and unicode', () 
   const tool = providerBody({stream: true}, {tool: {name: 'Bash', input: {command: 'printf HEADLESS_TOOL'}}}, 1).bytes.toString();
   assert.ok(tool.includes('input_json_delta'));
   assert.ok(tool.includes('"stop_reason":"tool_use"'));
+  const held = providerBody({stream: true}, {text: 'Ωtail', chunks: ['Ω', 'tail'], holdAfterFirstDelta: true}, 1);
+  const prefix = held.bytes.subarray(0, held.firstDeltaEnd).toString();
+  assert.ok(prefix.endsWith('"text":"Ω"}}\n\n'));
+  assert.ok(held.bytes.subarray(held.firstDeltaEnd).toString().includes('"text":"tail"'));
 });
 
 test('recorder observes each result before EOF and keeps raw split UTF8 bytes', async () => {

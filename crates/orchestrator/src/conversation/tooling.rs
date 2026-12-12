@@ -827,6 +827,8 @@ impl ConversationOrchestrator {
         let bash_precommit_session_generation = self.tools.bash_precommit_session_generation();
         let output_style_is_default = self.active_output_style_is_default().await;
         let plan_mode_hybrid_search = self.native_plan_mode_hybrid_search();
+        let headless = self.use_headless_tools_for(&model, model_profile.as_deref())
+            && prompt_policy.tools.is_native();
         let prompt_options = PromptOptions {
             prompt_policy: Some(Arc::clone(&prompt_policy)),
             include_examples: true,
@@ -839,6 +841,8 @@ impl ConversationOrchestrator {
             workflow_authoring_available,
             bash_precommit_skills,
             bash_precommit_session_generation,
+            headless_git_instructions: (headless && !self.config.bare)
+                .then(|| self.config.headless_git.instructions_enabled()),
         };
         let cache_key = WireToolSchemaCacheKey {
             prompt_policy_fingerprint: prompt_policy.fingerprint(),
@@ -923,8 +927,32 @@ impl ConversationOrchestrator {
                 }
             }
         }
-        self.apply_mod_tool_descriptions(mod_host.as_ref(), &tools, &mut wire, false, true)
-            .await;
+        // Project the copy only. A later turn can select another provider
+        // (even the same model name) or a user-supplied template.
+        if headless {
+            for (tool, definition) in tools.iter().zip(&mut wire) {
+                tool.project_headless_wire(self.config.bare, &prompt_options, definition);
+            }
+        }
+        // Supply resource defaults to the same pass that publishes Mod
+        // overrides. Discovery and request pruning must use the same answer.
+        let mut defer_overrides = std::collections::HashMap::new();
+        if headless {
+            for tool in tools
+                .iter()
+                .filter(|tool| Self::mcp_resource_helper(tool.name()))
+            {
+                defer_overrides.insert(tool.name().to_owned(), true);
+            }
+        }
+        self.apply_mod_tool_descriptions(
+            mod_host.as_ref(),
+            &tools,
+            &mut wire,
+            false,
+            Some(defer_overrides),
+        )
+        .await;
 
         let tool_search_present = tools.iter().any(|tool| tool.name() == "ToolSearch");
         let has_deferred_candidates = tools.iter().any(|tool| {
@@ -1090,7 +1118,7 @@ impl ConversationOrchestrator {
                 &loaded_tools,
                 &mut loaded_wire,
                 true,
-                false,
+                None,
             )
             .await;
             let mut discovery_definitions = complete_wire.clone();
@@ -1179,13 +1207,11 @@ impl ConversationOrchestrator {
         tools: &[std::sync::Arc<dyn tool_api::tool_trait::Tool>],
         wire: &mut [lingxi_core::host::SourceToolWireDefinition],
         loaded_through_tool_search: bool,
-        publish_defer_overrides: bool,
+        mut defer_overrides: Option<std::collections::HashMap<String, bool>>,
     ) {
         let Some(host) = host.filter(|host| host.has_event("tool.describe")) else {
-            if publish_defer_overrides {
-                self.tools
-                    .deferral()
-                    .set_mod_overrides(std::collections::HashMap::new());
+            if let Some(defaults) = defer_overrides {
+                self.tools.deferral().set_mod_overrides(defaults);
             }
             return;
         };
@@ -1196,14 +1222,17 @@ impl ConversationOrchestrator {
             .lock()
             .await
             .generation;
-        let mut overrides = std::collections::HashMap::new();
         for (tool, entry) in tools.iter().zip(wire.iter_mut()) {
             let name = tool.name();
             let cache_key = (name.to_owned(), loaded_through_tool_search);
             if entry.description.string_units("").is_none() {
                 continue;
             }
-            let raw_deferred = tool.should_defer();
+            let raw_deferred = defer_overrides
+                .as_ref()
+                .and_then(|defaults| defaults.get(name))
+                .copied()
+                .unwrap_or_else(|| tool.should_defer());
             let provider_value = self.mod_tool_provider(tool.as_ref()).await;
             let provider = lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(
                 &provider_value,
@@ -1342,9 +1371,11 @@ impl ConversationOrchestrator {
                 .at_pointer("/isDeferred")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(raw_deferred);
-            overrides.insert(name.to_owned(), deferred);
+            if let Some(overrides) = &mut defer_overrides {
+                overrides.insert(name.to_owned(), deferred);
+            }
         }
-        if publish_defer_overrides {
+        if let Some(overrides) = defer_overrides {
             self.tools.deferral().set_mod_overrides(overrides);
         }
     }
@@ -1438,6 +1469,14 @@ impl ConversationOrchestrator {
         }
     }
 
+    pub(crate) fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
+        self.config.print && !self.side_chat && self.api.uses_headless_system_prompt(model, profile)
+    }
+
+    fn mcp_resource_helper(name: &str) -> bool {
+        tool_mcp::mcp_tool::headless_resource_schema(name).is_some()
+    }
+
     pub(crate) async fn filtered_available_tools(
         &self,
     ) -> Vec<std::sync::Arc<dyn tool_api::tool_trait::Tool>> {
@@ -1448,6 +1487,29 @@ impl ConversationOrchestrator {
             registry.refresh_pending_servers().await;
         }
         let mut tools = self.tools.available_tools(&self.tool_static_context());
+        // Resource helpers arrive through the dynamic registry but are builtins
+        // for --tools. Do not filter server-provided tools or disconnect MCP:
+        // the SDK's direct resource control is independent of model visibility.
+        if self.config.print
+            && tools
+                .iter()
+                .any(|tool| Self::mcp_resource_helper(tool.name()) || tool.name() == "McpAuth")
+        {
+            let (model, profile) = self.current_prompt_route().await;
+            if self.use_headless_tools_for(&model, profile.as_deref()) {
+                let needs_auth = match &self.mcp_registry {
+                    Some(registry) => !registry.needs_auth_deferred_tool_servers().await.is_empty(),
+                    None => false,
+                };
+                tools.retain(|tool| match tool.name() {
+                    "McpAuth" => needs_auth && self.tools.builtin_selection_includes(tool.name()),
+                    name if Self::mcp_resource_helper(name) => {
+                        self.tools.builtin_selection_includes(name)
+                    }
+                    _ => true,
+                });
+            }
+        }
         let deny_context = self.perms.native_mcp_deny_context().await;
         *self
             .tool_pool_deny_context

@@ -427,6 +427,85 @@ fn append_native_per_turn_effort_marker(
     );
 }
 
+/// The history projection already expresses effort transitions. Reconcile a
+/// late change to the current request without replaying an unchanged level.
+fn reconcile_per_turn_effort(
+    request: &mut LlmRequest,
+    effort: lingxi_llm_client::providers::anthropic::types::AnthropicMessageEffort,
+    protocol: ProtocolFamily,
+    inherit_history: bool,
+) {
+    use lingxi_llm_client::protocol::MessageRole;
+
+    let messages = &mut request.input.messages;
+    let Some(user) = messages
+        .iter()
+        .rposition(|row| row.role == MessageRole::User)
+    else {
+        return;
+    };
+    let (history, active) = messages.split_at_mut(user + 1);
+    if active.iter().any(|row| row.role == MessageRole::Assistant) {
+        return;
+    }
+    if let Some(row) = active.iter_mut().rev().find(|row| {
+        row.role == MessageRole::System
+            && row
+                .anthropic_options()
+                .is_some_and(|options| options.effort.is_some())
+            && (protocol != ProtocolFamily::FoundryClaude
+                || crate::service::is_per_turn_effort_marker(row))
+    }) {
+        let mut options = row.anthropic_options().cloned().unwrap_or_default();
+        options.effort = Some(effort);
+        *row = row.clone().with_anthropic_options(options);
+        return;
+    }
+    if inherit_history {
+        let previous = history
+            .iter()
+            .rev()
+            .filter(|row| row.role == MessageRole::System)
+            .find_map(|row| row.anthropic_options()?.effort);
+        if previous == Some(effort) {
+            return;
+        }
+    }
+    append_native_per_turn_effort_marker(request, effort);
+}
+
+/// An initial announcement is real message content. Empty control records
+/// still defer to the SDK's usual last user / tool-result breakpoint.
+fn cache_headless_announcement(request: &mut LlmRequest) -> bool {
+    use lingxi_llm_client::protocol::{
+        CacheBreakpoint, CachePosition, CacheTtl, ContentBlock, MessageRole,
+    };
+    let Some((index, last)) = request.input.messages.iter().enumerate().next_back() else {
+        return false;
+    };
+    if last.role != MessageRole::System
+        || !matches!(
+            last.content.as_slice(),
+            [ContentBlock::Text { .. } | ContentBlock::TextJsUtf16 { .. }]
+        )
+        || !last
+            .anthropic_options()
+            .is_some_and(|o| o.effort.is_some() && o.clear_at.is_none())
+    {
+        return false;
+    }
+    let position = CachePosition::Message { index, block: 0 };
+    let points = &mut request.input.prompt_cache.breakpoints;
+    if !points.iter().any(|point| point.position == position) {
+        points.push(CacheBreakpoint {
+            position,
+            ttl: CacheTtl::FiveMinutes,
+            scope: None,
+        });
+    }
+    true
+}
+
 fn native_message_effort(
     value: &lingxi_llm_client::protocol::JsonPayload,
 ) -> Option<lingxi_llm_client::providers::anthropic::types::AnthropicMessageEffort> {
@@ -2322,6 +2401,14 @@ impl ModelRuntime {
             && !fast_mode_allowed;
 
         let extra_body = crate::anthropic_extra_body::body(request, effective_protocol).cloned();
+        let headless_messages = native_route_admitted
+            && request.execution.anthropic_request_kind
+                == lingxi_llm_client::providers::anthropic::request_policy::AnthropicRequestKind::Main
+            && request.execution.prompt_cache.as_ref()
+                .and_then(|cache| cache.native_system_prefix.as_ref())
+                .is_some_and(|(prefix, _)| {
+                    prefix.compatibility_version == crate::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION
+                });
         let native_per_turn_effort = should_project_native_per_turn_effort(
             &resolved_route.provider_id,
             effective_protocol,
@@ -2571,7 +2658,11 @@ impl ModelRuntime {
                     caching_enabled,
                     policy,
                 );
-            } else if !request.execution.classifier_system_blocks {
+            } else if !request.execution.classifier_system_blocks
+                && !(headless_messages
+                    && caching_enabled
+                    && cache_headless_announcement(request_for_encoding))
+            {
                 lingxi_llm_client::providers::anthropic::system_prompt::apply_last_message_breakpoint(
                     &mut request_for_encoding.input,
                     caching_enabled,
@@ -2607,31 +2698,12 @@ impl ModelRuntime {
         // selected and attached the user-message breakpoint.
         if let Some(effort) = native_per_turn_effort {
             let request_for_encoding = owned.get_or_insert_with(|| request.clone());
-            use lingxi_llm_client::protocol::MessageRole;
-
-            let messages = &mut request_for_encoding.input.messages;
-            if let Some(user_index) = messages
-                .iter()
-                .rposition(|row| row.role == MessageRole::User)
-            {
-                let active = &mut messages[user_index + 1..];
-                if !active.iter().any(|row| row.role == MessageRole::Assistant) {
-                    if let Some(row) = active.iter_mut().rev().find(|row| {
-                        row.role == MessageRole::System
-                            && row
-                                .anthropic_options()
-                                .is_some_and(|options| options.effort.is_some())
-                            && (effective_protocol != ProtocolFamily::FoundryClaude
-                                || crate::service::is_per_turn_effort_marker(row))
-                    }) {
-                        let mut options = row.anthropic_options().cloned().unwrap_or_default();
-                        options.effort = Some(effort);
-                        *row = row.clone().with_anthropic_options(options);
-                    } else {
-                        append_native_per_turn_effort_marker(request_for_encoding, effort);
-                    }
-                }
-            }
+            reconcile_per_turn_effort(
+                request_for_encoding,
+                effort,
+                effective_protocol,
+                headless_messages,
+            );
         }
         if plan_classifier_fallback.as_ref()
             .is_some_and(crate::thinking_scope::PlanClassifierFallback::is_active)
@@ -2791,7 +2863,22 @@ impl ModelRuntime {
             plain_text_message_content: plain_text_message_content_for_execution(
                 &request.execution,
             ),
-            plain_text_message_content_indices: source_scalar_user_content_indices(&request),
+            plain_text_message_content_indices: {
+                let mut indices = source_scalar_user_content_indices(request);
+                // The final nonempty row remains block-shaped even with
+                // prompt caching disabled. Empty effort rows do not count.
+                if headless_messages {
+                    if let Some(last) = request
+                        .input
+                        .messages
+                        .iter()
+                        .rposition(|row| !row.content.is_empty())
+                    {
+                        indices.remove(&last);
+                    }
+                }
+                indices
+            },
             stream_fallback: request.execution.stream_fallback,
             extra_body,
             effort_policy,
@@ -3717,7 +3804,7 @@ mod physical_input_projection_tests {
 mod plain_text_message_content_tests {
     use super::{
         append_native_per_turn_effort_marker, plain_text_message_content_for_execution,
-        source_scalar_user_content_indices,
+        reconcile_per_turn_effort, source_scalar_user_content_indices,
     };
     use crate::ExecutionContext;
     use lingxi_llm_client::providers::anthropic::request_policy::AnthropicRequestKind;
@@ -3777,6 +3864,45 @@ mod plain_text_message_content_tests {
         );
         request.execution.request_content_source_ids.pop();
         assert!(source_scalar_user_content_indices(&request).is_empty());
+    }
+
+    #[test]
+    fn headless_effort_emits_only_changes_across_history_and_retry() {
+        use crate::ProtocolFamily::AnthropicMessages;
+        use lingxi_llm_client::protocol::{ConversationMessage, MessageRole};
+        use lingxi_llm_client::providers::anthropic::types::AnthropicMessageEffort::{High, Low};
+
+        let mut request = crate::LlmRequest::new("claude-sonnet-5-5").with_user_text("one");
+        reconcile_per_turn_effort(&mut request, Low, AnthropicMessages, true);
+        let mut assistant = ConversationMessage::user_text("response");
+        assistant.role = MessageRole::Assistant;
+        request.input.messages.push(assistant.clone());
+        request
+            .input
+            .messages
+            .push(ConversationMessage::user_text("two"));
+        let mut legacy = request.clone();
+        reconcile_per_turn_effort(&mut legacy, Low, AnthropicMessages, false);
+        assert_eq!(legacy.input.messages.len(), 5);
+
+        reconcile_per_turn_effort(&mut request, Low, AnthropicMessages, true);
+        assert_eq!(request.input.messages.len(), 4);
+        reconcile_per_turn_effort(&mut request, High, AnthropicMessages, true);
+        reconcile_per_turn_effort(&mut request, High, AnthropicMessages, true);
+        assert_eq!(request.input.messages.len(), 5);
+        request.input.messages.push(assistant);
+        request
+            .input
+            .messages
+            .push(ConversationMessage::user_text("three"));
+        reconcile_per_turn_effort(&mut request, Low, AnthropicMessages, true);
+        let levels: Vec<_> = request
+            .input
+            .messages
+            .iter()
+            .filter_map(|row| row.anthropic_options()?.effort)
+            .collect();
+        assert_eq!(levels, [Low, High, Low]);
     }
 
     #[test]

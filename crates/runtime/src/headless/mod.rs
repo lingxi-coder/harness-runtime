@@ -37,9 +37,7 @@ pub use sdk_mcp_call::{
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-/// The frozen native distribution documented in headless-native-baseline-2.1.322.json.
-/// This identifies the protocol target, not a claim of completed parity.
-pub const CLAUDE_CODE_REFERENCE_VERSION: &str = "2.1.322";
+pub use llm_runtime::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION;
 
 /// Notifications supplied by the embedding host. No process signal handlers
 /// are installed by the service.
@@ -590,6 +588,11 @@ async fn run_owned(
         }
         return finish_delivery(exit, &io.stdout, &io.stderr, &last_signal, input_format).await;
     }
+    // Native bare startup invalidates the SDK UI once for a new session.
+    // A restored session already has its own initialization path.
+    let startup_ui_invalidation = prepared.is_none()
+        && config.desktop.customization_gates.bare
+        && options.output_format == OutputFormat::StreamJson;
     let permission_mode = config.desktop.permission_mode;
     let local_text_command = options.output_format == OutputFormat::Text
         && options.prompt.as_deref().is_some_and(|prompt| {
@@ -660,7 +663,6 @@ async fn run_owned(
             config.desktop.injected_permission_gate = Some(gate.clone());
             Some(gate)
         } else {
-            let _ = io.stderr.write_line("--permission-prompts none: permission prompts are answered with a local deny; the SDK host is not consulted").await;
             config.desktop.injected_permission_gate = None;
             None
         }
@@ -673,6 +675,10 @@ async fn run_owned(
             .session_id_override
             .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
             .clone();
+        if startup_ui_invalidation {
+            // Queue the frame before the stdin router or control writers start.
+            stream.emit_ui_invalidation(&session_id, jiff::Timestamp::now());
+        }
         let delegate_factory = config.desktop.mcp_services_factory.take();
         let transport_plane = plane.clone();
         let transport_cwd = config.desktop.cwd.clone();
@@ -766,16 +772,18 @@ async fn run_owned(
         shutdown_complete: std::sync::atomic::AtomicBool::new(false),
     });
     runtime.orchestrator.set_cancel_reason(cancel_reason);
-    exit.session_id = Some(
-        runtime
-            .orchestrator
-            .session()
-            .lock()
-            .await
-            .session_id
-            .to_string(),
-    );
+    let session_id = runtime
+        .orchestrator
+        .session()
+        .lock()
+        .await
+        .session_id
+        .clone();
+    exit.session_id = Some(session_id.to_string());
     if let Some(stream) = &stream {
+        if startup_ui_invalidation && plane.is_none() {
+            stream.emit_ui_invalidation(&session_id.as_uuid().to_string(), jiff::Timestamp::now());
+        }
         stream.share_permission_denials(runtime.orchestrator.permission_denials_handle());
         stream.set_policy_helper_refusal_probe(runtime.policy_helper_refusal.clone());
     }

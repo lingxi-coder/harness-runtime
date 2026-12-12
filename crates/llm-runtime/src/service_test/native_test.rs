@@ -926,6 +926,51 @@ async fn late_tbc_refusal_after_context_reset_does_not_poison_fresh_request() {
     assert!(!bedrock_tbc_state(&scope).beta_rejected);
 }
 
+// A custom beta reaches the retry path only on an API-key binding. Use
+// the same fake transport as the anonymous fixture, with a local test key.
+fn keyed_proxy_for_cli_betas(model: &str, transport: Arc<dyn Transport>) -> ApiService {
+    let mut service = make_adapter_for_protocol_with_transport(
+        ProtocolFamily::AnthropicMessages,
+        ProviderId::AnthropicFirstParty,
+        "https://proxy.example.test",
+        "proxy",
+        model,
+        transport,
+    );
+    let mut config = service.client.configuration();
+    config.providers[0].auth = AuthStrategy::ApiKey;
+    config.providers[0].credential = CredentialConfig::Static {
+        id: "test-only".into(),
+    };
+    service.client = Arc::new(
+        ModelRuntime::from_config(config)
+            .unwrap()
+            .with_credential_provider(Arc::new(crate::StaticCredentialProvider::new(
+                Credential::ApiKey("test-only".into()),
+            ))),
+    );
+    service
+}
+
+#[tokio::test]
+async fn anonymous_proxy_does_not_receive_key_only_cli_betas() {
+    let model = "claude-sonnet-4-20250514";
+    let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
+    let service = make_adapter_for_protocol_with_transport(
+        ProtocolFamily::AnthropicMessages,
+        ProviderId::AnthropicFirstParty,
+        "https://proxy.example.test",
+        "proxy",
+        model,
+        transport,
+    )
+    .with_custom_cli_betas(vec![crate::model::betas::CONTEXT_1M.to_owned()]);
+    let mut request = LlmRequest::new(model).with_user_text("Hi");
+    request.profile = Some("proxy".into());
+    let prepared = service.client.prepare(&request).await.unwrap();
+    assert!(service.custom_cli_betas(&prepared).is_empty());
+}
+
 #[tokio::test]
 async fn ordinary_context_1m_generic_refusal_retries_when_tbc_is_absent() {
     let _cache_env_lock = CACHE_ENV_LOCK
@@ -946,15 +991,8 @@ async fn ordinary_context_1m_generic_refusal_retries_when_tbc_is_absent() {
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
     let model = "claude-sonnet-4-20250514";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::AnthropicMessages,
-        ProviderId::AnthropicFirstParty,
-        "https://proxy.example.test",
-        "proxy",
-        model,
-        transport.clone(),
-    )
-    .with_custom_cli_betas(vec![crate::model::betas::CONTEXT_1M.to_string()]);
+    let service = keyed_proxy_for_cli_betas(model, transport.clone())
+        .with_custom_cli_betas(vec![crate::model::betas::CONTEXT_1M.to_string()]);
     let mut request = LlmRequest::new(model).with_user_text("Hi");
     request.profile = Some("proxy".into());
 
@@ -998,15 +1036,7 @@ async fn ordinary_context_1m_does_not_infer_tbc_admission_from_header_alone() {
     ]);
     let model = "claude-sonnet-4-20250514";
     let tbc = "thinking-binding-controls-2026-08-01";
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::AnthropicMessages,
-        ProviderId::AnthropicFirstParty,
-        "https://proxy.example.test",
-        "proxy",
-        model,
-        transport.clone(),
-    )
-    .with_custom_cli_betas(vec![
+    let service = keyed_proxy_for_cli_betas(model, transport.clone()).with_custom_cli_betas(vec![
         crate::model::betas::CONTEXT_1M.to_string(),
         tbc.to_string(),
     ]);
@@ -1348,17 +1378,10 @@ async fn model_validation_retries_only_the_native_context_1m_repair() {
         )),
         FakeResponse::Ok(ProviderResponse::json(200, ok_response_json())),
     ]);
-    let service = make_adapter_for_protocol_with_transport(
-        ProtocolFamily::AnthropicMessages,
-        ProviderId::AnthropicFirstParty,
-        "https://proxy.example.test",
-        "proxy",
-        "claude-sonnet-4-20250514",
-        transport.clone(),
-    )
-    .with_custom_cli_betas(vec![
-        crate::model::context_window::CONTEXT_1M_BETA_HEADER.to_string()
-    ]);
+    let service = keyed_proxy_for_cli_betas("claude-sonnet-4-20250514", transport.clone())
+        .with_custom_cli_betas(vec![
+            crate::model::context_window::CONTEXT_1M_BETA_HEADER.to_string()
+        ]);
     let mut request = LlmRequest::new("claude-sonnet-4-20250514").with_user_text("Hi");
     request.profile = Some("proxy".into());
     request.input.max_tokens = Some(1);
@@ -2246,6 +2269,99 @@ async fn extra_body_not_applied_to_non_anthropic_route() {
 
     std::env::remove_var("CLAUDE_CODE_EXTRA_BODY");
     clear_thinking_env();
+}
+
+#[test]
+fn headless_compatibility_follows_the_selected_provider_even_with_identical_model_names() {
+    use lingxi_llm_client::providers::anthropic::system_prompt::{NativeSystemPrefix, PromptText};
+    let model = "claude-haiku-4-5";
+    let endpoint = "https://native.example.test";
+    let profiles = [
+        (
+            "native",
+            ProviderId::AnthropicFirstParty,
+            ProtocolFamily::AnthropicMessages,
+            endpoint,
+        ),
+        (
+            "other-base",
+            ProviderId::AnthropicFirstParty,
+            ProtocolFamily::AnthropicMessages,
+            "https://other.example.test",
+        ),
+        (
+            "custom",
+            ProviderId::Custom {
+                name: "compatible".into(),
+            },
+            ProtocolFamily::AnthropicMessages,
+            endpoint,
+        ),
+        (
+            "openai",
+            ProviderId::OpenAI,
+            ProtocolFamily::OpenAiChat,
+            endpoint,
+        ),
+        (
+            "gemini",
+            ProviderId::Gemini,
+            ProtocolFamily::GeminiGenerateContent,
+            endpoint,
+        ),
+        (
+            "bedrock",
+            ProviderId::BedrockClaude,
+            ProtocolFamily::BedrockClaude,
+            endpoint,
+        ),
+        (
+            "vertex",
+            ProviderId::VertexClaude,
+            ProtocolFamily::VertexClaude,
+            endpoint,
+        ),
+        (
+            "foundry",
+            ProviderId::FoundryClaude,
+            ProtocolFamily::FoundryClaude,
+            endpoint,
+        ),
+    ];
+    let adapter = native_capability_adapter(
+        profiles
+            .into_iter()
+            .map(|(name, provider, protocol, base)| {
+                native_capability_profile(provider, name, protocol, base, model, Vec::new())
+            })
+            .collect(),
+    )
+    .with_native_anthropic_endpoint(endpoint);
+    assert!(!adapter.uses_headless_system_prompt(model, Some("native")));
+    let adapter = adapter.with_native_system_prefix(NativeSystemPrefix {
+        compatibility_version: crate::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION.into(),
+        entrypoint: "sdk-cli".into(),
+        host_identity: PromptText::from_string(branding::PRODUCT_NAME),
+        attribution_enabled: false,
+        assume_first_party_base_url: false,
+    });
+    for profile in [
+        "native",
+        "openai",
+        "gemini",
+        "custom",
+        "bedrock",
+        "vertex",
+        "foundry",
+        "other-base",
+        "native",
+    ] {
+        assert_eq!(
+            adapter.uses_headless_system_prompt(model, Some(profile)),
+            profile == "native",
+            "{profile}"
+        );
+    }
 }
 
 #[tokio::test]
