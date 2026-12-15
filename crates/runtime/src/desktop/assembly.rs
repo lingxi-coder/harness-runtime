@@ -3327,7 +3327,23 @@ pub async fn build_with_credential_stack(
     // Use the same backend instance for permission assembly and tool registration.
     // CLI/mobile and transports without the trusted Desktop host policy keep
     // their existing generic gates and fail-closed resolver behavior.
-    let desktop_computer_control = platform_macos_computer_control::new_if_supported();
+    // A strict print invocation supplies its own MCP catalog. Do not
+    // implicitly add the macOS host's in-process server to that catalog.
+    // An explicit computer tool selection still uses the normal owner and
+    // access checks. Desktop sessions retain the host integration.
+    let strict_headless = cfg.strict_mcp_config
+        && session_composition == super::DesktopSessionComposition::HeadlessCli;
+    let computer_selected = cfg
+        .restricted_tools
+        .iter()
+        .flatten()
+        .flat_map(|value| value.split(','))
+        .any(|name| name.trim() == tool_computer_use::TOOL_NAME);
+    let desktop_computer_control = if strict_headless && !computer_selected {
+        None
+    } else {
+        platform_macos_computer_control::new_if_supported()
+    };
     let absolute_host_path =
         |name| std::env::var_os(name).is_some_and(|path| std::path::Path::new(&path).is_absolute());
     let computer_permission_integration = DesktopComputerPermissionIntegration {
@@ -3391,6 +3407,19 @@ pub async fn build_with_credential_stack(
             &mcp_configs,
             allow_managed_permission_rules_only,
         );
+        if session_composition == super::DesktopSessionComposition::HeadlessCli {
+            let allow_cli = !allow_managed_permission_rules_only && !cfg.restricted;
+            rules.extend(
+                cfg.cli_mcp_permission_rules
+                    .iter()
+                    .filter(|rule| {
+                        rule.source == permission::PermissionRuleSource::CliArg
+                            && rule.value.tool_name.starts_with("mcp__")
+                            && (allow_cli || rule.behavior == permission::PermissionBehavior::Deny)
+                    })
+                    .cloned(),
+            );
+        }
         append_desktop_computer_permission_rules(
             &mut rules,
             computer_permission_integration,
@@ -4001,8 +4030,14 @@ pub async fn build_with_credential_stack(
     // pending and dials it on a detached task; the startup watcher spawned
     // after assembly folds each settled server into the live tool and prompt
     // catalogs, and `WaitForMcpServers` covers the model meanwhile.
+    let sdk_owns_dials = cfg.defer_mcp_dials_until_sdk_ready
+        && session_composition == super::DesktopSessionComposition::HeadlessCli;
     let startup_dials_guard = cfg.connect_mcp_in_background.then(|| {
-        mcp_registry.begin_background_connects();
+        if sdk_owns_dials {
+            mcp_registry.begin_queued_background_connects();
+        } else {
+            mcp_registry.begin_background_connects();
+        }
         super::mcp_startup::StartupDialsGuard::new(mcp_registry.clone())
     });
     // Subscribe before connecting: a server is allowed to invalidate a catalog
@@ -8270,13 +8305,14 @@ pub async fn build_with_credential_stack(
             )))
             .await;
     }
-    // Assembly is complete: later `connect_all` calls (reloads, deferred SDK
-    // servers) dial in the foreground again, and the lifecycle owns the dials
-    // still running.
+    // The lifecycle owns running and queued dials. The stream-json host
+    // closes its window at dispatcher startup. Other hosts close it here.
     let (mcp_startup_progress, mcp_startup) =
         tokio::sync::watch::channel(super::McpStartupProgress::default());
     let mcp_startup_task = startup_dials_guard.map(|guard| {
-        mcp_registry.end_background_connects();
+        if !sdk_owns_dials {
+            mcp_registry.end_background_connects();
+        }
         guard.disarm();
         super::mcp_startup::spawn_startup_watcher(
             &mcp_registry,

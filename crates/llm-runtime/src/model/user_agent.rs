@@ -25,8 +25,8 @@
 
 #![forbid(unsafe_code)]
 
-/// Pinned headless wire target in headless-native-baseline-2.1.346.json.
-pub const CLAUDE_CODE_REFERENCE_VERSION: &str = "2.1.346";
+/// Pinned headless wire target in headless-native-baseline-2.1.347.json.
+pub const CLAUDE_CODE_REFERENCE_VERSION: &str = "2.1.347";
 
 // ---------------------------------------------------------------------------
 // Injectable environment snapshot

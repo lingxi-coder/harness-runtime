@@ -50,6 +50,9 @@ pub enum DecodeErrorHandling {
 /// A protocol-specific decoder for one complete framed JSON message.
 pub type MessageDecoder = fn(&[u8]) -> Result<Message, CodecError>;
 
+/// Protocol-specific serialization before the line delimiter is appended.
+pub type MessageEncoder = fn(&Message) -> Result<Vec<u8>, serde_json::Error>;
+
 fn decode_generic_message(frame: &[u8]) -> Result<Message, CodecError> {
     Ok(serde_json::from_slice(frame)?)
 }
@@ -253,6 +256,7 @@ fn is_header_name_token(name: &str) -> bool {
 pub struct LineCodec {
     max_frame_size: usize,
     decoder: MessageDecoder,
+    encoder: MessageEncoder,
     decode_error_handling: DecodeErrorHandling,
 }
 
@@ -261,6 +265,7 @@ impl Default for LineCodec {
         Self {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             decoder: decode_generic_message,
+            encoder: serde_json::to_vec,
             decode_error_handling: DecodeErrorHandling::Return,
         }
     }
@@ -290,7 +295,15 @@ impl LineCodec {
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             decoder,
             decode_error_handling,
+            ..Self::default()
         }
+    }
+
+    /// Select the outbound representation independently of the inbound decoder.
+    #[must_use]
+    pub fn with_encoder(mut self, encoder: MessageEncoder) -> Self {
+        self.encoder = encoder;
+        self
     }
 }
 
@@ -298,7 +311,7 @@ impl Encoder<Message> for LineCodec {
     type Error = CodecError;
 
     fn encode(&mut self, item: Message, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        let body = serde_json::to_vec(&item)?;
+        let body = (self.encoder)(&item)?;
         dst.reserve(body.len() + 1);
         dst.put_slice(&body);
         dst.put_u8(b'\n');

@@ -2940,6 +2940,20 @@ impl ResourceList {
         }
     }
 
+    async fn fetch(
+        &self,
+        registry: &McpRegistry,
+        server: &str,
+        client: &std::sync::Arc<mcp::McpClient>,
+    ) -> Result<Vec<lingxi_core::host::McpResourceDto>, mcp::McpClientError> {
+        if self.model.is_some() {
+            // The initial resources/list and subsequent list_changed refreshes
+            // own the headless catalog. Read only the current live generation.
+            return registry.headless_resources(server, client).await;
+        }
+        client.list_resources().await
+    }
+
     fn push(&mut self, resource: &lingxi_core::host::McpResourceDto, server: &str) {
         self.host.push(tag_resource_with_server(resource, server));
         let Some(model) = &mut self.model else { return };
@@ -3283,7 +3297,7 @@ impl Tool for ListMcpResourcesTool {
             };
 
             let mut resources = ResourceList::new();
-            match client.list_resources().await {
+            match resources.fetch(registry, &server_name, &client).await {
                 Ok(list) => {
                     for r in list {
                         resources.push(&r, &server_name);
@@ -3356,7 +3370,7 @@ impl Tool for ListMcpResourcesTool {
                     continue;
                 }
             };
-            match client.list_resources().await {
+            match resources.fetch(registry, &server, &client).await {
                 Ok(list) => {
                     for r in list {
                         resources.push(&r, &server);

@@ -681,6 +681,68 @@ impl ConversationOrchestrator {
         mcp::tool_policy::synchronize_permission_policies(registry, self.perms.as_ref()).await;
     }
 
+    // Shared by system/init and mcp_status. Keep admission order, including
+    // SDK servers registered by initialize, without exposing scoped workers.
+    async fn sdk_mcp_rows<T>(
+        registry: &mcp::McpRegistry,
+        project: impl Fn(&str, &mcp::McpConnectionState) -> T,
+    ) -> Vec<T> {
+        let order = registry.control_server_names().await;
+        let snapshot = registry.connections.read().await;
+        let mut rows = order
+            .into_iter()
+            .filter_map(|key| {
+                let state = snapshot.get(&key)?;
+                let config = state.config();
+                (key == config.name).then(|| {
+                    (
+                        matches!(config.spec, McpTransportSpec::SdkControl { .. }),
+                        config.authored_name_units(),
+                        project(&key, state),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(snapshot);
+        rows.sort_by_key(|(sdk, _, _)| *sdk);
+        let mut seen = std::collections::HashSet::new();
+        rows.into_iter()
+            .filter_map(|(_, name, row)| seen.insert(name).then_some(row))
+            .collect()
+    }
+
+    fn sdk_mcp_status_label(state: &mcp::McpConnectionState) -> &'static str {
+        if state.config().disabled {
+            "disabled"
+        } else {
+            match state {
+                mcp::McpConnectionState::Connected { .. }
+                | mcp::McpConnectionState::Cached { .. } => "connected",
+                mcp::McpConnectionState::Connecting { .. }
+                | mcp::McpConnectionState::Reconnecting { .. } => "pending",
+                mcp::McpConnectionState::AwaitingOAuth { .. }
+                | mcp::McpConnectionState::NeedsAuth { .. } => "needs-auth",
+                mcp::McpConnectionState::Failed { .. } => "failed",
+                _ => "disconnected",
+            }
+        }
+    }
+
+    /// Narrow MCP roster for system/init, with the same trusted source as mcp_status.
+    pub async fn sdk_mcp_init_servers(&self) -> Vec<Value> {
+        let Some(registry) = &self.mcp_registry else {
+            return Vec::new();
+        };
+        Self::sdk_mcp_rows(registry, |name, state| {
+            json!({
+                "name": name,
+                "status": Self::sdk_mcp_status_label(state),
+                "source": mcp::McpServerProvenance::from_config(state.config()).source,
+            })
+        })
+        .await
+    }
+
     /// SDK status uses the same current registry catalog, including tools
     /// withheld from model admission and bounded MCP Apps metadata.
     pub async fn sdk_mcp_status(&self) -> Result<Utf16JsonProjection, String> {
@@ -690,39 +752,12 @@ impl ConversationOrchestrator {
                 Utf16JsonProjection::array(Vec::new()).map_err(source_error)?,
             )]);
         };
-        let order = registry.control_server_names().await;
-        let snapshot = registry.connections.read().await.clone();
-        let mut rows = order
-            .into_iter()
-            .filter_map(|key| snapshot.get(&key).cloned().map(|state| (key, state)))
-            .collect::<Vec<_>>();
-        rows.sort_by_key(|(_, state)| {
-            matches!(state.config().spec, McpTransportSpec::SdkControl { .. })
-        });
-        let mut seen = std::collections::HashSet::new();
         let mut servers = Vec::new();
-        for (name, state) in rows {
+        for (name, state) in
+            Self::sdk_mcp_rows(registry, |name, state| (name.to_owned(), state.clone())).await
+        {
             let config = state.config();
-            if name != config.name {
-                continue;
-            }
-            if !seen.insert(config.authored_name_units()) {
-                continue;
-            }
-            let status = if config.disabled {
-                "disabled"
-            } else {
-                match &state {
-                    mcp::McpConnectionState::Connected { .. }
-                    | mcp::McpConnectionState::Cached { .. } => "connected",
-                    mcp::McpConnectionState::Connecting { .. }
-                    | mcp::McpConnectionState::Reconnecting { .. } => "pending",
-                    mcp::McpConnectionState::AwaitingOAuth { .. }
-                    | mcp::McpConnectionState::NeedsAuth { .. } => "needs-auth",
-                    mcp::McpConnectionState::Failed { .. } => "failed",
-                    _ => "disconnected",
-                }
-            };
+            let status = Self::sdk_mcp_status_label(&state);
             let mut server = source_object(vec![
                 (
                     "name".into(),
@@ -873,11 +908,12 @@ impl ConversationOrchestrator {
             .read_resource(&uri_source)
             .await
             .map_err(|error| format!("mcp_read_resource: {error}"))?;
-        let mut item = source_object(vec![("uri".into(), raw.uri), ("text".into(), raw.content)])?;
+        let mut item = source_object(vec![("uri".into(), raw.uri)])?;
         if let Some(mime_type) = raw.mime_type {
             item.set_field("mimeType", source_text(&mime_type))
                 .map_err(source_error)?;
         }
+        item.set_field("text", raw.content).map_err(source_error)?;
         if let Some(meta) = raw.meta {
             if let Some(meta) = native_resource_meta_projected(meta)? {
                 item.set_field("_meta", meta).map_err(source_error)?;

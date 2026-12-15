@@ -308,6 +308,24 @@ impl RemoteMcpTransport {
         }
     }
 
+    async fn list_catalog<T>(
+        &self,
+        conn: &McpRawConnection,
+        method: &'static str,
+        decode: fn(&str) -> Result<Vec<T>, serde_json::Error>,
+    ) -> Result<Vec<T>, McpError> {
+        mcp::client::list_transport_catalog(
+            self.connection_for(conn.connection_id).ok_or_else(|| {
+                McpError::Connection(format!("no such connection: {}", conn.connection_id).into())
+            })?,
+            self.negotiated_for(conn.connection_id),
+            self.elicitation_for(conn.connection_id)?.modern,
+            method,
+            decode,
+        )
+        .await
+    }
+
     async fn call_rpc(
         &self,
         conn: &McpRawConnection,
@@ -864,91 +882,28 @@ impl McpTransport for RemoteMcpTransport {
     }
 
     async fn list_tools(&self, conn: &McpRawConnection) -> Result<Vec<McpToolDto>, McpError> {
-        let raw = self
-            .call_rpc(conn, "tools/list", empty_source_object())
-            .await?;
-        let raw = raw
-            .to_json_string()
-            .map_err(|error| McpError::Internal(error.to_string().into()))?;
-        let parsed: ToolsListResult = serde_json::from_str(&raw).map_err(internal_decode)?;
-        Ok(parsed.tools.into_iter().map(RawTool::into_dto).collect())
+        self.list_catalog(conn, "tools/list", decode_tools).await
     }
 
     async fn list_resources(
         &self,
         conn: &McpRawConnection,
     ) -> Result<Vec<McpResourceDto>, McpError> {
-        let raw = self
-            .call_rpc(conn, "resources/list", empty_source_object())
-            .await?;
-        let raw = raw
-            .to_json_string()
-            .map_err(|error| McpError::Internal(error.to_string().into()))?;
-        let parsed: ResourcesListResult = serde_json::from_str(&raw).map_err(internal_decode)?;
-        Ok(parsed
-            .resources
-            .into_iter()
-            .map(|resource| McpResourceDto {
-                uri: resource.uri,
-                name: resource.name,
-                description: resource.description,
-                mime_type: resource.mime_type,
-                meta: resource.meta,
-            })
-            .collect())
+        self.list_catalog(conn, "resources/list", decode_resources)
+            .await
     }
 
     async fn list_resource_templates(
         &self,
         conn: &McpRawConnection,
     ) -> Result<Vec<McpResourceTemplateDto>, McpError> {
-        let raw = self
-            .call_rpc(conn, "resources/templates/list", empty_source_object())
-            .await?;
-        let raw = raw
-            .to_json_string()
-            .map_err(|error| McpError::Internal(error.to_string().into()))?;
-        let parsed: ResourceTemplatesListResult =
-            serde_json::from_str(&raw).map_err(internal_decode)?;
-        Ok(parsed
-            .resource_templates
-            .into_iter()
-            .map(|template| McpResourceTemplateDto {
-                uri_template: template.uri_template,
-                name: template.name,
-                description: template.description,
-                mime_type: template.mime_type,
-                annotations: template.annotations,
-                meta: template.meta,
-            })
-            .collect())
+        self.list_catalog(conn, "resources/templates/list", decode_resource_templates)
+            .await
     }
 
     async fn list_prompts(&self, conn: &McpRawConnection) -> Result<Vec<McpPromptDto>, McpError> {
-        let raw = self
-            .call_rpc(conn, "prompts/list", empty_source_object())
-            .await?;
-        let raw = raw
-            .to_json_string()
-            .map_err(|error| McpError::Internal(error.to_string().into()))?;
-        let parsed: PromptsListResult = serde_json::from_str(&raw).map_err(internal_decode)?;
-        Ok(parsed
-            .prompts
-            .into_iter()
-            .map(|prompt| McpPromptDto {
-                name: prompt.name,
-                description: prompt.description,
-                arguments: prompt
-                    .arguments
-                    .into_iter()
-                    .map(|argument| lingxi_core::host::McpPromptArgumentDto {
-                        name: argument.name,
-                        description: argument.description,
-                        required: argument.required,
-                    })
-                    .collect(),
-            })
-            .collect())
+        self.list_catalog(conn, "prompts/list", decode_prompts)
+            .await
     }
 
     async fn call_tool(
@@ -2247,68 +2202,6 @@ struct ToolCallResult {
 }
 
 #[derive(Deserialize)]
-struct ResourcesListResult {
-    #[serde(default)]
-    resources: Vec<RawResource>,
-}
-
-#[derive(Deserialize)]
-struct RawResource {
-    #[serde(deserialize_with = "deserialize_required_source_string")]
-    uri: Utf16JsonProjection,
-    #[serde(deserialize_with = "deserialize_required_source_string")]
-    name: Utf16JsonProjection,
-    #[serde(default, deserialize_with = "deserialize_optional_source_string")]
-    description: Option<Utf16JsonProjection>,
-    #[serde(rename = "mimeType", default)]
-    mime_type: Option<String>,
-    #[serde(
-        rename = "_meta",
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    meta: Option<Utf16JsonProjection>,
-}
-
-#[derive(Deserialize)]
-struct ResourceTemplatesListResult {
-    #[serde(default, rename = "resourceTemplates")]
-    resource_templates: Vec<RawResourceTemplate>,
-}
-
-#[derive(Deserialize)]
-struct RawResourceTemplate {
-    #[serde(
-        rename = "uriTemplate",
-        deserialize_with = "deserialize_required_source_string"
-    )]
-    uri_template: Utf16JsonProjection,
-    #[serde(deserialize_with = "deserialize_required_source_string")]
-    name: Utf16JsonProjection,
-    #[serde(default, deserialize_with = "deserialize_optional_source_string")]
-    description: Option<Utf16JsonProjection>,
-    #[serde(rename = "mimeType")]
-    mime_type: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    annotations: Option<Utf16JsonProjection>,
-    #[serde(
-        rename = "_meta",
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    meta: Option<Utf16JsonProjection>,
-}
-
-#[derive(Deserialize)]
 struct ResourceReadResult {
     #[serde(default)]
     contents: Vec<RawResourceContent>,
@@ -2334,28 +2227,189 @@ struct RawResourceContent {
     meta: Option<Utf16JsonProjection>,
 }
 
-#[derive(Deserialize)]
-struct PromptsListResult {
-    #[serde(default)]
-    prompts: Vec<RawPrompt>,
+/// Decode one tools catalog page.
+pub fn decode_tools(source: &str) -> Result<Vec<McpToolDto>, serde_json::Error> {
+    let items = serde_json::from_str::<ToolsListResult>(source)?.tools;
+
+    Ok(items.into_iter().map(RawTool::into_dto).collect())
 }
 
-#[derive(Deserialize)]
-struct RawPrompt {
-    #[serde(deserialize_with = "deserialize_required_source_string")]
-    name: Utf16JsonProjection,
-    #[serde(default, deserialize_with = "deserialize_optional_source_string")]
-    description: Option<Utf16JsonProjection>,
-    #[serde(default)]
-    arguments: Vec<RawPromptArgument>,
+// The two wire formats share page shapes and conversion. Stdio accepts
+// raw source values and omitted resource names. Remote requires strings.
+macro_rules! catalog_pages {
+    ($required:literal, $optional:literal, $($default:meta)*) => {
+        #[derive(Deserialize)]
+        struct ResourcesListResult {
+            #[serde(default)]
+            resources: Vec<RawResource>,
+        }
+
+        #[derive(Deserialize)]
+        struct RawResource {
+            #[serde(deserialize_with = $required)]
+            uri: Utf16JsonProjection,
+            $(#[$default])*
+            #[serde(deserialize_with = $required)]
+            name: Utf16JsonProjection,
+            #[serde(default, deserialize_with = $optional)]
+            description: Option<Utf16JsonProjection>,
+            #[serde(rename = "mimeType", default)]
+            mime_type: Option<String>,
+            #[serde(
+                rename = "_meta",
+                default,
+                skip_serializing_if = "Option::is_none",
+                serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
+                deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
+            )]
+            meta: Option<Utf16JsonProjection>,
+        }
+
+        #[derive(Deserialize)]
+        struct ResourceTemplatesListResult {
+            #[serde(default, rename = "resourceTemplates")]
+            resource_templates: Vec<RawResourceTemplate>,
+        }
+
+        #[derive(Deserialize)]
+        struct RawResourceTemplate {
+            #[serde(
+                rename = "uriTemplate",
+                deserialize_with = $required
+            )]
+            uri_template: Utf16JsonProjection,
+            $(#[$default])*
+            #[serde(deserialize_with = $required)]
+            name: Utf16JsonProjection,
+            #[serde(default, deserialize_with = $optional)]
+            description: Option<Utf16JsonProjection>,
+            #[serde(rename = "mimeType")]
+            mime_type: Option<String>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
+                deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
+            )]
+            annotations: Option<Utf16JsonProjection>,
+            #[serde(
+                rename = "_meta",
+                default,
+                skip_serializing_if = "Option::is_none",
+                serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
+                deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
+            )]
+            meta: Option<Utf16JsonProjection>,
+        }
+
+        #[derive(Deserialize)]
+        struct PromptsListResult {
+            #[serde(default)]
+            prompts: Vec<RawPrompt>,
+        }
+
+        #[derive(Deserialize)]
+        struct RawPrompt {
+            #[serde(deserialize_with = $required)]
+            name: Utf16JsonProjection,
+            #[serde(default, deserialize_with = $optional)]
+            description: Option<Utf16JsonProjection>,
+            #[serde(default)]
+            arguments: Vec<RawPromptArgument>,
+        }
+
+        #[derive(Deserialize)]
+        struct RawPromptArgument {
+            #[serde(deserialize_with = $required)]
+            name: Utf16JsonProjection,
+            #[serde(default, deserialize_with = $optional)]
+            description: Option<Utf16JsonProjection>,
+            #[serde(default)]
+            required: bool,
+        }
+
+        /// Decode one resources catalog page.
+        pub fn decode_resources(source: &str) -> Result<Vec<McpResourceDto>, serde_json::Error> {
+            let items = serde_json::from_str::<ResourcesListResult>(source)?.resources;
+
+            Ok(items
+                .into_iter()
+                .map(|resource| McpResourceDto {
+                    uri: resource.uri,
+                    name: resource.name,
+                    description: resource.description,
+                    mime_type: resource.mime_type,
+                    meta: resource.meta,
+                })
+                .collect())
+        }
+
+        /// Decode one resource_templates catalog page.
+        pub fn decode_resource_templates(source: &str) -> Result<Vec<McpResourceTemplateDto>, serde_json::Error> {
+            let items = serde_json::from_str::<ResourceTemplatesListResult>(source)?.resource_templates;
+
+            Ok(items
+                .into_iter()
+                .map(|template| McpResourceTemplateDto {
+                    uri_template: template.uri_template,
+                    name: template.name,
+                    description: template.description,
+                    mime_type: template.mime_type,
+                    annotations: template.annotations,
+                    meta: template.meta,
+                })
+                .collect())
+        }
+
+        /// Decode one prompts catalog page.
+        pub fn decode_prompts(source: &str) -> Result<Vec<McpPromptDto>, serde_json::Error> {
+            let items = serde_json::from_str::<PromptsListResult>(source)?.prompts;
+
+            Ok(items
+                .into_iter()
+                .map(|prompt| McpPromptDto {
+                    name: prompt.name,
+                    description: prompt.description,
+                    arguments: prompt
+                        .arguments
+                        .into_iter()
+                        .map(|argument| lingxi_core::host::McpPromptArgumentDto {
+                            name: argument.name,
+                            description: argument.description,
+                            required: argument.required,
+                        })
+                        .collect(),
+                })
+                .collect())
+        }
+    };
+}
+catalog_pages!(
+    "deserialize_required_source_string",
+    "deserialize_optional_source_string",
+);
+
+/// Local stdio accepts the original source projection for catalog text.
+pub mod stdio_catalog {
+    use super::*;
+    fn empty_name() -> Utf16JsonProjection {
+        source_string("")
+    }
+    catalog_pages!(
+        "lingxi_core::types::utf16_json::raw_json_serde::deserialize",
+        "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option",
+        serde(default = "empty_name")
+    );
 }
 
-#[derive(Deserialize)]
-struct RawPromptArgument {
-    #[serde(deserialize_with = "deserialize_required_source_string")]
-    name: Utf16JsonProjection,
-    #[serde(default, deserialize_with = "deserialize_optional_source_string")]
-    description: Option<Utf16JsonProjection>,
-    #[serde(default)]
-    required: bool,
+#[test]
+fn shared_catalog_decoders_keep_transport_validation_and_source_units() {
+    let unnamed = r#"{"resources":[{"uri":"file:///\ud800"}]}"#;
+    assert!(decode_resources(unnamed).is_err());
+    let resource = stdio_catalog::decode_resources(unnamed).unwrap().remove(0);
+    assert_eq!(resource.name.string_at(""), Some(""));
+    assert_eq!(resource.uri.string_units("").unwrap().last(), Some(&0xd800));
+    let invalid = r#"{"prompts":[{"name":42}]}"#;
+    assert!(decode_prompts(invalid).is_err());
+    assert!(stdio_catalog::decode_prompts(invalid).is_ok());
 }

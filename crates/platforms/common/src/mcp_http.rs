@@ -322,8 +322,20 @@ async fn continue_http_stream(
                 cursor = ended.cursor;
             }
             if request.is_some() && cursor.is_none() {
-                // A closed, non-resumable stream does not fabricate an RPC
-                // response. Native leaves the SDK request's timer in charge.
+                // An incomplete discovery stream cannot resume. Wake just
+                // this id so the catalog owner can retry the read. Never
+                // replay a tool invocation or interrupt another request.
+                if let Some(frame @ JsonRpcMessage::Request(r)) = request.as_ref() {
+                    if r.method == "tools/list" {
+                        if let Some(error) = native_frame_error(
+                            frame,
+                            "incomplete-list-stream",
+                            "Stream closed before tools/list response",
+                        ) {
+                            let _ = context.forward(error);
+                        }
+                    }
+                }
                 return;
             }
             reconnect = true;
@@ -921,7 +933,8 @@ where
                     if request_abort.is_cancelled() {continue;}
                     stream_context.register(&frame,request_abort.clone());
                     let client=client.clone();let post_url=post_url.clone();let post_auth=post_auth.clone();let post_extra=post_extra.clone();let writer_sid=writer_sid.clone();let writer_protocol_version=protocol_version.clone();let initialized_tx=initialized_tx.clone();let stream_context=stream_context.clone();
-                    posts.spawn(async move {
+                    let initializing = matches!(&frame, JsonRpcMessage::Notification(n) if n.method == "notifications/initialized");
+                    let post = async move {
                         let process_frame=async move {
                     let frame_value = serde_json::to_value(&frame).unwrap_or_default();
                     let is_probe = frame_value["method"] == "server/discover";
@@ -946,7 +959,7 @@ where
                     // The native fetch timeout bounds only the time-to-response
                     // (`.send()` resolves on headers, like `await fetch(...)`); once we
                     // hold the response the streaming SSE body is read without this bound.
-                    let send_fut = client.post(&post_url).headers(headers).json(&frame).send();
+                    let send_fut = client.post(&post_url).headers(headers).json(&mcp::McpFrame(&frame)).send();
                     let sent = match post_fetch_timeout {
                         Some(t) => match tokio::time::timeout(t, send_fut).await {
                             Ok(r) => r,
@@ -988,6 +1001,12 @@ where
 
                     if !response.status().is_success() {
                         let status = response.status().as_u16();
+                        // Notifications have no RPC response to classify. A stalled
+                        // diagnostic body must not hold the initialization barrier.
+                        if initializing {
+                            tracing::warn!(status, "mcp http: initialized notification rejected");
+                            return;
+                        }
                         let www_authenticate = response
                             .headers()
                             .get(reqwest::header::WWW_AUTHENTICATE)
@@ -1103,7 +1122,19 @@ where
                     }
                         };
                         tokio::select! { biased; _=request_abort.cancelled()=>{}, _=process_frame=>{} }
-                    });
+                    };
+                    // The SDK waits for the initialized POST before dispatching
+                    // discovery. Do not serialize ordinary calls or SSE readers.
+                    if initializing {
+                        tokio::select! {
+                            biased;
+                            _ = inbound_tx.closed() => break,
+                            _ = stream_fault_rx.recv() => break,
+                            _ = post => {}
+                        }
+                    } else {
+                        posts.spawn(post);
+                    }
                 }
             }
         }
@@ -1266,6 +1297,9 @@ fn probe_transport_error(request: &JsonRpcMessage, message: &str) -> Option<Json
 fn outbound_transport_error(request: &JsonRpcMessage, message: &str) -> Option<JsonRpcMessage> {
     if let Some(error) = probe_transport_error(request, message) {
         return Some(error);
+    }
+    if matches!(request, JsonRpcMessage::Request(r) if r.method == "tools/list") {
+        return native_frame_error(request, "transport", message);
     }
     let request = serde_json::to_value(request).ok()?;
     let id = request.get("id")?.clone();

@@ -341,9 +341,12 @@ pub struct DesktopConfig {
     /// Open the session while its startup MCP servers connect (Claude Code's
     /// interactive behavior): each server is published as pending, its tools
     /// join the live tool list once it connects, and `WaitForMcpServers` lets
-    /// the model wait out one it needs. Print and headless hosts keep `false`,
-    /// so their first turn sees every startup server.
+    /// the model wait out one it needs. The stream-json host can service SDK
+    /// controls during discovery and waits for the catalog before its first turn.
     pub connect_mcp_in_background: bool,
+    /// The stream-json dispatcher owns the end of the startup window so
+    /// an already queued SDK initialize can be answered before servers dial.
+    pub defer_mcp_dials_until_sdk_ready: bool,
     /// Host package identity used by `/version`.
     pub build_info: command_api::builtins::BuildInfo,
     /// Whether this runtime owns versioned automation dispatch. CLI defaults to
@@ -660,6 +663,9 @@ pub struct DesktopConfig {
     /// `--strict-mcp-config` the host nulls the discovered paths, so these are
     /// the ONLY servers. Empty (the default) ⟶ none.
     pub cli_mcp_servers: Vec<mcp::McpServerConfig>,
+    /// Explicit MCP rules from the host's --allowedTools and --disallowedTools.
+    /// These are invocation-local and never persisted as settings.
+    pub cli_mcp_permission_rules: Vec<permission::PermissionRule>,
     /// CLI `--strict-mcp-config` ("Only use MCP servers from --mcp-config,
     /// ignoring all other MCP configurations"). The host already nulls the
     /// discovered `.mcp.json` paths when set; the flag itself is threaded here
@@ -1294,6 +1300,7 @@ impl Default for DesktopConfig {
             defer_session_start: false,
             initial_conversation_mode: None,
             connect_mcp_in_background: false,
+            defer_mcp_dials_until_sdk_ready: false,
             host_workspace_trusted: None,
             insights_policy_gate: None,
             team_onboarding_policy_gate: None,
@@ -1363,6 +1370,7 @@ impl Default for DesktopConfig {
             session_skill_allowlist: None,
             add_dir: Vec::new(),
             cli_mcp_servers: Vec::new(),
+            cli_mcp_permission_rules: Vec::new(),
             // Default: no `--strict-mcp-config` (ambient MCP configs load).
             strict_mcp_config: false,
             restricted: false,

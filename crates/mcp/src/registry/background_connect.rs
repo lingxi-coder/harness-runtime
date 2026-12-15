@@ -23,6 +23,7 @@ const MAX_BACKGROUND_CONNECTS: usize = 4;
 #[derive(Default)]
 pub(super) struct BackgroundConnects {
     open: bool,
+    ready: Option<watch::Sender<()>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -72,6 +73,18 @@ impl McpRegistry {
             .open = true;
     }
 
+    /// Publish pending servers during assembly, then start the dials when
+    /// the host closes the window. The SDK control lane can come up while
+    /// the first handshake is still in progress.
+    pub fn begin_queued_background_connects(&self) {
+        let mut window = self
+            .background_connects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        window.open = true;
+        window.ready = Some(watch::channel(()).0);
+    }
+
     /// Close the window. Dials already started keep running; watch
     /// [`Self::watch_background_connects`] for them to settle.
     pub fn end_background_connects(&self) {
@@ -80,6 +93,7 @@ impl McpRegistry {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         window.open = false;
+        window.ready.take();
         window.tasks.retain(|task| !task.is_finished());
     }
 
@@ -162,7 +176,19 @@ impl McpRegistry {
         for _ in 0..workers {
             let queue = Arc::clone(&queue);
             let registry = self.clone_for_background();
+            let ready = self
+                .background_connects
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ready
+                .as_ref()
+                .map(watch::Sender::subscribe);
             let task = tokio::spawn(async move {
+                if let Some(mut ready) = ready {
+                    // Closing the sender starts all admitted workers. No
+                    // lifecycle lock is held while waiting for the host.
+                    let _ = ready.changed().await;
+                }
                 loop {
                     let config = {
                         let mut queued =

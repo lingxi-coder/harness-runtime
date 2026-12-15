@@ -568,7 +568,23 @@ impl LazyUpgradeSlot {
     }
 }
 
-#[derive(Clone)]
+// Subscribe before issuing the first list. Keep this receiver until the
+// corresponding generation has been published, including lazy upgrades.
+struct CatalogListener {
+    connection: Arc<jsonrpc::Connection>,
+    notifications: broadcast::Receiver<jsonrpc::Notification>,
+}
+
+impl From<Arc<jsonrpc::Connection>> for CatalogListener {
+    fn from(connection: Arc<jsonrpc::Connection>) -> Self {
+        let notifications = connection.notifications();
+        Self {
+            connection,
+            notifications,
+        }
+    }
+}
+
 struct LiveDiscovery {
     connection_id: McpConnectionId,
     connection_duration_ms: u64,
@@ -587,7 +603,7 @@ struct LiveDiscovery {
     catalog_failures: CatalogFetchFailures,
     discovery_cache_partition: Option<DiscoveryCachePartition>,
     client: Option<Arc<McpClient>>,
-    listener_connection: Option<Arc<jsonrpc::Connection>>,
+    listener_connection: Option<CatalogListener>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -848,7 +864,7 @@ pub struct McpRegistry {
     /// Per-server state for the source's next-user-turn redial scheduler.
     next_turn_redials: Arc<RwLock<HashMap<String, NextTurnRedialState>>>,
     /// Config publication order used to break equal-turn retry ties.
-    server_order: Arc<StdMutex<Vec<String>>>,
+    server_order: Arc<StdMutex<indexmap::IndexSet<String>>>,
     /// Actual schema drops keyed by transport/cache connection generation.
     dropped_tool_snapshots:
         Arc<RwLock<HashMap<McpConnectionId, (String, Vec<McpDroppedToolRecord>)>>>,
@@ -1300,7 +1316,7 @@ impl McpRegistry {
             clients: Arc::new(RwLock::new(IndexMap::new())),
             failure_diagnostics: Arc::new(RwLock::new(HashMap::new())),
             next_turn_redials: Arc::new(RwLock::new(HashMap::new())),
-            server_order: Arc::new(StdMutex::new(Vec::new())),
+            server_order: Arc::default(),
             dropped_tool_snapshots: Arc::new(RwLock::new(HashMap::new())),
             output_parser_slots: Arc::new(StdMutex::new(HashMap::new())),
             catalog_changes,
@@ -1406,8 +1422,8 @@ impl McpRegistry {
             .server_order
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !order.iter().any(|entry| entry == name) {
-            order.push(name.to_string());
+        if !order.contains(name) {
+            order.insert(name.to_owned());
         }
     }
 
@@ -1933,6 +1949,60 @@ impl McpRegistry {
             .map(|entry| Arc::clone(&entry.client))
     }
 
+    /// Use a successful resources/list snapshot. Serialize recovery with
+    /// refresh and reconnect, then recheck the generation before publication.
+    pub async fn headless_resources(
+        &self,
+        name: &str,
+        client: &Arc<McpClient>,
+    ) -> Result<Vec<lingxi_core::host::McpResourceDto>, McpClientError> {
+        use std::sync::atomic::Ordering;
+        let lifecycle = self.lifecycle_lock(name);
+        let _guard = lifecycle.lock().await;
+        let changed = || McpClientError::Rpc("MCP resource connection changed".into());
+        if !self
+            .get_client_by_key(name)
+            .await
+            .is_some_and(|current| Arc::ptr_eq(&current, client))
+        {
+            return Err(changed());
+        }
+        let generation = {
+            let states = self.connections.read().await;
+            match states.get(name) {
+                Some(McpConnectionState::Connected {
+                    config,
+                    resources,
+                    capabilities,
+                    connection_id,
+                    ..
+                }) if config.name == name && capabilities.resources => {
+                    if !client.resources_invalid.load(Ordering::Acquire) {
+                        return Ok(resources.clone());
+                    }
+                    Some(*connection_id)
+                }
+                _ => None,
+            }
+        };
+        let fresh = client.list_resources().await?;
+        if let Some(expected) = generation {
+            let mut states = self.connections.write().await;
+            match states.get_mut(name) {
+                Some(McpConnectionState::Connected {
+                    connection_id,
+                    resources,
+                    ..
+                }) if *connection_id == expected => {
+                    resources.clone_from(&fresh);
+                    client.resources_invalid.store(false, Ordering::Release);
+                }
+                _ => return Err(changed()),
+            }
+        }
+        Ok(fresh)
+    }
+
     /// Suggestion generation pauses while a live connected client is eliciting.
     pub async fn has_pending_elicitation(&self) -> bool {
         let connections = self.connections.read().await;
@@ -2380,15 +2450,15 @@ impl McpRegistry {
             .iter()
             .filter(|name| connections.contains_key(*name))
             .cloned()
-            .collect::<Vec<_>>();
+            .collect::<indexmap::IndexSet<_>>();
         let mut untracked = connections
             .keys()
-            .filter(|name| !names.contains(name))
+            .filter(|name| !names.contains(name.as_str()))
             .cloned()
             .collect::<Vec<_>>();
         untracked.sort();
         names.extend(untracked);
-        names
+        names.into_iter().collect()
     }
 
     /// Register a host-trusted plugin identity against an already materialized
@@ -4066,6 +4136,10 @@ impl McpRegistry {
         );
         self.record_control_catalog_publication(key, config);
         if let Some(client) = discovery.client.clone() {
+            client.resources_invalid.store(
+                discovery.catalog_failures.resources,
+                std::sync::atomic::Ordering::Release,
+            );
             clients.insert(
                 key.to_string(),
                 RegisteredClient {
@@ -4351,7 +4425,7 @@ impl McpRegistry {
                         )
                         .with_server_url(gate_url.clone()),
                     ));
-                    listener_connection = Some(connection);
+                    listener_connection = Some(connection.into());
                 }
             }
 
@@ -4378,6 +4452,23 @@ impl McpRegistry {
             } else {
                 Vec::new()
             };
+            let prompts = if caps.prompts {
+                match self.transport.list_prompts(&conn).await {
+                    Ok(listed) => listed,
+                    Err(error) => {
+                        catalog_failures.prompts = true;
+                        tracing::warn!(
+                            server = %config.name,
+                            %error,
+                            "Failed to fetch prompts catalog"
+                        );
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+
             let resources = if caps.resources {
                 match self.transport.list_resources(&conn).await {
                     Ok(listed) => listed,
@@ -4421,23 +4512,6 @@ impl McpRegistry {
             } else {
                 Vec::new()
             };
-            let prompts = if caps.prompts {
-                match self.transport.list_prompts(&conn).await {
-                    Ok(listed) => listed,
-                    Err(error) => {
-                        catalog_failures.prompts = true;
-                        tracing::warn!(
-                            server = %config.name,
-                            %error,
-                            "Failed to fetch prompts catalog"
-                        );
-                        Vec::new()
-                    }
-                }
-            } else {
-                Vec::new()
-            };
-
             let normalized_server = config.normalized_name_for_mcp();
             let server_display = config.name.clone();
             let mut degraded_counts: std::collections::HashMap<
@@ -4758,7 +4832,6 @@ impl McpRegistry {
         let connection_id = discovery.connection_id;
         let shared_server = key == server_name;
         let capabilities = discovery.capabilities.clone();
-        let listener_connection = discovery.listener_connection.clone();
         if let Err(error) = self
             .publish_connected_state_with_guard(
                 &key,
@@ -4802,7 +4875,7 @@ impl McpRegistry {
             metadata.as_ref(),
         )
         .await;
-        if let Some(connection) = listener_connection {
+        if let Some(connection) = discovery.listener_connection {
             if shared_server {
                 self.spawn_catalog_change_listener(
                     server_name.clone(),
@@ -4866,7 +4939,6 @@ impl McpRegistry {
         let server_name = slot.expected_config.name.clone();
         let shared_server = key == server_name;
         let capabilities = discovery.capabilities.clone();
-        let listener_connection = discovery.listener_connection.clone();
         let current_slot = self.lazy_upgrade_slots.read().await.get(key).cloned();
         let installed = {
             if !matches!(current_slot.as_ref(), Some(current_slot) if Arc::ptr_eq(current_slot, slot))
@@ -5012,7 +5084,7 @@ impl McpRegistry {
             metadata.as_ref(),
         )
         .await;
-        if let Some(connection) = listener_connection {
+        if let Some(connection) = discovery.listener_connection {
             if shared_server {
                 self.spawn_catalog_change_listener(
                     server_name.clone(),
@@ -5421,6 +5493,9 @@ impl McpRegistry {
         configs: Vec<McpServerConfig>,
     ) -> Vec<(String, Result<McpConnectionId, McpError>)> {
         use futures_util::future::join_all;
+        for config in &configs {
+            self.remember_server_order(&config.name);
+        }
         if self.background_connects_open() {
             // Nothing has settled yet: outcomes surface through the
             // connection states and `watch_background_connects`.
@@ -5428,9 +5503,6 @@ impl McpRegistry {
             return Vec::new();
         }
         self.freeze_configuration();
-        for config in &configs {
-            self.remember_server_order(&config.name);
-        }
         let futs = configs.into_iter().map(|config| async move {
             let name = config.name.clone();
             let lifecycle = self.lifecycle_lock(&name);

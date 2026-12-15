@@ -76,10 +76,11 @@ type UnknownResponseMap = Arc<DashMap<Id, oneshot::Sender<Option<Id>>>>;
 pub struct Router {
     next_id: Arc<AtomicI64>,
     next_probe_id: Arc<AtomicI64>,
+    next_listen_id: Arc<AtomicI64>,
     issued_probe_ids: Arc<DashMap<Id, ()>>,
     pub(crate) pending: PendingMap,
     outbound: mpsc::UnboundedSender<OutboundMessage>,
-    default_timeout: Duration,
+    pub(crate) default_timeout: Duration,
     closed: Arc<AtomicBool>,
     unknown_response_ids: UnknownResponseMap,
     request_cancellation: RequestCancellation,
@@ -179,6 +180,7 @@ impl Router {
         Self {
             next_id: Arc::new(AtomicI64::new(DEFAULT_STARTING_REQUEST_ID)),
             next_probe_id: Arc::new(AtomicI64::new(1)),
+            next_listen_id: Arc::new(AtomicI64::new(0)),
             issued_probe_ids: Arc::new(DashMap::new()),
             pending: Arc::new(DashMap::new()),
             outbound,
@@ -348,6 +350,18 @@ impl Router {
         let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
         let params = JsonPayload::parse(params_json).map_err(RouterError::Serialize)?;
         self.start_call_with_id_source(method, params, id)
+    }
+
+    /// Subscriptions have a connection-local string id and do not consume
+    /// numeric RPC ids. Keep routing and cancellation keyed by the wire id.
+    pub(crate) fn start_subscription(
+        &self,
+        method: &str,
+        params_json: String,
+    ) -> Result<StartedCall, RouterError> {
+        let ordinal = self.next_listen_id.fetch_add(1, Ordering::Relaxed);
+        let params = JsonPayload::parse(params_json).map_err(RouterError::Serialize)?;
+        self.start_call_with_id_source(method, params, Id::String(format!("listen:{ordinal}")))
     }
 
     /// Allocate a request id before constructing raw protocol parameters.

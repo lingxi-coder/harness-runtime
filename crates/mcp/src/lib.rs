@@ -90,6 +90,7 @@ mod native_message_schema;
 pub mod negotiation;
 pub mod normalization;
 pub mod oauth;
+mod outbound;
 pub mod projects_session;
 pub mod protocol_negotiation;
 pub mod provenance;
@@ -148,6 +149,7 @@ pub use mcp_output_storage::{
     RawResourceContent as RawResourceContentRich,
 };
 pub use native_message_schema::decode_native_mcp_frame;
+pub use outbound::{stdio_codec, McpFrame};
 pub use provenance::McpServerProvenance;
 mod server_name;
 pub use raw_conn::RawConnectionProvider;

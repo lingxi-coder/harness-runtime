@@ -670,6 +670,12 @@ async fn run_owned(
         None
     };
     let mut prepared_stdio = if let (Some(stream), Some(plane)) = (&stream, &plane) {
+        // SDK initialize and resource controls can arrive while CLI servers
+        // are connecting. The input loop joins discovery before model use.
+        if !config.desktop.cli_mcp_servers.is_empty() {
+            config.desktop.connect_mcp_in_background = true;
+            config.desktop.defer_mcp_dials_until_sdk_ready = true;
+        }
         let session_id = config
             .desktop
             .session_id_override

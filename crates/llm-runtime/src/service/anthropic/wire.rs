@@ -676,6 +676,51 @@ impl ApiService {
             && !Self::native_first_party_endpoint(prepared)
     }
 
+    // ToolSearch constructs its own result with type first. Only project
+    // reference blocks, retaining the original values and UTF-16 overrides.
+    fn project_tool_references(
+        row: &lingxi_llm_client::protocol::JsonPayload,
+        encoding: lingxi_llm_client::exact_json::JsonEncoding,
+    ) -> Result<Option<lingxi_llm_client::protocol::JsonPayload>, LlmError> {
+        use lingxi_llm_client::protocol::JsonPayload;
+        if row.string_at("/role").as_deref() != Some("user")
+            || !row.as_json_source().contains("\"tool_reference\"")
+        {
+            return Ok(None);
+        }
+        let Some(mut blocks) = crate::protocol::json_array_items(row, "/content") else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        for block in &mut blocks {
+            if block.object_len("") != Some(3)
+                || block.string_at("/type").as_deref() != Some("tool_result")
+                || block.string_at("/content/0/type").as_deref() != Some("tool_reference")
+            {
+                continue;
+            }
+            if let (Some(id), Some(content)) = (
+                block.payload_at("/tool_use_id"),
+                block.payload_at("/content"),
+            ) {
+                *block = JsonPayload::parse(r#"{"type":"tool_result"}"#)
+                    .expect("static result type")
+                    .with_object_field("tool_use_id", &id)
+                    .and_then(|result| result.with_object_field("content", &content))
+                    .map_err(crate::upstream::error)?;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(None);
+        }
+        let blocks =
+            JsonPayload::array_from_items(&blocks, encoding).map_err(crate::upstream::error)?;
+        row.with_object_field("content", &blocks)
+            .map(Some)
+            .map_err(crate::upstream::error)
+    }
+
     /// An announcement is a typed text block on its first send. Once an
     /// assistant has answered it, the single unadorned text becomes scalar.
     /// Keep extra attributes, cache markers and all caller overrides intact.
@@ -688,8 +733,16 @@ impl ApiService {
             return Ok(());
         };
         let mut changed = false;
-        for index in 0..messages.len().saturating_sub(1) {
+        for index in 0..messages.len() {
             let row = &messages[index];
+            if let Some(projected) = Self::project_tool_references(row, request.json_encoding)? {
+                messages[index] = projected;
+                changed = true;
+                continue;
+            }
+            if index + 1 == messages.len() {
+                break;
+            }
             if row.string_at("/role").as_deref() != Some("system")
                 || row.string_at("/output_config/effort").is_none()
                 || row.array_len("/content") != Some(1)
@@ -742,10 +795,13 @@ impl ApiService {
         else {
             return Ok(());
         };
+        let has_search = tools
+            .iter()
+            .any(|t| t.string_at("/name").as_deref() == Some("ToolSearch"));
         if tools.is_empty()
             || tools.iter().any(|tool| {
-                tool.bool_at("/defer_loading") == Some(true)
-                    || tool.string_at("/name").as_deref() == Some(NAME)
+                tool.string_at("/name").as_deref() == Some(NAME)
+                    || (!has_search && tool.bool_at("/defer_loading") == Some(true))
             })
         {
             return Ok(());
@@ -1007,6 +1063,9 @@ impl ApiService {
         if self.headless_messages_selected(prepared) {
             Self::project_historical_announcement(&mut prepared.provider_request)?;
             if !native_mctc_disabled_by_process_mode()
+                && self
+                    .tool_search_enabled
+                    .load(std::sync::atomic::Ordering::Relaxed)
                 && prepared
                     .provider_request
                     .headers
@@ -1082,6 +1141,27 @@ mod tests {
             ApiService::add_headless_deferred_slot(&mut request).unwrap();
             assert_eq!(request.body_json.as_json_source(), source);
         }
+    }
+
+    #[test]
+    fn headless_search_preserves_the_deferred_slot_and_only_reorders_reference_results() {
+        let mut request = crate::ProviderRequest {
+            body_json: JsonPayload::parse(r#"{"tools":[{"name":"ToolSearch"},{"name":"mcp__x__echo","defer_loading":true}],"messages":[{"role":"user","content":[{"tool_use_id":"t","type":"tool_result","content":[{"type":"tool_reference","tool_name":"mcp__x__echo"}]},{"tool_use_id":"u","type":"tool_result","content":"plain"}]}]}"#).unwrap(),
+            ..Default::default()
+        };
+        ApiService::add_headless_deferred_slot(&mut request).unwrap();
+        assert_eq!(
+            request.body_json.string_at("/tools/1/name").as_deref(),
+            Some("DeferredToolPlaceholder")
+        );
+        ApiService::project_historical_announcement(&mut request).unwrap();
+        assert_eq!(
+            request
+                .body_json
+                .raw_source_at("/messages/0/content")
+                .unwrap(),
+            r#"[{"type":"tool_result","tool_use_id":"t","content":[{"type":"tool_reference","tool_name":"mcp__x__echo"}]},{"tool_use_id":"u","type":"tool_result","content":"plain"}]"#
+        );
     }
 
     #[test]

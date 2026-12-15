@@ -332,6 +332,22 @@ impl PosixMcpTransport {
         }
     }
 
+    async fn list_catalog<T>(
+        &self,
+        conn: &McpRawConnection,
+        method: &'static str,
+        decode: fn(&str) -> Result<Vec<T>, serde_json::Error>,
+    ) -> Result<Vec<T>, McpError> {
+        mcp::client::list_transport_catalog(
+            self.connection_for_result(conn.connection_id)?,
+            self.negotiated_for(conn.connection_id),
+            self.elicitation_for(conn.connection_id)?.modern,
+            method,
+            decode,
+        )
+        .await
+    }
+
     async fn call_rpc(
         &self,
         conn: &McpRawConnection,
@@ -614,106 +630,6 @@ impl mcp::RawConnectionProvider for PosixMcpTransport {
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct ToolsListResult {
-    #[serde(default)]
-    tools: Vec<RawTool>,
-}
-
-#[derive(Deserialize)]
-struct RawTool {
-    #[serde(deserialize_with = "deserialize_tool_name_source")]
-    name: Utf16JsonProjection,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    description: Option<Utf16JsonProjection>,
-    #[serde(
-        rename = "inputSchema",
-        default = "empty_source_object",
-        with = "lingxi_core::types::utf16_json::raw_json_serde"
-    )]
-    input_schema: Utf16JsonProjection,
-    #[serde(
-        rename = "outputSchema",
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    output_schema: Option<Utf16JsonProjection>,
-    #[serde(default)]
-    annotations: Option<lingxi_core::host::McpToolAnnotationsDto>,
-    #[serde(default)]
-    icons: Vec<lingxi_core::host::McpIconDto>,
-    #[serde(
-        default,
-        rename = "_meta",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    meta: Option<Utf16JsonProjection>,
-}
-
-impl RawTool {
-    /// Wire entry -> DTO. `server_name`/`full_name` carry the empty `<server>`
-    /// token; `McpRegistry::connect` rewrites both once it knows the registry
-    /// key.
-    fn into_dto(self) -> McpToolDto {
-        let units = self
-            .name
-            .string_units("")
-            .expect("decoded tool name is a string");
-        let name = String::from_utf16_lossy(&units);
-        let wire_tool_name = String::from_utf16(&units).is_err().then_some(self.name);
-        let search_hint = self.meta.as_ref().and_then(|meta| {
-            let value = meta.get_property("anthropic/searchHint")?;
-            value.as_str()?;
-            meta.subprojection("/anthropic~1searchHint").ok()
-        });
-        let always_load = self
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.get_property("anthropic/alwaysLoad"))
-            .and_then(|value| value.as_bool());
-        let requires_user_interaction = self
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.get_property("anthropic/requiresUserInteraction"))
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        McpToolDto {
-            full_name: format!("mcp____{name}"),
-            server_name: String::new(),
-            tool_name: name,
-            wire_tool_name,
-            description: self.description.unwrap_or_else(|| source_string("")),
-            input_schema: self.input_schema,
-            output_schema: self.output_schema,
-            annotations: self.annotations,
-            icons: self.icons,
-            meta: self.meta,
-            search_hint,
-            always_load,
-            requires_user_interaction,
-        }
-    }
-}
-
-fn deserialize_tool_name_source<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Utf16JsonProjection, D::Error> {
-    let name = lingxi_core::types::utf16_json::raw_json_serde::deserialize(deserializer)?;
-    if name.string_units("").is_none() {
-        return Err(serde::de::Error::custom("MCP tool name must be a string"));
-    }
-    Ok(name)
-}
-
-#[derive(Deserialize)]
 struct ToolCallResult {
     #[serde(
         default = "null_source_value",
@@ -786,86 +702,6 @@ mod tool_call_result_error_source_tests {
 }
 
 #[derive(Deserialize)]
-struct ResourcesListResult {
-    #[serde(default)]
-    resources: Vec<RawResource>,
-}
-
-#[derive(Deserialize)]
-struct RawResource {
-    #[serde(with = "lingxi_core::types::utf16_json::raw_json_serde")]
-    uri: Utf16JsonProjection,
-    #[serde(
-        default = "empty_source_string",
-        with = "lingxi_core::types::utf16_json::raw_json_serde"
-    )]
-    name: Utf16JsonProjection,
-    #[serde(
-        default,
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    description: Option<Utf16JsonProjection>,
-    #[serde(rename = "mimeType", default)]
-    mime_type: Option<String>,
-    #[serde(
-        rename = "_meta",
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    meta: Option<Utf16JsonProjection>,
-}
-
-/// Wire response for `resources/templates/list` (§26a). Oracle
-/// `MYe = yEt.extend({resourceTemplates:H(GGt)})` (2.1.251 Mach-O
-/// @167622755) — same envelope shape as `ResourcesListResult` but keyed
-/// `resourceTemplates` and carrying `uriTemplate` instead of a concrete `uri`.
-#[derive(Deserialize)]
-struct ResourceTemplatesListResult {
-    #[serde(default, rename = "resourceTemplates")]
-    resource_templates: Vec<RawResourceTemplate>,
-}
-
-#[derive(Deserialize)]
-struct RawResourceTemplate {
-    #[serde(
-        rename = "uriTemplate",
-        with = "lingxi_core::types::utf16_json::raw_json_serde"
-    )]
-    uri_template: Utf16JsonProjection,
-    #[serde(
-        default = "empty_source_string",
-        with = "lingxi_core::types::utf16_json::raw_json_serde"
-    )]
-    name: Utf16JsonProjection,
-    #[serde(
-        default,
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    description: Option<Utf16JsonProjection>,
-    #[serde(rename = "mimeType")]
-    mime_type: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    annotations: Option<Utf16JsonProjection>,
-    #[serde(
-        rename = "_meta",
-        default,
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "lingxi_core::types::utf16_json::raw_json_serde::serialize_option",
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    meta: Option<Utf16JsonProjection>,
-}
-
-#[derive(Deserialize)]
 struct ResourceReadResult {
     #[serde(default)]
     contents: Vec<RawResourceContent>,
@@ -894,38 +730,6 @@ struct RawResourceContent {
         deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
     )]
     meta: Option<Utf16JsonProjection>,
-}
-
-#[derive(Deserialize)]
-struct PromptsListResult {
-    #[serde(default)]
-    prompts: Vec<RawPrompt>,
-}
-
-#[derive(Deserialize)]
-struct RawPrompt {
-    #[serde(with = "lingxi_core::types::utf16_json::raw_json_serde")]
-    name: Utf16JsonProjection,
-    #[serde(
-        default,
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    description: Option<Utf16JsonProjection>,
-    #[serde(default)]
-    arguments: Vec<RawPromptArgument>,
-}
-
-#[derive(Deserialize)]
-struct RawPromptArgument {
-    #[serde(with = "lingxi_core::types::utf16_json::raw_json_serde")]
-    name: Utf16JsonProjection,
-    #[serde(
-        default,
-        deserialize_with = "lingxi_core::types::utf16_json::raw_json_serde::deserialize_option"
-    )]
-    description: Option<Utf16JsonProjection>,
-    #[serde(default)]
-    required: bool,
 }
 
 /// Map a [`ConnectionError`] from an outbound call into the generic
@@ -1262,16 +1066,12 @@ impl McpTransport for PosixMcpTransport {
         if self.is_remote_connection(conn.connection_id) {
             return self.remote.list_tools(conn).await;
         }
-        let raw = self
-            .call_rpc(conn, "tools/list", empty_source_object())
-            .await?;
-        let parsed: ToolsListResult = decode_source(&raw)?;
-
-        // The trait's `connect`/`list_tools` carry no logical server name —
-        // only an `McpConnectionId`. We leave `server_name` empty (and the
-        // `full_name` FQN unprefixed by a server) and let the `lingxi-mcp`
-        // layer rewrite the FQN once it knows the registry key.
-        Ok(parsed.tools.into_iter().map(RawTool::into_dto).collect())
+        self.list_catalog(
+            conn,
+            "tools/list",
+            platform_common::mcp_remote::decode_tools,
+        )
+        .await
     }
 
     async fn list_resources(
@@ -1281,21 +1081,12 @@ impl McpTransport for PosixMcpTransport {
         if self.is_remote_connection(conn.connection_id) {
             return self.remote.list_resources(conn).await;
         }
-        let raw = self
-            .call_rpc(conn, "resources/list", empty_source_object())
-            .await?;
-        let parsed: ResourcesListResult = decode_source(&raw)?;
-        Ok(parsed
-            .resources
-            .into_iter()
-            .map(|r| McpResourceDto {
-                uri: r.uri,
-                name: r.name,
-                description: r.description,
-                mime_type: r.mime_type,
-                meta: r.meta,
-            })
-            .collect())
+        self.list_catalog(
+            conn,
+            "resources/list",
+            platform_common::mcp_remote::stdio_catalog::decode_resources,
+        )
+        .await
     }
 
     async fn list_resource_templates(
@@ -1305,49 +1096,24 @@ impl McpTransport for PosixMcpTransport {
         if self.is_remote_connection(conn.connection_id) {
             return self.remote.list_resource_templates(conn).await;
         }
-        let raw = self
-            .call_rpc(conn, "resources/templates/list", empty_source_object())
-            .await?;
-        let parsed: ResourceTemplatesListResult = decode_source(&raw)?;
-        Ok(parsed
-            .resource_templates
-            .into_iter()
-            .map(|t| McpResourceTemplateDto {
-                uri_template: t.uri_template,
-                name: t.name,
-                description: t.description,
-                mime_type: t.mime_type,
-                annotations: t.annotations,
-                meta: t.meta,
-            })
-            .collect())
+        self.list_catalog(
+            conn,
+            "resources/templates/list",
+            platform_common::mcp_remote::stdio_catalog::decode_resource_templates,
+        )
+        .await
     }
 
     async fn list_prompts(&self, conn: &McpRawConnection) -> Result<Vec<McpPromptDto>, McpError> {
         if self.is_remote_connection(conn.connection_id) {
             return self.remote.list_prompts(conn).await;
         }
-        let raw = self
-            .call_rpc(conn, "prompts/list", empty_source_object())
-            .await?;
-        let parsed: PromptsListResult = decode_source(&raw)?;
-        Ok(parsed
-            .prompts
-            .into_iter()
-            .map(|p| McpPromptDto {
-                name: p.name,
-                description: p.description,
-                arguments: p
-                    .arguments
-                    .into_iter()
-                    .map(|argument| lingxi_core::host::McpPromptArgumentDto {
-                        name: argument.name,
-                        description: argument.description,
-                        required: argument.required,
-                    })
-                    .collect(),
-            })
-            .collect())
+        self.list_catalog(
+            conn,
+            "prompts/list",
+            platform_common::mcp_remote::stdio_catalog::decode_prompts,
+        )
+        .await
     }
 
     async fn call_tool(
@@ -1779,13 +1545,10 @@ pub async fn spawn_stdio_with_handles(cfg: StdioConfig) -> Result<StdioHandles, 
     }
 
     // Wire the JSON-RPC connection over NDJSON stdio.
-    let connection = Connection::builder(jsonrpc::codec::LineCodec::with_decoder(
-        mcp::decode_native_mcp_frame,
-        jsonrpc::codec::DecodeErrorHandling::Skip,
-    ))
-    .initial_request_id(0)
-    .unknown_method_message("Method not found")
-    .build_async_io(stdout, stdin);
+    let connection = Connection::builder(mcp::stdio_codec())
+        .initial_request_id(0)
+        .unknown_method_message("Method not found")
+        .build_async_io(stdout, stdin);
 
     // Reap the child on exit. The waiter task owns the `Child`, so
     // `kill_on_drop(true)` makes the child die if this task is dropped
@@ -2122,7 +1885,7 @@ mod error_mapping_tests {
 
 #[cfg(test)]
 mod tool_meta_tests {
-    use super::{source_from_test_json, RawResourceTemplate, RawTool, ToolsListResult};
+    use super::source_from_test_json;
 
     /// §27b — the `_meta.anthropic/requiresUserInteraction` bit must survive
     /// THIS transport, because `McpRegistry::connect` fills
@@ -2161,8 +1924,7 @@ mod tool_meta_tests {
             ]
         });
         let raw_json = raw.to_string();
-        let parsed: ToolsListResult = serde_json::from_str(&raw_json).expect("decode");
-        let dtos: Vec<_> = parsed.tools.into_iter().map(RawTool::into_dto).collect();
+        let dtos = platform_common::mcp_remote::decode_tools(&raw_json).unwrap();
         assert_eq!(dtos.len(), 2);
         assert_eq!(dtos[0].tool_name, "plain");
         assert!(
@@ -2233,8 +1995,11 @@ mod tool_meta_tests {
             "_meta": { "vendor/template": "opaque" }
         })
         .to_string();
-        let raw: RawResourceTemplate =
-            serde_json::from_str(&raw_json).expect("decode resource template");
+        let raw = platform_common::mcp_remote::stdio_catalog::decode_resource_templates(&format!(
+            r#"{{"resourceTemplates":[{raw_json}]}}"#
+        ))
+        .unwrap()
+        .remove(0);
 
         assert_eq!(
             raw.annotations.as_ref().unwrap().number_at("/vendor~1rank"),

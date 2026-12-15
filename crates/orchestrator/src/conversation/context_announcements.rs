@@ -77,13 +77,21 @@ fn announcement_body(row: &ConversationMessage, attachment: &Source) -> Option<V
     };
     let kind = attachment.string_at("/type")?;
     match kind {
-        "environment" | "model" | "date" | "session_context" => {}
+        "environment"
+        | "model"
+        | "date"
+        | "session_context"
+        | "deferred_tools_delta"
+        | "agent_listing_delta"
+        | "mcp_instructions_delta"
+        | "skill_listing" => {}
         "hook_success" if attachment.string_at("/hookEvent") == Some("SessionStart") => {}
         _ => return None,
     }
     let units = crate::streaming_loop::visible_text_projection(block)?.string_units("")?;
     let opening = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
     let closing = "\n</system-reminder>".encode_utf16().collect::<Vec<_>>();
+    let units = units.strip_suffix(&[u16::from(b'\n')]).unwrap_or(&units);
     let mut body = units
         .strip_prefix(opening.as_slice())?
         .strip_suffix(closing.as_slice())?
@@ -370,7 +378,7 @@ impl ConversationOrchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ids = HashSet::new();
         let mut first = None;
-        let mut text = Vec::new();
+        let mut sections = Vec::new();
         for row in &mut messages[..end] {
             let id = row.id();
             let source = sources.get(&id).or_else(|| {
@@ -402,14 +410,29 @@ impl ConversationOrchestrator {
             if !ids.insert(id) {
                 continue;
             }
-            if !text.is_empty() {
-                text.extend("\n\n".encode_utf16());
-            }
+            // Native groups the initial catalog with the environment. Its
+            // order is independent of discovery and attachment commit order.
+            let order = match source.and_then(|s| s.string_at("/type")) {
+                Some("deferred_tools_delta") => 1,
+                Some("agent_listing_delta") => 2,
+                Some("mcp_instructions_delta") => 3,
+                Some("skill_listing") => 4,
+                Some("date") => 5,
+                _ => 0,
+            };
             first.get_or_insert(id);
-            text.extend(body);
+            sections.push((order, body));
         }
         drop(sources);
         let Some(id) = first else { return };
+        sections.sort_by_key(|(order, _)| *order);
+        let mut text = Vec::new();
+        for (_, body) in sections {
+            if !text.is_empty() {
+                text.extend("\n\n".encode_utf16());
+            }
+            text.extend(body);
+        }
         messages.retain(|row| !ids.contains(&row.id()));
         let index = messages
             .iter()

@@ -1774,6 +1774,29 @@ impl StreamJsonStream {
         *self.init_params.lock().await = Some(params);
     }
 
+    /// Replace the startup catalog after asynchronous discovery without
+    /// resetting the session identity, timing, or the rest of the init frame.
+    pub(super) async fn update_init_catalog(
+        &self,
+        tools: Vec<String>,
+        mcp_servers: Vec<Value>,
+        commands: (
+            Vec<Utf16JsonProjection>,
+            Vec<Utf16JsonProjection>,
+            Vec<Utf16JsonProjection>,
+        ),
+    ) {
+        if let Some(params) = self.init_params.lock().await.as_mut() {
+            params.tools = tools;
+            params.mcp_servers = mcp_servers;
+            (
+                params.slash_commands,
+                params.terminal_slash_commands,
+                params.skills,
+            ) = commands;
+        }
+    }
+
     pub(super) fn emit_ui_invalidation(&self, session_id: &str, written_at: jiff::Timestamp) {
         if self.output_mode == StreamJsonOutputMode::Ndjson {
             self.enqueue(&json!({

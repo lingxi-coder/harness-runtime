@@ -16,8 +16,8 @@
 //!    "ccr-proxy","stdio"}` — every other label is forced back to legacy
 //!    even though the env var asked for auto;
 //! 4. otherwise (var unset or invalid), HTTP uses its per-transport gate
-//!    (default on in 2.1.286); stdio and the two proxy labels have separate
-//!    gates (default off). SSE, WS, IDE, in-process and SDK-control stay legacy;
+//!    (default on in 2.1.286). Stdio also probes by default in 2.1.347.
+//!    Both proxy gates default off. SSE, WS, IDE, in-process and SDK-control stay legacy;
 //! 5. when — and ONLY when — the FLAG-GATED decision in (4) lands on
 //!    `auto`, a final server-denylist check
 //!    (`tengu_mcp_negotiation_server_denylist`, an ARRAY flag: a list of
@@ -47,7 +47,7 @@ use lingxi_core::host::{McpTransportKind, McpTransportSpec};
 
 /// `tengu_mcp_protocol_negotiation_http` — default on in 2.1.286.
 const FLAG_HTTP: &str = "tengu_mcp_protocol_negotiation_http";
-/// `tengu_mcp_protocol_negotiation_stdio` — default off.
+/// `tengu_mcp_protocol_negotiation_stdio` — default on in 2.1.347.
 const FLAG_STDIO: &str = "tengu_mcp_protocol_negotiation_stdio";
 /// `tengu_mcp_protocol_negotiation_claudeai` — default off.
 const FLAG_CLAUDEAI: &str = "tengu_mcp_protocol_negotiation_claudeai";
@@ -145,7 +145,7 @@ fn gated_mode(label: &str, base_timeout_ms: u64) -> NegotiationMode {
     let gate_on = |flag: &str| telemetry::flag_bool(flag, false);
     match label {
         "http" if telemetry::flag_bool(FLAG_HTTP, true) => auto(),
-        "stdio" if gate_on(FLAG_STDIO) => auto(),
+        "stdio" if telemetry::flag_bool(FLAG_STDIO, true) => auto(),
         "claudeai-proxy" if gate_on(FLAG_CLAUDEAI) => auto(),
         "ccr-proxy" if gate_on(FLAG_CCR) => auto(),
         // Either the gate above was off, or the label is one of
@@ -465,9 +465,9 @@ mod tests {
     // ── gated_mode (env unset) ───────────────────────────────────────────
 
     #[test]
-    fn gated_mode_stdio_and_local_transports_are_always_legacy() {
+    fn gated_mode_non_probing_transports_are_always_legacy() {
         let _guard = flag_test_lock().lock().unwrap_or_else(|e| e.into_inner());
-        for label in ["stdio", "sse", "ws", "ide", "in-process", "sdk-control"] {
+        for label in ["sse", "ws", "ide", "in-process", "sdk-control"] {
             telemetry::test_set_flag(FLAG_HTTP, true);
             telemetry::test_set_flag(FLAG_CLAUDEAI, true);
             telemetry::test_set_flag(FLAG_CCR, true);
@@ -505,9 +505,16 @@ mod tests {
     }
 
     #[test]
-    fn gated_mode_stdio_has_its_own_default_off_flag() {
+    fn gated_mode_stdio_probes_by_default_and_honors_opt_out() {
         let _guard = flag_test_lock().lock().unwrap_or_else(|e| e.into_inner());
         telemetry::test_clear_flag(FLAG_STDIO);
+        assert_eq!(
+            gated_mode("stdio", 30_000),
+            NegotiationMode::Auto {
+                probe_timeout_ms: 3_000
+            }
+        );
+        telemetry::test_set_flag(FLAG_STDIO, false);
         assert_eq!(gated_mode("stdio", 30_000), NegotiationMode::Legacy);
         telemetry::test_set_flag(FLAG_STDIO, true);
         assert_eq!(
@@ -530,6 +537,8 @@ mod tests {
             for flag in [FLAG_HTTP, FLAG_STDIO, FLAG_CLAUDEAI, FLAG_CCR] {
                 telemetry::test_clear_flag(flag);
             }
+            // Replay the historical 2.1.286 policy with its original flag default.
+            telemetry::test_set_flag(FLAG_STDIO, false);
             if let Some(flags) = case["flags"].as_object() {
                 for (flag, value) in flags {
                     telemetry::test_set_flag(flag, value.as_bool().unwrap());
@@ -750,7 +759,7 @@ mod tests {
     // ── resolve_for_spec — the real entry point ─────────────────────────
 
     #[test]
-    fn resolve_for_spec_stdio_is_always_legacy_regardless_of_flags() {
+    fn resolve_for_spec_stdio_probes_independently_of_http() {
         let _guard = flag_test_lock().lock().unwrap_or_else(|e| e.into_inner());
         telemetry::test_set_flag(FLAG_HTTP, true);
         std::env::remove_var(ENV_VAR);
@@ -759,7 +768,12 @@ mod tests {
             args: vec![],
             env: std::collections::HashMap::new(),
         };
-        assert_eq!(resolve_for_spec(&spec, 30_000), NegotiationMode::Legacy);
+        assert_eq!(
+            resolve_for_spec(&spec, 30_000),
+            NegotiationMode::Auto {
+                probe_timeout_ms: 3_000
+            }
+        );
         telemetry::test_clear_flag(FLAG_HTTP);
     }
 

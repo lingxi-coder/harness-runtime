@@ -265,11 +265,17 @@ impl McpRegistry {
                 .await
                 .map(Refreshed::Prompts)
                 .map_err(|e| McpError::Internal(e.to_string().into()))?,
-            McpCatalogKind::Resources => client
-                .list_resources()
-                .await
-                .map(Refreshed::Resources)
-                .map_err(|e| McpError::Internal(e.to_string().into()))?,
+            McpCatalogKind::Resources => {
+                client
+                    .resources_invalid
+                    .store(true, std::sync::atomic::Ordering::Release);
+                Refreshed::Resources(
+                    client
+                        .list_resources()
+                        .await
+                        .map_err(|e| McpError::Internal(e.to_string().into()))?,
+                )
+            }
         };
 
         let mut conns = self.connections.write().await;
@@ -306,6 +312,9 @@ impl McpRegistry {
             Refreshed::Resources(next) => {
                 let new_count = next.len();
                 *resources = next;
+                client
+                    .resources_invalid
+                    .store(false, std::sync::atomic::Ordering::Release);
                 new_count
             }
         };
@@ -324,13 +333,16 @@ impl McpRegistry {
         &self,
         server_name: String,
         connection_id: McpConnectionId,
-        connection: Arc<jsonrpc::Connection>,
+        listener: super::CatalogListener,
         negotiated: lingxi_core::host::McpNegotiatedProtocol,
         capabilities: ServerCapabilitiesDto,
         open_telemetry: Option<ModernListenOpenTelemetry>,
     ) {
         let registry = self.clone_for_background();
-        let notifications = connection.notifications();
+        let super::CatalogListener {
+            connection,
+            notifications,
+        } = listener;
         tokio::spawn(async move {
             #[cfg(test)]
             maybe_pause_catalog_change_listener_for_test(connection_id).await;
@@ -410,8 +422,7 @@ impl McpRegistry {
         let params = modern_listen_request_params(&negotiated.version, elicitation, filter)
             .to_json_string()
             .expect("generated modern listen request params are valid JSON");
-        let listen = match connection.start_call_raw_json_unbounded("subscriptions/listen", params)
-        {
+        let listen = match connection.start_subscription("subscriptions/listen", params) {
             Ok(listen) => listen,
             Err(_) => {
                 #[cfg(test)]

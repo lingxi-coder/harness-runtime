@@ -142,7 +142,7 @@ pub async fn connect_ws_optional(
 
     // Adapt: JsonRpcMessage -> WebSocket text frame.
     let outbound = ws_sink.with(|msg: JsonRpcMessage| async move {
-        let text = serde_json::to_string(&msg).map_err(|e| {
+        let text = serde_json::to_string(&mcp::McpFrame(&msg)).map_err(|e| {
             tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 e.to_string(),

@@ -41,7 +41,7 @@ use lifecycle::{
     finish_print_branch, run_print_owned, run_print_owned_with_cleanup,
     stop_background_agents_at_budget, stop_print_tasks, wind_down_print_tasks,
 };
-use lingxi_core::host::{McpStatus, OrchestratorHandle, SlashDispatchResult};
+use lingxi_core::host::{OrchestratorHandle, SlashDispatchResult};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use permission;
 use serde_json::{json, Value};
@@ -1053,22 +1053,6 @@ async fn run_stream_json_print_inner(
 
     // ── P2b: real init-frame population ─────────────────────────────────────
 
-    // MCP servers: name + status string from the live orchestrator registry.
-    let mcp_servers: Vec<(String, String)> = runtime
-        .orchestrator
-        .list_mcp_servers()
-        .await
-        .into_iter()
-        .map(|s| {
-            let status_str = match s.status {
-                McpStatus::Connected => "connected".to_string(),
-                McpStatus::Disconnected => "disconnected".to_string(),
-                McpStatus::Error(_) => "error".to_string(),
-            };
-            (s.name, status_str)
-        })
-        .collect();
-
     let (slash_commands, terminal_slash_commands, skills) =
         match init_command_projections(runtime).await {
             Ok(projections) => projections,
@@ -1118,7 +1102,7 @@ async fn run_stream_json_print_inner(
     let mut init_params = build_init_params(
         &session_id_str,
         tool_names,
-        mcp_servers,
+        Vec::new(),
         &model_str,
         &credential_source,
         permission_mode_str(permission_mode),
@@ -1132,6 +1116,7 @@ async fn run_stream_json_print_inner(
         fast_mode_disabled_reason,
         init_host_metadata(runtime),
     );
+    init_params.mcp_servers = runtime.orchestrator.sdk_mcp_init_servers().await;
     init_params.terminal_slash_commands = terminal_slash_commands;
     init_params.output_style = init_output_style(&runtime.orchestrator).await;
     init_params.model_source = runtime
@@ -1359,21 +1344,6 @@ async fn run_stream_json_input_loop_inner(
     // run_stream_json_print's init-frame population.
     let tool_names = runtime.orchestrator.advertised_tool_names().await;
 
-    let mcp_servers: Vec<(String, String)> = runtime
-        .orchestrator
-        .list_mcp_servers()
-        .await
-        .into_iter()
-        .map(|s| {
-            let status_str = match s.status {
-                McpStatus::Connected => "connected".to_string(),
-                McpStatus::Disconnected => "disconnected".to_string(),
-                McpStatus::Error(_) => "error".to_string(),
-            };
-            (s.name, status_str)
-        })
-        .collect();
-
     let (slash_commands, terminal_slash_commands, skills) =
         match init_command_projections(runtime).await {
             Ok(projections) => projections,
@@ -1419,7 +1389,7 @@ async fn run_stream_json_input_loop_inner(
     let mut init_params = build_init_params(
         &session_id_str,
         tool_names,
-        mcp_servers,
+        Vec::new(),
         &model_str,
         &credential_source,
         permission_mode_str(permission_mode),
@@ -1433,6 +1403,7 @@ async fn run_stream_json_input_loop_inner(
         fast_mode_disabled_reason,
         init_host_metadata(runtime),
     );
+    init_params.mcp_servers = runtime.orchestrator.sdk_mcp_init_servers().await;
     init_params.terminal_slash_commands = terminal_slash_commands;
     init_params.output_style = init_output_style(&runtime.orchestrator).await;
     init_params.model_source = runtime
@@ -1589,8 +1560,28 @@ async fn run_stream_json_input_loop_inner(
     let ctrl_auxiliary_tasks = auxiliary_tasks.clone();
     let prompt_suggestions = runtime.prompt_suggestions.clone();
     let ctrl_prompt_suggestions = prompt_suggestions.clone();
+    let mut startup_dials = Some(runtime.mcp_registry.clone());
     auxiliary_tasks.push(tokio::spawn(async move {
-        while let Some(frame) = control_req_rx.recv().await {
+        // Answer an initialize queued during assembly before starting CLI
+        // servers. A client can also send a user turn without initialize,
+        // so never wait for a control request to release discovery.
+        let mut first = control_req_rx.try_recv().ok();
+        loop {
+            let queued = first.take();
+            if !matches!(&queued, Some(StdinControlFrame::Request(frame))
+                if frame.string_at("/request/subtype") == Some("initialize"))
+            {
+                if let Some(registry) = startup_dials.take() {
+                    registry.end_background_connects();
+                }
+            }
+            let frame = match queued {
+                Some(frame) => frame,
+                None => match control_req_rx.recv().await {
+                    Some(frame) => frame,
+                    None => break,
+                },
+            };
             match frame {
                 StdinControlFrame::UserInputStarted => {
                     ctrl_prompt_suggestions.input_started();
@@ -1720,6 +1711,7 @@ async fn run_stream_json_input_loop_inner(
     let mut orphan_closed = false;
 
     let mut explicit_end_session = false;
+    let mut mcp_startup = Some(runtime.watch_mcp_startup());
     loop {
         if let StdinReaderStatus::Failed(error) = reader_status.borrow().clone() {
             last_turn_err = Some(orchestrator::OrchestratorError::Internal(error.to_string()));
@@ -1828,6 +1820,39 @@ async fn run_stream_json_input_loop_inner(
                 None => break, // stdin closed or fatal error — exit the loop.
             },
         };
+        // Controls remain serviceable while the platform connects. The
+        // watcher publishes after replacing both tools and prompt commands,
+        // then closes. Its initial zero alone does not mean it has run.
+        if let Some(mut startup) = mcp_startup.take() {
+            let refreshed = tokio::select! {
+                refreshed = async {
+                    let mut refreshed = false;
+                    while startup.changed().await.is_ok() {
+                        refreshed = true;
+                        if startup.borrow_and_update().pending == 0 { break; }
+                    }
+                    refreshed
+                } => refreshed,
+                _ = end_notify.notified() => { explicit_end_session = true; break; }
+                _ = runtime.shutdown.cancelled() => { explicit_end_session = true; break; }
+            };
+            if refreshed {
+                let commands = match init_command_projections(runtime).await {
+                    Ok(commands) => commands,
+                    Err(error) => {
+                        last_turn_err = Some(orchestrator::OrchestratorError::Internal(error));
+                        break;
+                    }
+                };
+                stream
+                    .update_init_catalog(
+                        runtime.orchestrator.advertised_tool_names().await,
+                        runtime.orchestrator.sdk_mcp_init_servers().await,
+                        commands,
+                    )
+                    .await;
+            }
+        }
         // interrupt_cancel_queued_v1: a uuid cancelled while queue-resident
         // must not run — its terminal `cancelled` lifecycle already went out
         // with the interrupt receipt. `on_dequeued` also retires the uuid from

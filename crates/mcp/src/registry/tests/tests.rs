@@ -3718,7 +3718,7 @@ async fn inbound_tools_list_changed_is_forwarded_with_connection_generation() {
     registry.spawn_catalog_change_listener(
         "srv".into(),
         connection_id,
-        connection,
+        connection.into(),
         lingxi_core::host::McpNegotiatedProtocol {
             era: lingxi_core::host::McpProtocolEra::Legacy,
             version: "2025-11-25".into(),
@@ -3770,7 +3770,7 @@ async fn inbound_resources_list_changed_is_forwarded() {
     registry.spawn_catalog_change_listener(
         "srv".into(),
         connection_id,
-        connection,
+        connection.into(),
         lingxi_core::host::McpNegotiatedProtocol {
             era: lingxi_core::host::McpProtocolEra::Legacy,
             version: "2025-11-25".into(),
@@ -3883,7 +3883,7 @@ async fn lagged_catalog_listener_recovers_all_supported_catalogs_for_current_gen
     registry.spawn_catalog_change_listener(
         "srv".into(),
         connection_id,
-        connection,
+        connection.into(),
         lingxi_core::host::McpNegotiatedProtocol {
             era: lingxi_core::host::McpProtocolEra::Legacy,
             version: "2025-11-25".into(),
@@ -4044,7 +4044,7 @@ async fn lagged_catalog_listener_skips_recovery_for_a_replaced_generation() {
     registry.spawn_catalog_change_listener(
         "srv".into(),
         old_connection_id,
-        connection,
+        connection.into(),
         lingxi_core::host::McpNegotiatedProtocol {
             era: lingxi_core::host::McpProtocolEra::Legacy,
             version: "2025-11-25".into(),
@@ -4144,7 +4144,7 @@ async fn modern_listen_request_is_filtered_and_ack_opens_from_zero() {
     registry.spawn_catalog_change_listener(
         "srv".into(),
         connection_id,
-        connection,
+        connection.into(),
         modern_negotiated(),
         caps(true, true, false),
         Some(ModernListenOpenTelemetry {
@@ -4781,6 +4781,64 @@ async fn registry_notification_subscription_uses_live_client_connection() {
         notification.params.to_json_string().unwrap(),
         r#"{"cursor":"next"}"#
     );
+}
+
+#[tokio::test]
+async fn failed_resource_discovery_recovers_once_even_for_a_valid_empty_page() {
+    let mock = Arc::new(BridgeMock::with_drivable_calls(&["read"]));
+    mock.resources_capability.store(true, Ordering::SeqCst);
+    mock.list_resources_fails.store(true, Ordering::SeqCst);
+    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let id = registry.connect(cfg("mock")).await.unwrap();
+    let mut peer = mock.tool_call_peers.lock().unwrap().remove(&id).unwrap();
+    let tx = mock.inbound_txs.lock().unwrap()[&id].clone();
+    let client = registry.get_client_by_key("mock").await.unwrap();
+    let respond = async {
+        let request: Value = serde_json::from_slice(&peer.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "resources/list");
+        let mut response = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc":"2.0", "id":request["id"], "result":{"resources":[]}
+        }))
+        .unwrap();
+        response.push(b'\n');
+        tx.send(response.into()).await.unwrap();
+    };
+    let read = || registry.headless_resources("mock", &client);
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(read(), read(), respond)
+    })
+    .await
+    .unwrap();
+    assert!(a.unwrap().is_empty() && b.unwrap().is_empty());
+    assert!(peer.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_refresh_releases_lifecycle_and_preserves_catalog() {
+    let mock = Arc::new(BridgeMock::with_drivable_calls(&["old"]));
+    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let id = registry.connect(cfg("silent")).await.unwrap();
+    let mut peer = mock.tool_call_peers.lock().unwrap().remove(&id).unwrap();
+    let change = McpCatalogChanged {
+        server_name: "silent".into(),
+        connection_id: id,
+        retired_connection_id: None,
+        kind: McpCatalogKind::Tools,
+        telemetry_cause: None,
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_secs(65), registry.refresh_catalog(&change))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    let request: Value = serde_json::from_slice(&peer.recv().await.unwrap()).unwrap();
+    let cancel: Value = serde_json::from_slice(&peer.recv().await.unwrap()).unwrap();
+    assert_eq!(cancel["method"], "notifications/cancelled");
+    assert_eq!(cancel["params"]["requestId"], request["id"]);
+    assert!(registry.lifecycle_lock("silent").try_lock().is_ok());
+    assert!(matches!(registry.connections.read().await.get("silent"),
+        Some(McpConnectionState::Connected { tools, .. }) if tools.len() == 1));
 }
 
 #[tokio::test]
@@ -11621,6 +11679,39 @@ async fn background_connect_window_publishes_pending_servers_and_dials_them_deta
     let outcomes = registry.connect_all(vec![cfg("later")]).await;
     assert_eq!(outcomes.len(), 1, "a closed window dials in the foreground");
     assert!(outcomes[0].1.is_ok());
+}
+
+#[tokio::test]
+async fn queued_background_connects_publish_before_dialing_and_release_on_close() {
+    let mock = Arc::new(BridgeMock::new(&["read"]));
+    let registry = McpRegistry::with_raw_conn(
+        mock.clone() as Arc<dyn McpTransport>,
+        mock.clone() as Arc<dyn RawConnectionProvider>,
+    );
+    let mut inflight = registry.watch_background_connects();
+    registry.begin_queued_background_connects();
+    registry.connect_all(vec![cfg("srv"), cfg("alpha")]).await;
+    tokio::task::yield_now().await;
+    assert_eq!(mock.connect_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*inflight.borrow_and_update(), 2);
+    assert_eq!(registry.control_server_names().await, ["srv", "alpha"]);
+    assert!(matches!(
+        registry.connections.read().await.get("srv"),
+        Some(McpConnectionState::Connecting { .. })
+    ));
+    registry.end_background_connects();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while *inflight.borrow_and_update() != 0 {
+            inflight.changed().await.expect("registry alive");
+        }
+    })
+    .await
+    .expect("workers released");
+    assert_eq!(mock.connect_calls.load(Ordering::SeqCst), 2);
+    assert!(matches!(
+        registry.connections.read().await.get("srv"),
+        Some(McpConnectionState::Connected { .. })
+    ));
 }
 
 /// Shutdown aborts dials still waiting to run, and each one releases its

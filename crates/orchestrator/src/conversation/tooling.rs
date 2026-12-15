@@ -1497,6 +1497,9 @@ impl ConversationOrchestrator {
         {
             let (model, profile) = self.current_prompt_route().await;
             if self.use_headless_tools_for(&model, profile.as_deref()) {
+                // Resource helpers are builtins on the native wire. Both SDK
+                // init and model requests keep them before server-provided tools.
+                tools.sort_by_key(|tool| tool.is_mcp());
                 let needs_auth = match &self.mcp_registry {
                     Some(registry) => !registry.needs_auth_deferred_tool_servers().await.is_empty(),
                     None => false,

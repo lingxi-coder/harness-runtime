@@ -570,7 +570,7 @@ where
                         if value["method"]=="initialize"{*initialize_request.lock().unwrap_or_else(std::sync::PoisonError::into_inner)=Some(value);}
                         let endpoint=current_endpoint.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                         let Some(endpoint)=endpoint else{return;};
-                        let response=tokio::time::timeout(MCP_SSE_HEADER_TIMEOUT,client.post(endpoint).headers(headers).json(&frame).send()).await;
+                        let response=tokio::time::timeout(MCP_SSE_HEADER_TIMEOUT,client.post(endpoint).headers(headers).json(&mcp::McpFrame(&frame)).send()).await;
                         let error=match response {
                             Err(_)=>transport_error_message(&frame,"MCP SSE POST timed out"),
                             Ok(Err(error))=>transport_error_message(&frame,&error.to_string()),

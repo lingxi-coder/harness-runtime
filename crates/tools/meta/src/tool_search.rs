@@ -696,6 +696,26 @@ impl Tool for ToolSearchTool {
     fn name(&self) -> &str {
         TOOL_SEARCH_TOOL_NAME
     }
+    fn project_headless_wire(
+        &self,
+        _bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        static SCHEMA: std::sync::LazyLock<Utf16JsonProjection> = std::sync::LazyLock::new(|| {
+            Utf16JsonProjection::parse(r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"query":{"description":"Query to find deferred tools. Use \"select:<tool_name>\" for direct selection, or keywords to search.","type":"string"},"max_results":{"description":"Maximum number of results to return (default: 5)","default":5,"type":"number"}},"required":["query"],"additionalProperties":false}"#)
+                .expect("headless ToolSearch schema")
+        });
+        definition.input_schema = SCHEMA.clone();
+        let description = tool_search_description(false).replacen(
+            "in <system-reminder> messages.",
+            "in a message from the system.",
+            1,
+        );
+        definition.description =
+            tool_api::apply_prompt_tool_override(self.name(), options, description.into());
+    }
+
     fn input_schema(&self) -> &Utf16JsonProjection {
         &SOURCE_SCHEMA
     }

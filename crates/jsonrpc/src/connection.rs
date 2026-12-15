@@ -344,6 +344,22 @@ impl Connection {
             .start_call_raw_json_unbounded(method, params_json)?)
     }
 
+    /// The configured timeout for a normal request, also usable by callers
+    /// that must retain the assigned id while waiting for the response.
+    #[must_use]
+    pub fn default_request_timeout(&self) -> Duration {
+        self.router.default_timeout
+    }
+
+    /// Open a long-lived subscription in the independent listen id space.
+    pub fn start_subscription(
+        &self,
+        method: &str,
+        params_json: String,
+    ) -> Result<StartedCall, ConnectionError> {
+        Ok(self.router.start_subscription(method, params_json)?)
+    }
+
     /// Build validated raw JSON parameters after assigning the request id.
     pub fn start_call_raw_json_with_params(
         &self,

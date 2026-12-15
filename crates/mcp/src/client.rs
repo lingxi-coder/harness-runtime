@@ -241,20 +241,301 @@ fn null_projection() -> Utf16JsonProjection {
     Utf16JsonProjection::parse("null").expect("null JSON")
 }
 
+/// Discover the initial catalog using the same cursor, retry and telemetry
+/// rules as a live refresh. The platform still owns the raw DTO decoder.
+/// A failed later page must never publish a prefix of the catalog.
+pub async fn list_transport_catalog<T>(
+    connection: Arc<jsonrpc::Connection>,
+    protocol: Option<McpNegotiatedProtocol>,
+    elicitation: lingxi_core::host::McpElicitationMode,
+    method: &'static str,
+    decode: fn(&str) -> Result<Vec<T>, serde_json::Error>,
+) -> Result<Vec<T>, lingxi_core::host::McpError> {
+    if !matches!(
+        method,
+        "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list"
+    ) {
+        return Err(lingxi_core::host::McpError::Internal(
+            "Expected a catalog method".into(),
+        ));
+    }
+    let endpoint = CatalogEndpoint {
+        connection: &connection,
+        protocol: protocol.as_ref(),
+        elicitation,
+        timeout: Some(connection.default_request_timeout()),
+    };
+    list_catalog_pages(method, endpoint, |source, raw| {
+        let cursor = decode_next_cursor(source.subprojection("/nextCursor").ok())?;
+        // Only modern results can be transformed by the input-required driver.
+        let encoded;
+        let json = match raw {
+            Some(original) => original,
+            None => {
+                encoded = source
+                    .to_json_string()
+                    .map_err(|error| McpClientError::Deserialize(error.to_string().into()))?;
+                &encoded
+            }
+        };
+        let items =
+            decode(json).map_err(|error| McpClientError::Deserialize(error.to_string().into()))?;
+        Ok((items, cursor))
+    })
+    .await
+    .map_err(|error| match error {
+        McpClientError::Result(McpResultError::Sdk(error)) => {
+            lingxi_core::host::McpError::Result(error)
+        }
+        error => lingxi_core::host::McpError::Internal(
+            error
+                .source_diagnostic()
+                .unwrap_or_else(|| error.to_string().into()),
+        ),
+    })
+}
+
+struct CatalogEndpoint<'a> {
+    connection: &'a Arc<jsonrpc::Connection>,
+    protocol: Option<&'a McpNegotiatedProtocol>,
+    elicitation: lingxi_core::host::McpElicitationMode,
+    timeout: Option<std::time::Duration>,
+}
+
+impl CatalogEndpoint<'_> {
+    fn modern(&self) -> Option<&McpNegotiatedProtocol> {
+        self.protocol.filter(|p| p.era == McpProtocolEra::Modern)
+    }
+
+    async fn page(
+        &self,
+        method: &str,
+        mut params: JsonProjection,
+        abandoned: &mut Vec<lingxi_core::host::mcp_result::RpcCallCancellationGuard>,
+    ) -> Result<(JsonProjection, Option<String>), McpResultError> {
+        if let Some(protocol) = self.modern() {
+            params
+                .set_field("_meta", modern_meta(&protocol.version, self.elicitation))
+                .expect("catalog parameters are objects");
+            return drive_modern_request(
+                &JsonrpcMcpResultIo {
+                    connection: self.connection.clone(),
+                    client_capabilities: lingxi_core::host::mcp_client_capabilities(
+                        self.elicitation,
+                    ),
+                },
+                method,
+                params,
+                McpInputRequiredOptions::default(),
+            )
+            .await
+            .map(|page| (page, None));
+        }
+
+        let source = params
+            .to_json_string()
+            .expect("catalog parameters are JSON");
+        let call = self
+            .connection
+            .start_call_raw_json_unbounded(method, source)?;
+        let id = call.id().clone();
+        // A live refresh has a single deadline across pages and retries.
+        // If its owner drops this future, release the server-side request too.
+        let mut pending = self.timeout.is_none().then(|| {
+            lingxi_core::host::mcp_result::RpcCallCancellationGuard::new(
+                self.connection.clone(),
+                id.clone(),
+                Some("Catalog request cancelled".into()),
+            )
+        });
+        let reply = match self.timeout {
+            Some(timeout) => tokio::time::timeout(timeout, call.wait_raw_json())
+                .await
+                .unwrap_or(Err(jsonrpc::RouterError::Timeout(timeout))),
+            None => call.wait_raw_json().await,
+        };
+        if let Some(guard) = pending.as_mut() {
+            guard.disarm();
+        }
+        // A non-resumable HTTP stream ended before it answered. Release
+        // the abandoned server request once its replacement has settled,
+        // even on cancellation. Only the router supplies the request id.
+        if matches!(&reply, Err(jsonrpc::RouterError::Remote(remote))
+            if incomplete_list_stream(remote))
+        {
+            abandoned.push(
+                lingxi_core::host::mcp_result::RpcCallCancellationGuard::new(
+                    self.connection.clone(),
+                    id,
+                    Some("AbortError: The operation was aborted.".into()),
+                ),
+            );
+        }
+        let result = reply.map_err(jsonrpc::ConnectionError::Router)?;
+        JsonProjection::parse(&result)
+            .map(|page| (page, Some(result)))
+            .map_err(|error| {
+                lingxi_core::host::mcp_result::McpSdkError::new(
+                    "INVALID_RESULT",
+                    error.to_string(),
+                    None,
+                )
+                .into()
+            })
+    }
+}
+
+fn incomplete_list_stream(error: &jsonrpc::ResponseError) -> bool {
+    error.code == -32_001
+        && error.data.as_ref().is_some_and(|data| {
+            JsonProjection::parse(data.as_json()).is_ok_and(|data| {
+                data.string_at("/nativeFailure") == Some("incomplete-list-stream")
+            })
+        })
+}
+
+async fn list_catalog_pages<T>(
+    method: &'static str,
+    endpoint: CatalogEndpoint<'_>,
+    decode: impl Fn(
+        &JsonProjection,
+        Option<&str>,
+    ) -> Result<(Vec<T>, Option<JsonProjection>), McpClientError>,
+) -> Result<Vec<T>, McpClientError> {
+    // Claude Code's modern `client.listTools()` path reports one aggregate
+    // event, while legacy tools plus every prompts/resources traversal use
+    // the page-level helper. The distinction is observable: aggregate
+    // success is emitted even for one page and omits `pageCount`.
+    let aggregate_tools = method == "tools/list" && endpoint.modern().is_some();
+    let mut abandoned = Vec::new();
+    let mut emitted_error = false;
+    let mut retry_index = 0_usize;
+    'retry: loop {
+        let mut items = Vec::new();
+        let mut cursor: Option<JsonProjection> = None;
+        let mut sent_cursor_identities = BTreeSet::new();
+        let mut page_count = 0_usize;
+        loop {
+            if let Some(cursor) = cursor.as_ref() {
+                sent_cursor_identities.insert(pagination_cursor_identity(cursor));
+            }
+            let mut fields = Vec::new();
+            if let Some(cursor) = cursor.clone() {
+                fields.push(("cursor".to_owned(), cursor));
+            }
+            let params = Utf16JsonProjection::object(fields)
+                .expect("paginated MCP request fields are unique");
+            let (source, raw) = match endpoint.page(method, params, &mut abandoned).await {
+                Ok(value) => value,
+                Err(error) => {
+                    if !aggregate_tools && page_count > 0 && !emitted_error {
+                        emit_list_paginated(
+                            method,
+                            Some(page_count),
+                            items.len(),
+                            "error",
+                            Some("pages"),
+                        );
+                        emitted_error = true;
+                    }
+                    if matches!(&error, McpResultError::Connection(rpc) if retryable_list_connection_error(rpc))
+                    {
+                        if let Some(delay) = MCP_LIST_RETRY_DELAYS.get(retry_index).copied() {
+                            retry_index += 1;
+                            tracing::debug!(
+                                target: "lingxi_mcp::client",
+                                method,
+                                delay_ms = delay.as_millis(),
+                                "{method} failed ({error}); retrying",
+                            );
+                            tokio::time::sleep(delay).await;
+                            continue 'retry;
+                        }
+                    }
+                    return Err(mcp_client_error_from_result(error));
+                }
+            };
+
+            // The oracle increments pageCount immediately after a response
+            // arrives, before schema decoding. A malformed second page is
+            // therefore reported as pageCount=2 with only page-one items.
+            page_count += 1;
+            let (page_items, next_cursor) = match decode(&source, raw.as_deref()) {
+                Ok(page) => page,
+                Err(error) => {
+                    if !aggregate_tools && !emitted_error {
+                        emit_list_paginated(
+                            method,
+                            Some(page_count),
+                            items.len(),
+                            "error",
+                            Some("pages"),
+                        );
+                    }
+                    return Err(error);
+                }
+            };
+            let repeated_cursor = next_cursor.as_ref().is_some_and(|next| {
+                sent_cursor_identities.contains(&pagination_cursor_identity(next))
+            });
+            items.extend(page_items);
+            cursor = next_cursor;
+
+            let capped = cursor.is_some() && !repeated_cursor && page_count >= MAX_MCP_LIST_PAGES;
+            if cursor.is_none() || repeated_cursor || capped {
+                if aggregate_tools {
+                    if capped {
+                        emit_list_paginated(method, None, 0, "capped", Some("aggregate"));
+                        return Err(McpClientError::Rpc(
+                            format!("{method} pagination exceeded {MAX_MCP_LIST_PAGES} pages")
+                                .into(),
+                        ));
+                    }
+                    emit_list_paginated(method, None, items.len(), "complete", Some("aggregate"));
+                    return Ok(items);
+                }
+                // Ordinary one-page success is intentionally silent. The
+                // oracle reports this `pages` source only after traversing
+                // multiple pages; its aggregate tools helper is separate.
+                if page_count > 1 {
+                    emit_list_paginated(
+                        method,
+                        Some(page_count),
+                        items.len(),
+                        if capped { "capped" } else { "complete" },
+                        Some("pages"),
+                    );
+                }
+                if capped {
+                    tracing::warn!(
+                        target: "lingxi_mcp::client",
+                        "{method}: stopped at {} pages with more pending",
+                        MAX_MCP_LIST_PAGES,
+                    );
+                }
+                return Ok(items);
+            }
+        }
+    }
+}
+
 fn retryable_list_connection_error(error: &jsonrpc::ConnectionError) -> bool {
     if let jsonrpc::ConnectionError::Router(jsonrpc::RouterError::Remote(remote)) = error {
-        if remote
+        if let Some(data) = remote
             .data
             .as_ref()
-            .and_then(|data| {
-                Utf16JsonProjection::parse(data.as_json())
-                    .ok()?
-                    .number_at("/httpStatus")
-                    .filter(|status| status.fract() == 0.0 && (400.0..500.0).contains(status))
-            })
-            .is_some()
+            .and_then(|d| JsonProjection::parse(d.as_json()).ok())
         {
-            return false;
+            if let Some(status) = data.number_at("/httpStatus") {
+                if (400.0..500.0).contains(&status) {
+                    return false;
+                }
+            }
+            if data.string_at("/nativeFailure") == Some("transport")
+                || incomplete_list_stream(remote)
+            {
+                return true;
+            }
         }
     }
     if let Some(status) = error
@@ -711,6 +992,8 @@ fn modern_request_requires_result_type(method: &str) -> bool {
 /// One instance per server connection; owns its `Connection` and inbound
 /// handler registrations.
 pub struct McpClient {
+    /// Validity belongs to this connection generation, including empty lists.
+    pub(crate) resources_invalid: std::sync::atomic::AtomicBool,
     /// Same frozen capability authority used by the owning connection attempt.
     elicitation: lingxi_core::host::McpElicitationCapabilities,
     /// claude-code `transportErrorState.pendingElicitations` — how many
@@ -1187,6 +1470,7 @@ impl McpClient {
             output_schema_validator: None,
             output_schema_plans: RwLock::new(McpOutputSchemaCatalog::default()),
             wire_tool_names: RwLock::new(HashMap::new()),
+            resources_invalid: std::sync::atomic::AtomicBool::new(false),
             transport_kind: McpTransportKind::Stdio,
             server_url: None,
             oauth_credential: None,
@@ -1721,246 +2005,23 @@ impl McpClient {
             &Utf16JsonProjection,
         ) -> Result<(Vec<T>, Option<JsonProjection>), McpClientError>,
     ) -> Result<Vec<T>, McpClientError> {
-        // Claude Code's modern `client.listTools()` path reports one aggregate
-        // event, while legacy tools plus every prompts/resources traversal use
-        // the page-level helper. The distinction is observable: aggregate
-        // success is emitted even for one page and omits `pageCount`.
-        let aggregate_tools = method == "tools/list" && self.modern();
-        let mut emitted_error = false;
-        let mut retry_index = 0_usize;
-        'retry: loop {
-            let mut items = Vec::new();
-            let mut cursor: Option<JsonProjection> = None;
-            let mut sent_cursor_identities = BTreeSet::new();
-            let mut page_count = 0_usize;
-            loop {
-                if let Some(cursor) = cursor.as_ref() {
-                    sent_cursor_identities.insert(pagination_cursor_identity(cursor));
-                }
-                let mut fields = Vec::new();
-                if let Some(cursor) = cursor.clone() {
-                    fields.push(("cursor".to_owned(), cursor));
-                }
-                let params = Utf16JsonProjection::object(fields)
-                    .expect("paginated MCP request fields are unique");
-                let source = match self.request_result_projection(method, params).await {
-                    Ok(value) => value,
-                    Err(error) => {
-                        if !aggregate_tools && page_count > 0 && !emitted_error {
-                            emit_list_paginated(
-                                method,
-                                Some(page_count),
-                                items.len(),
-                                "error",
-                                Some("pages"),
-                            );
-                            emitted_error = true;
-                        }
-                        if matches!(&error, McpResultError::Connection(rpc) if retryable_list_connection_error(rpc))
-                        {
-                            if let Some(delay) = MCP_LIST_RETRY_DELAYS.get(retry_index).copied() {
-                                retry_index += 1;
-                                tracing::debug!(
-                                    target: "lingxi_mcp::client",
-                                    server = %self.server_name,
-                                    method,
-                                    delay_ms = delay.as_millis(),
-                                    "{method} failed ({error}); retrying",
-                                );
-                                tokio::time::sleep(delay).await;
-                                continue 'retry;
-                            }
-                        }
-                        return Err(mcp_client_error_from_result(error));
-                    }
-                };
-
-                // The oracle increments pageCount immediately after a response
-                // arrives, before schema decoding. A malformed second page is
-                // therefore reported as pageCount=2 with only page-one items.
-                page_count += 1;
-                let (page_items, next_cursor) = match decode(&source) {
-                    Ok(page) => page,
-                    Err(error) => {
-                        if !aggregate_tools && !emitted_error {
-                            emit_list_paginated(
-                                method,
-                                Some(page_count),
-                                items.len(),
-                                "error",
-                                Some("pages"),
-                            );
-                        }
-                        return Err(error);
-                    }
-                };
-                let repeated_cursor = next_cursor.as_ref().is_some_and(|next| {
-                    sent_cursor_identities.contains(&pagination_cursor_identity(next))
-                });
-                items.extend(page_items);
-                cursor = next_cursor;
-
-                let capped =
-                    cursor.is_some() && !repeated_cursor && page_count >= MAX_MCP_LIST_PAGES;
-                if cursor.is_none() || repeated_cursor || capped {
-                    if aggregate_tools {
-                        if capped {
-                            emit_list_paginated(method, None, 0, "capped", Some("aggregate"));
-                            return Err(McpClientError::Rpc(
-                                format!("{method} pagination exceeded {MAX_MCP_LIST_PAGES} pages")
-                                    .into(),
-                            ));
-                        }
-                        emit_list_paginated(
-                            method,
-                            None,
-                            items.len(),
-                            "complete",
-                            Some("aggregate"),
-                        );
-                        return Ok(items);
-                    }
-                    // Ordinary one-page success is intentionally silent. The
-                    // oracle reports this `pages` source only after traversing
-                    // multiple pages; its aggregate tools helper is separate.
-                    if page_count > 1 {
-                        emit_list_paginated(
-                            method,
-                            Some(page_count),
-                            items.len(),
-                            if capped { "capped" } else { "complete" },
-                            Some("pages"),
-                        );
-                    }
-                    if capped {
-                        tracing::warn!(
-                            target: "lingxi_mcp::client",
-                            server = %self.server_name,
-                            "{method}: stopped at {} pages with more pending",
-                            MAX_MCP_LIST_PAGES,
-                        );
-                    }
-                    return Ok(items);
-                }
-            }
+        let endpoint = CatalogEndpoint {
+            connection: &self.connection,
+            protocol: Some(&self.negotiated),
+            elicitation: self.elicitation.modern,
+            timeout: None,
+        };
+        let legacy = endpoint.modern().is_none();
+        let pages = list_catalog_pages(method, endpoint, |page, _| decode(page));
+        if !legacy {
+            return pages.await;
         }
-    }
-
-    async fn list_tools_paginated_source(&self) -> Result<Vec<RawTool>, McpClientError> {
-        let method = "tools/list";
-        let aggregate_tools = self.modern();
-        let mut emitted_error = false;
-        let mut retry_index = 0_usize;
-        'retry: loop {
-            let mut items = Vec::new();
-            let mut cursor: Option<Utf16JsonProjection> = None;
-            let mut sent_cursor_identities = BTreeSet::new();
-            let mut page_count = 0_usize;
-            loop {
-                if let Some(cursor) = cursor.as_ref() {
-                    sent_cursor_identities.insert(pagination_cursor_identity(cursor));
-                }
-                let mut fields = Vec::new();
-                if let Some(cursor) = cursor.clone() {
-                    fields.push(("cursor".to_owned(), cursor));
-                }
-                let params = Utf16JsonProjection::object(fields)
-                    .expect("tools/list request fields are unique");
-                let source = match self.request_result_projection(method, params).await {
-                    Ok(source) => source,
-                    Err(error) => {
-                        if !aggregate_tools && page_count > 0 && !emitted_error {
-                            emit_list_paginated(
-                                method,
-                                Some(page_count),
-                                items.len(),
-                                "error",
-                                Some("pages"),
-                            );
-                            emitted_error = true;
-                        }
-                        if matches!(&error,McpResultError::Connection(rpc) if retryable_list_connection_error(rpc))
-                        {
-                            if let Some(delay) = MCP_LIST_RETRY_DELAYS.get(retry_index).copied() {
-                                retry_index += 1;
-                                tracing::debug!(
-                                    target: "lingxi_mcp::client",
-                                    server = %self.server_name,
-                                    method,
-                                    delay_ms = delay.as_millis(),
-                                    "{method} failed ({error}); retrying",
-                                );
-                                tokio::time::sleep(delay).await;
-                                continue 'retry;
-                            }
-                        }
-                        return Err(mcp_client_error_from_result(error));
-                    }
-                };
-
-                page_count += 1;
-                let (page_items, next_cursor) = match decode_tools_list_page(&source) {
-                    Ok(page) => page,
-                    Err(error) => {
-                        if !aggregate_tools && !emitted_error {
-                            emit_list_paginated(
-                                method,
-                                Some(page_count),
-                                items.len(),
-                                "error",
-                                Some("pages"),
-                            );
-                        }
-                        return Err(error);
-                    }
-                };
-                let repeated_cursor = next_cursor.as_ref().is_some_and(|next| {
-                    sent_cursor_identities.contains(&pagination_cursor_identity(next))
-                });
-                items.extend(page_items);
-                cursor = next_cursor;
-
-                let capped =
-                    cursor.is_some() && !repeated_cursor && page_count >= MAX_MCP_LIST_PAGES;
-                if cursor.is_none() || repeated_cursor || capped {
-                    if aggregate_tools {
-                        if capped {
-                            emit_list_paginated(method, None, 0, "capped", Some("aggregate"));
-                            return Err(McpClientError::Rpc(
-                                format!("{method} pagination exceeded {MAX_MCP_LIST_PAGES} pages")
-                                    .into(),
-                            ));
-                        }
-                        emit_list_paginated(
-                            method,
-                            None,
-                            items.len(),
-                            "complete",
-                            Some("aggregate"),
-                        );
-                        return Ok(items);
-                    }
-                    if page_count > 1 {
-                        emit_list_paginated(
-                            method,
-                            Some(page_count),
-                            items.len(),
-                            if capped { "capped" } else { "complete" },
-                            Some("pages"),
-                        );
-                    }
-                    if capped {
-                        tracing::warn!(
-                            target: "lingxi_mcp::client",
-                            server = %self.server_name,
-                            "{method}: stopped at {} pages with more pending",
-                            MAX_MCP_LIST_PAGES,
-                        );
-                    }
-                    return Ok(items);
-                }
-            }
-        }
+        let budget = self.connection.default_request_timeout();
+        tokio::time::timeout(budget, pages).await.map_err(|_| {
+            mcp_client_error_from_rpc(&jsonrpc::ConnectionError::Router(
+                jsonrpc::RouterError::Timeout(budget),
+            ))
+        })?
     }
 
     /// Enumerate every tool advertised by the server.
@@ -1978,7 +2039,9 @@ impl McpClient {
     /// omitted so MCP tools can override builtins by name. Mirrors
     /// `client.ts:1762-1770`.
     pub async fn list_tools(&self) -> Result<Vec<McpToolDto>, McpClientError> {
-        let raw_tools = self.list_tools_paginated_source().await?;
+        let raw_tools = self
+            .list_paginated("tools/list", decode_tools_list_page)
+            .await?;
 
         // Mirror `client.ts:1762-1770`: `CLAUDE_AGENT_SDK_MCP_NO_PREFIX` env gate.
         // When this env var is truthy AND the transport type is "sdk", the tool
@@ -2490,9 +2553,7 @@ impl McpClient {
         ])
         .expect("fixed MCP tool-call members are unique");
         let mut forwarder = None;
-        let call = if direct_control.is_some()
-            || progress_active && self.transport_kind == McpTransportKind::SdkControl
-        {
+        let call = if direct_control.is_some() || progress_active {
             // Reserve the router's id once. Install the progress receiver and
             // stamp that exact numeric id before the request can be written.
             self.connection
@@ -2521,22 +2582,6 @@ impl McpClient {
                         .expect("generated MCP params are JSON")
                 })
         } else {
-            if progress_active {
-                // Other transports retain their existing token contract.
-                let token = format!(
-                    "lingxi-mcp-progress-{}",
-                    NEXT_PROGRESS_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                );
-                meta.insert(
-                    "progressToken".into(),
-                    serde_json::Value::String(token.clone()),
-                );
-                forwarder = Some(self.spawn_progress_forwarder(
-                    source_string(&token),
-                    last_activity.clone(),
-                    on_progress.expect("active progress callback"),
-                ));
-            }
             if !meta.is_empty() {
                 params
                     .set_field(
@@ -2935,13 +2980,6 @@ impl McpClient {
         Ok(())
     }
 }
-
-/// Monotonic source for per-call MCP `progressToken`s (MCP.4). The MCP SDK
-/// reuses the outgoing request id as the progressToken; the router owns request
-/// ids here, so we mint a process-unique token and stamp it into the request
-/// `_meta.progressToken` so inbound `notifications/progress` can be matched back
-/// to the originating `tools/call`.
-static NEXT_PROGRESS_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// One MCP progress update forwarded from a `notifications/progress` received
 /// during an in-flight `tools/call` (MCP.4). Mirrors the SDK `onprogress`
@@ -4096,6 +4134,90 @@ mod constructor_tests {
     include!("client/output_schema_cache_tests.rs");
     include!("client/output_schema_dispatch_tests.rs");
 
+    #[tokio::test(start_paused = true)]
+    async fn initial_catalog_retries_from_page_one_and_cancels_only_an_abandoned_stream() {
+        let (connection, send, mut recv) = paired_connection();
+        let task = tokio::spawn(list_transport_catalog(
+            connection.clone(),
+            None,
+            lingxi_core::host::McpElicitationMode::FormAndUrl,
+            "tools/list",
+            |source| {
+                let page: ToolsListResponse = serde_json::from_str(source)?;
+                Ok(page.tools)
+            },
+        ));
+        let mut abandoned = None;
+        for (index, cursor) in [None, Some("next"), None, Some("fresh")]
+            .into_iter()
+            .enumerate()
+        {
+            let raw = recv.recv().await.unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(req["method"], "tools/list");
+            assert_eq!(req["params"]["cursor"].as_str(), cursor);
+            let id = &req["id"];
+            let mut reply = serde_json::json!({"jsonrpc":"2.0", "id":id});
+            match index {
+                0 => {
+                    reply["result"] =
+                        serde_json::json!({"tools":[{"name":"old"}],"nextCursor":"next"})
+                }
+                1 => {
+                    abandoned = Some(id.clone());
+                    reply["error"] = serde_json::json!({"code":-32001,"message":"closed",
+                        "data":{"nativeFailure":"incomplete-list-stream"}});
+                }
+                2 => {
+                    reply["result"] =
+                        serde_json::json!({"tools":[{"name":"new"}],"nextCursor":"fresh"})
+                }
+                _ => reply["result"] = serde_json::json!({"tools":[{"name":"last"}]}),
+            }
+            send.send(Bytes::from(format!("{reply}\n"))).await.unwrap();
+        }
+        let tools = task.await.unwrap().unwrap();
+        assert_eq!(
+            tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["new", "last"]
+        );
+        let raw = recv.recv().await.unwrap();
+        let cancel: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(cancel["method"], "notifications/cancelled");
+        assert_eq!(cancel["params"]["requestId"], abandoned.unwrap());
+        assert_eq!(
+            cancel["params"]["reason"],
+            "AbortError: The operation was aborted."
+        );
+        assert!(recv.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn initial_catalog_rejects_non_lists_and_does_not_retry_client_errors() {
+        let (connection, send, mut recv) = paired_connection();
+        let read = |method| {
+            list_transport_catalog::<String>(
+                connection.clone(),
+                None,
+                lingxi_core::host::McpElicitationMode::FormAndUrl,
+                method,
+                |_| Ok(Vec::new()),
+            )
+        };
+        assert!(read("tools/call").await.is_err());
+        let task = tokio::spawn(read("tools/list"));
+        let raw = recv.recv().await.unwrap();
+        let req: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(req["method"], "tools/list");
+        let reply = serde_json::json!({"jsonrpc":"2.0","id":req["id"],"error":{
+            "code":-32001, "message":"client error",
+            "data":{"nativeFailure":"transport","httpStatus":403}
+        }});
+        send.send(Bytes::from(format!("{reply}\n"))).await.unwrap();
+        assert!(task.await.unwrap().is_err());
+        assert!(recv.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn native_322_sdk_and_direct_control_cancellation_uses_owned_id_and_reason() {
         for direct in [false, true] {
@@ -4805,10 +4927,8 @@ mod constructor_tests {
             .expect("frame sent");
         let req: serde_json::Value = serde_json::from_slice(&frame).expect("json request");
         let token = req["params"]["_meta"]["progressToken"].clone();
-        assert!(
-            token.is_string(),
-            "progressToken must be minted into _meta when on_progress is wired: {req}",
-        );
+        assert_eq!(token, req["id"]);
+        assert!(token.is_number());
 
         // Server addresses a progress notification to that token.
         let notif = serde_json::json!({

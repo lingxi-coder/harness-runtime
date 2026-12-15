@@ -155,6 +155,43 @@ async fn connect_http_fetch_timeout_does_not_bound_response_body() {
 }
 
 #[tokio::test]
+async fn rejected_initialized_does_not_wait_for_an_unfinished_error_body() {
+    async fn handler(Json(frame): Json<Value>) -> Response {
+        if frame["method"] == "notifications/initialized" {
+            let stalled = futures::stream::pending::<Result<Bytes, std::convert::Infallible>>();
+            return Response::builder()
+                .status(503)
+                .body(Body::from_stream(stalled))
+                .unwrap();
+        }
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"jsonrpc":"2.0", "id":frame["id"], "result":{"tools":[]}}).to_string(),
+            ))
+            .unwrap()
+    }
+    let app = Router::new().route("/mcp", post(handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let conn = platform_common::connect_http(&url, None, &HashMap::new(), None)
+        .await
+        .unwrap();
+    conn.notify("notifications/initialized", json!({})).unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        conn.call::<_, Value>("tools/list", json!({})),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(response, json!({"tools":[]}));
+    conn.close();
+    server.abort();
+}
+
+#[tokio::test]
 async fn connect_http_sends_accept_and_content_type() {
     let (url, state) = spawn_mock().await;
     let conn = platform_common::connect_http(&url, None, &HashMap::new(), None)
