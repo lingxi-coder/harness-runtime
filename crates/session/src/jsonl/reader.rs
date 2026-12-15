@@ -808,17 +808,7 @@ fn source_array_items(
 ///      feature side-maps) → side-maps on [`LoadedTranscript`].
 ///    - Tier-2 + unknown (`file-history-snapshot`, `queue-operation`, …) → ignored.
 ///
-/// ⚠️ SES-2, verified 2026-09-14. The backlog records `queue-operation` as
-/// "never written" and asks for a producer. Writing one would produce
-/// WRITE-ONLY data: this line is the reason — the type is explicitly routed to
-/// the ignored tier, so nothing in this port would ever read a row back. The
-/// queue mutations themselves ARE recorded, as telemetry
-/// (`msgqueue::telemetry_recorder`), which is the half that has a consumer.
-/// The feature the rows exist to serve upstream is queue ADOPT-ON-RESUME
-/// (`WAn(e)` reads `e.adopt`); a producer here without that is a transcript
-/// that is one line longer and behaves identically. ⇒ Build the adopt path
-/// first, then the producer, then a reader arm — in that order, or the middle
-/// step is the only one that lands.
+/// Queue records are validated as UTF-16 JSON but do not contribute to replay.
 #[must_use]
 pub fn route_lines(content: &str) -> LoadedTranscript {
     route_line_seq(strip_transcript_bom(content).lines())
@@ -995,6 +985,13 @@ pub(crate) fn route_line_seq<'a>(lines: impl IntoIterator<Item = &'a str>) -> Lo
                     }
                 }
             }
+            continue;
+        }
+
+        // Queue payloads can contain escaped lone surrogates. The projection above
+        // already validated the complete row. Re-parsing into a Rust String would
+        // reject those code units even though replay does not consume the payload.
+        if ty == "queue-operation" {
             continue;
         }
 
@@ -1293,6 +1290,18 @@ mod tests {
         format!(
             r#"{{"parentUuid":null,"isSidechain":false{payload_member},"type":"attachment","uuid":"u-attachment","timestamp":"2026-10-06T00:00:00.000Z","sessionId":"s"}}"#
         )
+    }
+
+    #[test]
+    fn queue_operation_accepts_utf16_without_masking_invalid_json() {
+        let queued = r#"{"type":"queue-operation","operation":"enqueue","content":"/\ud800"}"#;
+        let row = attachment_row("");
+        let loaded = route_lines(&format!("{queued}\n{row}"));
+        assert_eq!(loaded.malformed_line_count, 0);
+        assert_eq!(loaded.messages_in_order.len(), 1);
+        assert_eq!(loaded.messages_in_order[0].uuid.as_str(), "u-attachment");
+        let invalid = r#"{"type":"queue-operation","content":}"#;
+        assert_eq!(route_lines(invalid).malformed_line_count, 1);
     }
 
     #[test]
