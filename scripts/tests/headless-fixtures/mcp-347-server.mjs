@@ -68,7 +68,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [, , trace, mode] = process.argv;
   const respond = peer(mode);
   const send = message => process.stdout.write(JSON.stringify(message) + '\n');
-  const log = createWriteStream(trace);
+  // A fallback can restart stdio after the discovery probe. All processes
+  // of this capture contribute to one trace, including the first probe.
+  const log = createWriteStream(trace, {flags: 'a'});
   let buffer = '';
   for await (const chunk of process.stdin.setEncoding('utf8')) {
     // The host may stop the child immediately after a response.
