@@ -123,6 +123,8 @@ struct RunnerState {
 pub struct SandboxRuntimeRunner {
     state: Mutex<RunnerState>,
     ask_callback: Option<AskFn>,
+    // This child has no interactive fallback and no reviewed exceptions.
+    deny_unmatched: std::sync::Mutex<Option<std::sync::Arc<Self>>>,
 }
 
 impl Default for SandboxRuntimeRunner {
@@ -143,6 +145,7 @@ impl SandboxRuntimeRunner {
                 last_full_key: None,
                 mount_points: Vec::new(),
             }),
+            deny_unmatched: Default::default(),
             ask_callback: None,
         }
     }
@@ -158,13 +161,55 @@ impl SandboxRuntimeRunner {
                 last_full_key: None,
                 mount_points: Vec::new(),
             }),
+            deny_unmatched: Default::default(),
             ask_callback: Some(ask_callback),
         }
     }
 }
 
+fn command_filter(domains: Vec<sandbox::command_network::CommandDomain>) -> AskFn {
+    // The shared session proxy must never see a command-local exception.
+    // The proxy calls this only when neither the deny nor the allow list
+    // matched. Unlisted destinations receive no interactive fallback.
+    std::sync::Arc::new(move |host, port| {
+        let declared = sandbox::command_network::CommandDomain::matches_any(&domains, host, port);
+        Box::pin(async move { Ok(declared) })
+    })
+}
+
+// On macOS, zsh itself probes the OS compatibility version on startup,
+// even for a literal printf. Keep the Seatbelt policy and raw store intact.
+// Omit only that diagnostic from the model-facing list for unrelated calls.
+fn shell_startup_diagnostic(line: &str) -> bool {
+    line.strip_prefix("zsh(")
+        .and_then(|tail| tail.strip_suffix(") deny(1) sysctl-read kern.iossupportversion"))
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[async_trait]
 impl tool_api::SandboxRunner for SandboxRuntimeRunner {
+    fn supports_command_domains(&self) -> bool {
+        true
+    }
+
+    fn for_command_domains(
+        &self,
+        domains: Vec<sandbox::command_network::CommandDomain>,
+    ) -> Option<std::sync::Arc<dyn tool_api::SandboxRunner>> {
+        if domains.is_empty() {
+            let mut cache = self
+                .deny_unmatched
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let runner = cache.get_or_insert_with(|| {
+                std::sync::Arc::new(Self::with_ask_callback(command_filter(Vec::new())))
+            });
+            return Some(runner.clone());
+        }
+        let filter = command_filter(domains);
+        Some(std::sync::Arc::new(Self::with_ask_callback(filter)))
+    }
+
     async fn wrap(
         &self,
         command: &str,
@@ -199,7 +244,7 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         } else if state.last_full_key != Some(key) {
             // ── Structural change → reset + re-init ──
             let m = state.manager.as_mut().expect("manager checked Some");
-            m.reset();
+            m.reset_and_wait().await;
             m.initialize(
                 rt.clone(),
                 self.ask_callback.clone(),
@@ -250,9 +295,14 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
     }
 
     async fn reset(&self) {
+        // Active background commands retain their own Arc until exit.
+        self.deny_unmatched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let mut state = self.state.lock().await;
         if let Some(m) = &mut state.manager {
-            m.reset();
+            m.reset_and_wait().await;
         }
         state.manager = None;
         state.active_net = None;
@@ -265,11 +315,14 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         command: &str,
     ) -> tool_api::sandbox_runner::SandboxCommandViolations {
         let state = self.state.lock().await;
-        let lines = state
+        let mut lines = state
             .manager
             .as_ref()
             .map(|manager| manager.violation_lines_for_command(command))
             .unwrap_or_default();
+        if cfg!(target_os = "macos") && !command.contains("kern.iossupportversion") {
+            lines.retain(|line| !shell_startup_diagnostic(line));
+        }
         tool_api::sandbox_runner::SandboxCommandViolations { lines }
     }
 }
@@ -292,6 +345,107 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn sandbox_reuses_only_unreviewed_empty_lists_until_reset() {
+        let root = SandboxRuntimeRunner::new();
+        let empty = root.for_command_domains(vec![]).unwrap();
+        let next = root.for_command_domains(vec![]).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&empty, &next));
+        let rule = sandbox::command_network::CommandDomain::parse("example.test").unwrap();
+        let reviewed = root.for_command_domains(vec![rule]).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&empty, &reviewed));
+        root.reset().await;
+        let after = root.for_command_domains(vec![]).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&empty, &after));
+    }
+
+    #[test]
+    fn sandbox_347_only_the_zsh_version_probe_is_startup_noise() {
+        assert!(shell_startup_diagnostic(
+            "zsh(1342) deny(1) sysctl-read kern.iossupportversion"
+        ));
+        for line in [
+            "zsh(1342) deny(1) sysctl-read kern.osversion",
+            "sysctl(1342) deny(1) sysctl-read kern.iossupportversion",
+            "zsh(1342) deny(1) network-outbound example.test:443",
+            "zsh(1342) deny(1) file-read-data /tmp/kern.iossupportversion",
+        ] {
+            assert!(!shell_startup_diagnostic(line), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_347_reviewed_network_lists_are_scoped_and_cannot_override_denies() {
+        use sandbox::command_network::CommandDomain;
+        use sandbox_runtime::matcher::filter_network_request_with_ask as allowed;
+        let first = command_filter(vec![CommandDomain::parse("*.example.test:443").unwrap()]);
+        let second = command_filter(vec![]);
+        let mut config = sandbox_runtime::NetworkConfig {
+            allowed_domains: vec!["static.test".into()],
+            denied_domains: vec!["private.example.test".into()],
+            ..Default::default()
+        };
+        assert!(allowed(443, "a.example.test", &config, Some(&first)).await);
+        assert!(!allowed(443, "a.example.test", &config, Some(&second)).await);
+        assert!(!allowed(80, "a.example.test", &config, Some(&first)).await);
+        assert!(!allowed(443, "private.example.test", &config, Some(&first)).await);
+        assert!(allowed(443, "static.test", &config, Some(&second)).await);
+        config.strict_allowlist = Some(true);
+        assert!(!allowed(443, "a.example.test", &config, Some(&first)).await);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn sandbox_347_standard_preset_hides_a_disposable_store_in_seatbelt() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        std::fs::create_dir(home.join(".aws")).unwrap();
+        std::fs::write(home.join(".aws/fixture"), "synthetic").unwrap();
+        std::fs::write(home.join("visible"), "visible").unwrap();
+        let mut cfg = cfg_with_domains(&[]);
+        cfg.enabled = true;
+        cfg.filesystem
+            .allow_write
+            .push(home.to_string_lossy().to_string());
+        let labels = super::super::sandbox_policy::credential_preset(
+            &mut cfg,
+            &[],
+            &home,
+            &home.join("config"),
+            false,
+            false,
+        );
+        assert!(labels.iter().any(|s| s == "AWS"));
+        let runner = SandboxRuntimeRunner::new();
+        let wrapped = runner
+            .wrap(
+                "test -r visible && ! /bin/cat .aws/fixture",
+                &cfg,
+                Platform::Mac,
+                Some("/bin/bash"),
+                Some(&home),
+            )
+            .await
+            .unwrap();
+        let output = tokio::process::Command::new("/bin/bash")
+            .args(["-c", &wrapped])
+            .current_dir(&home)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(".aws/fixture"));
+        runner.reset().await;
     }
 
     /// HP-6 end to end: a `sandbox.credentials` env var must actually be

@@ -715,6 +715,14 @@ pub struct DeferredToolReplay {
 /// prompt-snapshot attachment schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptToolDescription {
+    /// Presentation only. A stored field must never authorize network access.
+    /// Absent in older snapshots and for tools other than Bash.
+    #[serde(
+        rename = "sandboxDomains",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sandbox_domains: Option<bool>,
     /// Tool name as advertised to the model.
     pub name: String,
     /// Description frozen when the tool first appeared inline.
@@ -728,6 +736,7 @@ pub struct PromptToolDescription {
 impl Default for PromptToolDescription {
     fn default() -> Self {
         Self {
+            sandbox_domains: None,
             name: String::new(),
             description: Utf16JsonProjection::from(""),
         }

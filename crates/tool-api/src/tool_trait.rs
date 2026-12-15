@@ -773,6 +773,11 @@ pub struct BashPrecommitSkills {
 /// Options controlling [`Tool::prompt`] output.
 #[derive(Debug, Clone, Default)]
 pub struct PromptOptions {
+    /// Minimal headless session. Bash omits background controls in this mode.
+    pub bare: bool,
+    /// First inline Bash shape for a resumed session on the same native route.
+    /// This hint affects wire presentation only, never validation or execution.
+    pub resumed_bash_domains: Option<bool>,
     /// Versioned prompt policy resolved for this request's actual model route.
     /// All tool descriptions in a request share this value. Standalone callers
     /// may omit it and use the builtin model-based resolver.

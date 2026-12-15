@@ -245,7 +245,7 @@ pub(crate) struct PreparedMainThreadAgentRestore {
     hooks_trusted: bool,
 }
 
-fn prompt_tool_descriptions(
+pub(super) fn prompt_tool_descriptions(
     wire_tools: &[lingxi_core::host::SourceToolWireDefinition],
 ) -> Vec<lingxi_core::host::PromptToolDescription> {
     let mut seen = std::collections::HashSet::new();
@@ -258,6 +258,11 @@ fn prompt_tool_descriptions(
                 return None;
             }
             Some(lingxi_core::host::PromptToolDescription {
+                sandbox_domains: (name == "Bash").then(|| {
+                    tool.input_schema
+                        .at_pointer("/properties/allowed_domains")
+                        .is_some()
+                }),
                 name: name.to_owned(),
                 description: tool.description.clone(),
             })

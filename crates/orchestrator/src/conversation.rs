@@ -1968,7 +1968,7 @@ pub(crate) struct ModSessionMeasureSnapshot {
 /// Live sandbox facts used to build the main-loop model-facing attachment.
 /// Hosts supply the effective runtime config and backend availability from
 /// the same context their Bash tool uses.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NativeSandboxHostFacts {
     /// Whether this host can currently execute commands inside the sandbox.
     pub sandbox_available: bool,
@@ -1984,6 +1984,8 @@ pub struct NativeSandboxHostFacts {
     pub allow_unix_sockets: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
     /// Ignore-violation map returned by the live sandbox host, if present.
     pub ignore_violations: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    /// Credential families actually hidden by the standard preset, in display order.
+    pub hidden_credential_stores: Vec<String>,
     /// Effective raw `sandbox` settings projection, retained for exact source
     /// strings that the typed runtime config cannot represent.
     pub sandbox_settings: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
@@ -2029,6 +2031,7 @@ pub struct ConversationOrchestrator {
     pub(crate) config: OrchestratorConfig,
     pub(crate) conversation_context: Mutex<context_state_impl::ConversationContextRuntime>,
     pub(crate) conversation_transition: Mutex<()>,
+    sandbox_render_cache: std::sync::Mutex<Option<native_sandbox_attachments::RenderedSandbox>>,
     pub(crate) native_sandbox_host_facts_provider:
         Option<Arc<dyn Fn() -> NativeSandboxHostFacts + Send + Sync>>,
     pub(crate) native_policy_host_facts_provider:

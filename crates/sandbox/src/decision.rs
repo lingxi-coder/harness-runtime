@@ -37,7 +37,7 @@ pub enum SandboxDecision {
 /// claude-code `shouldUseSandbox` (`src/tools/BashTool/shouldUseSandbox.ts`).
 ///
 /// Order (1:1 with the TS):
-/// 1. `!sandbox_available` (`!SandboxManager.isSandboxingEnabled()`) ⇒ `NoSandbox`.
+/// 1. `!sandbox_available || !config.enabled` (`!SandboxManager.isSandboxingEnabled()`) ⇒ `NoSandbox`.
 /// 2. `dangerously_disable_sandbox && unsandboxed_allowed`
 ///    (`input.dangerouslyDisableSandbox && SandboxManager.areUnsandboxedCommandsAllowed()`)
 ///    ⇒ `NoSandbox`.
@@ -61,7 +61,7 @@ pub fn should_use_sandbox(
     config: &SandboxRuntimeConfig,
     workspace: std::path::PathBuf,
 ) -> SandboxDecision {
-    if !sandbox_available {
+    if !sandbox_available || !config.enabled {
         return SandboxDecision::NoSandbox;
     }
     if dangerously_disable_sandbox && unsandboxed_allowed {
@@ -157,6 +157,16 @@ mod tests {
                 SandboxDecision::Sandbox { .. }
             ));
         }
+    }
+
+    #[test]
+    fn live_toggle_must_be_on_even_when_the_platform_is_available() {
+        let mut config = cfg(&[]);
+        config.enabled = false;
+        assert!(matches!(
+            should_use_sandbox("pwd", true, false, true, &config, ws()),
+            SandboxDecision::NoSandbox
+        ));
     }
 
     #[test]

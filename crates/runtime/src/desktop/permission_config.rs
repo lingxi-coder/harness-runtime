@@ -17,9 +17,14 @@ pub(super) use computer_permission_rules::{
 /// `String` representation. Other top-level settings cannot cause this sandbox
 /// tier to disappear merely because serde would reject an unrelated value.
 fn sandbox_settings_tier_from_raw(raw: &str) -> Option<sandbox::runtime_config::SettingsJson> {
-    use sandbox::runtime_config::{SandboxSettingsJson, SettingsJson, SettingsPermissions};
-
     let source = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(raw).ok()?;
+    sandbox_settings_from_projection(&source)
+}
+
+fn sandbox_settings_from_projection(
+    source: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+) -> Option<sandbox::runtime_config::SettingsJson> {
+    use sandbox::runtime_config::{SandboxSettingsJson, SettingsJson, SettingsPermissions};
     let root = source.at_pointer("")?;
     root.object_entries()?;
 
@@ -64,86 +69,17 @@ fn sandbox_settings_tier_from_raw(raw: &str) -> Option<sandbox::runtime_config::
     })
 }
 
-/// Derive the [`permission::SandboxAutoAllowConfig`] the enforced
-/// [`permission::PermissionPolicy`] consults from the same `settings.json`
-/// tiers the policy block already reads.
-///
-/// `raw_tiers` is the per-tier raw `settings.json` text in ASCENDING priority
-/// (user → project → local), exactly the order the enforcement block loads its
-/// rules; a later tier's `sandbox` field overrides an earlier one (last write
-/// wins), mirroring how `defaultMode` is resolved there. Each tier is parsed as
-/// a [`sandbox::runtime_config::SettingsJson`]; only the `sandbox` subsection
-/// (and its `permissions` are irrelevant to the three auto-allow fields) is
-/// consulted, folded into one merged
-/// [`sandbox::runtime_config::SandboxRuntimeConfig`] via
-/// [`sandbox::policy_convert::convert_settings_to_runtime_config`].
-///
-/// The three fields the bash sandbox-auto-allow branch reads are then copied
-/// out (`enabled`, `auto_allow_bash_if_sandboxed`, `excluded_commands`). One
-/// faithfulness fix vs. the raw conversion: claude-code's
-/// `isAutoAllowBashIfSandboxedEnabled()` defaults **true**, but the Rust
-/// `SandboxRuntimeConfig::auto_allow_bash_if_sandboxed` is a bare `bool` that
-/// `serde`-defaults to `false` and the converter only sets it when the settings
-/// explicitly carry it. So we recover the explicit/absent distinction from the
-/// per-tier [`sandbox::runtime_config::SandboxSettingsJson::auto_allow_bash_if_sandboxed`]
-/// (`Option<bool>`): the last tier that set it wins; if NO tier set it the TS
-/// default `true` applies.
-#[must_use]
+#[cfg(test)]
 pub(super) fn sandbox_auto_allow_from_settings_tiers(
     raw_tiers: &[&str],
     settings_dir: &std::path::Path,
-) -> permission::sandbox_auto_allow::SandboxAutoAllowConfig {
-    use sandbox::runtime_config::{SandboxSettingsJson, SettingsJson, SettingsPermissions};
-
-    // Fold each tier's `sandbox` subsection, last write wins per the whole
-    // subsection (matching how the converter consumes a single `SettingsJson`).
-    let mut merged_sandbox: Option<SandboxSettingsJson> = None;
-    // Accumulate the merged `permissions` across tiers so the converter sees the
-    // full allow/deny/additionalDirectories feed (extend, not last-write-wins, for
-    // the rule lists). The auto-allow config only reads `enabled` /
-    // `excluded_commands`, but threading permissions keeps both folds symmetric.
-    let mut merged_perms = SettingsPermissions::default();
-    let mut saw_perms = false;
-    // Track the explicit auto-allow override separately so the TS default (true)
-    // can be applied only when NO tier set it.
-    let mut explicit_auto_allow: Option<bool> = None;
-    for raw in raw_tiers {
-        let Some(parsed) = sandbox_settings_tier_from_raw(raw) else {
-            continue;
-        };
-        if let Some(p) = parsed.permissions {
-            saw_perms = true;
-            merged_perms.allow.extend(p.allow);
-            merged_perms.deny.extend(p.deny);
-            merged_perms
-                .additional_directories
-                .extend(p.additional_directories);
-        }
-        if let Some(s) = parsed.sandbox {
-            if let Some(v) = s.auto_allow_bash_if_sandboxed {
-                explicit_auto_allow = Some(v);
-            }
-            merged_sandbox = Some(s);
-        }
-    }
-
-    let runtime = sandbox::policy_convert::convert_settings_to_runtime_config(
-        &SettingsJson {
-            permissions: saw_perms.then_some(merged_perms),
-            sandbox: merged_sandbox,
-            settings_dir: Some(settings_dir.to_path_buf()),
-        },
-        // The auto-allow config reads only `enabled` / `excluded_commands`, so no
-        // session seed context is needed (claude temp dir / settings-file /
-        // worktree paths are owned by the posix `prepare` layer here).
-        &sandbox::policy_convert::SandboxConvertContext::default(),
-    );
-
-    permission::sandbox_auto_allow::SandboxAutoAllowConfig::new(
-        runtime.enabled,
-        // claude-code `isAutoAllowBashIfSandboxedEnabled()` defaults TRUE.
-        explicit_auto_allow.unwrap_or(true),
-        runtime.excluded_commands,
+) -> permission::SandboxAutoAllowConfig {
+    let cfg =
+        sandbox_runtime_config_from_settings_tiers(raw_tiers, settings_dir, &Default::default());
+    permission::SandboxAutoAllowConfig::new(
+        cfg.enabled,
+        cfg.auto_allow_bash_if_sandboxed,
+        cfg.excluded_commands,
     )
 }
 
@@ -185,14 +121,6 @@ pub(super) fn append_restricted_builtin_denies(
     }
 }
 
-/// (SANDBOX.1) Fold the `sandbox` subsection of the settings tiers (ascending
-/// priority, last write wins) into a full [`sandbox::runtime_config::SandboxRuntimeConfig`].
-///
-/// Sibling of [`sandbox_auto_allow_from_settings_tiers`], but returns the whole
-/// runtime config so the composition root can (a) decide `sandbox_available` from
-/// `cfg.enabled` and (b) hand the live network/filesystem policy to the bash
-/// sandbox path. Matches claude-code: the sandbox is opt-in via `sandbox.enabled`
-/// (default OFF — an empty/absent subsection yields `enabled = false`).
 /// (PERM.1) Decide whether `build()` wraps the base gate with
 /// [`permission::PolicyPermissionGate`] (i.e. enforces deny/allow rules + mode +
 /// sandbox-auto-allow). Pure so it is unit-testable; see the call site in
@@ -270,10 +198,8 @@ pub(super) struct BootPermissionTiers {
     /// Sticky OR of `permissions.blockReadsOutsideWorkingDirectories` across every
     /// settings tier — `true` in ANY source wins (oracle managed merge).
     pub(super) block_reads_outside_working_directories: bool,
-    /// Raw tier texts in ASCENDING priority INCLUDING the managed tier(s) —
-    /// feeds the sandbox-auto-allow derivation (last write wins, so a managed
-    /// `sandbox.*` overrides user/project/local).
-    pub(super) raw_tiers: Vec<String>,
+    /// Exact boot file bytes keyed by path. A missing entry stays missing for this build.
+    pub(super) settings_files: std::collections::HashMap<std::path::PathBuf, String>,
     /// Enterprise gate that disables non-managed permission persistence.
     pub(super) allow_managed_permission_rules_only: bool,
 }
@@ -376,9 +302,7 @@ pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
     let mut classify_all_shell = false;
     let mut additional_working_dirs = permission::working_dirs::AdditionalWorkingDirs::new();
     let mut block_reads_outside_working_directories = false;
-    // Retain each tier's raw text (in ascending priority) so the
-    // sandbox-auto-allow config can be derived from the SAME settings.
-    let mut raw_tiers: Vec<String> = Vec::new();
+    let mut settings_files = std::collections::HashMap::new();
     // Native classifier policy reads only trusted user/flag/managed sources.
     // Keep this order independent from the broader user/project/local policy fold.
     let mut trusted_auto_mode_raw_tiers: Vec<String> = Vec::new();
@@ -482,7 +406,7 @@ pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
             {
                 trusted_auto_mode_raw_tiers.push(raw.clone());
             }
-            raw_tiers.push(raw); // ascending priority preserved for sandbox derivation
+            settings_files.insert(path, raw);
         }
     }
     if let Some(raw_source) = flag_settings_source {
@@ -537,7 +461,6 @@ pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
         if permission::block_reads_outside_working_directories_from_settings_json(&raw) {
             block_reads_outside_working_directories = true;
         }
-        raw_tiers.push(raw);
     }
     // Managed (policySettings) tier — HIGHEST priority, read LAST. Deliberately
     // NOT gated by `--setting-sources` (see the doc comment above).
@@ -614,7 +537,6 @@ pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
             .and_then(|settings| serde_json::to_string(settings).ok())
             .and_then(|raw| permission::default_mode_from_settings_json(&raw))
             .is_none();
-    raw_tiers.extend(managed_tiers);
     let classifier_auto_mode_settings = if trusted_auto_mode_sources_complete {
         merge_trusted_auto_mode_settings(&trusted_auto_mode_raw_tiers)
     } else {
@@ -641,7 +563,7 @@ pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
         classifier_auto_mode_settings,
         additional_working_dirs,
         block_reads_outside_working_directories,
-        raw_tiers,
+        settings_files,
         allow_managed_permission_rules_only: allow_managed_permission_rules_only
             || managed_snapshot.read_failed(),
     }
@@ -1028,44 +950,60 @@ pub(super) fn expand_trusted_dir(
 /// by the caller (the composition root has `lingxi_home`/`cwd`/`managed` in scope,
 /// so the helper stays pure and unit-testable; tests pass a minimal seed). See
 /// the `build()` call site and spec §5 for which seeds have a boot-time analog.
+#[cfg(test)]
 #[must_use]
 pub(super) fn sandbox_runtime_config_from_settings_tiers(
     raw_tiers: &[&str],
     settings_dir: &std::path::Path,
     ctx: &sandbox::policy_convert::SandboxConvertContext,
 ) -> sandbox::runtime_config::SandboxRuntimeConfig {
-    use sandbox::runtime_config::{SandboxSettingsJson, SettingsJson, SettingsPermissions};
+    use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
+    let layers = raw_tiers
+        .iter()
+        .filter_map(|raw| Source::parse(raw).ok())
+        .collect::<Vec<_>>();
+    sandbox_from_projections(layers.iter(), settings_dir, ctx)
+}
 
-    let mut merged_sandbox: Option<SandboxSettingsJson> = None;
-    // Accumulate the merged `permissions` across tiers (extend allow/deny/
-    // additionalDirectories — these feed the filesystem allow_write / deny_read /
-    // network allowed_domains derivation in `convert_settings_to_runtime_config`).
-    let mut merged_perms = SettingsPermissions::default();
-    let mut saw_perms = false;
-    for raw in raw_tiers {
-        let Some(parsed) = sandbox_settings_tier_from_raw(raw) else {
-            continue;
-        };
-        if let Some(p) = parsed.permissions {
-            saw_perms = true;
-            merged_perms.allow.extend(p.allow);
-            merged_perms.deny.extend(p.deny);
-            merged_perms
-                .additional_directories
-                .extend(p.additional_directories);
-        }
-        if let Some(s) = parsed.sandbox {
-            merged_sandbox = Some(s);
+pub(super) fn sandbox_from_projections<'a>(
+    layers: impl Iterator<Item = &'a lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    settings_dir: &std::path::Path,
+    ctx: &sandbox::policy_convert::SandboxConvertContext,
+) -> sandbox::runtime_config::SandboxRuntimeConfig {
+    use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
+    let mut merged = Source::parse("{}").expect("empty settings");
+    for (tier, layer) in layers.enumerate() {
+        // Validate each section separately so a malformed permission rule
+        // cannot discard the sandbox settings from the same source.
+        for key in ["sandbox", "permissions"] {
+            let Ok(value) = layer.subprojection(&format!("/{key}")) else {
+                continue;
+            };
+            if value.object_entries().is_none() {
+                continue;
+            }
+            let one = Source::object(vec![(key.to_owned(), value)]).expect("one section");
+            if sandbox_settings_from_projection(&one).is_some() {
+                lingxi_core::settings::merger::merge_raw_source_layer(&mut merged, &one)
+                    .expect("object settings layers");
+            } else {
+                tracing::warn!(
+                    tier,
+                    key,
+                    "invalid settings section omitted from sandbox policy"
+                );
+            }
         }
     }
-    sandbox::policy_convert::convert_settings_to_runtime_config(
-        &SettingsJson {
-            permissions: saw_perms.then_some(merged_perms),
-            sandbox: merged_sandbox,
-            settings_dir: Some(settings_dir.to_path_buf()),
-        },
-        ctx,
-    )
+    let mut settings = sandbox_settings_from_projection(&merged).unwrap_or_else(|| {
+        tracing::warn!("invalid merged sandbox settings");
+        Default::default()
+    });
+    settings.settings_dir = Some(settings_dir.to_path_buf());
+    // 2.1.347 reports false/default unless a source opted into Bash auto-allow.
+    let mut config = sandbox::policy_convert::convert_settings_to_runtime_config(&settings, ctx);
+    config.network.allow_managed_domains_only |= ctx.managed_allowed_domains.is_some();
+    config
 }
 
 /// Compute the managed-only sandbox overrides for the
@@ -1447,6 +1385,25 @@ mod sandbox_utf16_execution_tests {
                     .collect::<Vec<_>>(),
             ])
         );
+    }
+
+    #[test]
+    fn sandbox_overlay_keeps_the_lower_switch_and_combines_permissions() {
+        let cfg = sandbox_runtime_config_from_settings_tiers(
+            &[
+                r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":false,"allowUnsandboxedCommands":false,"network":{"allowedDomains":["a.example"]},"filesystem":{"denyRead":["/old"]}}}"#,
+                r#"{"sandbox":{"network":{"deniedDomains":["b.example"]},"filesystem":{"denyWrite":["/new"]}},"permissions":{"deny":["WebFetch(domain:blocked.example)"]}}"#,
+            ],
+            std::path::Path::new("/work"),
+            &Default::default(),
+        );
+        assert!(cfg.enabled);
+        assert!(!cfg.auto_allow_bash_if_sandboxed);
+        assert!(!cfg.allow_unsandboxed_commands);
+        assert_eq!(cfg.network.allowed_domains, ["a.example"]);
+        assert_eq!(cfg.network.denied_domains, ["blocked.example", "b.example"]);
+        assert_eq!(cfg.filesystem.deny_read, ["/old"]);
+        assert_eq!(cfg.filesystem.deny_write, ["/new"]);
     }
 
     #[test]

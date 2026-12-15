@@ -45,7 +45,7 @@ impl SessionLoopClassifier {
 impl LoopPermissionClassifier for SessionLoopClassifier {
     async fn classify_report(
         &self,
-        request: &ClassifierOnlyReviewRequest,
+        request: &ClassifierOnlyReviewRequest<'_>,
         deny_rules: &[Utf16JsonProjection],
     ) -> Option<ReportReview> {
         let Some(orch) = self.orchestrator.upgrade() else {
@@ -365,7 +365,7 @@ fn transcript_blocks(
     transcript_blocks_with_action(history, name, input, host_context, None)
 }
 
-fn report_transcript_blocks(request: &ClassifierOnlyReviewRequest) -> Vec<Utf16JsonProjection> {
+fn report_transcript_blocks(request: &ClassifierOnlyReviewRequest<'_>) -> Vec<Utf16JsonProjection> {
     let pending_input = request
         .transcript
         .iter()
@@ -1268,7 +1268,8 @@ mod tests {
                     stop_reason: None,
                     resumable: None,
                 },
-            ],
+            ]
+            .into(),
             action: lingxi_core::host::handback::handback_classifier_input(report),
         };
         let classifier = SessionLoopClassifier::new(&orch, service);

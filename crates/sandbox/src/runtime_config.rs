@@ -337,6 +337,16 @@ impl Default for SandboxRuntimeConfig {
 }
 
 impl SandboxRuntimeConfig {
+    /// Only an internal filtering proxy can enforce command-specific lists.
+    #[must_use]
+    pub fn permits_command_domains(&self) -> bool {
+        self.enabled
+            && !self.network.strict_allowlist
+            && !self.network.allow_managed_domains_only
+            && self.network.http_proxy_port.is_none()
+            && self.network.socks_proxy_port.is_none()
+    }
+
     /// THE canonical mapping for "may commands run unsandboxed via
     /// `dangerouslyDisableSandbox`?" — returns `allow_unsandboxed_commands`
     /// directly (sandbox-adapter.ts:476). Replaces the prior fabricated

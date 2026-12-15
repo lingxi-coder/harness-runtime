@@ -128,6 +128,7 @@ mod tests {
         let mut previous = initial;
         let mut snapshot_a = None;
         let tools = vec![PromptToolDescription {
+            sandbox_domains: None,
             name: "Read".into(),
             description: Utf16JsonProjection::parse(r#""frozen \ud800 description""#).unwrap(),
         }];

@@ -232,6 +232,7 @@ fn prompt_snapshot_serializes_to_oracle_payload_shape() {
         system_prompt: vec!["frozen static prompt".to_string()],
         system_prompt_utf16: Vec::new(),
         tools: vec![PromptToolDescription {
+            sandbox_domains: None,
             name: "Read".to_string(),
             description: "old description".into(),
         }],
@@ -491,6 +492,23 @@ fn prompt_snapshot_resume_uses_last_valid_attachment() {
     assert_eq!(snapshot.tools[0].description.string_at(""), Some("v1"));
 }
 
+#[test]
+fn sandbox_347_inline_shape_round_trips_without_storing_a_network_grant() {
+    for enabled in [true, false] {
+        let mut tool = wire_tool("Bash", "shell".into(), false);
+        if enabled {
+            tool.input_schema =
+                Source::parse(r#"{"properties":{"allowed_domains":{"type":"array"}}}"#).unwrap();
+        }
+        let descriptions = super::super::prompt_impl::prompt_tool_descriptions(&[tool]);
+        let message = attachment(json!({
+            "type": "prompt_snapshot", "systemPrompt": ["frozen"], "tools":descriptions
+        }));
+        let restored = crate::resume::prompt_snapshot_from_messages(&[message]).unwrap();
+        assert_eq!(restored.tools[0].sandbox_domains, Some(enabled));
+    }
+}
+
 #[tokio::test]
 async fn prompt_snapshot_appends_only_new_inline_tools_after_success() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -512,6 +530,7 @@ async fn prompt_snapshot_appends_only_new_inline_tools_after_success() {
         system_prompt: vec!["frozen".to_string()],
         system_prompt_utf16: Vec::new(),
         tools: vec![PromptToolDescription {
+            sandbox_domains: None,
             name: "Read".to_string(),
             description: "frozen Read".into(),
         }],

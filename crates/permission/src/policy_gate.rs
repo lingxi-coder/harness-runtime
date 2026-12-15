@@ -3223,7 +3223,7 @@ impl PermissionGate for PolicyPermissionGate {
         input: &Utf16JsonProjection,
         ctx: &PermissionCheckContext,
         classifier_policy: ClassifierOnlyPolicy,
-        request: &ClassifierOnlyReviewRequest,
+        request: &ClassifierOnlyReviewRequest<'_>,
     ) -> Result<ClassifierOnlyOutcome, PermissionAbort> {
         let deny = |reason: String| ClassifierOnlyOutcome {
             permission: PermissionOutcome::Deny {

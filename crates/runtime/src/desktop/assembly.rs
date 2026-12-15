@@ -59,7 +59,6 @@ use super::{
     resolve_llm_stack_with_credentials, resolve_memory_feature_gates,
     resolve_workflow_session_enabled_from_effective,
     resolve_workflow_size_guideline_from_effective, ripgrep_override,
-    sandbox_auto_allow_from_settings_tiers, sandbox_runtime_config_from_settings_tiers,
     sec_default_order_from_raw_tiers, session_agents, session_kind_for_job_tmp,
     session_read_allowances_for_boot, session_state, session_task_output_dir, settings_watch,
     should_enforce_permissions, skill_loader, spawn_cli_plugin_dir_collection_watch,
@@ -384,14 +383,12 @@ fn native_temp_paths() -> Vec<String> {
 }
 
 fn subprocess_env_scrub_enabled() -> bool {
-    std::env::var("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
+    [
+        "LINGXI_SUBPROCESS_ENV_SCRUB",
+        "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+    ]
+    .iter()
+    .any(|key| lingxi_core::host::env::is_env_truthy(std::env::var(key).ok().as_deref()))
 }
 
 #[cfg(test)]
@@ -3361,6 +3358,229 @@ pub async fn build_with_credential_stack(
                 )
             }),
     };
+    // Resolve one policy for permission checks, the prompt and execution.
+    let sandbox_platform = if cfg!(target_os = "macos") {
+        SandboxPlatform::Mac
+    } else {
+        SandboxPlatform::Linux
+    };
+    let (
+        sandbox_runtime_cfg,
+        sandbox_raw_settings,
+        sandbox_settings_layers,
+        hidden_credential_stores,
+    ) = {
+        let flag_settings_raw = cfg.flag_settings_source.clone().or_else(|| {
+            cfg.flag_settings
+                .as_ref()
+                .and_then(|settings| serde_json::to_string(settings).ok())
+        });
+        // Reuse the boot permission reader's exact file snapshot. When the
+        // gate is disabled there is no snapshot, so load the selected files once.
+        let mut files = boot_permission_tiers
+            .as_mut()
+            .map(|boot| std::mem::take(&mut boot.settings_files))
+            .unwrap_or_default();
+        let user_path = cfg.lingxi_home.join("settings.json");
+        if boot_permission_tiers.is_none() && !cfg.restricted {
+            for (enabled, path) in [
+                (cfg.setting_source_scope.0, user_path.clone()),
+                (
+                    cfg.setting_source_scope.1,
+                    cwd.join(branding::DOT_DIR).join("settings.json"),
+                ),
+                (
+                    cfg.setting_source_scope.1,
+                    cwd.join(branding::DOT_DIR).join("settings.local.json"),
+                ),
+            ] {
+                if enabled {
+                    if let Ok(raw) = tokio::fs::read_to_string(&path).await {
+                        files.insert(path, raw);
+                    }
+                }
+            }
+        }
+        let user_settings_raw = files
+            .get(&user_path)
+            .filter(|_| !cfg.restricted && cfg.setting_source_scope.0);
+        let raw_env = super::settings_environment_for_config(&cfg);
+        let (include_user, include_project) = if cfg.restricted {
+            (false, false)
+        } else {
+            cfg.setting_source_scope
+        };
+        let raw_stack =
+            lingxi_core::settings::Settings::load_raw_layer_stack_from_user_path_with_reader(
+                lingxi_core::settings::LoadInputs {
+                    env: &raw_env,
+                    project_dir: &cwd,
+                    defaults: lingxi_core::settings::SettingsJson::default(),
+                },
+                lingxi_core::settings::FileLayerScope {
+                    include_user,
+                    include_project,
+                    include_local: include_project,
+                },
+                lingxi_core::settings::RawSupplementalLayers {
+                    cli_layer: flag_settings_raw.as_deref(),
+                    managed_policy: Some(&managed_snapshot.selection),
+                },
+                Some(&user_path),
+                |path| {
+                    files
+                        .get(path)
+                        .map(|raw| {
+                            lingxi_core::settings::loader::parse_settings_layer_snapshot(
+                                raw.as_bytes(),
+                            )
+                        })
+                        .transpose()
+                },
+            )
+            .map_err(|e| BuildError::SandboxUnavailable(e.to_string()))?;
+        let raw_sandbox_settings = raw_stack.admitted_merged().subprojection("/sandbox").ok();
+        let raw_layers = raw_stack.layers;
+        // allowManagedDomainsOnly / allowManagedReadPathsOnly: resolved from the
+        // MANAGED tiers ONLY (per-source), then threaded onto the context so the
+        // conversion overrides the merged allowlist when the flag is set.
+        let (managed_allowed_domains, managed_read_paths) =
+            managed_only_sandbox_overrides(&managed_policy_layer, &cwd);
+        // allowAppleEvents: source-restricted to user / managed / flag (project &
+        // local are IGNORED — CC parity @223928133). First-defined wins managed →
+        // flag → user; `None` leaves the default `false`.
+        let allow_apple_events_override = apple_events_override(
+            &managed_policy_layer,
+            flag_settings_raw.as_deref(),
+            user_settings_raw.map(String::as_str),
+        );
+        // strictAllowlist: same source restriction (2.1.219).
+        let strict_allowlist_override_v = strict_allowlist_override(
+            &managed_policy_layer,
+            flag_settings_raw.as_deref(),
+            user_settings_raw.map(String::as_str),
+        );
+        let ripgrep_override_v = ripgrep_override(
+            &managed_policy_layer,
+            flag_settings_raw.as_deref(),
+            user_settings_raw.map(String::as_str),
+        );
+        // Seed the `SandboxConvertContext` with the boot-resolvable hardening
+        // paths so the settings/skills denyWrite defense actually fires
+        // (sandbox-adapter.ts:225-299). Seeds with no boot analog
+        // (cwd_settings_paths / worktree_main_repo_path / additional_md_dirs)
+        // stay empty — see spec §5.
+        let managed = crate::desktop::settings_watch::managed_settings_dir();
+        // Preserve the lexical deny-write seeds in the session config. The
+        // command path resolves them immediately before every sandboxed launch
+        // (`BuiltinToolContext::effective_sandbox_runtime`), which covers both
+        // symlinks present at boot and links created or retargeted later. If we
+        // replaced a seed with its boot-time target here, a later retarget would
+        // be impossible to observe because the original link path was lost.
+        let deny_seed = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let ctx = sandbox::policy_convert::SandboxConvertContext {
+            lingxi_temp_dir: Some(lingxi_temp_dir()),
+            task_output_dir: Some(
+                session_task_output_dir(&cwd, &main_session_uuid)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            settings_file_paths: vec![
+                deny_seed(cfg.lingxi_home.join("settings.json")),
+                deny_seed(cwd.join(branding::DOT_DIR).join("settings.json")),
+                deny_seed(cwd.join(branding::DOT_DIR).join("settings.local.json")),
+                deny_seed(managed.join("managed-settings.json")),
+            ],
+            managed_drop_in_dir: Some(deny_seed(managed.join("managed-settings.d"))),
+            skills_dirs: vec![deny_seed(cwd.join(branding::DOT_DIR).join("skills"))],
+            managed_allowed_domains,
+            managed_read_paths,
+            allow_apple_events_override,
+            strict_allowlist_override: strict_allowlist_override_v,
+            ripgrep_override: ripgrep_override_v,
+            ..Default::default()
+        };
+        let layers = raw_layers.iter().filter_map(|layer| {
+            use lingxi_core::settings::tracer::Source;
+            (!matches!(layer.source, Source::Env | Source::Defaults)).then_some(&layer.projection)
+        });
+        let mut runtime = super::permission_config::sandbox_from_projections(layers, &cwd, &ctx);
+        let scrub = subprocess_env_scrub_enabled();
+        if scrub {
+            runtime.auto_allow_bash_if_sandboxed = false;
+        }
+        let relaxed =
+            native_filesystem_policy_relaxed(&raw_layers, Some(sandbox_platform.as_str()), scrub);
+        let mut stores = Vec::new();
+        if cfg.team_invocation.is_none() {
+            super::sandbox_policy::protect_host_files(
+                &mut runtime,
+                &cfg.lingxi_home,
+                &cwd,
+                std::path::Path::new(&lingxi_temp_dir()),
+                current_uid(),
+            );
+            if let Some(home) = dirs::home_dir() {
+                stores = super::sandbox_policy::credential_preset(
+                    &mut runtime,
+                    &raw_layers,
+                    &home,
+                    &cfg.lingxi_home,
+                    ctx.managed_read_paths.is_some(),
+                    relaxed,
+                );
+            }
+        }
+        (runtime, raw_sandbox_settings, raw_layers, stores)
+    };
+    // Team confinement is host authority, applied AFTER the settings/policy
+    // fold. A managed override may not disable or widen this invocation.
+    let sandbox_runtime_cfg = cfg
+        .team_invocation
+        .as_ref()
+        .map_or(sandbox_runtime_cfg, |profile| {
+            profile.shell_policy().sandbox().clone()
+        });
+    // Capability is independent of the initial switch. Commands and permission
+    // checks sample the session switch even if sandboxing started disabled.
+    // WSL-aware host detection: `platform_posix::sandbox::host_platform()` mirrors
+    // claude-code's `getPlatform()` (returns `None`/refused on WSL1), so on WSL1
+    // we do NOT report `Linux` and wrongly compute `sandbox_available == true`.
+    // A coarse `cfg!(target_os = "linux") ⇒ Linux` would miss the WSL1 refusal.
+    let current_platform = platform_posix::sandbox::host_platform();
+    // `isPlatformInEnabledList` only makes sense for a supported platform; on an
+    // unsupported host (WSL1 / non-POSIX) the platform can never be in the list.
+    let in_enabled_list = current_platform.is_some_and(|p| {
+        platform_in_enabled_list(sandbox_runtime_cfg.enabled_platforms.as_deref(), p)
+    });
+    // `check_dependencies(None, …)` yields the "platform not supported" error,
+    // so `sandbox_available` correctly drops to false on WSL1 / non-POSIX.
+    let sandbox_deps =
+        sandbox::dependency_check::check_dependencies(current_platform, in_enabled_list);
+    let sandbox_available =
+        current_platform.is_some() && in_enabled_list && sandbox_deps.errors.is_empty();
+
+    // Startup reject/degrade, faithful to claude-code `isSandboxRequired()`
+    // (sandbox-adapter.ts:479) + `getSandboxUnavailableReason()` (:562). When the
+    // user explicitly enabled the sandbox but it cannot run here:
+    //   - `failIfUnavailable: true`  ⇒ this is a HARD failure (their security
+    //     posture is being silently ignored otherwise — issue #34044), so we
+    //     refuse the build with `BuildError::SandboxUnavailable`;
+    //   - otherwise ⇒ degrade to no-sandbox execution but WARN, so the operator
+    //     knows commands run unsandboxed.
+    let sandbox_required = sandbox_runtime_cfg.enabled && sandbox_runtime_cfg.fail_if_unavailable;
+    if let Some(reason) =
+        PosixSandbox::unavailable_reason_for(sandbox_runtime_cfg.enabled, in_enabled_list)
+    {
+        if sandbox_required {
+            return Err(BuildError::SandboxUnavailable(reason));
+        }
+        tracing::warn!(%reason, "Sandbox disabled: commands will run WITHOUT sandboxing");
+    }
+
+    let sandbox_toggle = Arc::new(std::sync::atomic::AtomicBool::new(
+        sandbox_runtime_cfg.enabled,
+    ));
     let perms: Arc<dyn PermissionGate> = if enforce_permissions {
         // Read the persistable rule tiers in ASCENDING priority — user →
         // project → local (3c: settings.local.json read after project so a
@@ -3384,7 +3604,7 @@ pub async fn build_with_credential_stack(
             classifier_auto_mode_settings,
             mut additional_working_dirs,
             block_reads_outside_working_directories,
-            raw_tiers,
+            settings_files: _,
             allow_managed_permission_rules_only,
         } = boot_permission_tiers
             .take()
@@ -3453,22 +3673,12 @@ pub async fn build_with_credential_stack(
             home: dirs::home_dir(),
             lingxi_home: cfg.lingxi_home.clone(),
         };
-        // Phase 3a-bash: attach the sandbox-auto-allow config derived from
-        // the SAME settings tiers, so a sandboxable bash command that
-        // matched no explicit deny/ask rule is auto-allowed (the sandbox is
-        // the safety boundary). Faithful to claude-code's
-        // `bashToolHasPermission` sandbox branch; a no-op when sandboxing is
-        // disabled in settings (`enabled = false`). OUTSIDE enforce mode this
-        // whole block is skipped, so the layer stays a permanent no-op there.
-        //
-        // `raw_tiers` already ends with the managed (policySettings) tier —
-        // `load_boot_permission_tiers` appends it LAST/highest, so the
-        // sandbox-auto-allow fold (last write wins) lets a managed `sandbox.*`
-        // override user/project/local (SETTING_SOURCES: …→localSettings→
-        // flagSettings→policySettings) with ONE disk read shared between the
-        // permission-rule and sandbox derivations (parity 2.1.207 P1-10).
-        let raw_tier_refs: Vec<&str> = raw_tiers.iter().map(String::as_str).collect();
-        let sandbox_auto_allow = sandbox_auto_allow_from_settings_tiers(&raw_tier_refs, &cwd);
+        let sandbox_auto_allow = permission::SandboxAutoAllowConfig::new(
+            sandbox_runtime_cfg.enabled,
+            sandbox_runtime_cfg.auto_allow_bash_if_sandboxed,
+            sandbox_runtime_cfg.excluded_commands.clone(),
+        )
+        .with_live_toggle(sandbox_available, sandbox_toggle.clone());
         // Main-thread agent frontmatter `permissionMode` sits below explicit
         // CLI overrides but above settings `defaultMode`. An explicit CLI
         // `default` still suppresses the agent mode, so we must key off the
@@ -4790,205 +5000,6 @@ pub async fn build_with_credential_stack(
     let coordinator_mailbox: Option<Arc<dyn lingxi_core::host::mailbox::MailboxRouterHandle>> =
         Some(coordinator.mailbox_router.clone()
             as Arc<dyn lingxi_core::host::mailbox::MailboxRouterHandle>);
-    // (SANDBOX.1) Make the bash sandbox path LIVE (parity §0.2 / §B). Previously
-    // `sandbox_available` was hardcoded `false`, so bash NEVER sandboxed — even
-    // when the user enabled it in settings — leaving the macOS SBPL / Linux bwrap /
-    // sandbox-runtime stack as dead code. Resolve the runtime config from the
-    // `sandbox` settings subsection (claude-code: opt-in via `sandbox.enabled`,
-    // default OFF) and probe host deps (sandbox-exec on macOS / bwrap on Linux).
-    // `should_use_sandbox` keys on `sandbox_available`, so it is
-    // `settings-enabled AND deps-present`. Unset settings ⇒ off ⇒ byte-identical
-    // to today; opt-in now actually sandboxes on a capable host.
-    let sandbox_platform = if cfg!(target_os = "macos") {
-        SandboxPlatform::Mac
-    } else {
-        SandboxPlatform::Linux
-    };
-    let (sandbox_runtime_cfg, sandbox_raw_settings, sandbox_settings_layers) = {
-        let mut tiers: Vec<String> = Vec::new();
-        let flag_settings_raw = cfg.flag_settings_source.clone().or_else(|| {
-            cfg.flag_settings
-                .as_ref()
-                .and_then(|settings| serde_json::to_string(settings).ok())
-        });
-        // Read the USER tier (lingxi_home/settings.json) separately so the
-        // source-restricted `allowAppleEvents` resolution can consult it: CC honors
-        // allowAppleEvents from user / managed / flag only, NOT project/local.
-        let user_settings_raw = if cfg.restricted {
-            None
-        } else {
-            tokio::fs::read_to_string(cfg.lingxi_home.join("settings.json"))
-                .await
-                .ok()
-        };
-        if let Some(raw) = &user_settings_raw {
-            tiers.push(raw.clone());
-        }
-        if !cfg.restricted {
-            for p in [
-                cwd.join(branding::DOT_DIR).join("settings.json"),
-                cwd.join(branding::DOT_DIR).join("settings.local.json"),
-            ] {
-                if let Ok(raw) = tokio::fs::read_to_string(&p).await {
-                    tiers.push(raw);
-                }
-            }
-        }
-        // CLI `--settings` / `flagSettings` sits between localSettings and
-        // policySettings in `SETTING_SOURCES`, so include its raw JSON before
-        // the managed tiers in the ascending-priority fold.
-        if let Some(raw) = &flag_settings_raw {
-            tiers.push(raw.clone());
-        }
-        // Feed only the source selector's effective normalized policy. The
-        // raw file tiers and MDM candidate order remain attached to the shared
-        // snapshot; they are not re-folded as ordinary settings sources here.
-        if let Some(managed_policy) = managed_snapshot.effective_json() {
-            tiers.push(managed_policy);
-        }
-        let refs: Vec<&str> = tiers.iter().map(String::as_str).collect();
-        let raw_env = super::settings_environment_for_config(&cfg);
-        let (include_user, include_project) = if cfg.restricted {
-            (false, false)
-        } else {
-            cfg.setting_source_scope
-        };
-        let raw_stack = lingxi_core::settings::Settings::load_raw_layer_stack_from_user_path(
-            lingxi_core::settings::LoadInputs {
-                env: &raw_env,
-                project_dir: &cwd,
-                defaults: lingxi_core::settings::SettingsJson::default(),
-            },
-            lingxi_core::settings::FileLayerScope {
-                include_user,
-                include_project,
-                include_local: include_project,
-            },
-            lingxi_core::settings::RawSupplementalLayers {
-                cli_layer: flag_settings_raw.as_deref(),
-                managed_policy: Some(&managed_snapshot.selection),
-            },
-            Some(&cfg.lingxi_home.join("settings.json")),
-        )
-        .ok();
-        let raw_sandbox_settings = raw_stack
-            .as_ref()
-            .and_then(|stack| stack.admitted_merged().subprojection("/sandbox").ok());
-        let raw_layers = raw_stack.map_or_else(Vec::new, |stack| stack.layers);
-        // allowManagedDomainsOnly / allowManagedReadPathsOnly: resolved from the
-        // MANAGED tiers ONLY (per-source), then threaded onto the context so the
-        // conversion overrides the merged allowlist when the flag is set.
-        let (managed_allowed_domains, managed_read_paths) =
-            managed_only_sandbox_overrides(&managed_policy_layer, &cwd);
-        // allowAppleEvents: source-restricted to user / managed / flag (project &
-        // local are IGNORED — CC parity @223928133). First-defined wins managed →
-        // flag → user; `None` leaves the default `false`.
-        let allow_apple_events_override = apple_events_override(
-            &managed_policy_layer,
-            flag_settings_raw.as_deref(),
-            user_settings_raw.as_deref(),
-        );
-        // strictAllowlist: same source restriction (2.1.219).
-        let strict_allowlist_override_v = strict_allowlist_override(
-            &managed_policy_layer,
-            flag_settings_raw.as_deref(),
-            user_settings_raw.as_deref(),
-        );
-        let ripgrep_override_v = ripgrep_override(
-            &managed_policy_layer,
-            flag_settings_raw.as_deref(),
-            user_settings_raw.as_deref(),
-        );
-        // Seed the `SandboxConvertContext` with the boot-resolvable hardening
-        // paths so the settings/skills denyWrite defense actually fires
-        // (sandbox-adapter.ts:225-299). Seeds with no boot analog
-        // (cwd_settings_paths / worktree_main_repo_path / additional_md_dirs)
-        // stay empty — see spec §5.
-        let managed = crate::desktop::settings_watch::managed_settings_dir();
-        // Preserve the lexical deny-write seeds in the session config. The
-        // command path resolves them immediately before every sandboxed launch
-        // (`BuiltinToolContext::effective_sandbox_runtime`), which covers both
-        // symlinks present at boot and links created or retargeted later. If we
-        // replaced a seed with its boot-time target here, a later retarget would
-        // be impossible to observe because the original link path was lost.
-        let deny_seed = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
-        let ctx = sandbox::policy_convert::SandboxConvertContext {
-            lingxi_temp_dir: Some(lingxi_temp_dir()),
-            task_output_dir: Some(
-                session_task_output_dir(&cwd, &main_session_uuid)
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            settings_file_paths: vec![
-                deny_seed(cfg.lingxi_home.join("settings.json")),
-                deny_seed(cwd.join(branding::DOT_DIR).join("settings.json")),
-                deny_seed(cwd.join(branding::DOT_DIR).join("settings.local.json")),
-                deny_seed(managed.join("managed-settings.json")),
-            ],
-            managed_drop_in_dir: Some(deny_seed(managed.join("managed-settings.d"))),
-            skills_dirs: vec![deny_seed(cwd.join(branding::DOT_DIR).join("skills"))],
-            managed_allowed_domains,
-            managed_read_paths,
-            allow_apple_events_override,
-            strict_allowlist_override: strict_allowlist_override_v,
-            ripgrep_override: ripgrep_override_v,
-            ..Default::default()
-        };
-        (
-            sandbox_runtime_config_from_settings_tiers(&refs, &cwd, &ctx),
-            raw_sandbox_settings,
-            raw_layers,
-        )
-    };
-    // Team confinement is host authority, applied AFTER the settings/policy
-    // fold. A managed override may not disable or widen this invocation.
-    let sandbox_runtime_cfg = cfg
-        .team_invocation
-        .as_ref()
-        .map_or(sandbox_runtime_cfg, |profile| {
-            profile.shell_policy().sandbox().clone()
-        });
-    // Faithful to claude-code `isSandboxingEnabled()` (sandbox-adapter.ts:532):
-    // supported-platform AND deps present AND in the `enabledPlatforms` list AND
-    // the user opted in via `sandbox.enabled`. We fold the `enabledPlatforms`
-    // gate (`isPlatformInEnabledList`) into BOTH `check_dependencies` (so a
-    // missing dep is reported alongside an out-of-list platform) and
-    // `sandbox_available`, replacing the old hardcoded `true`.
-    // WSL-aware host detection: `platform_posix::sandbox::host_platform()` mirrors
-    // claude-code's `getPlatform()` (returns `None`/refused on WSL1), so on WSL1
-    // we do NOT report `Linux` and wrongly compute `sandbox_available == true`.
-    // A coarse `cfg!(target_os = "linux") ⇒ Linux` would miss the WSL1 refusal.
-    let current_platform = platform_posix::sandbox::host_platform();
-    // `isPlatformInEnabledList` only makes sense for a supported platform; on an
-    // unsupported host (WSL1 / non-POSIX) the platform can never be in the list.
-    let in_enabled_list = current_platform.is_some_and(|p| {
-        platform_in_enabled_list(sandbox_runtime_cfg.enabled_platforms.as_deref(), p)
-    });
-    // `check_dependencies(None, …)` yields the "platform not supported" error,
-    // so `sandbox_available` correctly drops to false on WSL1 / non-POSIX.
-    let sandbox_deps =
-        sandbox::dependency_check::check_dependencies(current_platform, in_enabled_list);
-    let sandbox_available =
-        sandbox_runtime_cfg.enabled && in_enabled_list && sandbox_deps.errors.is_empty();
-
-    // Startup reject/degrade, faithful to claude-code `isSandboxRequired()`
-    // (sandbox-adapter.ts:479) + `getSandboxUnavailableReason()` (:562). When the
-    // user explicitly enabled the sandbox but it cannot run here:
-    //   - `failIfUnavailable: true`  ⇒ this is a HARD failure (their security
-    //     posture is being silently ignored otherwise — issue #34044), so we
-    //     refuse the build with `BuildError::SandboxUnavailable`;
-    //   - otherwise ⇒ degrade to no-sandbox execution but WARN, so the operator
-    //     knows commands run unsandboxed.
-    let sandbox_required = sandbox_runtime_cfg.enabled && sandbox_runtime_cfg.fail_if_unavailable;
-    if let Some(reason) =
-        PosixSandbox::unavailable_reason_for(sandbox_runtime_cfg.enabled, in_enabled_list)
-    {
-        if sandbox_required {
-            return Err(BuildError::SandboxUnavailable(reason));
-        }
-        tracing::warn!(%reason, "Sandbox disabled: commands will run WITHOUT sandboxing");
-    }
-
     // Shared LSP registry: the SAME `Arc<LspRegistry>` is handed to the LSP
     // tool (via `tool_ctx.lsp_registry`) AND to the plugin manager below, so
     // plugin-supplied LSP servers (`.lsp.json`) are registered into the very
@@ -5044,17 +5055,6 @@ pub async fn build_with_credential_stack(
             subagents_dir: Some(main_subagents_dir.clone()),
         });
 
-    // (/sandbox) One shared fast-toggle cell, seeded from the config's
-    // `enabled` flag (read BEFORE `sandbox_runtime_cfg` is moved into the
-    // literal below). It is cloned into BOTH the bash tool's
-    // `sandbox_enabled_override` (read per-command via
-    // `effective_sandbox_runtime`) AND the TUI's `/sandbox` handle, so a live
-    // toggle flips sandboxing for the session's next command. Whether
-    // sandboxing physically engages still rides platform support (unchanged),
-    // exactly as the config `enabled` flag does today.
-    let sandbox_toggle = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-        sandbox_runtime_cfg.enabled,
-    ));
     // (`/sandbox` description fidelity) Capture the static config flags the TUI's
     // dynamic `/sandbox` description renders (claude-code `t`/`r`/`o`) BEFORE the
     // config is moved into `tool_ctx` below. `deps_ok` = claude-code
@@ -5682,14 +5682,20 @@ pub async fn build_with_credential_stack(
                     ),
                 ),
             ]);
+            let filesystem_policy_relaxed = native_filesystem_policy_relaxed(
+                &settings_layers,
+                platform.as_deref(),
+                subprocess_env_scrub_enabled(),
+            );
+            let prompt_writes = super::sandbox_policy::prompt_write_paths(
+                &runtime.filesystem.allow_write,
+                &cwd,
+                filesystem_policy_relaxed,
+            );
             let filesystem_write = source_object(vec![
                 (
                     "allowOnly",
-                    string_array(
-                        &runtime.filesystem.allow_write,
-                        "/filesystem/allowWrite",
-                        true,
-                    ),
+                    string_array(&prompt_writes, "/filesystem/allowWrite", true),
                 ),
                 (
                     "denyWithinAllow",
@@ -5759,7 +5765,6 @@ pub async fn build_with_credential_stack(
                         ))
                     }
                 });
-            let subprocess_scrub = subprocess_env_scrub_enabled();
             let live_permission_mode = permission_gate.permission_mode();
             orchestrator::conversation::NativeSandboxHostFacts {
                 sandbox_available: sandboxing_enabled,
@@ -5768,28 +5773,23 @@ pub async fn build_with_credential_stack(
                 network_restriction_config,
                 allow_unix_sockets,
                 ignore_violations,
+                hidden_credential_stores: hidden_credential_stores.clone(),
                 sandbox_settings: raw_sandbox_settings.clone(),
                 allow_unsandboxed_commands: runtime.are_unsandboxed_commands_allowed(),
                 allow_apple_events: runtime.allow_apple_events,
                 allow_local_binding: runtime.network.allow_local_binding,
                 platform: platform.clone(),
                 auto_mode: live_permission_mode.as_deref() == Some("auto"),
-                filesystem_policy_relaxed: native_filesystem_policy_relaxed(
-                    &settings_layers,
-                    platform.as_deref(),
-                    subprocess_scrub,
-                ),
+                filesystem_policy_relaxed,
                 temp_paths: native_temp_paths(),
                 boundary_note_enabled: telemetry::feature_flags::flag_bool(
                     "tengu_elegant_ocean",
                     true,
                 ),
-                // This host does not implement `registerCommandNetworkLists`,
-                // so Native's `wge()` feature gate cannot become active here.
-                command_network_lists_offered: false,
-                // Desktop composition creates a main LingXi session. Native's
-                // `qb()` therefore reduces to `!isInteractive()` on this host.
-                sandbox_command_changes_settings: !interactive_session,
+                command_network_lists_offered: sandboxing_enabled
+                    && tool_ctx.sandbox_runner.supports_command_domains()
+                    && runtime.permits_command_domains(),
+                sandbox_command_changes_settings: interactive_session,
                 interactive_session,
                 session_kind_present: std::env::var_os("CLAUDE_CODE_SESSION_KIND").is_some(),
                 settings_layers: settings_layers.clone(),

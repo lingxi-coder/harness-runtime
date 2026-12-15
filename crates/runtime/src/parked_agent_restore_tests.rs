@@ -43,7 +43,7 @@ impl PermissionGate for ReviewGate {
         _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         _: &PermissionCheckContext,
         _: ClassifierOnlyPolicy,
-        _: &ClassifierOnlyReviewRequest,
+        _: &ClassifierOnlyReviewRequest<'_>,
     ) -> Result<ClassifierOnlyOutcome, PermissionAbort> {
         assert_eq!(name, HANDBACK_TOOL_NAME);
         Ok(ClassifierOnlyOutcome {

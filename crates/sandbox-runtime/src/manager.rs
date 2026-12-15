@@ -119,10 +119,10 @@ struct RunningState {
     socks_port: u16,
     /// The HTTP proxy `serve` accept-loop task. `None` when an external HTTP
     /// proxy is used (we never started a server). Aborted by `reset`.
-    http_task: Option<JoinHandle<()>>,
+    http_task: Option<ProxyTask>,
     /// The SOCKS proxy `serve_socks` accept-loop task. `None` for an external
     /// SOCKS proxy. Aborted by `reset`.
-    socks_task: Option<JoinHandle<()>>,
+    socks_task: Option<ProxyTask>,
     /// The Linux `socat` bridge (Unix sockets ↔ host proxy ports). `None` off
     /// Linux. Its `Drop` SIGTERMs the bridge children.
     bridge: Option<LinuxBridge>,
@@ -195,6 +195,23 @@ pub struct SandboxManager {
     running: Option<RunningState>,
     /// The interactive ask-callback threaded into the live proxy filters.
     ask_callback: Option<AskFn>,
+}
+
+// Bind the listener lifetime to its owner even if initialization fails
+// between spawning the two accept loops and publishing RunningState.
+#[derive(Debug)]
+struct ProxyTask(JoinHandle<()>);
+
+impl Drop for ProxyTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for SandboxManager {
+    fn drop(&mut self) {
+        self.reset();
+    }
 }
 
 impl Default for SandboxManager {
@@ -461,7 +478,7 @@ impl SandboxManager {
                 violation_store: Some(Arc::clone(&self.violation_store)),
             });
             let task = tokio::spawn(async move { serve(listener, options).await });
-            (port, Some(task))
+            (port, Some(ProxyTask(task)))
         };
 
         // ── SOCKS proxy ──
@@ -485,7 +502,7 @@ impl SandboxManager {
             let task = tokio::spawn(async move {
                 let _ = serve_socks(listener, options).await;
             });
-            (port, Some(task))
+            (port, Some(ProxyTask(task)))
         };
 
         // ── Linux socat bridge ──
@@ -840,6 +857,23 @@ impl SandboxManager {
         self.config = Some(new_config);
     }
 
+    /// Reset and wait for both owned accept loops to release their sockets.
+    /// Handles remain abort-on-drop if the caller cancels during shutdown.
+    pub async fn reset_and_wait(&mut self) {
+        let tasks = self
+            .running
+            .as_mut()
+            .map(|state| [state.http_task.take(), state.socks_task.take()])
+            .unwrap_or_default();
+        self.reset();
+        for task in tasks.iter().flatten() {
+            task.0.abort();
+        }
+        for mut task in tasks.into_iter().flatten() {
+            let _ = (&mut task.0).await;
+        }
+    }
+
     /// `SandboxManager.reset()` (`sandbox-manager.js:872-937`): tear everything
     /// down. Aborts the proxy accept-loop tasks, drops the bridge (its `Drop`
     /// SIGTERMs the `socat` children + the manager removes the socket files),
@@ -858,12 +892,8 @@ impl SandboxManager {
         if let Some(mut running) = self.running.take() {
             #[cfg(target_os = "macos")]
             drop(running.macos_log_monitor.take());
-            if let Some(task) = running.http_task.take() {
-                task.abort();
-            }
-            if let Some(task) = running.socks_task.take() {
-                task.abort();
-            }
+            drop(running.http_task.take());
+            drop(running.socks_task.take());
             // Drop the bridge (SIGTERMs socat children), then remove the socket
             // files (the TS `fs.rmSync(..., { force: true })`).
             drop(running.bridge.take());
@@ -1384,5 +1414,24 @@ mod tests {
         assert!(!wrapped.contains("srt."), "wrapped: {wrapped}");
 
         mgr.reset();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn sandbox_last_owner_releases_both_proxy_listeners() {
+    let mut manager = SandboxManager::new();
+    manager
+        .initialize(Default::default(), None, false)
+        .await
+        .unwrap();
+    let ports = [
+        manager.http_proxy_port().unwrap(),
+        manager.socks_proxy_port().unwrap(),
+    ];
+    drop(manager);
+    tokio::task::yield_now().await;
+    for port in ports {
+        std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     }
 }

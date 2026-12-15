@@ -136,6 +136,7 @@ impl ConversationOrchestrator {
             config,
             conversation_context: Mutex::new(Default::default()),
             conversation_transition: Mutex::new(()),
+            sandbox_render_cache: Default::default(),
             native_sandbox_host_facts_provider: None,
             native_policy_host_facts_provider: None,
             native_proactivity_state: NativeProactivityState::default(),

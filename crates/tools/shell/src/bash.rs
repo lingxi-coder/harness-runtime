@@ -106,6 +106,8 @@
 //! `bypassPermissions` — and that arm needs `tengu_thrifty_sonic`, which
 //! defaults false upstream too, so it is unreachable in a stock install.
 
+mod sandbox_network;
+
 use crate::shared::strip_ansi_count;
 use async_trait::async_trait;
 use lingxi_core::host::process::ProcessOutputFile;
@@ -183,6 +185,14 @@ pub fn resolve_max_timeout_ms(raw: Option<&str>, default: u64) -> u64 {
 }
 /// 2.1.286 `I5e`: background shells default to thirty minutes after handoff.
 pub const BASH_BACKGROUND_DEFAULT_TIMEOUT_MS: u64 = 1_800_000;
+
+pub(crate) fn background_default_for_route(native: bool) -> u64 {
+    if native {
+        600_000
+    } else {
+        BASH_BACKGROUND_DEFAULT_TIMEOUT_MS
+    }
+}
 /// 2.1.286 `tne()`: two-hour floor, bounded by JavaScript's timer limit.
 #[must_use]
 pub fn bash_background_max_timeout_ms() -> u64 {
@@ -200,6 +210,14 @@ pub fn resolve_background_max_timeout_ms(foreground_max: u64) -> u64 {
 /// (`Cdn`); automatic/on-demand handoff starts a fresh default budget (`UWn`).
 #[must_use]
 pub fn resolve_background_timeout_ms(input: &Utf16JsonProjection, explicit: bool) -> Option<u64> {
+    route_background_timeout(input, explicit, false)
+}
+
+fn route_background_timeout(
+    input: &Utf16JsonProjection,
+    explicit: bool,
+    native: bool,
+) -> Option<u64> {
     if !telemetry::flag_bool("tengu_cosmic_shore", true) {
         return None;
     }
@@ -208,6 +226,7 @@ pub fn resolve_background_timeout_ms(input: &Utf16JsonProjection, explicit: bool
         requested,
         bash_default_timeout_ms(),
         bash_max_timeout_ms(),
+        native,
     ))
 }
 
@@ -215,9 +234,10 @@ fn background_timeout_budget(
     requested: Option<u64>,
     foreground_default: u64,
     foreground_max: u64,
+    native: bool,
 ) -> u64 {
     requested
-        .unwrap_or_else(|| BASH_BACKGROUND_DEFAULT_TIMEOUT_MS.max(foreground_default))
+        .unwrap_or_else(|| background_default_for_route(native).max(foreground_default))
         .min(resolve_background_max_timeout_ms(foreground_max))
 }
 
@@ -1940,6 +1960,9 @@ impl Drop for ForegroundArming {
 /// result promise drives the record to its terminal status, which is what makes
 /// the completion `<task-notification>` fire.
 struct BackgroundBashExitSink {
+    // The process supervisor retains this sink through explicit background
+    // launches and foreground handoffs. Its drop closes the private proxies.
+    _command_runner: Option<std::sync::Arc<dyn tool_api::SandboxRunner>>,
     registry: std::sync::Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>,
 }
 
@@ -2197,6 +2220,7 @@ impl BashTool {
         &self,
         sandboxed: lingxi_core::host::SandboxedCommand,
         bound: Option<&(String, String)>,
+        command_runner: Option<std::sync::Arc<dyn tool_api::SandboxRunner>>,
         on_demand: Option<std::sync::Arc<tokio::sync::Notify>>,
     ) -> lingxi_core::host::SandboxedCommand {
         let Some((task_id, output_path)) = bound else {
@@ -2206,8 +2230,10 @@ impl BashTool {
             task_id: task_id.clone(),
             output_path: std::path::PathBuf::from(output_path),
             on_exit: self.ctx.task_registry.clone().map(|registry| {
-                std::sync::Arc::new(BackgroundBashExitSink { registry })
-                    as std::sync::Arc<dyn lingxi_core::host::BackgroundExitSink>
+                std::sync::Arc::new(BackgroundBashExitSink {
+                    registry,
+                    _command_runner: command_runner,
+                }) as std::sync::Arc<dyn lingxi_core::host::BackgroundExitSink>
             }),
             on_demand,
         })
@@ -2523,7 +2549,7 @@ impl BashTool {
             // `if(!e.command) return !1`.
             return false;
         };
-        let runtime = self.ctx.effective_sandbox_runtime();
+        let runtime = self.ctx.toggled_sandbox_runtime();
         matches!(
             sandbox::decision::should_use_sandbox(
                 command,
@@ -2720,7 +2746,11 @@ impl Tool for BashTool {
                 self.search_hint().expect("Bash has a search hint"),
             );
         }
-        definition.input_schema = headless_bash_schema(bare, &definition.input_schema);
+        // Native sandbox snapshots already carry the ordered 2.1.347
+        // wire schema, including the route-specific timeout description.
+        if !self.supports_domain_schema() || !tool_api::prompt_uses_native(options) {
+            definition.input_schema = headless_bash_schema(bare, &definition.input_schema);
+        }
     }
 
     /// 2.1.206 tool-definition `searchHint` (byte-verified).
@@ -2740,6 +2770,46 @@ impl Tool for BashTool {
             &INPUT_SCHEMA_NO_BACKGROUND
         } else {
             &INPUT_SCHEMA
+        }
+    }
+
+    fn input_schema_snapshot_for_prompt(
+        &self,
+        options: &PromptOptions,
+    ) -> Option<Utf16JsonProjection> {
+        if !tool_api::prompt_uses_native(options) || !self.supports_domain_schema() {
+            return None;
+        }
+        let domains = options
+            .resumed_bash_domains
+            .unwrap_or_else(|| self.has_domain_schema());
+        let foreground = options.bare || crate::prompt::background_tasks_disabled();
+        Some(match (domains, foreground) {
+            (true, true) => sandbox_network::FOREGROUND_SCHEMA.clone(),
+            (true, false) => sandbox_network::SCHEMA.clone(),
+            (false, true) => sandbox_network::DISABLED_FOREGROUND.clone(),
+            (false, false) => sandbox_network::DISABLED.clone(),
+        })
+    }
+
+    fn input_schema_revision_for_prompt(&self, options: &PromptOptions) -> Option<String> {
+        (tool_api::prompt_uses_native(options) && self.supports_domain_schema()).then(|| {
+            let domains = options
+                .resumed_bash_domains
+                .unwrap_or_else(|| self.has_domain_schema());
+            format!("bash-sandbox-347:{}:{domains}", options.bare)
+        })
+    }
+
+    fn input_validation_schema(&self) -> &Utf16JsonProjection {
+        if self.has_domain_schema() {
+            if crate::prompt::background_tasks_disabled() {
+                &sandbox_network::FOREGROUND_SCHEMA
+            } else {
+                &sandbox_network::SCHEMA
+            }
+        } else {
+            self.input_schema()
         }
     }
 
@@ -2775,15 +2845,16 @@ impl Tool for BashTool {
                     .expect("a timeout property belongs to an object");
             }
         }
-        tool_api::native_schema::validate_flat_input(
-            self.name(),
-            self.input_validation_schema(),
-            &parsed,
+        if self.has_domain_schema() && parsed.at_pointer("/allowed_domains").is_some() {
+            return sandbox_network::validate(self.input_schema(), &parsed);
+        }
+        tool_api::native_schema::validate_flat_input(self.name(), self.input_schema(), &parsed).map(
+            |result| {
+                result.map(|()| {
+                    tool_api::native_schema::normalize_flat_input(&parsed).unwrap_or(parsed)
+                })
+            },
         )
-        .map(|result| {
-            result
-                .map(|()| tool_api::native_schema::normalize_flat_input(&parsed).unwrap_or(parsed))
-        })
     }
 
     /// Claude Code 2.1.291 `TNr` refines the first `command` field with `hH`
@@ -3067,27 +3138,39 @@ impl Tool for BashTool {
         if self.ctx.requires_inline_foreground() {
             return "Execute a shell command in the foreground. The default and maximum timeout are 120000 ms. Background execution and promotion are unavailable. Cancellation and timeout stop the command and wait for its process tree to be reaped. Prefer absolute paths; working-directory changes affect only this Chat.".into();
         }
-        // Claude retains its native long/lean selection; generic bundles use
-        // Lean with the same actual sandbox and background capabilities.
-        // (/sandbox) Use the effective config so the prompt reflects the live
-        // toggle (the frozen config until `/sandbox` flips the shared cell).
-        let sandbox_runtime = self.ctx.effective_sandbox_runtime();
+        if opts.bare && tool_api::prompt_uses_native(opts) && self.supports_domain_schema() {
+            return self.search_hint().expect("Bash search hint");
+        }
+        // Native sends sandbox instructions as a delta reminder. Duplicating
+        // them here changes the cached Bash definition on every policy change.
+        // Portable bundles retain their inline guidance.
+        let sandbox_runtime = if tool_api::prompt_uses_native(opts) || !self.ctx.sandbox_available {
+            sandbox::SandboxRuntimeConfig::default()
+        } else {
+            self.ctx.effective_sandbox_runtime()
+        };
         let precommit_suggestion = self.precommit_guidance_enabled.suggestion(
             opts.bash_precommit_skills,
             opts.bash_precommit_session_generation,
         );
         if tool_api::prompt_uses_lean(opts) {
-            crate::prompt::simple_prompt_concise_with_bundle(
+            crate::prompt::concise_with_budget(
                 &sandbox_runtime,
                 &precommit_suggestion,
                 tool_api::prompt_uses_native(opts),
                 opts.headless_git_instructions,
+                background_default_for_route(
+                    tool_api::prompt_uses_native(opts) && self.supports_domain_schema(),
+                ),
             )
         } else {
-            crate::prompt::simple_prompt_with_precommit(
+            crate::prompt::verbose_with_budget(
                 &sandbox_runtime,
                 &precommit_suggestion,
                 opts.headless_git_instructions,
+                background_default_for_route(
+                    tool_api::prompt_uses_native(opts) && self.supports_domain_schema(),
+                ),
             )
         }
     }
@@ -3329,7 +3412,13 @@ impl Tool for BashTool {
         // toggle affect the wrap decision (`should_use_sandbox` keys off
         // `cfg.enabled`); the excluded-commands / allow-unsandboxed values are
         // unchanged, so they stay consistent with the frozen config.
-        let sandbox_runtime = self.ctx.effective_sandbox_runtime();
+        let sandbox_runtime = self.ctx.toggled_sandbox_runtime();
+        let native_budget = self.supports_domain_schema()
+            && ctx
+                .options
+                .prompt_policy
+                .as_ref()
+                .is_some_and(|p| p.tools.is_native());
         // Resolve the session cwd ONCE for this command (worktree parity
         // plan, Task 2): every `workspace`/cwd read below in this call reuses
         // this single snapshot instead of re-reading `self.ctx.cwd()`, so a
@@ -3451,6 +3540,13 @@ impl Tool for BashTool {
         } else {
             cwd
         };
+        let command_runner = if matches!(&decision, SandboxDecision::Sandbox { .. }) {
+            self.review_command_domains(&input, &ctx, &sandbox_runtime)
+                .await?
+        } else {
+            None
+        };
+        let sandbox_runner = command_runner.as_ref().unwrap_or(&self.ctx.sandbox_runner);
         let inner_cmd = match decision {
             // HP-6: `sandbox.credentials` must hold even when THIS command is
             // not sandbox-wrapped. `excludedCommands` and
@@ -3479,10 +3575,20 @@ impl Tool for BashTool {
                     Some(dir) => (dir.clone(), sandbox::root::SandboxRootScope::Agent),
                     None => (workspace.clone(), sandbox::root::SandboxRootScope::Session),
                 };
-                let rooted_runtime = self.ctx.sandbox_runtime_at(&sandbox_root, scope);
-                match self
-                    .ctx
-                    .sandbox_runner
+                let root = sandbox_root.clone();
+                let private = self.ctx.isolated_shell.is_some();
+                let rooted_runtime = tokio::task::spawn_blocking(move || {
+                    let mut cfg = if private {
+                        sandbox_runtime
+                    } else {
+                        sandbox::root::rooted_at(&sandbox_runtime, &root, scope)
+                    };
+                    sandbox::policy_convert::reconcile_deny_write_symlinks(&mut cfg);
+                    cfg
+                })
+                .await
+                .map_err(|e| ToolError::Internal(e.to_string()))?;
+                match sandbox_runner
                     .wrap(
                         &spawn_cmd,
                         &rooted_runtime,
@@ -3554,7 +3660,8 @@ impl Tool for BashTool {
                 .sandbox
                 .bypass_with_audit(pcmd, "bash_tool_call")
                 .with_background_timeout(
-                    resolve_background_timeout_ms(&input, true).map(Duration::from_millis),
+                    route_background_timeout(&input, true, native_budget)
+                        .map(Duration::from_millis),
                 );
             // Mint the task identity BEFORE spawning, so the id handed to the
             // model, the record the registry keeps and the file the child
@@ -3563,7 +3670,8 @@ impl Tool for BashTool {
             // registry the runner keeps minting its own — the previous
             // behaviour, retained for hosts that have no task registry.
             let bound = self.allocate_task_identity().await;
-            let sandboxed = self.bind_identity(sandboxed, bound.as_ref(), None);
+            let sandboxed =
+                self.bind_identity(sandboxed, bound.as_ref(), command_runner.clone(), None);
             let sandboxed = sandboxed
                 .with_process_owner(request_owner.clone().or_else(|| {
                     ctx.agent_id.map(|id| id.to_string()).or_else(|| {
@@ -3584,7 +3692,7 @@ impl Tool for BashTool {
                 {
                     registry.discard_bash_output(task_id).await;
                 }
-                self.ctx.sandbox_runner.cleanup_after_command().await;
+                sandbox_runner.cleanup_after_command().await;
                 return Err(ToolError::Internal(
                     "host background Bash requires a supervised process".into(),
                 ));
@@ -3637,7 +3745,7 @@ impl Tool for BashTool {
                 {
                     registry.discard_bash_output(task_id).await;
                 }
-                self.ctx.sandbox_runner.cleanup_after_command().await;
+                sandbox_runner.cleanup_after_command().await;
                 return Err(ToolError::Aborted);
             }
             return match spawn_result.expect("uncancelled spawn was polled") {
@@ -3652,7 +3760,7 @@ impl Tool for BashTool {
                     {
                         self.cancel_host_background(&handle, bound.as_ref(), false)
                             .await?;
-                        self.ctx.sandbox_runner.cleanup_after_command().await;
+                        sandbox_runner.cleanup_after_command().await;
                         return Err(ToolError::Aborted);
                     }
                     let acknowledged = self
@@ -3671,7 +3779,7 @@ impl Tool for BashTool {
                     {
                         self.cancel_host_background(&handle, bound.as_ref(), true)
                             .await?;
-                        self.ctx.sandbox_runner.cleanup_after_command().await;
+                        sandbox_runner.cleanup_after_command().await;
                         return Err(ToolError::Aborted);
                     }
                     let out_path = match bound.as_ref() {
@@ -3785,7 +3893,7 @@ impl Tool for BashTool {
             .with_clear_environment(self.ctx.isolated_shell.is_some())
             .with_auto_background_on_timeout(can_auto_background)
             .with_background_timeout(
-                resolve_background_timeout_ms(&input, false).map(Duration::from_millis),
+                route_background_timeout(&input, false, native_budget).map(Duration::from_millis),
             )
             .with_process_owner(request_owner.clone().or_else(|| {
                 ctx.agent_id
@@ -3831,7 +3939,12 @@ impl Tool for BashTool {
             })
             .map(|_| std::sync::Arc::new(tokio::sync::Notify::new()));
         let sandboxed = self
-            .bind_identity(sandboxed, fg_bound.as_ref(), on_demand.clone())
+            .bind_identity(
+                sandboxed,
+                fg_bound.as_ref(),
+                command_runner.clone(),
+                on_demand.clone(),
+            )
             .with_start_cancellation(request_owner.as_ref().and(cancel.clone()));
         if request_owner.is_some() && !self.ctx.process.supports_request_cancellation(&sandboxed) {
             if let (Some(registry), Some((task_id, _))) =
@@ -3839,7 +3952,7 @@ impl Tool for BashTool {
             {
                 registry.discard_bash_output(task_id).await;
             }
-            self.ctx.sandbox_runner.cleanup_after_command().await;
+            sandbox_runner.cleanup_after_command().await;
             return Err(ToolError::Internal(
                 "host foreground Bash requires a supervised process".into(),
             ));
@@ -3941,7 +4054,7 @@ impl Tool for BashTool {
                             } else {
                                 None
                             };
-                            self.ctx.sandbox_runner.cleanup_after_command().await;
+                            sandbox_runner.cleanup_after_command().await;
                             if let (Some(registry), Some((task_id, _))) =
                                 (self.ctx.task_registry.as_ref(), fg_bound.as_ref())
                             {
@@ -3989,7 +4102,7 @@ impl Tool for BashTool {
                                     }
                                 }
                             }
-                            self.ctx.sandbox_runner.cleanup_after_command().await;
+                            sandbox_runner.cleanup_after_command().await;
                             return Err(ToolError::Aborted);
                         }
                         // `turnAbortBackgrounds: !Dl()` applies even before the
@@ -4032,13 +4145,8 @@ impl Tool for BashTool {
         // The wrapped command has finished: tear down any per-command sandbox
         // state (e.g. bwrap mount points). No-op for the default
         // `LegacyWrapRunner`; only the live runner has anything to clean up.
-        self.ctx.sandbox_runner.cleanup_after_command().await;
-        let sandbox_violation_lines = self
-            .ctx
-            .sandbox_runner
-            .command_violations(&spawn_cmd)
-            .await
-            .lines;
+        sandbox_runner.cleanup_after_command().await;
+        let sandbox_violation_lines = sandbox_runner.command_violations(&spawn_cmd).await.lines;
         // claude-code surfaces a timed-out/interrupted command as a SUCCESSFUL
         // result with `interrupted: true` plus whatever partial output it
         // produced (`BashTool.tsx` ~602-605 / 720), NOT a hard error. Both
@@ -6024,7 +6132,7 @@ mod tests {
                 case["max"].as_u64().unwrap()
             );
             assert_eq!(
-                background_timeout_budget(case["requested"].as_u64(), default, maximum),
+                background_timeout_budget(case["requested"].as_u64(), default, maximum, false),
                 case["background"].as_u64().unwrap(),
                 "{case}"
             );
@@ -6064,6 +6172,24 @@ mod tests {
         assert_eq!(
             resolve_background_timeout_ms(&source_json!({"timeout": 1000}), true),
             Some(1000)
+        );
+    }
+
+    #[test]
+    fn sandbox_background_default_follows_route_and_handoff() {
+        let requested = source_json!({"timeout": 1000});
+        assert_eq!(route_background_timeout(&requested, true, true), Some(1000));
+        assert_eq!(
+            route_background_timeout(&requested, false, true),
+            Some(600_000)
+        );
+        assert_eq!(
+            route_background_timeout(&source_json!({}), true, true),
+            Some(600_000)
+        );
+        assert_eq!(
+            route_background_timeout(&requested, false, false),
+            Some(1_800_000)
         );
     }
 
@@ -7124,6 +7250,7 @@ mod tests {
         use lingxi_core::host::BackgroundExitSink as _;
         let registry = std::sync::Arc::new(RecordingRegistry::default());
         let sink = BackgroundBashExitSink {
+            _command_runner: None,
             registry: registry.clone(),
         };
         assert!(sink.manages_output());
@@ -8052,6 +8179,7 @@ mod tests {
         // Force the default decision to Sandbox: available sandbox + no excluded
         // commands yields `Sandbox { .. }`.
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.sandbox_runtime.excluded_commands = vec![];
         ctx.sandbox_runtime.allow_unsandboxed_commands = true;
         ctx.process = Arc::new(CapturingRunner {
@@ -8165,6 +8293,7 @@ mod tests {
     fn sandboxing_on_ctx() -> BuiltinToolContext {
         let mut ctx = shell_test_ctx(ok_output());
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.sandbox_runtime.excluded_commands = vec![];
         ctx.sandbox_runtime.allow_unsandboxed_commands = true;
         ctx
@@ -8306,6 +8435,16 @@ mod tests {
 
     #[async_trait]
     impl tool_api::SandboxRunner for RecordingSandboxRunner {
+        fn supports_command_domains(&self) -> bool {
+            true
+        }
+        fn for_command_domains(
+            &self,
+            _domains: Vec<sandbox::command_network::CommandDomain>,
+        ) -> Option<Arc<dyn tool_api::SandboxRunner>> {
+            Some(Arc::new(Self::default()))
+        }
+
         async fn wrap(
             &self,
             command: &str,
@@ -8338,6 +8477,240 @@ mod tests {
         }
     }
 
+    fn sandbox_347_fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../scripts/tests/fixtures/sandbox_347.json"
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sandbox_347_wire_and_prompt_follow_live_state_and_request_profile() {
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut ctx = sandboxing_on_ctx();
+        let toggle = Arc::new(AtomicBool::new(false));
+        ctx.sandbox_enabled_override = Some(toggle.clone());
+        ctx.sandbox_runner = Arc::new(RecordingSandboxRunner::default());
+        let tool = BashTool::new(ctx);
+        let opts = |model: &str| PromptOptions {
+            model: Some(model.to_owned()),
+            ..Default::default()
+        };
+        let native = opts("claude-sonnet-4-6");
+        let lean = opts("claude-opus-5");
+        let generic = opts("gpt-5.5");
+        let before = tool.prompt(&native).await;
+        let before_lean = tool.prompt(&lean).await;
+        let disabled = tool.input_schema_snapshot_for_prompt(&native).unwrap();
+        let disabled_revision = tool.input_schema_revision_for_prompt(&native);
+        assert!(disabled.at_pointer("/properties/allowed_domains").is_none());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(disabled.to_json_string().unwrap())),
+            sandbox_347_fixture()["disabledSchemaSha256"]
+                .as_str()
+                .unwrap()
+        );
+        toggle.store(true, Ordering::Release);
+        assert_eq!(tool.prompt(&native).await, before);
+        assert_eq!(tool.prompt(&lean).await, before_lean);
+        assert!(tool
+            .prompt(&generic)
+            .await
+            .string_at("")
+            .unwrap()
+            .contains("## Command sandbox"));
+        assert!(tool.input_schema_snapshot_for_prompt(&generic).is_none());
+        let expected = sandbox_347_fixture();
+        let wire = tool.input_schema_snapshot_for_prompt(&native).unwrap();
+        assert_eq!(
+            wire.to_json_string().unwrap(),
+            expected["schema"].to_string()
+        );
+        let bare_opts = PromptOptions {
+            bare: true,
+            ..native.clone()
+        };
+        assert_eq!(
+            tool.prompt(&bare_opts).await.string_at(""),
+            Some("execute shell commands")
+        );
+        let bare = tool
+            .input_schema_snapshot_for_prompt(&bare_opts)
+            .unwrap()
+            .to_json_string()
+            .unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(bare)),
+            expected["bareSchemaSha256"].as_str().unwrap()
+        );
+        assert_ne!(
+            tool.input_schema_revision_for_prompt(&native),
+            disabled_revision
+        );
+        let mut resumed = native.clone();
+        resumed.resumed_bash_domains = Some(false);
+        assert_eq!(
+            tool.input_schema_snapshot_for_prompt(&resumed).unwrap(),
+            disabled
+        );
+        toggle.store(false, Ordering::Release);
+        assert_eq!(
+            tool.input_schema_revision_for_prompt(&native),
+            disabled_revision
+        );
+        resumed.resumed_bash_domains = Some(true);
+        assert_eq!(
+            tool.input_schema_snapshot_for_prompt(&resumed).unwrap(),
+            wire
+        );
+        assert!(tool
+            .parse_native_input(
+                &source_json!({"command":"printf ok", "allowed_domains":["docs.example"]})
+            )
+            .unwrap()
+            .is_err());
+        assert!(!tool.will_sandbox(&source_json!({"command":"printf ok"})));
+    }
+
+    #[test]
+    fn sandbox_347_native_parameter_validation_matches_captured_bytes() {
+        use sha2::{Digest, Sha256};
+        for row in sandbox_347_fixture()["validation"].as_array().unwrap() {
+            let mut ctx = sandboxing_on_ctx();
+            ctx.sandbox_runner = Arc::new(RecordingSandboxRunner::default());
+            ctx.sandbox_runtime.enabled = row["enabled"].as_bool().unwrap();
+            let tool = BashTool::new(ctx);
+            let input = source_json!({"command":"printf ok", "allowed_domains":row["domains"]});
+            let parsed = tool.parse_native_input(&input).expect("native parser");
+            let error = parsed
+                .as_ref()
+                .err()
+                .map(|e| e.display.string_at("").unwrap());
+            assert_eq!(
+                error.map(|text| format!("{:x}", Sha256::digest(text))),
+                row["errorSha256"].as_str().map(str::to_owned),
+                "{}: {error:?}",
+                row["name"]
+            );
+            if let Ok(parsed) = parsed {
+                assert_eq!(parsed, input);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_347_network_review_is_auto_only_and_requires_positive_evidence() {
+        let mut ctx = sandboxing_on_ctx();
+        ctx.sandbox_runner = Arc::new(RecordingSandboxRunner::default());
+        ctx.permission_gate = None;
+        let mut runtime = ctx.sandbox_runtime.clone();
+        let tool = BashTool::new(ctx);
+        let input = source_json!({"command":"printf ok","allowed_domains":["docs.example"]});
+        let mut use_ctx = use_ctx();
+        use_ctx.trusted_effective_permission_mode = Some("default".into());
+        assert!(tool
+            .review_command_domains(&input, &use_ctx, &runtime)
+            .await
+            .unwrap()
+            .is_none());
+        use_ctx.trusted_effective_permission_mode = Some("auto".into());
+        assert!(matches!(
+            tool.review_command_domains(&input, &use_ctx, &runtime)
+                .await,
+            Err(ToolError::PermissionDenied(_))
+        ));
+        let empty = source_json!({"command":"printf ok"});
+        assert!(tool
+            .review_command_domains(&empty, &use_ctx, &runtime)
+            .await
+            .unwrap()
+            .is_some());
+        runtime.network.strict_allowlist = true;
+        assert!(tool
+            .review_command_domains(&input, &use_ctx, &runtime)
+            .await
+            .unwrap()
+            .is_none());
+        runtime.network.strict_allowlist = false;
+        runtime.network.allow_managed_domains_only = true;
+        assert!(tool
+            .review_command_domains(&input, &use_ctx, &runtime)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn sandbox_347_only_a_review_of_the_actual_command_and_list_creates_a_runner() {
+        use lingxi_core::host::handback::ReportReview;
+        use lingxi_core::host::permission_gate::{
+            ClassifierOnlyOnBlock, ClassifierOnlyOutcome, ClassifierOnlyPolicy,
+            ClassifierOnlyReviewRequest, PermissionAbort, PermissionCheckContext, PermissionGate,
+            PermissionOutcome,
+        };
+        struct Gate(Option<ReportReview>);
+        #[async_trait]
+        impl PermissionGate for Gate {
+            async fn check(
+                &self,
+                _: &str,
+                _: &Utf16JsonProjection,
+            ) -> lingxi_core::host::PermissionDecision {
+                panic!("generic allowance does not establish a network review")
+            }
+            fn permission_mode(&self) -> Option<String> {
+                Some("auto".to_owned())
+            }
+            async fn check_classifier_only_with_context_or_abort(
+                &self,
+                name: &str,
+                input: &Utf16JsonProjection,
+                _: &PermissionCheckContext,
+                policy: ClassifierOnlyPolicy,
+                request: &ClassifierOnlyReviewRequest<'_>,
+            ) -> Result<ClassifierOnlyOutcome, PermissionAbort> {
+                assert_eq!(name, "Bash");
+                assert_eq!(policy.on_block, ClassifierOnlyOnBlock::Deny);
+                assert_eq!(
+                    request.action,
+                    format!("Bash({})", input.to_json_string().unwrap())
+                );
+                assert!(request.action.contains("docs.example"));
+                assert!(request.action.contains("printf ok"));
+                Ok(ClassifierOnlyOutcome {
+                    permission: PermissionOutcome::Allow {
+                        updated_input: None,
+                        permission_updates: vec![],
+                        decision_classification: None,
+                    },
+                    review: self.0.clone(),
+                })
+            }
+        }
+        for review in [
+            None,
+            Some(ReportReview::Blocked {
+                reason: "blocked".into(),
+            }),
+            Some(ReportReview::Passed),
+        ] {
+            let mut ctx = sandboxing_on_ctx();
+            ctx.sandbox_runner = Arc::new(RecordingSandboxRunner::default());
+            ctx.permission_gate = Some(Arc::new(Gate(review.clone())));
+            let runtime = ctx.sandbox_runtime.clone();
+            let tool = BashTool::new(ctx);
+            let input = source_json!({"command":"printf ok","allowed_domains":["docs.example"]});
+            let result = tool
+                .review_command_domains(&input, &use_ctx(), &runtime)
+                .await;
+            assert_eq!(
+                matches!(result, Ok(Some(_))),
+                review == Some(ReportReview::Passed)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn sandbox_branch_routes_through_injected_runner_and_cleans_up() {
         let last = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -8345,6 +8718,7 @@ mod tests {
         let mut ctx = shell_test_ctx(ok_output());
         // Force the Sandbox branch: available sandbox + no excluded commands.
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.sandbox_runtime.excluded_commands = vec![];
         ctx.session_cwd
             .swap(std::path::PathBuf::from("/tmp"), ctx.trusted_dirs());
@@ -8400,6 +8774,7 @@ mod tests {
             let runner = Arc::new(RecordingSandboxRunner::default());
             let mut ctx = shell_test_ctx(ok_output());
             ctx.sandbox_available = true;
+            ctx.sandbox_runtime.enabled = true;
             ctx.sandbox_runtime.excluded_commands = vec![];
             ctx.sandbox_runtime.filesystem.allow_write = vec![".".into(), "./build".into()];
             ctx.session_cwd
@@ -8432,6 +8807,7 @@ mod tests {
         );
         let mut ctx = shell_test_ctx(ok_output());
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.sandbox_runtime.excluded_commands = vec![];
         ctx.session_cwd
             .swap(std::path::PathBuf::from("/tmp"), ctx.trusted_dirs());
@@ -8456,6 +8832,7 @@ mod tests {
         let last = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let mut ctx = shell_test_ctx(ok_output());
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.sandbox_runtime.excluded_commands = vec![];
         // `allow_unsandboxed_commands = false` ⇒ `areUnsandboxedCommandsAllowed()`
         // is false, so the flag must be ignored and the command stays sandboxed.

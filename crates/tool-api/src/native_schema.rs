@@ -18,13 +18,50 @@ pub struct NativeSchemaError {
 }
 
 pub fn format_issues(name: &str, issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
+    format_issues_inner(name, issues, false)
+}
+
+/// Preserve the raw refinement array when there are only custom errors.
+/// For mixed diagnostics the Bash schema appends those errors after type errors.
+pub fn format_bash_domain_issues(issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
+    format_issues_inner("Bash", issues, true)
+}
+
+fn format_issues_inner(
+    name: &str,
+    issues: &[Utf16JsonProjection],
+    domains: bool,
+) -> Utf16JsonProjection {
+    let mut custom = Vec::<Vec<u16>>::new();
     let mut missing = Vec::<Vec<u16>>::new();
     let mut unexpected = Vec::<Vec<u16>>::new();
     let mut types = Vec::<Vec<u16>>::new();
+    // Limit the presentation work per priority bucket. Raw diagnostics
+    // still retain every issue, including the unprinted tail.
+    let mut skipped = 0;
     for issue in issues {
+        let code = issue.string_at("/code");
+        if domains {
+            let full = match code {
+                Some("custom") => custom.len() >= 20,
+                Some("invalid_type")
+                    if issue
+                        .string_at("/message")
+                        .is_some_and(|m| m.contains("received undefined")) =>
+                {
+                    missing.len() >= 20
+                }
+                Some("invalid_type") => types.len() >= 20,
+                _ => false,
+            };
+            if full {
+                skipped += 1;
+                continue;
+            }
+        }
         let path = issue_path(issue);
         let message = source_property_string(issue, "message").unwrap_or_default();
-        match source_property_string(issue, "code").as_deref() {
+        match code {
             Some("invalid_type") if message.contains("received undefined") => {
                 let mut rendered = "The required parameter `"
                     .encode_utf16()
@@ -55,9 +92,20 @@ pub fn format_issues(name: &str, issues: &[Utf16JsonProjection]) -> Utf16JsonPro
                 rendered.extend("`".encode_utf16());
                 types.push(rendered);
             }
+            Some("custom") if domains => {
+                let mut line: Vec<_> = "The parameter `".encode_utf16().collect();
+                line.extend(path);
+                line.extend("` is invalid: ".encode_utf16());
+                line.extend(message.encode_utf16());
+                custom.push(line);
+            }
             Some("unrecognized_keys") => {
                 if let Some(keys) = issue.at_pointer("/keys").and_then(JsonValueView::array_len) {
                     for index in 0..keys {
+                        if domains && unexpected.len() >= 20 {
+                            skipped += keys - index;
+                            break;
+                        }
                         if let Some(key) = issue.string_units(&format!("/keys/{index}")) {
                             let mut rendered = "An unexpected parameter `"
                                 .encode_utf16()
@@ -72,7 +120,19 @@ pub fn format_issues(name: &str, issues: &[Utf16JsonProjection]) -> Utf16JsonPro
             _ => {}
         }
     }
-    let messages: Vec<_> = missing.into_iter().chain(unexpected).chain(types).collect();
+    let mut messages: Vec<_> = missing.into_iter().chain(unexpected).chain(types).collect();
+    if !messages.is_empty() || issues.len() > 10 {
+        messages.extend(custom);
+    }
+    if domains && messages.len() + skipped > 20 {
+        let more = messages.len() + skipped - 20;
+        messages.truncate(20);
+        messages.push(
+            format!("({more} more issues not listed)")
+                .encode_utf16()
+                .collect(),
+        );
+    }
     if messages.is_empty() {
         let array = Utf16JsonProjection::array(issues.to_vec())
             .expect("native issue projections are valid JSON");

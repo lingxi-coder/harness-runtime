@@ -511,6 +511,29 @@ fn is_read_only_subcommand(sub: &str, command_has_glob: bool) -> bool {
         let words = tokens.iter().map(String::as_str).collect::<Vec<_>>();
         return other_read_only_command(&words);
     }
+    // The 2.1.347 headless CLI accepts literal printf output even with
+    // sandbox auto-approval off. Keep the normal expansion and redirection
+    // checks above. In particular, never infer read-only for variable writes
+    // (-v, %n), arithmetic conversions or a dynamically assembled format.
+    if base == "printf" {
+        let Some(format) = words.next() else {
+            return false;
+        };
+        if format.starts_with('-')
+            || !test
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" \t'\".,:_/-%".contains(&b))
+        {
+            return false;
+        }
+        let mut chars = format.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '%' && !matches!(chars.next(), Some('s' | '%')) {
+                return false;
+            }
+        }
+        return true;
+    }
     // `echo` with metacharacter-free args is read-only (the TS echo regex; the
     // metachar guard above already rejected the dangerous `` ` ``/`$`/`<>` forms
     // the TS regex excludes).
@@ -1711,6 +1734,25 @@ mod tests {
         assert!(!command_is_read_only("find . -fls out.txt"));
         assert!(!command_is_read_only("find . -fprint out.txt"));
         assert!(!command_is_read_only("find . -files0-from list"));
+    }
+
+    #[test]
+    fn sandbox_347_literal_printf_is_independent_of_sandbox_auto_approval() {
+        for cmd in ["printf ok", "printf %s ok", r#"printf "hello there""#] {
+            assert!(command_is_read_only(cmd), "{cmd}");
+        }
+        for cmd in [
+            "printf -v result ok",
+            "printf -vresult ok",
+            "printf %n result",
+            "printf %d value",
+            "printf %s $value",
+            "printf ok > out",
+            "printf ok && touch out",
+            "printf $(date)",
+        ] {
+            assert!(!command_is_read_only(cmd), "{cmd}");
+        }
     }
 
     #[test]

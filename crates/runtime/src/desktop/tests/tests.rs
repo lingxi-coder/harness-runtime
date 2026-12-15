@@ -6293,35 +6293,30 @@ async fn mailbox_router_is_wired_when_coordinator() {
 
 /// Phase 3a-bash: the sandbox-auto-allow config the enforced policy carries
 /// is derived faithfully from the `settings.json` sandbox subsection across
-/// tiers — `enabled`, the TS-default-true `autoAllowBashIfSandboxed`, and
+/// tiers — `enabled`, the opt-in `autoAllowBashIfSandboxed`, and
 /// `excludedCommands` — and is an inert/disabled config when sandboxing is
 /// off or unconfigured.
 #[test]
 fn sandbox_auto_allow_from_settings_tiers_maps_faithfully() {
     use super::sandbox_auto_allow_from_settings_tiers;
 
-    // (1) Sandbox enabled, no explicit autoAllow override → TS default TRUE,
-    //     no excluded commands → every command would be sandboxed +
-    //     auto-allowed.
+    // 2.1.347 separates sandbox availability and automatic Bash approval.
     let enabled = sandbox_auto_allow_from_settings_tiers(
         &[r#"{ "sandbox": { "enabled": true } }"#],
         std::path::Path::new("/tmp"),
     );
     assert!(enabled.enabled, "settings enabled → config enabled");
-    assert!(
-        enabled.auto_allow_bash_if_sandboxed,
-        "autoAllowBashIfSandboxed must default TRUE (claude-code parity)"
-    );
+    assert!(!enabled.auto_allow_bash_if_sandboxed);
     assert!(enabled.excluded_commands.is_empty());
-    assert!(
-        enabled.auto_allows("echo hi"),
-        "enabled + default auto-allow → a sandboxable command is auto-allowed"
-    );
+    assert!(enabled.would_sandbox("echo hi"));
+    assert!(!enabled.auto_allows("echo hi"));
 
     // (2) Explicit excludedCommands flow through; an excluded command is NOT
     //     auto-allowed, a normal one still is.
     let with_excludes = sandbox_auto_allow_from_settings_tiers(
-        &[r#"{ "sandbox": { "enabled": true, "excludedCommands": ["bazel:*", "make"] } }"#],
+        &[
+            r#"{ "sandbox": { "enabled": true, "autoAllowBashIfSandboxed": true, "excludedCommands": ["bazel:*", "make"] } }"#,
+        ],
         std::path::Path::new("/tmp"),
     );
     assert!(with_excludes.enabled);
@@ -6332,7 +6327,7 @@ fn sandbox_auto_allow_from_settings_tiers_maps_faithfully() {
     assert!(!with_excludes.auto_allows("bazel build //..."));
     assert!(with_excludes.auto_allows("echo hi"));
 
-    // (3) Explicit autoAllowBashIfSandboxed:false overrides the TS default;
+    // (3) Explicit autoAllowBashIfSandboxed:false preserves manual approval;
     //     the command would still be sandboxed but is NOT auto-allowed.
     let auto_off = sandbox_auto_allow_from_settings_tiers(
         &[r#"{ "sandbox": { "enabled": true, "autoAllowBashIfSandboxed": false } }"#],
@@ -6860,7 +6855,7 @@ async fn managed_excluded_commands_flow_into_auto_allow() {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         tmp.path().join("managed-settings.json"),
-        r#"{"sandbox":{"enabled":true,"excludedCommands":["bazel:*"]}}"#,
+        r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"excludedCommands":["bazel:*"]}}"#,
     )
     .expect("write managed");
     std::env::set_var(super::settings_watch::MANAGED_DIR_ENV, tmp.path());
@@ -7558,12 +7553,12 @@ async fn managed_permission_deny_rule_binds_and_cites_policy_settings() {
             )),
         "managed tier rules must parse with PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Managed)"
     );
-    // The managed raw text also feeds the sandbox derivation (appended last).
-    assert_eq!(
-        tiers.raw_tiers.len(),
-        2,
-        "user tier + managed tier raw texts"
-    );
+    // Managed policy is supplied separately by the boot policy selection.
+    assert_eq!(tiers.settings_files.len(), 1);
+    assert!(tiers
+        .settings_files
+        .keys()
+        .any(|path| path.ends_with("settings.json")));
 
     let policy = permission::PermissionPolicy::from_rules(tiers.mode, tiers.rules);
     let permission_input = generated_test_source(serde_json::json!({

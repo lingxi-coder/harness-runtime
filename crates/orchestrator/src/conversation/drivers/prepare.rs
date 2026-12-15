@@ -1549,6 +1549,7 @@ impl ConversationOrchestrator {
             };
 
             for kind in [
+                "sandbox_instructions",
                 "environment",
                 "model",
                 "output_style_instructions",

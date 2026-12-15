@@ -517,9 +517,9 @@ pub enum ClassifierOnlyOnBlock {
 /// These values come from the runner and trusted tool implementation. The
 /// report's model-supplied JSON cannot select a transcript or invent approval.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ClassifierOnlyReviewRequest {
+pub struct ClassifierOnlyReviewRequest<'a> {
     /// The child's actual conversation, never the main session's history.
-    pub transcript: Vec<ConversationMessage>,
+    pub transcript: std::borrow::Cow<'a, [ConversationMessage]>,
     /// The tool's native classifier action serialization.
     pub action: String,
 }
@@ -1151,7 +1151,7 @@ pub trait PermissionGate: Send + Sync {
         input: &Utf16JsonProjection,
         ctx: &PermissionCheckContext,
         policy: ClassifierOnlyPolicy,
-        request: &ClassifierOnlyReviewRequest,
+        request: &ClassifierOnlyReviewRequest<'_>,
     ) -> Result<ClassifierOnlyOutcome, PermissionAbort> {
         let _ = (input, ctx, policy, request);
         Ok(ClassifierOnlyOutcome {

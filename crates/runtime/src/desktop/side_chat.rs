@@ -66,23 +66,26 @@ impl SideChatFactory for DesktopSideChatFactory {
         ctx.process = Arc::new(super::platform::DesktopProcess::new());
         ctx.permission_mode =
             permission::permission_mode_from_cli_string(&snapshot.permission_mode);
-        ctx.permission_policy = Arc::new(
-            self.context
-                .permission_policy
-                .fork_independent(ctx.permission_mode),
-        );
-        let perms: Arc<dyn PermissionGate> = Arc::new(permission::PolicyPermissionGate::new(
-            ctx.permission_policy.clone(),
-            permission_gate.clone(),
-        ));
-        ctx.permission_gate = Some(perms.clone());
-        ctx.sandbox_runner = super::new_live_sandbox_runner_with_permission_gate(perms.clone());
         ctx.sandbox_enabled_override =
             self.context.sandbox_enabled_override.as_ref().map(|value| {
                 Arc::new(std::sync::atomic::AtomicBool::new(
                     value.load(std::sync::atomic::Ordering::Acquire),
                 ))
             });
+        let mut policy = self
+            .context
+            .permission_policy
+            .fork_independent(ctx.permission_mode);
+        if let Some(sandbox) = &mut policy.sandbox_runtime {
+            sandbox.detach_toggle(ctx.sandbox_available && ctx.effective_sandbox_runtime().enabled);
+        }
+        ctx.permission_policy = Arc::new(policy);
+        let perms: Arc<dyn PermissionGate> = Arc::new(permission::PolicyPermissionGate::new(
+            ctx.permission_policy.clone(),
+            permission_gate.clone(),
+        ));
+        ctx.permission_gate = Some(perms.clone());
+        ctx.sandbox_runner = super::new_live_sandbox_runner_with_permission_gate(perms.clone());
         ctx.subagent_spawner = None;
         ctx.task_registry = None;
         ctx.mailbox_router = None;

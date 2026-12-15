@@ -26,6 +26,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod command_network;
 pub mod credentials;
 pub mod decision;
 pub mod dependency_check;

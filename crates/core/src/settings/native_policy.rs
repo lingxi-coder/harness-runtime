@@ -2474,6 +2474,7 @@ const RESTRICTIONS: &[RestrictionSpec] = &[
         [true]
     ),
     restriction!(["sandbox", "filesystem", "disabled"], [false]),
+    restriction!(["sandbox", "credentials", "preset"], ["standard"]),
     restriction!(["sandbox", "credentials", "allowPlaintextInject"], [false]),
     restriction!(["sandbox", "credentials", "sigv4", "streaming"], ["deny"]),
     restriction!(["sandbox", "credentials", "sigv4", "presigned"], ["deny"]),

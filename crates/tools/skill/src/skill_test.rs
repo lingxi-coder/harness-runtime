@@ -1367,8 +1367,9 @@ mod tests {
         let mut ctx = shell_test_ctx(dummy_out());
         ctx.process = capture.clone();
         // Force the Sandbox branch: a non-empty, non-excluded command runs
-        // through the wrap whenever the host has a working sandbox backend.
+        // through the enabled sandbox on a capable host.
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.session_cwd
             .swap(std::path::PathBuf::from("/tmp"), ctx.trusted_dirs());
         ctx.sandbox_runner = runner.clone();
@@ -1480,10 +1481,9 @@ mod tests {
         });
         let mut ctx = shell_test_ctx(dummy_out());
         ctx.process = capture.clone();
-        // Flip the one input that moves the decision from NoSandbox -> Sandbox:
-        // a working sandbox backend. (Default mode + classifier `None` means the
-        // trusted-safe shortcut is skipped, so the decision lands on Sandbox.)
+        // A working backend and an enabled session are both required.
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         let desc = SkillDescriptor {
             body: "pre !`echo hi` post".into(),
             ..prompt_desc("sbx")

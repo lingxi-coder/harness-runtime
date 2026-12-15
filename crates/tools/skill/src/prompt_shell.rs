@@ -1779,7 +1779,7 @@ impl ShellExpansionProvider for PromptShellExpansionProvider {
         );
         if self.ctx.permission_policy.sandbox_runtime.is_some() {
             effective = effective.with_sandbox_runtime(permission::SandboxAutoAllowConfig::new(
-                sandbox_runtime.enabled,
+                self.ctx.sandbox_available && sandbox_runtime.enabled,
                 sandbox_runtime.auto_allow_bash_if_sandboxed,
                 sandbox_runtime.excluded_commands.clone(),
             ));

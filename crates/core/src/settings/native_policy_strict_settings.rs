@@ -714,6 +714,7 @@ static SANDBOX_AWS_PAIR_FIELDS: &[ObjectFieldRule] = &[
 static SANDBOX_AWS_PAIR_RULE: ObjectRule =
     object_rule(SANDBOX_AWS_PAIR_FIELDS, UnknownFields::Strip, false);
 static SANDBOX_CREDENTIALS_FIELDS: &[ObjectFieldRule] = &[
+    optional_field("preset", ValueRule::Enum(&["standard", "none"])),
     optional_field("files", ValueRule::SandboxCredentialFileArray),
     optional_field("envVars", ValueRule::SandboxCredentialEnvArray),
     optional_field("allowPlaintextInject", ValueRule::Boolean),

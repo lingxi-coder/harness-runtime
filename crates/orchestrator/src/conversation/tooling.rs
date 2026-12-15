@@ -829,7 +829,25 @@ impl ConversationOrchestrator {
         let plan_mode_hybrid_search = self.native_plan_mode_hybrid_search();
         let headless = self.use_headless_tools_for(&model, model_profile.as_deref())
             && prompt_policy.tools.is_native();
+        let resumed_bash_domains = if self.prompt_snapshot_resume()
+            && self.prompt_snapshot_eligible()
+            && prompt_policy.tools.is_native()
+        {
+            let metadata = prompt_policy.metadata();
+            self.prompt_runtime
+                .prompt_snapshot
+                .lock()
+                .await
+                .as_ref()
+                .filter(|snapshot| snapshot.prompt_policy.as_ref() == Some(&metadata))
+                .and_then(|snapshot| snapshot.tools.iter().find(|tool| tool.name == "Bash"))
+                .and_then(|tool| tool.sandbox_domains)
+        } else {
+            None
+        };
         let prompt_options = PromptOptions {
+            bare: self.config.bare,
+            resumed_bash_domains,
             prompt_policy: Some(Arc::clone(&prompt_policy)),
             include_examples: true,
             session_id: Some(session_id),

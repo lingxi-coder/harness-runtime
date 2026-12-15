@@ -29,6 +29,20 @@ pub struct SandboxCommandViolations {
 /// via `Arc`.
 #[async_trait::async_trait]
 pub trait SandboxRunner: Send + Sync {
+    /// Whether this backend can isolate a reviewed Bash network list.
+    fn supports_command_domains(&self) -> bool {
+        false
+    }
+
+    /// Create a separate proxy lifetime for one already-reviewed command.
+    /// Session allow/deny rules remain authoritative.
+    fn for_command_domains(
+        &self,
+        _domains: Vec<sandbox::command_network::CommandDomain>,
+    ) -> Option<Arc<dyn SandboxRunner>> {
+        None
+    }
+
     /// Wrap `command` so it runs under the host sandbox described by `cfg` on
     /// `platform`.
     ///

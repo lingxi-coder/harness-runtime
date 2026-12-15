@@ -604,7 +604,10 @@ impl BuiltinToolContext {
         cfg
     }
 
-    fn toggled_sandbox_runtime(&self) -> SandboxRuntimeConfig {
+    /// Snapshot for the wrapping decision only. Reconcile filesystem paths
+    /// against the command root immediately before launching the process.
+    #[must_use]
+    pub fn toggled_sandbox_runtime(&self) -> SandboxRuntimeConfig {
         if let Some(policy) = &self.isolated_shell {
             return policy.sandbox().clone();
         }

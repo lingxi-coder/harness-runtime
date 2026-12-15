@@ -130,7 +130,7 @@ pub(crate) fn background_tasks_disabled() -> bool {
 
 /// Port of `getBackgroundUsageNote` (`prompt.ts:35`). Returns `None` when
 /// `LINGXI_DISABLE_BACKGROUND_TASKS` is truthy.
-fn background_usage_note() -> Option<String> {
+fn background_usage_note(budget: u64) -> Option<String> {
     if background_tasks_disabled() {
         return None;
     }
@@ -139,8 +139,8 @@ fn background_usage_note() -> Option<String> {
          Only use this if you don't need the result immediately and are OK being notified when \
          the command completes later. You do not need to check the output right away - you'll be \
          notified when it finishes. You do not need to use '&' at the end of the command when \
-         using this parameter. With `run_in_background` the timeout is instead how long the command may run in the background (default {BASH_BACKGROUND_DEFAULT_TIMEOUT_MS}ms / {} minutes, max {}ms / {} hours); at that limit it is stopped and you are notified.",
-        BASH_BACKGROUND_DEFAULT_TIMEOUT_MS / 60_000,
+         using this parameter. With `run_in_background` the timeout is instead how long the command may run in the background (default {budget}ms / {} minutes, max {}ms / {} hours); at that limit it is stopped and you are notified.",
+        budget / 60_000,
         bash_background_max_timeout_ms(),
         bash_background_max_timeout_ms() / 3_600_000,
     ))
@@ -905,6 +905,20 @@ pub(crate) fn simple_prompt_with_precommit(
     precommit_suggestion: &str,
     headless_git: Option<bool>,
 ) -> Utf16JsonProjection {
+    verbose_with_budget(
+        sandbox,
+        precommit_suggestion,
+        headless_git,
+        BASH_BACKGROUND_DEFAULT_TIMEOUT_MS,
+    )
+}
+
+pub(crate) fn verbose_with_budget(
+    sandbox: &SandboxRuntimeConfig,
+    precommit_suggestion: &str,
+    headless_git: Option<bool>,
+    budget: u64,
+) -> Utf16JsonProjection {
     let attribution = attribution_texts();
     let sandbox_text = sandbox_section(sandbox);
     let markers = AttributionMarkers::choose(&[precommit_suggestion, &sandbox_text]);
@@ -954,7 +968,7 @@ pub(crate) fn simple_prompt_with_precommit(
         "If you must sleep, keep the duration short to avoid blocking the user.".to_string(),
     ];
 
-    let background_note = background_usage_note();
+    let background_note = background_usage_note(budget);
 
     let mut instruction_items: Vec<Bullet> = vec![
         Bullet::Item("If your command will create new directories or files, first use this tool to run `ls` to verify the parent directory exists and is the correct location.".into()),
@@ -1151,6 +1165,22 @@ pub(crate) fn simple_prompt_concise_with_bundle(
     native: bool,
     headless_git: Option<bool>,
 ) -> Utf16JsonProjection {
+    concise_with_budget(
+        sandbox,
+        precommit_suggestion,
+        native,
+        headless_git,
+        BASH_BACKGROUND_DEFAULT_TIMEOUT_MS,
+    )
+}
+
+pub(crate) fn concise_with_budget(
+    sandbox: &SandboxRuntimeConfig,
+    precommit_suggestion: &str,
+    native: bool,
+    headless_git: Option<bool>,
+    budget: u64,
+) -> Utf16JsonProjection {
     let attribution = if native {
         attribution_texts()
     } else {
@@ -1192,8 +1222,8 @@ pub(crate) fn simple_prompt_concise_with_bundle(
 
     // `s` — the detached-run bullet, present iff the background note exists.
     // `sq()` (Monitor / amber sentinel) is default-false ⇒ no Monitor clause.
-    if background_usage_note().is_some() {
-        lines.push(format!("- `run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. With it, `timeout` is how long the command may run in the background (default {BASH_BACKGROUND_DEFAULT_TIMEOUT_MS}, max {}); at that limit it is stopped and you are re-invoked. No `&` needed.", bash_background_max_timeout_ms()));
+    if background_usage_note(budget).is_some() {
+        lines.push(format!("- `run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. With it, `timeout` is how long the command may run in the background (default {budget}, max {}); at that limit it is stopped and you are re-invoked. No `&` needed.", bash_background_max_timeout_ms()));
     }
 
     // `r=yXa()` — sandbox section (same as VERBOSE), appended when non-empty.

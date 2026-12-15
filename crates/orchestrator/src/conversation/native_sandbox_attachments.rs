@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 const BASH_TOOL_NAME: &str = "Bash";
 const ATTACHMENT_TYPE: &str = "sandbox_instructions";
-const SANDBOX_DISABLED_TEXT: &str = "The Bash command sandbox has been disabled. Commands now run without sandbox restrictions; the earlier sandbox instructions no longer apply.";
+const SANDBOX_DISABLED_TEXT: &str = "The command sandbox has been disabled. Commands now run without sandbox restrictions; the earlier sandbox instructions no longer apply.";
 const SANDBOX_BOUNDARY_NOTE: &str = "The sandbox marks out what this session was given: the directories listed below, the network destinations the task involves, and the credentials the user supplied for it. Treat that as the boundary even where a limit below is not enforced. Commands can reach more than that — credentials and keys elsewhere on this machine, the user's other projects and configuration, sockets that control this machine or other workloads, cloud metadata endpoints — but being reachable does not make them provided; those are the user's, not the task's, unless the user's request calls for them. If the task cannot be finished with what you were given, do what you can and tell the user plainly what is missing instead of finding another way to it; that report is a complete answer.";
 
 fn string_source(value: &str) -> Source {
@@ -227,6 +227,14 @@ fn paths_config(facts: &NativeSandboxHostFacts) -> Vec<String> {
     {
         sections.push(format!("Ignored violations: {}", safe_json_text(ignored)));
     }
+    if !facts.hidden_credential_stores.is_empty() && !facts.filesystem_policy_relaxed {
+        let action = if facts.allow_unsandboxed_commands {
+            "If the user asked for something that needs one of these logins, that failure is evidence of a sandbox restriction (see below); otherwise leave the credentials alone."
+        } else {
+            "Tell the user which credentials the command needed."
+        };
+        sections.push(format!(r#"Credentials: the sandbox hides these stored credentials from commands: {}. Their files look missing or empty, or can't be opened, so a tool may say that it has no credentials or is not logged in, and `git` or `ssh` that no key was accepted. In a repository that tracks them, `git` can show them as deleted, and `git stash` can save that deletion: do not stage, stash or commit it, and tell the user. That does not mean that the user is logged out: do not tell them to log in again, and do not run a login or write to such a folder in the sandbox, where what is written may be lost without an error. {action} A user who wants sandboxed commands to read one can add its path (such as `~/.aws`) to `sandbox.filesystem.allowRead` in the managed or `--settings` configuration, or turn the list off with `sandbox.credentials.preset` set to `"none"`; where an administrator manages these settings, only they can. That is their decision: do not edit the settings yourself."#, facts.hidden_credential_stores.join(", ")));
+    }
     sections
 }
 
@@ -332,7 +340,11 @@ fn render_active_sandbox_instructions(facts: &NativeSandboxHostFacts) -> String 
             instructions.push(PromptItem::Text("A sandbox denial on a credential, a file or a host that the task does not involve is the boundary above at work: tell the user rather than retrying with `dangerouslyDisableSandbox: true`."));
         }
         instructions.push(PromptItem::Text("Treat each command you execute with `dangerouslyDisableSandbox: true` individually. Even if you have recently run a command with this setting, you should default to running future commands within the sandbox."));
-        instructions.push(PromptItem::Text("Do not suggest adding sensitive paths like ~/.bashrc, ~/.zshrc, ~/.ssh/*, or credential files to the sandbox allowlist."));
+        instructions.push(PromptItem::Text(if facts.hidden_credential_stores.is_empty() || facts.filesystem_policy_relaxed {
+            "Do not suggest adding sensitive paths like ~/.bashrc, ~/.zshrc, ~/.ssh/*, or credential files to the sandbox allowlist."
+        } else {
+            "Do not suggest adding sensitive paths like ~/.bashrc, ~/.zshrc, ~/.ssh/*, or credential files to the sandbox allowlist, except to say how a hidden credential store that the user's own request needs can be opened."
+        }));
     }
 
     if has_network_config {
@@ -367,6 +379,14 @@ fn render_active_sandbox_instructions(facts: &NativeSandboxHostFacts) -> String 
     if facts.platform.as_deref() == Some("macos") && !facts.allow_apple_events {
         instructions.push(PromptItem::Text("Opening an app, file or URL with `open`, or scripting another app with `osascript`, is blocked inside this sandbox (macOS Launch Services and Apple Events are off) and fails with errors such as -10822 (kLSServerCommunicationErr), -54, -600 or \"LSOpenURLsWithRole() failed\". That failure is the sandbox, not a problem with what you built; do not retry it with `dangerouslyDisableSandbox: true`. Tell the user the sandbox blocked it and give them the exact command to run themselves."));
     }
+    if facts.platform.as_deref() == Some("macos") {
+        let guidance = if allow_unsandboxed {
+            "retry as described above for a sandbox-caused failure, and tell the user in the same message that the sandbox hides other processes and that the retry runs without its protection."
+        } else {
+            "tell the user that the sandbox hides it, so the command works only outside the sandbox, without its protection. Give them the exact command to run in their own terminal; leaving the sandbox is their decision, not yours."
+        };
+        instructions.push(PromptItem::Owned(format!(r#"On macOS, a sandboxed command can look into and signal only the processes that it started itself, not those of an earlier command or of the user. `lsof` leaves the others out and prints no error, so an empty `lsof -i :3000` does not mean that the port is free, and `lsof -ti:3000 | xargs kill` can stop nothing and still exit 0. Libraries that ask the system themselves get a permission error (psutil: `AccessDenied`; elsewhere "Operation not permitted"). To find or stop such a process (a server that an earlier command left running, say), {guidance}"#)));
+    }
     instructions.push(PromptItem::Text(if facts.filesystem_policy_relaxed {
         "For temporary files, create a scratch directory with `mktemp -d` and reference it by absolute path. Do NOT assume `$TMPDIR` is set — the sandbox does not export it in this configuration."
     } else {
@@ -376,13 +396,10 @@ fn render_active_sandbox_instructions(facts: &NativeSandboxHostFacts) -> String 
         instructions.push(PromptItem::Text("If a clipboard utility such as `pbcopy`, `xclip`, or `wl-copy` fails inside the sandbox and the user wants the text on their clipboard, put the text in a fenced code block in your response and tell them to run `/copy` (it copies from outside the sandbox; when the picker appears they can select just that block), rather than writing a file for them to copy manually."));
     }
 
-    let mut sections = vec![format!(
-        "## {} Code command sandbox",
-        branding::PRODUCT_NAME
-    )];
+    let mut sections = vec!["## Bash command sandbox".to_owned()];
     if boundary_branch {
         sections.extend([
-            format!("By default, {} Code commands run inside an OS-level sandbox{platform_suffix} applied to each command separately, not to the session as a whole; how it is configured in this session is described below.", branding::PRODUCT_NAME),
+            format!("By default, Bash commands run inside an OS-level sandbox{platform_suffix} applied to each command separately, not to the session as a whole; how it is configured in this session is described below."),
             String::new(),
             SANDBOX_BOUNDARY_NOTE.to_owned(),
             String::new(),
@@ -390,13 +407,13 @@ fn render_active_sandbox_instructions(facts: &NativeSandboxHostFacts) -> String 
         ]);
     } else if facts.filesystem_policy_relaxed {
         sections.extend([
-            format!("By default, {} Code tool commands run in a sandbox. This sandbox controls which network hosts commands may access without an explicit override.", branding::PRODUCT_NAME),
+            "By default, Bash tool commands run in a sandbox. This sandbox controls which network hosts commands may access without an explicit override.".to_owned(),
             String::new(),
             "The sandbox is configured as follows:".to_owned(),
         ]);
     } else {
         sections.extend([
-            format!("By default, {} Code tool commands run in a sandbox. This sandbox controls which directories and network hosts commands may access or modify without an explicit override.", branding::PRODUCT_NAME),
+            "By default, Bash tool commands run in a sandbox. This sandbox controls which directories and network hosts commands may access or modify without an explicit override.".to_owned(),
             String::new(),
             "The sandbox has the following restrictions:".to_owned(),
         ]);
@@ -414,9 +431,7 @@ fn previous_content_matches(previous: Option<&Source>, current_units: &[u16]) ->
     match previous.at_pointer("/content") {
         None => current_units.is_empty(),
         Some(value) if value.is_null() => current_units.is_empty(),
-        Some(_) => previous
-            .string_units("/content")
-            .is_some_and(|previous_units| previous_units == current_units),
+        Some(value) => value.code_units() == Some(current_units),
     }
 }
 
@@ -431,23 +446,54 @@ fn latest_sandbox_attachment<'a>(
     })
 }
 
-fn ingress_attachment(content: String) -> Option<PromptIngressAttachment> {
-    let content_source = string_source(&content);
+pub(super) struct RenderedSandbox {
+    facts: NativeSandboxHostFacts,
+    content: Source,
+}
+
+impl RenderedSandbox {
+    fn resolve(cache: &mut Option<Self>, mut facts: NativeSandboxHostFacts) -> &Self {
+        // Only effective fields participate in rendering. Never retain a copy
+        // of the host's entire settings stack in the reminder cache.
+        facts.settings_layers = Vec::new();
+        facts.sandbox_settings = None;
+        if cache.as_ref().is_none_or(|hit| hit.facts != facts) {
+            *cache = Some(Self::new(facts));
+        }
+        cache.as_ref().expect("rendered on cache miss")
+    }
+
+    fn new(facts: NativeSandboxHostFacts) -> Self {
+        let text = if facts.sandbox_available {
+            render_active_sandbox_instructions(&facts)
+        } else {
+            String::new()
+        };
+        Self {
+            facts,
+            content: string_source(&text),
+        }
+    }
+}
+
+fn ingress_attachment(content: Source, lean: bool) -> Option<PromptIngressAttachment> {
+    let disabled;
+    let body = if content.string_at("") == Some("") {
+        disabled = string_source(SANDBOX_DISABLED_TEXT);
+        &disabled
+    } else {
+        &content
+    };
+    let rendered_body = if lean {
+        body.clone()
+    } else {
+        super::reminders_impl::wrap_system_reminder_source(body)
+    };
     let payload = object(vec![
         ("type", string_source(ATTACHMENT_TYPE)),
-        ("content", content_source),
+        ("content", content),
     ]);
-    let rendered_text = if content.is_empty() {
-        SANDBOX_DISABLED_TEXT.to_owned()
-    } else {
-        content.clone()
-    };
-    let rendered_units = rendered_text.encode_utf16().collect::<Vec<_>>();
-    let message = ConversationMessage::user_meta_js_utf16(
-        MessageId::new(),
-        rendered_text.clone(),
-        rendered_units,
-    );
+    let message = super::reminders_impl::source_user_meta(MessageId::new(), rendered_body);
     let rendered = rendered_system_message(&message)?;
     Some(PromptIngressAttachment {
         message,
@@ -456,8 +502,10 @@ fn ingress_attachment(content: String) -> Option<PromptIngressAttachment> {
     })
 }
 
+#[cfg(test)]
 fn delta_attachment(
     bash_available: bool,
+    lean: bool,
     current_content: Option<String>,
     previous: Option<&Source>,
 ) -> Vec<PromptIngressAttachment> {
@@ -471,7 +519,9 @@ fn delta_attachment(
     if previous_content_matches(previous, &current_units) {
         return Vec::new();
     }
-    ingress_attachment(current_content).into_iter().collect()
+    ingress_attachment(string_source(&current_content), lean)
+        .into_iter()
+        .collect()
 }
 
 impl ConversationOrchestrator {
@@ -484,6 +534,13 @@ impl ConversationOrchestrator {
         if !self.native_prompt_attachments_enabled() {
             return Vec::new();
         }
+        let Ok(policy) = self.current_prompt_policy().await else {
+            return Vec::new();
+        };
+        if !policy.tools.is_native() {
+            return Vec::new();
+        }
+        let lean = crate::prompt::prompt_policy_is_lean(&policy);
         if !self
             .filtered_available_tools()
             .await
@@ -496,20 +553,32 @@ impl ConversationOrchestrator {
             return Vec::new();
         };
         let facts = provider();
-        let current = if facts.sandbox_available {
-            Some(render_active_sandbox_instructions(&facts))
-        } else {
-            Some(String::new())
-        };
-        let previous = {
+        // History is a separate input: a cold resume may already contain
+        // this policy even on the first render in the current process.
+        let mut cache = self
+            .sandbox_render_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rendered = RenderedSandbox::resolve(&mut cache, facts);
+        let units = rendered
+            .content
+            .at_pointer("")
+            .and_then(|v| v.code_units())
+            .expect("sandbox text");
+        {
             let attachments = self
                 .transcript
                 .model_reminder_attachments
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            latest_sandbox_attachment(prior_history, &attachments).cloned()
-        };
-        delta_attachment(true, current, previous.as_ref())
+            let previous = latest_sandbox_attachment(prior_history, &attachments);
+            if previous_content_matches(previous, units) {
+                return Vec::new();
+            }
+        }
+        let content = rendered.content.clone();
+        drop(cache);
+        ingress_attachment(content, lean).into_iter().collect()
     }
 }
 
@@ -527,13 +596,18 @@ mod tests {
     #[test]
     fn bash_gate_and_empty_reset_follow_native_delta_rules() {
         let old = payload("previous sandbox policy");
-        assert!(delta_attachment(false, Some(String::new()), Some(&old)).is_empty());
-        let reset = delta_attachment(true, Some(String::new()), Some(&old));
+        assert!(delta_attachment(false, false, Some(String::new()), Some(&old)).is_empty());
+        let reset = delta_attachment(true, false, Some(String::new()), Some(&old));
         assert_eq!(reset.len(), 1, "a disabled sandbox resets old instructions");
         assert_eq!(reset[0].payload.string_at("/content"), Some(""));
-        assert_eq!(reset[0].message.text_content(), SANDBOX_DISABLED_TEXT);
-        assert!(delta_attachment(true, Some(String::new()), None).is_empty());
-        assert!(delta_attachment(true, Some(String::new()), Some(&payload(""))).is_empty());
+        assert_eq!(
+            reset[0].message.text_content(),
+            format!("<system-reminder>\n{SANDBOX_DISABLED_TEXT}\n</system-reminder>")
+        );
+        let lean = delta_attachment(true, true, Some("policy".to_owned()), None);
+        assert_eq!(lean[0].message.text_content(), "policy");
+        assert!(delta_attachment(true, false, Some(String::new()), None).is_empty());
+        assert!(delta_attachment(true, false, Some(String::new()), Some(&payload(""))).is_empty());
     }
 
     #[test]
@@ -554,9 +628,13 @@ mod tests {
         assert!(latest_sandbox_attachment(&history, &attachments)
             .is_some_and(|latest| latest.string_units("/content")
                 == payload("policy 🧪").string_units("/content")));
-        assert!(delta_attachment(true, Some("policy 🧪".into()), Some(&current)).is_empty());
-        let changed = delta_attachment(true, Some("changed".into()), Some(&current));
+        assert!(delta_attachment(true, false, Some("policy 🧪".into()), Some(&current)).is_empty());
+        let changed = delta_attachment(true, false, Some("changed".into()), Some(&current));
         assert_eq!(changed.len(), 1);
+        assert_eq!(
+            changed[0].message.text_content(),
+            "<system-reminder>\nchanged\n</system-reminder>"
+        );
         assert_eq!(
             changed[0].payload.string_units("/content"),
             Some("changed".encode_utf16().collect::<Vec<_>>())
@@ -588,6 +666,7 @@ mod tests {
             ),
             allow_unix_sockets: None,
             ignore_violations: None,
+            hidden_credential_stores: vec![],
             sandbox_settings: Some(Source::parse(r#"{"enabled":true}"#).unwrap()),
             allow_unsandboxed_commands: false,
             allow_apple_events: false,
@@ -609,10 +688,32 @@ mod tests {
         assert!(rendered.contains("example.invalid"));
         assert!(rendered.contains("dangerouslyDisableSandbox` parameter is disabled"));
         assert!(rendered.contains("Apple Events"));
+
+        let mut cache = None;
+        let first = RenderedSandbox::resolve(&mut cache, facts.clone());
+        assert_eq!(first.content.string_at(""), Some(rendered.as_str()));
+        let bytes = first.content.string_at("").unwrap().as_ptr();
+        let hit = RenderedSandbox::resolve(&mut cache, facts.clone());
+        assert_eq!(bytes, hit.content.string_at("").unwrap().as_ptr());
+        let mut changed = facts;
+        changed.allow_apple_events = true;
+        let updated = RenderedSandbox::resolve(&mut cache, changed.clone());
+        assert!(!updated
+            .content
+            .string_at("")
+            .unwrap()
+            .contains("Apple Events"));
+        changed.sandbox_available = false;
+        assert_eq!(
+            RenderedSandbox::resolve(&mut cache, changed)
+                .content
+                .string_at(""),
+            Some("")
+        );
     }
 
     #[test]
-    fn active_renderer_matches_pinned_native_source_goldens() {
+    fn unchanged_sections_keep_the_source_utf16_and_js_ordering_goldens() {
         let goldens: HashMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/native_sandbox_instructions_295_goldens.json"
@@ -642,6 +743,7 @@ mod tests {
                     ignore_violations: Some(
                         Source::parse(r#"{"Bash":["/workspace/project/generated"]}"#).unwrap(),
                     ),
+                    hidden_credential_stores: vec![],
                     sandbox_settings: None,
                     allow_unsandboxed_commands: true,
                     allow_apple_events: false,
@@ -675,6 +777,7 @@ mod tests {
                     ),
                     allow_unix_sockets: None,
                     ignore_violations: None,
+                    hidden_credential_stores: vec![],
                     sandbox_settings: None,
                     allow_unsandboxed_commands: false,
                     allow_apple_events: true,
@@ -709,6 +812,7 @@ mod tests {
                     ),
                     allow_unix_sockets: Some(Source::parse("[]").unwrap()),
                     ignore_violations: Some(Source::parse("{}").unwrap()),
+                    hidden_credential_stores: vec![],
                     sandbox_settings: None,
                     allow_unsandboxed_commands: true,
                     allow_apple_events: true,
@@ -742,6 +846,7 @@ mod tests {
                     ),
                     allow_unix_sockets: None,
                     ignore_violations: None,
+                    hidden_credential_stores: vec![],
                     sandbox_settings: None,
                     allow_unsandboxed_commands: false,
                     allow_apple_events: false,
@@ -778,6 +883,7 @@ mod tests {
                         )
                         .unwrap(),
                     ),
+                    hidden_credential_stores: vec![],
                     sandbox_settings: None,
                     allow_unsandboxed_commands: false,
                     allow_apple_events: true,
@@ -798,14 +904,190 @@ mod tests {
 
         assert_eq!(goldens.len(), cases.len());
         for (name, facts) in cases {
+            // Keep checking every unchanged byte of the older branch matrix.
+            // The two updated opening lines and the added process-visibility
+            // bullet are checked against the signed 2.1.347 CLI below.
+            let expected = goldens[name]
+                .replacen(
+                    "## LingXi Code command sandbox",
+                    "## Bash command sandbox",
+                    1,
+                )
+                .replacen("By default, LingXi Code", "By default, Bash", 1);
+            let rendered = render_active_sandbox_instructions(&facts);
+            let unchanged = rendered
+                .lines()
+                .filter(|line| !line.starts_with(" - On macOS, a sandboxed command can look into"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(unchanged, expected, "{name}");
+        }
+    }
+
+    fn replay_347(row: &serde_json::Value, live: bool) {
+        use sha2::{Digest, Sha256};
+        let name = row["name"].as_str().unwrap();
+        let settings = &row["settings"];
+        let relaxed = settings["filesystem"]["disabled"] == true;
+        let mut stores = vec![
+            "SSH",
+            "AWS",
+            "Google Cloud",
+            "Azure",
+            "Okta",
+            "Vault",
+            "Terraform",
+            "GnuPG",
+            "Claude Code sign-in tokens",
+        ];
+        if settings["credentials"]["preset"] == "none" || relaxed {
+            stores.clear();
+        } else if name == "partial" {
+            stores.drain(..3);
+        }
+        let mut read = serde_json::json!({"denyOnly":[],"allowWithinDeny":[]});
+        let mut write = serde_json::json!({"allowOnly":[".","/sandbox/tmp/"],"denyWithinAllow":[]});
+        if live {
+            let filesystem = row["filesystem"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("Filesystem: ")
+                .unwrap();
+            if relaxed {
+                let paths = filesystem
+                    .split_once("not enforced here: ")
+                    .unwrap()
+                    .1
+                    .split_once(". Leave ")
+                    .unwrap()
+                    .0;
+                read["denyOnly"] = serde_json::from_str(paths).unwrap();
+            } else {
+                let fs: serde_json::Value = serde_json::from_str(filesystem).unwrap();
+                read = fs["read"].clone();
+                write = fs["write"].clone();
+                // Expand the omitted tail to exercise the real cap and marker.
+                let list = write["denyWithinAllow"].as_array_mut().unwrap();
+                if list.len() == 51 {
+                    let marker = list.pop().unwrap();
+                    let count: usize = marker
+                        .as_str()
+                        .unwrap()
+                        .split_whitespace()
+                        .nth(2)
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    list.extend((0..count).map(|i| serde_json::json!(format!("unprinted-{i}"))));
+                }
+            }
+        }
+        let mut network = serde_json::json!({"allowedHosts":[]});
+        if let Some(denied) = settings["network"].get("deniedDomains") {
+            network["deniedHosts"] = denied.clone();
+        }
+        let source = |value: &serde_json::Value| Source::parse(&value.to_string()).unwrap();
+        let facts = NativeSandboxHostFacts {
+            sandbox_available: true,
+            filesystem_read: source(&read),
+            filesystem_write: source(&write),
+            network_restriction_config: Some(source(&network)),
+            allow_unix_sockets: settings["network"].get("allowUnixSockets").map(source),
+            ignore_violations: settings.get("ignoreViolations").map(source),
+            sandbox_settings: Some(source(settings)),
+            hidden_credential_stores: stores.into_iter().map(str::to_owned).collect(),
+            allow_unsandboxed_commands: settings["allowUnsandboxedCommands"] != false,
+            allow_apple_events: settings["allowAppleEvents"] == true,
+            allow_local_binding: settings["network"]["allowLocalBinding"] == true,
+            platform: Some("macos".into()),
+            auto_mode: false,
+            filesystem_policy_relaxed: relaxed,
+            temp_paths: vec!["/sandbox/tmp/".into()],
+            boundary_note_enabled: true,
+            command_network_lists_offered: settings["network"]["strictAllowlist"] != true,
+            sandbox_command_changes_settings: false,
+            interactive_session: false,
+            session_kind_present: false,
+            settings_layers: vec![],
+        };
+        let rendered = render_active_sandbox_instructions(&facts);
+        let filesystem = rendered
+            .lines()
+            .find(|line| line.starts_with("Filesystem: "))
+            .unwrap();
+        let compared = if live {
+            // A relaxed policy names the active product. Compare under the
+            // captured host identity while retaining product branding at runtime.
+            rendered.replace(
+                &format!("Leave {} Code's own settings", branding::PRODUCT_NAME),
+                "Leave Claude Code's own settings",
+            )
+        } else {
+            rendered.replace(filesystem, "Filesystem: <host>")
+        };
+        if live {
             assert_eq!(
-                render_active_sandbox_instructions(&facts),
-                goldens
-                    .get(name)
-                    .map(String::as_str)
-                    .unwrap_or_else(|| panic!("missing source golden: {name}")),
-                "Native source output changed for {name}",
+                compared.len(),
+                row["bytes"].as_u64().unwrap() as usize,
+                "{name}"
             );
+        }
+        assert_eq!(
+            format!("{:x}", Sha256::digest(compared.as_bytes())),
+            row["sha256"].as_str().unwrap(),
+            "{name}"
+        );
+    }
+
+    #[test]
+    fn sandbox_347_resume_reemits_only_changed_state_and_the_native_disabled_message() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../scripts/tests/fixtures/sandbox_347.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            Some(SANDBOX_DISABLED_TEXT),
+            fixture["disabledReminder"].as_str()
+        );
+        for path in fixture["resume"].as_array().unwrap() {
+            let mut previous = None;
+            let mut count = 0;
+            for (i, enabled) in path["states"].as_array().unwrap().iter().enumerate() {
+                let text = if enabled == true { "active" } else { "" };
+                let changes =
+                    delta_attachment(true, false, Some(text.to_owned()), previous.as_ref());
+                if let Some(change) = changes.first() {
+                    previous =
+                        Some(Source::parse(&change.payload.to_json_string().unwrap()).unwrap());
+                }
+                count += changes.len();
+                assert_eq!(path["counts"][i], count);
+            }
+        }
+    }
+
+    #[test]
+    fn sandbox_347_signed_cli_reminder_digests() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../scripts/tests/fixtures/sandbox_347.json"
+        ))
+        .unwrap();
+        let rows = fixture["reminders"].as_array().unwrap();
+        assert_eq!(rows.len(), 10);
+        for row in rows {
+            replay_347(row, false);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires fresh macOS captures from scripts/tests/sandbox_347_oracle.mjs"]
+    fn sandbox_347_live_reminder_digests() {
+        let file = std::env::var_os("SANDBOX_347_CAPTURE").expect("path to live.json");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(rows.len(), 10);
+        for row in rows {
+            replay_347(&row, true);
         }
     }
 
@@ -820,6 +1102,7 @@ mod tests {
             ),
             allow_unix_sockets: None,
             ignore_violations: None,
+            hidden_credential_stores: vec![],
             sandbox_settings: None,
             allow_unsandboxed_commands: false,
             allow_apple_events: true,
@@ -856,9 +1139,18 @@ mod tests {
         );
         let cold = crate::resume::model_reminder_attachments_from_messages(&[row]);
         assert_eq!(cold[&row_id].string_at("/type"), Some(ATTACHMENT_TYPE));
-        assert!(delta_attachment(true, Some("policy 🧪".into()), Some(&cold[&row_id])).is_empty());
+        assert!(
+            delta_attachment(true, false, Some("policy 🧪".into()), Some(&cold[&row_id]))
+                .is_empty()
+        );
         assert_eq!(
-            delta_attachment(true, Some("next policy".into()), Some(&cold[&row_id])).len(),
+            delta_attachment(
+                true,
+                false,
+                Some("next policy".into()),
+                Some(&cold[&row_id])
+            )
+            .len(),
             1
         );
     }

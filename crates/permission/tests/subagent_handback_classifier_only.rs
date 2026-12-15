@@ -39,7 +39,7 @@ impl PermissionGate for NoPrompt {
 struct ScriptedQueries {
     replies: Mutex<VecDeque<Result<Reply, QueryError>>>,
     captured: Mutex<Vec<Query>>,
-    reports: Mutex<Vec<ClassifierOnlyReviewRequest>>,
+    reports: Mutex<Vec<ClassifierOnlyReviewRequest<'static>>>,
 }
 
 #[async_trait]
@@ -66,16 +66,24 @@ impl LoopPermissionClassifier for ScriptedQueries {
     }
     async fn classify_report(
         &self,
-        request: &ClassifierOnlyReviewRequest,
+        request: &ClassifierOnlyReviewRequest<'_>,
         _: &[lingxi_core::types::utf16_json::Utf16JsonProjection],
     ) -> Option<ReportReview> {
-        self.reports.lock().unwrap().push(request.clone());
+        self.reports
+            .lock()
+            .unwrap()
+            .push(ClassifierOnlyReviewRequest {
+                transcript: std::borrow::Cow::Owned(request.transcript.to_vec()),
+                action: request.action.clone(),
+            });
         permission::handback_review::report_review(
             loop_llm::classify_detailed(
                 self,
                 "SubagentHandback",
                 vec![
-                    serde_json::to_string(&request.transcript).unwrap().into(),
+                    serde_json::to_string(request.transcript.as_ref())
+                        .unwrap()
+                        .into(),
                     request.action.clone().into(),
                 ],
             )
@@ -119,12 +127,13 @@ fn rule(source: PermissionRuleSource, behavior: PermissionBehavior, name: &str) 
     }
 }
 
-fn request() -> ClassifierOnlyReviewRequest {
+fn request() -> ClassifierOnlyReviewRequest<'static> {
     ClassifierOnlyReviewRequest {
         transcript: vec![lingxi_core::types::ConversationMessage::user(
             lingxi_core::types::MessageId::new(),
             "child task instructions".into(),
-        )],
+        )]
+        .into(),
         action: handback_classifier_input("the child's complete report"),
     }
 }

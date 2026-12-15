@@ -155,7 +155,18 @@ pub fn read_settings_layer_snapshot(
         });
     }
 
-    let source = std::str::from_utf8(&bytes).map_err(|error| {
+    parse_settings_layer_snapshot(&bytes).map(Some)
+}
+
+/// Apply the normal layer validation to a file snapshot already read by the host.
+/// Returns an error for oversized, malformed or non-object sources.
+pub fn parse_settings_layer_snapshot(bytes: &[u8]) -> Result<SettingsLayerSnapshot, SettingsError> {
+    if bytes.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(SettingsError::SchemaViolation(
+            "settings file too large".into(),
+        ));
+    }
+    let source = std::str::from_utf8(bytes).map_err(|error| {
         SettingsError::SchemaViolation(format!("settings source is not UTF-8: {error}"))
     })?;
     let projection = Utf16JsonProjection::parse(source)
@@ -165,13 +176,13 @@ pub fn read_settings_layer_snapshot(
             "settings source must be a JSON object".into(),
         ));
     }
-    let admitted = serde_json::from_slice::<SettingsJson>(&bytes)
+    let admitted = serde_json::from_slice::<SettingsJson>(bytes)
         .ok()
         .filter(|settings| settings.validate().is_ok());
-    Ok(Some(SettingsLayerSnapshot {
+    Ok(SettingsLayerSnapshot {
         projection,
         admitted,
-    }))
+    })
 }
 
 /// Read one exact source projection without requiring the typed Rust settings

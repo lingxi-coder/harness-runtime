@@ -88,6 +88,7 @@ fn facts() -> NativeSandboxHostFacts {
         network_restriction_config: None,
         allow_unix_sockets: None,
         ignore_violations: None,
+        hidden_credential_stores: vec![],
         sandbox_settings: None,
         allow_unsandboxed_commands: false,
         allow_apple_events: false,

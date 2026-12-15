@@ -177,7 +177,7 @@ impl TaskRegistryHandle for ReportingRegistry {
 struct ReportingGate {
     review: ReportReview,
     auto: AtomicBool,
-    requests: Mutex<Vec<ClassifierOnlyReviewRequest>>,
+    requests: Mutex<Vec<ClassifierOnlyReviewRequest<'static>>>,
 }
 
 impl ReportingGate {
@@ -215,7 +215,7 @@ impl PermissionGate for ReportingGate {
         input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         context: &PermissionCheckContext,
         policy: ClassifierOnlyPolicy,
-        request: &ClassifierOnlyReviewRequest,
+        request: &ClassifierOnlyReviewRequest<'_>,
     ) -> Result<ClassifierOnlyOutcome, PermissionAbort> {
         assert_eq!(name, HANDBACK_TOOL_NAME);
         assert_eq!(policy.on_block, ClassifierOnlyOnBlock::Flag);
@@ -224,7 +224,13 @@ impl PermissionGate for ReportingGate {
             "Bubble inherits the enforcing live mode instead of pinning a launch-time Auto override"
         );
         assert!(input.get_property("recipient").is_none());
-        self.requests.lock().unwrap().push(request.clone());
+        self.requests
+            .lock()
+            .unwrap()
+            .push(ClassifierOnlyReviewRequest {
+                transcript: std::borrow::Cow::Owned(request.transcript.to_vec()),
+                action: request.action.clone(),
+            });
         Ok(ClassifierOnlyOutcome {
             permission: PermissionOutcome::Allow {
                 updated_input: None,

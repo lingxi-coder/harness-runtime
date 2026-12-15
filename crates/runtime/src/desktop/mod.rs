@@ -71,6 +71,7 @@ pub use policy_helpers::{
     PolicyHelperStartupError, PolicySemanticWorkerProbe,
 };
 pub use prompt_directories::{PromptDirectoryCapabilities, PromptDirectoryRegistration};
+mod sandbox_policy;
 mod sandbox_runner;
 pub mod session_agents;
 pub mod session_state;
@@ -6824,7 +6825,9 @@ pub use permission_config::managed_otel_env_overrides;
 use permission_config::model_provenance_for_config;
 pub use permission_config::platform_in_enabled_list;
 use permission_config::ripgrep_override;
+#[cfg(test)]
 use permission_config::sandbox_auto_allow_from_settings_tiers;
+#[cfg(test)]
 use permission_config::sandbox_runtime_config_from_settings_tiers;
 use permission_config::should_enforce_permissions;
 use permission_config::strict_allowlist_override;

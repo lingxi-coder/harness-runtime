@@ -35,7 +35,7 @@ pub trait LoopPermissionClassifier: Send + Sync {
     /// offline table, or completed-work handoff verdict cannot stand in for it.
     async fn classify_report(
         &self,
-        request: &lingxi_core::host::permission_gate::ClassifierOnlyReviewRequest,
+        request: &lingxi_core::host::permission_gate::ClassifierOnlyReviewRequest<'_>,
         deny_rules: &[Utf16JsonProjection],
     ) -> Option<lingxi_core::host::handback::ReportReview> {
         let _ = (request, deny_rules);

@@ -867,6 +867,7 @@ mod tests {
         });
         // Force the Sandbox branch: available sandbox + no excluded commands.
         ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
         ctx.sandbox_runtime.excluded_commands = vec![];
         ctx.session_cwd
             .swap(std::path::PathBuf::from("/tmp"), ctx.trusted_dirs());

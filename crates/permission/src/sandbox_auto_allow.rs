@@ -33,20 +33,22 @@
 /// `bashToolHasPermission`'s sandbox-auto-allow guard reads. Construct one at
 /// the engine boot site from the real `SandboxRuntimeConfig` and attach it via
 /// [`crate::policy::PermissionPolicy::with_sandbox_runtime`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct SandboxAutoAllowConfig {
     /// `SandboxRuntimeConfig.enabled` — master sandbox toggle
     /// (`SandboxManager.isSandboxingEnabled()`). When `false`, the auto-allow
     /// branch never fires.
     pub enabled: bool,
     /// `SandboxRuntimeConfig.autoAllowBashIfSandboxed`
-    /// (`SandboxManager.isAutoAllowBashIfSandboxedEnabled()`, default `true` in
-    /// claude-code). When `false`, a sandboxable command is NOT auto-allowed.
+    /// (`SandboxManager.isAutoAllowBashIfSandboxedEnabled()`, default `false` in
+    /// 2.1.347). When `false`, a sandboxable command is NOT auto-allowed.
     pub auto_allow_bash_if_sandboxed: bool,
     /// `SandboxRuntimeConfig.excludedCommands` — commands that run OUTSIDE the
     /// sandbox even when enabled (e.g. `bazel`, `make`). A command matching any
     /// of these is NOT sandboxed, so it is NOT auto-allowed.
     pub excluded_commands: Vec<String>,
+    // Unavailable backends stay off even if the session toggle is set.
+    live: Option<(bool, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 impl SandboxAutoAllowConfig {
@@ -62,7 +64,25 @@ impl SandboxAutoAllowConfig {
             enabled,
             auto_allow_bash_if_sandboxed,
             excluded_commands,
+            live: None,
         }
+    }
+
+    /// Follow the same session switch the execution host uses.
+    #[must_use]
+    pub fn with_live_toggle(
+        mut self,
+        available: bool,
+        toggle: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.live = Some((available, toggle));
+        self
+    }
+
+    /// A side conversation has its own frozen execution switch.
+    pub fn detach_toggle(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        self.live = None;
     }
 
     /// Would `command` be sandbox-wrapped under this config? — 1:1 with
@@ -73,7 +93,13 @@ impl SandboxAutoAllowConfig {
     /// sandboxed (returns `true` whenever enabled).
     #[must_use]
     pub fn would_sandbox(&self, command: &str) -> bool {
-        if !self.enabled {
+        let enabled = self
+            .live
+            .as_ref()
+            .map_or(self.enabled, |(available, toggle)| {
+                *available && toggle.load(std::sync::atomic::Ordering::Acquire)
+            });
+        if !enabled || command.is_empty() {
             return false;
         }
         if self.excluded_commands.is_empty() {
@@ -102,10 +128,7 @@ impl SandboxAutoAllowConfig {
     /// where CC falls through to the ordinary prompt flow (PERM-SBX-BAU-01).
     #[must_use]
     pub fn auto_allows(&self, command: &str) -> bool {
-        self.enabled
-            && self.auto_allow_bash_if_sandboxed
-            && self.would_sandbox(command)
-            && !bau_refuses(command)
+        self.auto_allow_bash_if_sandboxed && self.would_sandbox(command) && !bau_refuses(command)
     }
 
     /// claude-code `WOg` — the STRICT static sandbox auto-allow gate that CC
@@ -133,7 +156,7 @@ impl SandboxAutoAllowConfig {
     pub fn wog_allows_when_too_complex(&self, command: &str, reason: &str) -> bool {
         // WOg guard (0): the C6/enabled conjunction (== auto_allows's first three
         // conjuncts). `would_sandbox` subsumes the `oLg` excluded-commands check.
-        if !(self.enabled && self.auto_allow_bash_if_sandboxed && self.would_sandbox(command)) {
+        if !(self.auto_allow_bash_if_sandboxed && self.would_sandbox(command)) {
             return false;
         }
         wog_static_passes(command, reason)
@@ -658,6 +681,25 @@ mod tests {
             true,
             excluded.iter().map(|s| (*s).to_string()).collect(),
         )
+    }
+
+    #[test]
+    fn live_sandbox_approval_tracks_toggle_backend_and_exclusions() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        let toggle = Arc::new(AtomicBool::new(false));
+        let base = SandboxAutoAllowConfig::new(false, true, vec!["build:*".into()]);
+        let live = base.clone().with_live_toggle(true, toggle.clone());
+        let unavailable = base.with_live_toggle(false, toggle.clone());
+        assert!(!live.auto_allows("printf ok"));
+        toggle.store(true, Ordering::Release);
+        assert!(live.auto_allows("printf ok"));
+        assert!(!live.auto_allows("build project"));
+        assert!(!unavailable.auto_allows("printf ok"));
+        toggle.store(false, Ordering::Release);
+        assert!(!live.would_sandbox("printf ok"));
     }
 
     #[test]
