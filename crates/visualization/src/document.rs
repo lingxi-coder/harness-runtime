@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -283,7 +284,12 @@ fn uses_d3(fragment: &str) -> bool {
 #[must_use]
 pub fn render_content_document(params: &DocumentParams<'_>) -> String {
     let asset_base = asset_source(params.origin);
-    let runtime = RUNTIME_TEMPLATE
+    let template = if uses_lucide(params.fragment) {
+        std::borrow::Cow::Borrowed(RUNTIME_TEMPLATE)
+    } else {
+        std::borrow::Cow::Owned(RUNTIME_TEMPLATE.replacen(LUCIDE_TAG, "", 1))
+    };
+    let runtime = template
         .replace(ASSET_BASE_PLACEHOLDER, &asset_base)
         .replacen(FRAGMENT_PLACEHOLDER, params.fragment, 1);
     let theme = params.theme.sanitized();
@@ -321,7 +327,7 @@ pub fn render_content_document(params: &DocumentParams<'_>) -> String {
 
 /// Whether the fragment draws Lucide icons (`data-lucide`, `lucide.…`).
 fn uses_lucide(fragment: &str) -> bool {
-    fragment.contains("lucide")
+    fragment.contains("lucide") || fragment.contains("createIcons")
 }
 
 /// A bundled library's source, for inlining.
@@ -330,9 +336,17 @@ fn library(path: &str) -> &'static str {
     std::str::from_utf8(asset.bytes).expect("bundled libraries are UTF-8")
 }
 
-fn inline_script(path: &str) -> String {
-    format!("<script>{}</script>", library(path))
-}
+// Split the fixed upstream layout once. Never search the fragment or an
+// inlined library for placeholders when exporting an app.
+static STANDALONE_PARTS: LazyLock<[&str; 5]> = LazyLock::new(|| {
+    let (prefix, rest) = RUNTIME_TEMPLATE
+        .split_once(FRAGMENT_PLACEHOLDER)
+        .expect("fragment slot");
+    let (core, rest) = rest.split_once(FLOATING_UI_CORE_TAG).expect("core slot");
+    let (dom, rest) = rest.split_once(FLOATING_UI_DOM_TAG).expect("DOM slot");
+    let (icons, suffix) = rest.split_once(LUCIDE_TAG).expect("Lucide slot");
+    [prefix, core, dom, icons, suffix]
+});
 
 /// The complete document of an app saved from a visualization.
 ///
@@ -345,46 +359,61 @@ fn inline_script(path: &str) -> String {
 /// the document is a copy of the bundled libraries.
 #[must_use]
 pub fn render_standalone_document(title: &str, fragment: &str, boot: &str) -> String {
-    let lucide = if uses_lucide(fragment) {
-        format!(
-            "<script id=\"codex-visualization-lucide\">{}</script>",
-            library("/asset/lucide.min.js")
-        )
-    } else {
-        String::new()
-    };
-    // The fragment goes in last, so markup in it is never mistaken for one
-    // of the template's library loads.
-    let runtime = RUNTIME_TEMPLATE
-        .replacen(
-            FLOATING_UI_CORE_TAG,
-            &inline_script("/asset/floating-ui.core.umd.min.js"),
-            1,
-        )
-        .replacen(
-            FLOATING_UI_DOM_TAG,
-            &inline_script("/asset/floating-ui.dom.umd.min.js"),
-            1,
-        )
-        .replacen(LUCIDE_TAG, &lucide, 1)
-        .replacen(FRAGMENT_PLACEHOLDER, fragment, 1);
+    let [prefix, core, dom, icons, suffix] = *STANDALONE_PARTS;
     let d3 = if uses_d3(fragment) {
-        inline_script(&format!("{ASSET_PATH}{}", assets::D3))
+        ["<script>", library("/asset/d3.min.js"), "</script>"]
     } else {
-        String::new()
+        [""; 3]
     };
-    format!(
+    let lucide = if uses_lucide(fragment) {
+        [
+            "<script id=\"codex-visualization-lucide\">",
+            library("/asset/lucide.min.js"),
+            "</script>",
+        ]
+    } else {
+        [""; 3]
+    };
+    // concat reserves the sum of the slice lengths before copying any bytes.
+    [
         "<!doctype html><html><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
 <meta name=\"referrer\" content=\"no-referrer\">\
-<title>{title}</title><style>{css}\n{APP_FRAME_CSS}</style>\
-<script>window.__lingxiAppBoot={boot};</script>\
-<script>{app_runtime}</script>{d3}<!--\n{notices}--></head><body>{runtime}</body></html>",
-        title = escape_html(title),
-        css = assets::VISUALIZE_CSS,
-        app_runtime = assets::APP_RUNTIME_JS,
-        notices = assets::third_party_notices(),
-    )
+<title>",
+        &escape_html(title),
+        "</title><style>",
+        assets::VISUALIZE_CSS,
+        "\n",
+        APP_FRAME_CSS,
+        "</style><script>window.__lingxiAppBoot=",
+        boot,
+        ";</script><script>",
+        assets::APP_RUNTIME_JS,
+        "</script>",
+        d3[0],
+        d3[1],
+        d3[2],
+        "<!--\n",
+        &assets::third_party_notices(),
+        "--></head><body>",
+        prefix,
+        fragment,
+        core,
+        "<script>",
+        library("/asset/floating-ui.core.umd.min.js"),
+        "</script>",
+        dom,
+        "<script>",
+        library("/asset/floating-ui.dom.umd.min.js"),
+        "</script>",
+        icons,
+        lucide[0],
+        lucide[1],
+        lucide[2],
+        suffix,
+        "</body></html>",
+    ]
+    .concat()
 }
 
 #[cfg(test)]
@@ -425,7 +454,7 @@ mod tests {
         assert!(html.starts_with("<!doctype html><html lang=\"zh-CN\" data-theme=\"dark\">"));
         assert!(html.contains(".viz-controls"), "canonical control styles");
         assert!(html.contains("lingxi-viz://visualization/asset/floating-ui.dom.umd.min.js"));
-        assert!(html.contains("lingxi-viz://visualization/asset/lucide.min.js"));
+        assert!(!html.contains("/asset/lucide.min.js"));
         assert!(html.contains("<canvas id=\"chart\"></canvas>"));
         assert!(html.contains("globalThis.chartRendered = true"));
         assert!(html.contains("Content-Security-Policy"));
@@ -443,6 +472,17 @@ mod tests {
             !html.contains(assets::D3),
             "D3 loads only for fragments that use it"
         );
+    }
+
+    #[test]
+    fn icon_documents_keep_the_library_for_static_and_dynamic_calls() {
+        for fragment in [
+            "<i data-lucide='search'></i>",
+            "<script>box.setAttribute('data-lucide', name)</script>",
+            "<script>window['lu' + 'cide']?.createIcons()</script>",
+        ] {
+            assert!(document(fragment).contains("lingxi-viz://visualization/asset/lucide.min.js"));
+        }
     }
 
     #[test]
@@ -554,6 +594,58 @@ mod tests {
         assert!(!html.contains("<script id=\"codex-visualization-lucide\""));
         assert!(html.contains(library("/asset/floating-ui.dom.umd.min.js")));
         assert!(html.contains("<p>plain</p>"));
+    }
+
+    #[test]
+    fn standalone_export_matches_the_original_layout_for_all_library_combinations() {
+        for (d3, icons) in [(false, false), (false, true), (true, false), (true, true)] {
+            let fragment = format!(
+                "<p>{}{}{}{FRAGMENT_PLACEHOLDER}{FLOATING_UI_CORE_TAG}</p>",
+                if d3 { "d3 " } else { "" },
+                if icons { LUCIDE_TAG } else { "" },
+                ASSET_BASE_PLACEHOLDER,
+            );
+            let script = |path| format!("<script>{}</script>", library(path));
+            let lucide = if icons {
+                format!(
+                    "<script id=\"codex-visualization-lucide\">{}</script>",
+                    library("/asset/lucide.min.js")
+                )
+            } else {
+                String::new()
+            };
+            let body = RUNTIME_TEMPLATE
+                .replacen(
+                    FLOATING_UI_CORE_TAG,
+                    &script("/asset/floating-ui.core.umd.min.js"),
+                    1,
+                )
+                .replacen(
+                    FLOATING_UI_DOM_TAG,
+                    &script("/asset/floating-ui.dom.umd.min.js"),
+                    1,
+                )
+                .replacen(LUCIDE_TAG, &lucide, 1)
+                .replacen(FRAGMENT_PLACEHOLDER, &fragment, 1);
+            let expected = format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
+<meta name=\"referrer\" content=\"no-referrer\">\
+<title>x &amp; y</title><style>{}\n{APP_FRAME_CSS}</style>\
+<script>window.__lingxiAppBoot={BOOT};</script>\
+<script>{}</script>{}<!--\n{}--></head><body>{body}</body></html>",
+                assets::VISUALIZE_CSS,
+                assets::APP_RUNTIME_JS,
+                if d3 {
+                    script("/asset/d3.min.js")
+                } else {
+                    String::new()
+                },
+                assets::third_party_notices()
+            );
+            let actual = render_standalone_document("x & y", &fragment, BOOT);
+            assert!(actual == expected, "d3={d3} icons={icons}");
+        }
     }
 
     #[test]

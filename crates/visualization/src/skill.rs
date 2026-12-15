@@ -1,11 +1,41 @@
 //! Skill text for inline visualizations.
 //!
-//! `visualize` is the workflow. One Markdown source serves every host; the
-//! host's shell tool name is substituted when it has one, and that optional
-//! validation step disappears when it does not. This skill does not register
-//! another page or app workflow.
+//! The bundled command has no on-disk skill root. Keep its offline rendering
+//! and Dataset guidance self-contained. The optional validation step names
+//! the host's shell tool only when that tool is available.
 
 const SKILL: &str = include_str!("../assets/skill/SKILL.md");
+const DATASET_MARKER: &str = "<!-- dataset-reference -->\n";
+
+fn sections() -> (&'static str, &'static str) {
+    SKILL
+        .split_once(DATASET_MARKER)
+        .expect("missing Dataset reference")
+}
+
+/// Explicit topic lookup works without a skill directory on both mobile and desktop.
+#[must_use]
+pub fn dataset_guide(request: &str) -> Option<&'static str> {
+    let needs_data = request
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| {
+            ["dataset", "datasets", "teamvisualization", "channel", "dm"]
+                .iter()
+                .any(|key| word.eq_ignore_ascii_case(key))
+        })
+        || [
+            "数据集",
+            "频道",
+            "私聊",
+            "共享卡片",
+            "lingxi.data",
+            "共享数据",
+            "绑定数据",
+        ]
+        .iter()
+        .any(|key| request.contains(key));
+    needs_data.then(|| sections().1)
+}
 const SHELL_TOOL: &str = "{{SHELL_TOOL}}";
 const IF_SHELL: &str = "<!-- if-shell -->\n";
 const END_IF_SHELL: &str = "<!-- end-if-shell -->\n";
@@ -17,8 +47,8 @@ pub const SKILL_NAME: &str = "visualize";
 /// `shell_tool` (`Bash` on desktop, `Shell` on mobile), or none.
 #[must_use]
 pub fn skill_markdown(shell_tool: Option<&str>) -> String {
-    let mut out = String::with_capacity(SKILL.len());
-    let mut rest = SKILL;
+    let (mut rest, _) = sections();
+    let mut out = String::with_capacity(rest.len());
     while let Some(start) = rest.find(IF_SHELL) {
         out.push_str(&rest[..start]);
         let after = &rest[start + IF_SHELL.len()..];
@@ -100,6 +130,45 @@ mod tests {
         for markdown in [skill_markdown(Some("Shell")), skill_markdown(None)] {
             assert!(!markdown.contains("```!"));
             assert!(!markdown.contains("!`"));
+        }
+    }
+
+    #[test]
+    fn dataset_guide_is_only_loaded_for_related_requests() {
+        for request in ["", "compare latency", "画饼图", "datasetting"] {
+            assert!(dataset_guide(request).is_none());
+        }
+        for request in [
+            "datasets",
+            "Dataset",
+            "频道库存",
+            "数据集",
+            "DM",
+            "lingxi.data",
+        ] {
+            let guide = dataset_guide(request).unwrap();
+            assert!(guide.contains("lingxi.data.watch("));
+            assert!(guide.contains("lingxi.data.patch("));
+        }
+        assert!(!skill_markdown(None).contains("saveEdit("));
+    }
+
+    #[test]
+    fn example_fragments_pass_the_offline_publisher_on_every_host() {
+        for shell in [None, Some("Bash"), Some("Shell")] {
+            let markdown = skill_markdown(shell) + dataset_guide("datasets").unwrap();
+            let mut examples = markdown.split("\n```html\n").skip(1).peekable();
+            assert!(examples.peek().is_some(), "missing runnable widget example");
+            for example in examples {
+                let (html, _) = example.split_once("\n```").expect("closed HTML fence");
+                assert_eq!(
+                    crate::checks::check_fragment(html),
+                    crate::checks::FragmentReport::default(),
+                    "invalid example for {shell:?}"
+                );
+                assert!(!html.contains("window.openai"));
+                assert!(!html.contains("document.currentScript"));
+            }
         }
     }
 

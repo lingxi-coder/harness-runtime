@@ -87,11 +87,6 @@ fn tag_present(lower: &str, tag: &str) -> bool {
     })
 }
 
-/// Line number (1-based) of a byte offset, for messages.
-fn line_of(text: &str, offset: usize) -> usize {
-    text[..offset].bytes().filter(|&b| b == b'\n').count() + 1
-}
-
 /// Check a fragment for the rules every host enforces.
 #[must_use]
 pub fn check_fragment(fragment: &str) -> FragmentReport {
@@ -114,6 +109,16 @@ pub fn check_fragment_with_limit(fragment: &str, max_bytes: usize) -> FragmentRe
         return report;
     }
     let lower = fragment.to_ascii_lowercase();
+    let newlines = std::cell::OnceCell::new();
+    let line_of = |offset| {
+        let offsets = newlines.get_or_init(|| {
+            fragment
+                .match_indices('\n')
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        });
+        offsets.partition_point(|&i| i < offset) + 1
+    };
 
     for tag in ["!doctype", "html", "head", "body"] {
         if tag_present(&lower, tag) {
@@ -130,28 +135,28 @@ pub fn check_fragment_with_limit(fragment: &str, max_bytes: usize) -> FragmentRe
             let rest = lower[at + attribute.len()..].trim_start();
             if let Some(value) = rest.strip_prefix('=') {
                 if is_external(value) {
-                    external.push(format!("line {}: {attribute}=", line_of(fragment, at)));
+                    external.push(format!("line {}: {attribute}=", line_of(at)));
                 }
             }
         }
     }
     for at in lower.match_indices("url(").map(|(at, _)| at) {
         if is_external(&lower[at + 4..]) {
-            external.push(format!("line {}: url()", line_of(fragment, at)));
+            external.push(format!("line {}: url()", line_of(at)));
         }
     }
     for at in lower.match_indices("@import").map(|(at, _)| at) {
         let rest = lower[at + 7..].trim_start();
         let rest = rest.strip_prefix("url(").unwrap_or(rest);
         if is_external(rest) {
-            external.push(format!("line {}: @import", line_of(fragment, at)));
+            external.push(format!("line {}: @import", line_of(at)));
         }
     }
     for marker in ["import(", "from ", "import "] {
         for at in lower.match_indices(marker).map(|(at, _)| at) {
             let rest = lower[at + marker.len()..].trim_start();
             if rest.starts_with(['"', '\'', '`']) && is_external(rest) {
-                external.push(format!("line {}: module import", line_of(fragment, at)));
+                external.push(format!("line {}: module import", line_of(at)));
             }
         }
     }
@@ -160,7 +165,7 @@ pub fn check_fragment_with_limit(fragment: &str, max_bytes: usize) -> FragmentRe
         for at in lower.match_indices(&needle).map(|(at, _)| at) {
             let rest = lower[at + needle.len()..].trim_start();
             if is_external(rest) {
-                external.push(format!("line {}: {call}", line_of(fragment, at)));
+                external.push(format!("line {}: {call}", line_of(at)));
             }
         }
     }
@@ -179,7 +184,7 @@ pub fn check_fragment_with_limit(fragment: &str, max_bytes: usize) -> FragmentRe
         if tag.contains("action=") || tag.contains("method=") {
             report.errors.push(format!(
                 "line {}: forms cannot submit. Drop action/method and handle the submit event in script.",
-                line_of(fragment, at)
+                line_of(at)
             ));
         }
     }
@@ -277,6 +282,14 @@ mod tests {
     fn oversized_and_empty_fragments_are_rejected() {
         assert!(!check_fragment(&"a".repeat(MAX_FRAGMENT_BYTES + 1)).is_publishable());
         assert!(!check_fragment("  \n").is_publishable());
+    }
+
+    #[test]
+    fn line_index_handles_multibyte_text_and_mixed_diagnostics() {
+        let html = "订单\n<img src='https://x'>\n\n<p style='background:url(https://y)'>📊</p>";
+        let errors = check_fragment(html).errors.join(" ");
+        assert!(errors.contains("line 2: src="));
+        assert!(errors.contains("line 4: url()"));
     }
 
     #[test]

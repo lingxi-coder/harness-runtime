@@ -34,11 +34,13 @@ use visualization::checks::{check_fragment, MAX_FRAGMENT_BYTES};
 use visualization::store::{Publisher, StoreError, VisualizationStore, MAX_TITLE_CHARS};
 use visualization::{VisualizationId, TOOL_NAME};
 
-const DESCRIPTION: &str = "Publish an interactive HTML widget (chart, simulation, explainer, UI mockup) that renders inline in this chat, offline and sandboxed. Returns a reference line to place in your reply. Nothing is uploaded.";
+const DESCRIPTION: &str = "Publish an offline, interactive visual in this chat to explain, compare or explore charts, maps, diagrams, simulations and UI previews. Returns a reference line for your reply. Nothing is uploaded.";
 
 const PROMPT: &str = r#"Publish a self-contained HTML fragment as an inline visualization in this conversation. The widget renders offline in a sandboxed frame inside the chat; nothing is uploaded anywhere.
 
-Load the `visualize` skill first unless you already have it in context: it covers when a widget is worth it, the sandbox rules, the theme variables and controls, and the `lingxi` global state API.
+Load the `visualize` skill first unless already in context. Use Markdown for a simple table and Mermaid for a static node-and-edge diagram. Use this tool for in-chat interaction and visual detail. Keep explanations outside the visual.
+
+This personal preview has no Dataset bridge. For a card intended for sharing, use a schema and labeled synthetic samples, never live rows or credentials. The sharing host reviews the audience and supplies approved aliases. Guard access to lingxi.data.
 
 To list visualizations already published in this conversation, call this tool with `action` set to `list` and no other fields. Pass one of those ids to publish its next revision.
 
@@ -47,7 +49,7 @@ To list visualizations already published in this conversation, call this tool wi
 - `title` names the widget (at most 80 characters).
 - To revise a widget you published, pass its `id`; each publish creates a new immutable revision.
 
-After a successful publish, write the returned reference line on its own line in your reply, exactly as given and outside any code block. Without it the widget shows only behind this tool call."#;
+After a successful publish, write the returned reference line on its own line in this turn's final reply, exactly as given and outside any code block. Without it the widget shows only behind this tool call."#;
 
 static INPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     Utf16JsonProjection::from_serde_value(&json!({

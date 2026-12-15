@@ -11,6 +11,7 @@
   const MAX_STATE_BYTES = 16 * 1024;
   const MAX_DRAFT_CHARS = 2000;
   const SAVE_DEBOUNCE_MS = 250;
+  const SAVE_MAX_WAIT_MS = 1000;
   const SUSPEND_HANDLER_MS = 1000;
   const TOKEN_NAME = /^--[a-z0-9-]{1,64}$/;
   const TOKEN_VALUE = /^[A-Za-z0-9 #%(),./-]{1,64}$/;
@@ -24,6 +25,7 @@
   let queued = null;
   let saveTimer = 0;
   let inflight = null;
+  let nextSaveAt = 0;
   let nextRequestId = 1;
   let suspending = false;
   const handlers = { suspend: new Set(), theme: new Set(), state: new Set(), expanded: new Set() };
@@ -100,15 +102,29 @@
     if (inflight || !queued) {
       return;
     }
+    // The shell timestamps actual admission, which can be later than post().
+    const wait = nextSaveAt - Date.now();
+    if (wait > 0) {
+      saveTimer = setTimeout(flushSave, wait);
+      return;
+    }
     const job = queued;
     queued = null;
+    // Fill omitted fields only after any preceding save has settled.
+    const payload = job.base === confirmed ? job.payload : statePayload(job.fields, confirmed);
+    if (!payload) {
+      job.reject(new RangeError("state exceeds 16 KiB"));
+      return;
+    }
+    job.base = null;
+    job.modelContent = JSON.parse(payload.modelContent);
+    job.privateContent = JSON.parse(payload.privateContent);
     job.requestId = nextRequestId++;
     inflight = job;
     post("state.save", {
       requestId: job.requestId,
       baseVersion: confirmed.version,
-      modelContent: JSON.stringify(job.modelContent ?? null),
-      privateContent: JSON.stringify(job.privateContent ?? null),
+      ...payload,
     });
   }
 
@@ -118,11 +134,10 @@
     }
     const job = inflight;
     inflight = null;
+    nextSaveAt = outcome.nextSaveAt ?? nextSaveAt;
     if (outcome.ok) {
       confirmed = { version: outcome.version, modelContent: job.modelContent, privateContent: job.privateContent };
-      for (const waiter of job.waiters) {
-        waiter.resolve({ version: outcome.version });
-      }
+      job.resolve({ version: outcome.version });
       notify(handlers.state, snapshot());
     } else {
       if (outcome.state) {
@@ -130,38 +145,51 @@
         confirmed = normalizeState(outcome.state);
         notify(handlers.state, snapshot());
       }
-      for (const waiter of job.waiters) {
-        waiter.reject(new Error(`state not saved: ${outcome.reason}`));
-      }
+      job.reject(new Error(`state not saved: ${outcome.reason}`));
     }
     if (queued && !saveTimer) {
-      saveTimer = setTimeout(flushSave, 0);
+      flushSave();
     }
+  }
+
+  function statePayload(fields, base) {
+    const modelContent = fields.modelContent ?? JSON.stringify(base.modelContent);
+    const privateContent = fields.privateContent ?? JSON.stringify(base.privateContent);
+    const json = '{"modelContent":' + modelContent + ',"privateContent":' + privateContent + '}';
+    return encoder.encode(json).length <= MAX_STATE_BYTES ? { modelContent, privateContent } : null;
   }
 
   function saveState(next = {}) {
     if (suspending) {
       return Promise.reject(new Error("visualization is suspending"));
     }
-    const modelContent = "modelContent" in next ? next.modelContent : confirmed.modelContent;
-    const privateContent = "privateContent" in next ? next.privateContent : confirmed.privateContent;
-    let json;
+    const fields = { ...queued?.fields };
     try {
-      json = JSON.stringify({ modelContent: modelContent ?? null, privateContent: privateContent ?? null });
+      for (const key of ["modelContent", "privateContent"]) {
+        if (!(key in next)) continue;
+        fields[key] = JSON.stringify(next[key] ?? null);
+        if (fields[key] === undefined) throw new TypeError();
+      }
     } catch {
       return Promise.reject(new TypeError("state must be JSON-serializable"));
     }
-    if (encoder.encode(json).length > MAX_STATE_BYTES) {
+    const base = inflight ?? confirmed;
+    const payload = statePayload(fields, base);
+    if (!payload) {
       return Promise.reject(new RangeError("state exceeds 16 KiB"));
     }
-    return new Promise((resolve, reject) => {
-      queued ??= { waiters: [] };
-      queued.modelContent = clone(modelContent);
-      queued.privateContent = clone(privateContent);
-      queued.waiters.push({ resolve, reject });
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
-    });
+    const now = Date.now();
+    if (!queued) {
+      const batch = { deadline: now + SAVE_MAX_WAIT_MS };
+      batch.promise = new Promise((resolve, reject) => Object.assign(batch, { resolve, reject }));
+      queued = batch;
+    }
+    const batch = queued;
+    Object.assign(batch, { fields, base, payload });
+    clearTimeout(saveTimer);
+    if (now >= batch.deadline) flushSave();
+    else saveTimer = setTimeout(flushSave, Math.min(SAVE_DEBOUNCE_MS, batch.deadline - now));
+    return batch.promise;
   }
 
   function draftFollowup(text) {
@@ -174,27 +202,32 @@
     post("followup.draft", { text });
   }
 
-  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  async function suspend() {
+  async function suspend(data) {
+    if (suspending) return;
     suspending = true;
-    try {
-      await Promise.race([
-        Promise.allSettled([...handlers.suspend].map((handler) => Promise.resolve().then(handler))),
-        delay(SUSPEND_HANDLER_MS),
-      ]);
-    } catch (error) {
-      reportError(error);
-    }
-    if (saveTimer) {
+    nextSaveAt = data.nextSaveAt ?? nextSaveAt;
+    // No new saves can enter. Keep both promises even as queued becomes inflight.
+    const saves = [inflight, queued].filter(Boolean).map(job => job.promise);
+    const settled = Promise.allSettled(saves);
+    clearTimeout(saveTimer);
+    flushSave();
+    const handlersDone = Promise.allSettled([...handlers.suspend].map(handler => Promise.resolve().then(handler)));
+    const remaining = data.deadline == null ? SUSPEND_HANDLER_MS : Math.max(0, data.deadline - Date.now());
+    let timeout;
+    const timedOut = await Promise.race([
+      Promise.all([settled, handlersDone]).then(() => false),
+      new Promise(resolve => { timeout = setTimeout(() => resolve(true), remaining); }),
+    ]);
+    clearTimeout(timeout);
+    if (timedOut) {
       clearTimeout(saveTimer);
-      flushSave();
+      const error = new Error("state not saved: suspend timeout");
+      inflight?.reject(error);
+      queued?.reject(error);
+      inflight = queued = null;
     }
-    const deadline = Date.now() + SUSPEND_HANDLER_MS;
-    while (inflight && Date.now() < deadline) {
-      await delay(25);
-    }
-    post("suspended");
+    const saveFailed = (await settled).some(result => result.status === "rejected");
+    post("suspended", { timedOut, saveFailed });
   }
 
   function onShellMessage(event) {
@@ -207,13 +240,13 @@
         applyTheme(data.theme);
         break;
       case "state.saved":
-        settleSave(data.requestId, { ok: true, version: data.version });
+        settleSave(data.requestId, { ...data, ok: true });
         break;
       case "state.rejected":
-        settleSave(data.requestId, { ok: false, reason: data.reason, state: data.state });
+        settleSave(data.requestId, { ...data, ok: false });
         break;
       case "suspend":
-        void suspend();
+        void suspend(data);
         break;
       case "expanded":
         expanded = data.expanded === true;

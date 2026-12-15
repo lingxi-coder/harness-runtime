@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use command_api::{BundledPromptFn, CommandRegistry, CommandSource, SlashCommandKind};
 use lingxi_core::host::FileSystem;
-use lingxi_core::types::utf16_json::Utf16JsonProjection;
+use lingxi_core::types::utf16_json::{Utf16JsonBuilder, Utf16JsonProjection};
 use visualization::VisualizationStore;
 
 /// `loaded_from` tag of the registered skill; `/reload-skills` leaves it alone.
@@ -92,20 +92,32 @@ struct VisualizePrompt(Utf16JsonProjection);
 
 impl BundledPromptFn for VisualizePrompt {
     fn build(&self, args: &Utf16JsonProjection) -> Utf16JsonProjection {
-        if args
-            .string_at("")
-            .expect("prompt argument is text")
-            .trim()
-            .is_empty()
-        {
-            self.0.clone()
-        } else {
-            let mut units = self.0.string_units("").expect("prompt template is text");
-            units.extend("\n\n## User Request\n\n".encode_utf16());
-            units.extend(args.string_units("").expect("prompt argument is text"));
-            Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
-                .expect("prompt display matches its source units")
+        let request = args.string_at("").expect("prompt argument is text");
+        if request.trim().is_empty() {
+            return self.0.clone();
         }
+        fn units(text: &Utf16JsonProjection) -> &[u16] {
+            text.at_pointer("")
+                .and_then(|v| v.code_units())
+                .expect("prompt is text")
+        }
+        const HEADER: &str = "\n\n## User Request\n\n";
+        let template = units(&self.0);
+        let suffix = units(args);
+        let guide = visualization::skill::dataset_guide(request);
+        let mut source = Vec::with_capacity(
+            template.len() + suffix.len() + HEADER.len() + guide.map_or(0, |s| s.len() + 2),
+        );
+        source.extend_from_slice(template);
+        if let Some(guide) = guide {
+            source.extend("\n\n".encode_utf16());
+            source.extend(guide.encode_utf16());
+        }
+        source.extend(HEADER.encode_utf16());
+        source.extend_from_slice(suffix);
+        let mut builder = Utf16JsonBuilder::new();
+        let root = builder.push_string_units(source);
+        builder.finish(root).expect("single text node is valid")
     }
 }
 

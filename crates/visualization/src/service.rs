@@ -171,9 +171,9 @@ impl VisualizationService {
     /// # Errors
     /// [`StoreError::NotFound`] for a forged, foreign or swept reference.
     pub async fn mount(&self, request: MountRequest) -> Result<MountTicket, StoreError> {
-        let revision = self
+        let title = self
             .store
-            .read_revision(request.root_session, &request.reference)
+            .mount_title(request.root_session, &request.reference)
             .await?;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -181,7 +181,7 @@ impl VisualizationService {
             doc_url: format!("{}{DOC_PATH}{token}", self.origin),
             token: token.clone(),
             generation,
-            title: revision.title.clone(),
+            title: title.clone(),
         };
         let mut mounts = self.mounts();
         if mounts.len() >= MAX_MOUNTS {
@@ -198,7 +198,7 @@ impl VisualizationService {
             Mount {
                 request,
                 generation,
-                title: revision.title,
+                title,
                 document_served: false,
                 created: generation,
             },
@@ -250,22 +250,17 @@ impl VisualizationService {
                 _ => return HostResponse::not_found(),
             }
         };
-        let Ok(revision) = self
+        let Ok((fragment, state)) = self
             .store
-            .read_revision(mount.request.root_session, &mount.request.reference)
+            .read_document(mount.request.root_session, &mount.request.reference)
             .await
         else {
             return HostResponse::not_found();
         };
-        let state = self
-            .store
-            .read_state(mount.request.root_session, &mount.request.reference)
-            .await
-            .unwrap_or_default();
         let html = document::render_content_document(&DocumentParams {
             origin: &self.origin,
             title: &mount.title,
-            fragment: &revision.fragment,
+            fragment: &fragment,
             theme: &mount.request.theme,
             locale: &mount.request.locale,
             generation: mount.generation,

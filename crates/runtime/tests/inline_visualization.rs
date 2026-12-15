@@ -45,6 +45,35 @@ fn body(registry: &CommandRegistry) -> Option<String> {
 }
 
 #[test]
+fn dataset_guide_is_optional_and_preserves_exact_request_units() {
+    let mut registry = CommandRegistry::new();
+    register_skill(&mut registry, &names(&["Visualization"]), "Shell");
+    let command = registry
+        .resolve(&visualization::skill::SKILL_NAME.into())
+        .unwrap();
+    let SlashCommandKind::Bundled {
+        prompt_fn: Some(prompt),
+        ..
+    } = &command.kind
+    else {
+        panic!("missing prompt")
+    };
+    for (request, dataset) in [("普通图 📈", false), ("频道数据集 📈", true)] {
+        let mut units: Vec<_> = request.encode_utf16().collect();
+        units.push(0xd800);
+        let args =
+            Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units.clone())
+                .unwrap();
+        let result = prompt.build(&args);
+        assert!(result.string_units("").unwrap().ends_with(&units));
+        assert_eq!(
+            result.string_at("").unwrap().contains("lingxi.data.watch("),
+            dataset
+        );
+    }
+}
+
+#[test]
 fn skill_follows_the_tool_and_names_the_host_shell() {
     let mut registry = CommandRegistry::new();
     register_skill(&mut registry, &names(&["Read", "Bash"]), "Bash");

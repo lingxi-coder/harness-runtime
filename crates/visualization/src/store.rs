@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use lingxi_core::host::{FileSystem, FsError};
 use serde::{Deserialize, Serialize};
@@ -201,7 +201,7 @@ fn parse_state_json(label: &str, json: &str) -> Result<serde_json::Value, StoreE
 pub struct VisualizationStore {
     fs: Arc<dyn FileSystem>,
     config_home: PathBuf,
-    writers: std::sync::Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    writers: std::sync::Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl VisualizationStore {
@@ -240,7 +240,19 @@ impl VisualizationStore {
             .writers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        writers.entry(session).or_default().clone()
+        if let Some(live) = writers.get(&session).and_then(Weak::upgrade) {
+            return live;
+        }
+        // Sweep on growth, never evict a lock held by a writer or a waiter.
+        if writers.len() >= 64
+            && writers.len().is_multiple_of(64)
+            && !writers.contains_key(&session)
+        {
+            writers.retain(|_, lock| lock.strong_count() > 0);
+        }
+        let writer = Arc::new(tokio::sync::Mutex::new(()));
+        writers.insert(session, Arc::downgrade(&writer));
+        writer
     }
 
     async fn read_text(&self, session: Uuid, relative: &Path) -> Result<String, FsError> {
@@ -385,17 +397,60 @@ impl VisualizationStore {
         let index = self.read_index(session).await?;
         let meta = Self::find_meta(&index, reference)
             .ok_or_else(|| StoreError::NotFound(reference.reference_line()))?;
-        let fragment = self
-            .read_text(
-                session,
-                &Self::revision_path(&reference.id, reference.revision),
-            )
-            .await
-            .map_err(|_| StoreError::NotFound(reference.reference_line()))?;
         Ok(StoredRevision {
             title: meta.title.clone(),
-            fragment,
+            fragment: self.read_fragment(session, reference).await?,
         })
+    }
+
+    // The caller has already resolved this reference in the session's index.
+    async fn read_fragment(
+        &self,
+        session: Uuid,
+        reference: &VisualizationRef,
+    ) -> Result<String, StoreError> {
+        self.read_text(
+            session,
+            &Self::revision_path(&reference.id, reference.revision),
+        )
+        .await
+        .map_err(|_| StoreError::NotFound(reference.reference_line()))
+    }
+
+    pub(crate) async fn mount_title(
+        &self,
+        session: Uuid,
+        reference: &VisualizationRef,
+    ) -> Result<String, StoreError> {
+        let index = self.read_index(session).await?;
+        let meta = Self::find_meta(&index, reference)
+            .ok_or_else(|| StoreError::NotFound(reference.reference_line()))?;
+        // A bounded rooted open detects swept fragments without loading the HTML.
+        let path = Self::relative(
+            session,
+            &Self::revision_path(&reference.id, reference.revision),
+        );
+        self.fs
+            .read_file_rooted_byte_window_pinned(&self.config_home, &path, None, 0, 1)
+            .await
+            .map_err(|_| StoreError::NotFound(reference.reference_line()))?;
+        Ok(meta.title.clone())
+    }
+
+    pub(crate) async fn read_document(
+        &self,
+        session: Uuid,
+        reference: &VisualizationRef,
+    ) -> Result<(String, BootState), StoreError> {
+        let index = self.read_index(session).await?;
+        Self::find_meta(&index, reference)
+            .ok_or_else(|| StoreError::NotFound(reference.reference_line()))?;
+        let fragment = self.read_fragment(session, reference).await?;
+        let state = self
+            .read_state_file(session, reference)
+            .await
+            .unwrap_or_default();
+        Ok((fragment, state))
     }
 
     /// Confirmed state of a revision (version 0 and nulls before any save).
@@ -525,12 +580,16 @@ impl VisualizationStore {
         if from == to {
             return Ok(0);
         }
+        // Keep deletion and concurrent forks from invalidating our single
+        // source snapshot. Opposite-direction forks acquire in the same order.
+        let first = self.writer(from.min(to));
+        let second = self.writer(from.max(to));
+        let _first = first.lock().await;
+        let _second = second.lock().await;
         let source = self.read_index(from).await?;
         if source.items.is_empty() {
             return Ok(0);
         }
-        let writer = self.writer(to);
-        let _serial = writer.lock().await;
         let _lock = self
             .fs
             .flock_exclusive_rooted(&self.config_home, &Self::relative(to, Path::new(LOCK)))
@@ -548,7 +607,7 @@ impl VisualizationStore {
                     id: id.clone(),
                     revision: meta.rev,
                 };
-                let fragment = self.read_revision(from, &reference).await?.fragment;
+                let fragment = self.read_fragment(from, &reference).await?;
                 self.fs
                     .write_file_rooted_atomic(
                         &self.config_home,
@@ -640,6 +699,18 @@ mod tests {
             root_session: session,
             agent_id: None,
         }
+    }
+
+    #[test]
+    fn stale_writers_are_pruned_without_splitting_live_locks() {
+        let (_dir, store) = store();
+        let session = Uuid::new_v4();
+        let held = store.writer(session);
+        for _ in 0..500 {
+            drop(store.writer(Uuid::new_v4()));
+        }
+        assert!(Arc::ptr_eq(&held, &store.writer(session)));
+        assert!(store.writers.lock().unwrap().len() <= 64);
     }
 
     #[tokio::test]
@@ -817,6 +888,43 @@ mod tests {
                 .publish(&publisher(session), Some(&id), "t", "<p>x</p>", 0)
                 .await,
             Err(StoreError::Quota(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn mount_and_fork_require_the_indexed_fragment_and_serve_fresh_state() {
+        let (dir, store) = store();
+        let session = Uuid::new_v4();
+        let reference = store
+            .publish(&publisher(session), None, "Sales", "<p>数据</p>", 0)
+            .await
+            .unwrap()
+            .reference;
+        assert_eq!(
+            store.mount_title(session, &reference).await.unwrap(),
+            "Sales"
+        );
+        assert!(store.mount_title(Uuid::new_v4(), &reference).await.is_err());
+        store
+            .write_state(session, &reference, 0, "1", "null")
+            .await
+            .unwrap();
+        let (html, state) = store.read_document(session, &reference).await.unwrap();
+        assert_eq!(html, "<p>数据</p>");
+        assert_eq!(state.version, 1);
+        let path = VisualizationStore::revision_path(&reference.id, reference.revision);
+        std::fs::remove_file(
+            dir.path()
+                .join(VisualizationStore::relative(session, &path)),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.mount_title(session, &reference).await,
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.copy_session(session, Uuid::new_v4()).await,
+            Err(StoreError::NotFound(_))
         ));
     }
 

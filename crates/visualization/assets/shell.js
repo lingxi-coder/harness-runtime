@@ -114,7 +114,7 @@
       lastHeight: MIN_HEIGHT,
       lastResizeAt: 0,
       resizeTimer: 0,
-      lastSaveAt: 0,
+      nextSaveAt: 0,
       lastDraftAt: 0,
       lastErrorAt: 0,
       suspendTimer: 0,
@@ -186,17 +186,19 @@
           reply("state.rejected", { requestId, reason: "too_large" });
           return;
         }
-        if (now - mount.lastSaveAt < SAVE_INTERVAL_MS) {
-          reply("state.rejected", { requestId, reason: "rate_limited" });
+        if (now < mount.nextSaveAt) {
+          reply("state.rejected", { requestId, reason: "rate_limited", nextSaveAt: mount.nextSaveAt });
           return;
         }
-        mount.lastSaveAt = now;
+        mount.nextSaveAt = now + SAVE_INTERVAL_MS;
         toHost("state.save", { requestId, baseVersion, modelContent, privateContent });
         break;
       }
       case "suspended":
+        if (!mount.suspendTimer) return;
         clearTimeout(mount.suspendTimer);
-        toHost("suspended");
+        mount.suspendTimer = 0;
+        toHost("suspended", { timedOut: data.timedOut === true, saveFailed: data.saveFailed === true });
         break;
       case "expand.request":
         toHost("expand.request");
@@ -244,24 +246,30 @@
         toContent("theme", { theme: message.theme });
         break;
       case "state.saved":
-        toContent("state.saved", { requestId: message.requestId, version: message.version });
+        toContent("state.saved", {
+          requestId: message.requestId, version: message.version, nextSaveAt: mount.nextSaveAt,
+        });
         break;
       case "state.rejected":
         toContent("state.rejected", {
           requestId: message.requestId,
           reason: String(message.reason ?? "rejected"),
           state: message.state ?? null,
+          nextSaveAt: mount.nextSaveAt,
         });
         break;
       case "suspend": {
         const current = mount;
-        clearTimeout(current.suspendTimer);
+        if (current.suspending) return;
+        current.suspending = true;
         current.suspendTimer = setTimeout(() => {
           if (mount === current) {
+            current.suspendTimer = 0;
             toHost("suspended", { timedOut: true });
           }
         }, SUSPEND_TIMEOUT_MS);
-        toContent("suspend");
+        // Leave time for the acknowledgement to cross the port before the host fallback.
+        toContent("suspend", { deadline: Date.now() + SUSPEND_TIMEOUT_MS - 100, nextSaveAt: current.nextSaveAt });
         break;
       }
       case "expanded":

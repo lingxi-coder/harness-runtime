@@ -169,6 +169,14 @@ impl Draft {
     fn save(&self, title: String, html: &str, bindings: Vec<Binding>) -> io::Result<()> {
         let bytes = html.as_bytes();
         let sha256 = format!("{:x}", Sha256::digest(bytes));
+        let parts = if (1..=PART_BYTES).contains(&bytes.len()) {
+            vec![sha256.clone()]
+        } else {
+            bytes
+                .chunks(PART_BYTES)
+                .map(|part| format!("{:x}", Sha256::digest(part)))
+                .collect()
+        };
         let path = self.path.with_extension(format!("{sha256}.html"));
         let previous = self
             .load()
@@ -188,10 +196,7 @@ impl Draft {
                             path: path.clone(),
                             bytes: bytes.len(),
                             sha256,
-                            parts: bytes
-                                .chunks(PART_BYTES)
-                                .map(|part| format!("{:x}", Sha256::digest(part)))
-                                .collect(),
+                            parts,
                         },
                     },
                 },
@@ -286,7 +291,11 @@ impl Tool for PublishTool {
         "Include an interactive visualization in your completed channel reply.".into()
     }
     async fn prompt(&self, _: &PromptOptions) -> Json {
-        "Use TeamVisualization for an interactive chart or form. Create a self-contained HTML fragment with inline CSS and JavaScript and a brief plain-text reply. The renderer provides d3 and window.lingxi. For shared data, use TeamChatHistory to identify a channel data message, declare its messageId and an alias, and use await lingxi.data.read(alias) or lingxi.data.watch(alias, callback). Use schema and synthetic examples in the HTML. Never include actual private rows, access credentials or local files. Existing published data access is narrowed to read-only for this output.".into()
+        r#"Use TeamVisualization for inline interactive charts, maps, simulations, comparisons, forms or UI previews. Prefer Markdown for a simple table and Mermaid for a static graph. Prepare one focused, offline HTML fragment with inline CSS and classic JavaScript. The shared renderer provides d3, window.lingxi and a limited DOM. Use labeled native controls, responsive SVG and theme colors such as var(--foreground) and var(--viz-series-1). Keep it usable at 320px without hover or external resources.
+
+For shared data, use TeamChatHistory to find authorized data in this conversation. Supply up to four unique bindings with alias and messageId. Include sourceAlias when reusing a card binding. Embed only schema and labeled synthetic examples, never private rows, credentials or local files. These bindings are read-only. Use await lingxi.data.read(alias) for a fixed view or const stop = lingxi.data.watch(alias, onSnapshot) for the initial page and replacements. Update the same chart, label partial results and unsubscribe with lingxi.onSuspend(stop). Stored rows are in page.records with fields in row.value. Keep viewer preferences separate from records. Never offer shared edits here.
+
+After preparation, finish with a brief Markdown reply. The host attaches the card on delivery."#.into()
     }
     async fn check_permissions(
         &self,
@@ -367,6 +376,21 @@ mod tests {
         for invalid in ["", "order rows", "库存", &"x".repeat(65)] {
             assert!(!wire_id(invalid));
         }
+    }
+
+    #[test]
+    fn single_part_draft_reuses_the_whole_digest() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        let draft = Draft::new(root.path(), "task-small");
+        draft.save("Sales".into(), "<p>订单</p>", vec![]).unwrap();
+        let artifact = draft.load().unwrap();
+        let file = &artifact.parts[0].data.bundle.html;
+        assert_eq!(file.parts, [file.sha256.clone()]);
+        assert_eq!(
+            file.sha256,
+            format!("{:x}", Sha256::digest("<p>订单</p>".as_bytes()))
+        );
     }
 
     #[test]
