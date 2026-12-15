@@ -503,6 +503,60 @@ fn orch_with_writer(dir: &std::path::Path, path: std::path::PathBuf) -> Conversa
 }
 
 #[tokio::test]
+async fn cold_goal_cache_uses_complete_capture_and_remembers_absence() {
+    use lingxi_core::host::{session_context::ConversationMode, OrchestratorHandle};
+
+    let dir = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4();
+    let path = dir.path().join(format!("{id}.jsonl"));
+    let attachment = |owner, sentinel| {
+        serde_json::json!({
+            "type":"attachment", "sessionId":owner, "uuid":uuid::Uuid::new_v4(),
+            "parentUuid":null, "attachment":{
+                "type":"goal_status", "condition":"done", "met":true, "sentinel":sentinel
+            }
+        })
+    };
+    for achieved in [true, false] {
+        let mut rows = vec![serde_json::json!({
+            "type":"fixed-session-mode", "sessionId":id, "sessionMode":"code", "instructionEpoch":0
+        })];
+        if achieved {
+            rows.push(attachment(id, false));
+        }
+        rows.push(attachment(id, true));
+        rows.push(attachment(uuid::Uuid::new_v4(), false));
+        rows.push(serde_json::json!({
+            "type":"user", "uuid":uuid::Uuid::new_v4(), "sessionId":id, "parentUuid":null,
+            "message":{"role":"user","content":"continue"}
+        }));
+        let source: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        let loaded = session::jsonl::route_lines(&source);
+        let (chain, _) = session::jsonl::build_conversation_chain(&loaded, &id.to_string());
+        let cold = orch_with_writer(dir.path(), path.clone());
+        cold.restore_captured_session_history(
+            id,
+            &chain,
+            &loaded.messages_in_order,
+            false,
+            permission::PermissionMode::Default,
+            ConversationMode::Code,
+            &source,
+        )
+        .await
+        .unwrap();
+        {
+            let cache = cold.transcript.last_achieved_goal.lock().await;
+            let entry = cache.as_ref().expect("cold resume seeded the Goal cache");
+            assert_eq!(entry.path, path);
+            assert_eq!(entry.session_id, id.to_string());
+            assert_eq!(entry.status.is_some(), achieved);
+        }
+        assert_eq!(cold.last_achieved_goal().await.is_some(), achieved);
+    }
+}
+
+#[tokio::test]
 async fn goal_attachments_match_native_bytes_after_restoring_usage_baseline() {
     use lingxi_core::host::{GoalStatusKind, OrchestratorHandle};
     use lingxi_core::session::GoalOrigin;

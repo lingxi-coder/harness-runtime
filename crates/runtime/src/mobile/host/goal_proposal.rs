@@ -16,12 +16,64 @@ use tool_ui::ask_user_question::{AskUserQuestionResolver, TuiBridgeResolver};
 
 struct MobileGoalProposalPolicy {
     interactive_local: bool,
-    config_home: PathBuf,
+    settings_path: PathBuf,
+    #[cfg(unix)]
+    visibility: std::sync::Mutex<Option<(SettingsStamp, bool)>>,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SettingsStamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: std::time::SystemTime,
+    changed: (i64, i64),
+}
+
+#[cfg(unix)]
+impl SettingsStamp {
+    fn read(path: &std::path::Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::fs::metadata(path)?;
+        Ok(Self {
+            device: file.dev(),
+            inode: file.ino(),
+            size: file.len(),
+            modified: file.modified()?,
+            changed: (file.ctime(), file.ctime_nsec()),
+        })
+    }
 }
 
 impl GoalProposalPolicy for MobileGoalProposalPolicy {
     fn is_interactive_local(&self) -> bool {
         self.interactive_local
+    }
+
+    #[cfg(unix)]
+    fn enabled(&self, owner: &ConversationOrchestrator) -> bool {
+        // Discovery only needs visibility. Missing and unreadable settings
+        // both keep the tool visible. Never use this hint to grant consent.
+        let Ok(stamp) = SettingsStamp::read(&self.settings_path) else {
+            return true;
+        };
+        if let Some((_, enabled)) = self
+            .visibility
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .filter(|(previous, _)| *previous == stamp)
+        {
+            return enabled;
+        }
+        let enabled = self.setting(owner) != ModelProposedGoals::Disabled;
+        if SettingsStamp::read(&self.settings_path).ok() == Some(stamp) {
+            *self
+                .visibility
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((stamp, enabled));
+        }
+        enabled
     }
 
     fn setting(&self, _owner: &ConversationOrchestrator) -> ModelProposedGoals {
@@ -30,9 +82,7 @@ impl GoalProposalPolicy for MobileGoalProposalPolicy {
         // can weaken this consent decision. An unreadable source requires ask.
         // The general layer stack skips file errors. Read this single trusted
         // source with its fallible reader so corruption cannot grant consent.
-        match lingxi_core::settings::loader::read_settings_file(
-            &self.config_home.join("settings.json"),
-        ) {
+        match lingxi_core::settings::loader::read_settings_file(&self.settings_path) {
             Ok(Some(settings)) => match settings.model_proposed_goals.as_deref() {
                 Some("disabled") => ModelProposedGoals::Disabled,
                 Some("alwaysAsk") => ModelProposedGoals::AlwaysAsk,
@@ -59,7 +109,9 @@ pub(super) fn mobile_goal_proposal_host(
             interactive_local: interactive_launch
                 && !config.app_agent_host
                 && !config.scheduler_controller,
-            config_home: config.lingxi_home.clone(),
+            settings_path: config.lingxi_home.join("settings.json"),
+            #[cfg(unix)]
+            visibility: std::sync::Mutex::new(None),
         }),
         resolver,
         bus,
@@ -445,6 +497,42 @@ mod tests {
             assert!(!f.host.is_available());
             assert!(!f.host.state().await.interactive_local);
         }
+    }
+
+    #[tokio::test]
+    async fn mobile_goal_visibility_tracks_replacement_and_approval_rechecks_consent() {
+        let mut f = fixture(true, false);
+        let path = f.root.path().join("config/settings.json");
+        let replacement = path.with_extension("tmp");
+        std::fs::write(&path, r#"{"modelProposedGoals":"disabled"}"#).unwrap();
+        assert!(!f.host.is_available());
+        assert!(!f.host.is_available());
+        std::fs::write(&replacement, r#"{"modelProposedGoals":"alwaysAsk"}"#).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(f.host.is_available());
+        assert!(f.host.is_available());
+        assert!(f.host.submit("pending goal".into(), true).await.unwrap());
+        let request = f.requests.recv().await.unwrap();
+        std::fs::write(&path, r#"{"modelProposedGoals":"disabled"}"#).unwrap();
+        request
+            .resp_tx
+            .send(vec![(
+                request.questions[0].question.clone(),
+                "Approve".into(),
+            )])
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while f.host.has_pending_proposal() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(f.owner.get_active_goal().await.is_none());
+        assert!(f.queue.peek(|_| true).await.is_none());
+        assert!(!f.host.is_available());
+        std::fs::remove_file(path).unwrap();
+        assert!(f.host.is_available());
     }
 
     #[tokio::test]

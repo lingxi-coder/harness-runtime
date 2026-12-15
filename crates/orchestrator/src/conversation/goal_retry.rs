@@ -1,6 +1,7 @@
 //! Claude Code 2.1.270 WQn/X7n interruption streak and delayed main-turn delivery.
 use super::{Arc, CancellationToken, ConversationOrchestrator, Duration};
 use crate::prompt::goal_interruption::{self, GoalInterruption};
+use lingxi_core::session::ActiveGoalState;
 use std::time::SystemTime;
 
 type GoalIdentity = (
@@ -24,14 +25,19 @@ impl Drop for GoalRetryState {
     }
 }
 impl GoalRetryState {
-    fn retry_is_valid(&self, id: &str, current: Option<&GoalIdentity>) -> bool {
+    fn retry_is_valid(&self, id: &str, current: Option<&ActiveGoalState>) -> bool {
+        let Some(current) = current else {
+            return false;
+        };
+        let matches_current = |(set_at, condition): &GoalIdentity| {
+            current.set_at == *set_at && &current.condition == condition
+        };
         if let Some((_, token, goal)) = self.checkin.as_ref().filter(|(queued, _, _)| queued == id)
         {
-            return !token.is_cancelled() && current == Some(goal);
+            return !token.is_cancelled() && matches_current(goal);
         }
-        current.is_some()
-            && current == self.goal.as_ref()
-            && self.queued_id.as_deref() == Some(id)
+        self.queued_id.as_deref() == Some(id)
+            && self.goal.as_ref().is_some_and(matches_current)
             && self
                 .pending
                 .as_ref()
@@ -138,7 +144,7 @@ impl ConversationOrchestrator {
                 self.reset_goal_interruption();
                 return true;
             }
-            let Some(goal) = session.active_goal.clone() else {
+            let Some(goal) = session.active_goal.as_ref() else {
                 self.reset_goal_interruption();
                 return true;
             };
@@ -147,10 +153,11 @@ impl ConversationOrchestrator {
                 .goal_retry
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let key = (goal.set_at, goal.condition.clone());
-            if state.goal.as_ref() != Some(&key) {
+            if state.goal.as_ref().is_none_or(|(set_at, condition)| {
+                *set_at != goal.set_at || condition != &goal.condition
+            }) {
                 state.reset();
-                state.goal = Some(key);
+                state.goal = Some((goal.set_at, goal.condition.clone()));
             }
             match interruption {
                 GoalInterruption::Pause(cause) => {
@@ -223,6 +230,13 @@ impl ConversationOrchestrator {
         true
     }
 
+    async fn matches_active_goal(&self, goal: &ActiveGoalState) -> bool {
+        let session = self.session.lock().await;
+        session.active_goal.as_ref().is_some_and(|current| {
+            current.set_at == goal.set_at && current.condition == goal.condition
+        })
+    }
+
     /// Queue an idle deferral check-in without consuming the interruption retry budget.
     pub(crate) async fn queue_goal_checkin(
         &self,
@@ -243,8 +257,7 @@ impl ConversationOrchestrator {
         if source.has_queued_goal_work().await {
             return false;
         }
-        let current = self.session.lock().await.active_goal.clone();
-        if !current.is_some_and(|g| g.set_at == goal.set_at && g.condition == goal.condition) {
+        if !self.matches_active_goal(goal).await {
             return false;
         }
         let id = format!("goal-retry-checkin-{}", uuid::Uuid::new_v4());
@@ -281,16 +294,12 @@ impl ConversationOrchestrator {
             return false;
         }
         let session = self.session.lock().await;
-        let current = session
-            .active_goal
-            .as_ref()
-            .map(|goal| (goal.set_at, goal.condition.clone()));
         let state = self
             .lifecycle_runtime
             .goal_retry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.retry_is_valid(id, current.as_ref())
+        state.retry_is_valid(id, session.active_goal.as_ref())
     }
 
     /// A discarded stale check-in must not block future check-ins. Recheck
@@ -299,16 +308,12 @@ impl ConversationOrchestrator {
         let enabled =
             self.goal_retry_enabled(id) && self.goal_workspace_allows_continuation().await;
         let session = self.session.lock().await;
-        let current = session
-            .active_goal
-            .as_ref()
-            .map(|goal| (goal.set_at, goal.condition.clone()));
         let mut state = self
             .lifecycle_runtime
             .goal_retry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if enabled && state.retry_is_valid(id, current.as_ref()) {
+        if enabled && state.retry_is_valid(id, session.active_goal.as_ref()) {
             return true;
         }
         if state
@@ -333,10 +338,7 @@ impl ConversationOrchestrator {
             return false;
         }
         let session = self.session.lock().await;
-        let current = session
-            .active_goal
-            .as_ref()
-            .map(|goal| (goal.set_at, goal.condition.clone()));
+        let current = session.active_goal.as_ref();
         let mut state = self
             .lifecycle_runtime
             .goal_retry
@@ -347,12 +349,12 @@ impl ConversationOrchestrator {
             .as_ref()
             .is_some_and(|(queued, _, _)| queued == id)
         {
-            let valid = state.retry_is_valid(id, current.as_ref());
+            let valid = state.retry_is_valid(id, current);
             let (_, token, _) = state.checkin.take().expect("checked checkin");
             token.cancel();
             return valid;
         }
-        if !state.retry_is_valid(id, current.as_ref()) {
+        if !state.retry_is_valid(id, current) {
             return false;
         }
         state.queued_id = None;
@@ -382,10 +384,8 @@ impl ConversationOrchestrator {
                     delay = 60_000;
                     continue;
                 };
-                let current = orch.session.lock().await.active_goal.clone();
-                if cancel.is_cancelled()
-                    || !current
-                        .is_some_and(|g| g.set_at == goal.set_at && g.condition == goal.condition)
+                if !orch.matches_active_goal(&goal).await
+                    || cancel.is_cancelled()
                     || !telemetry::flag_bool("tengu_pewter_avocet", true)
                 {
                     return;

@@ -2199,11 +2199,10 @@ impl ConversationOrchestrator {
                             return Ok(Some((None, None)));
                         }
                     }
-                    let superseded = s.active_goal.clone();
                     self.reset_goal_interruption();
                     self.reset_goal_deferral_for_goal_transition();
                     let set_at = SystemTime::now();
-                    s.active_goal = Some(lingxi_core::session::ActiveGoalState {
+                    let new_goal = lingxi_core::session::ActiveGoalState {
                         paused_reason: None,
                         condition: condition.clone(),
                         set_at,
@@ -2211,7 +2210,8 @@ impl ConversationOrchestrator {
                         iterations: 0,
                         tokens_at_start: cost.output_tokens,
                         origin,
-                    });
+                    };
+                    let superseded = s.active_goal.replace(new_goal);
                     let snapshot = s.active_goal.clone();
                     drop(s);
                     self.persist_active_goal_state_to_jsonl(snapshot.as_ref())
@@ -2433,40 +2433,50 @@ impl OrchestratorHandle for ConversationOrchestrator {
     async fn last_achieved_goal(&self) -> Option<lingxi_core::host::GoalStatusAttachment> {
         let writer = self.transcript.jsonl_writer.as_ref()?;
         let session_id = self.session.lock().await.session_id.as_uuid().to_string();
-        let status = {
+        let path = writer.active_path();
+        let matches = |entry: &&crate::conversation::LastAchievedGoal| {
+            entry.session_id == session_id && entry.path == path
+        };
+        let cached = self
+            .transcript
+            .last_achieved_goal
+            .lock()
+            .await
+            .as_ref()
+            .filter(matches)
+            .map(|entry| entry.status.clone());
+        let status = if let Some(status) = cached {
+            status
+        } else {
+            use session::jsonl::reader::{JsonlReader, ReaderError};
+            let rows = match JsonlReader::new(path.clone(), writer.filesystem_handle())
+                .read_all()
+                .await
+            {
+                Ok(rows) => rows,
+                Err(ReaderError::Fs(lingxi_core::host::FsError::NotFound(_))) => Vec::new(),
+                Err(_) => return None,
+            };
+            let recovered = crate::conversation::LastAchievedGoal::from_entries(&session_id, &rows);
+            drop(rows);
+            // Never replace an achievement appended while the fallback read was in flight.
             let mut cache = self.transcript.last_achieved_goal.lock().await;
-            let path = writer.active_path();
-            if let Some(entry) = cache.as_ref().filter(|entry| {
-                entry.session_id == session_id && entry.path == path
-            }) {
+            if writer.active_path() != path {
+                return None;
+            }
+            if let Some(entry) = cache.as_ref().filter(matches) {
                 entry.status.clone()
             } else {
-                use session::jsonl::reader::{JsonlReader, ReaderError};
-                let rows = match JsonlReader::new(path.clone(), writer.filesystem_handle())
-                    .read_all()
-                    .await
-                {
-                    Ok(rows) => rows,
-                    Err(ReaderError::Fs(lingxi_core::host::FsError::NotFound(_))) => Vec::new(),
-                    Err(_) => return None,
-                };
-                if writer.active_path() != path {
-                    return None;
-                }
-                let status = rows.iter().rev().find_map(|row| {
-                    (row.session_id == session_id)
-                        .then(|| crate::conversation::LastAchievedGoal::from_row(row))
-                        .flatten()
-                });
                 *cache = Some(crate::conversation::LastAchievedGoal {
                     session_id: session_id.clone(),
-                    path,
-                    status: status.clone(),
+                    path: path.clone(),
+                    status: recovered.clone(),
                 });
-                status
+                recovered
             }
         };
-        (self.session.lock().await.session_id.as_uuid().to_string() == session_id)
+        (self.session.lock().await.session_id.as_uuid().to_string() == session_id
+            && writer.active_path() == path)
             .then_some(status)
             .flatten()
     }

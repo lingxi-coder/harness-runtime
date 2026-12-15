@@ -681,6 +681,9 @@ fn prompt_suggestion_api_error_ids(messages: &[JsonlMessage]) -> Vec<MessageId> 
 /// Runtime state recoverable from a persisted JSONL transcript.
 #[derive(Debug, Clone)]
 pub struct ResumeRuntimeMetadata {
+    /// Latest non-sentinel achievement from the full routed capture, including
+    /// off-chain rows. Chain-only projections do not populate this field.
+    pub last_achieved_goal: Option<lingxi_core::host::GoalStatusAttachment>,
     /// Latest real assistant usage, never cumulative session billing.
     pub current_usage: Option<lingxi_core::host::CurrentUsageSnapshot>,
     /// Native Mge threshold usage paired with the exact latest assistant row.
@@ -837,6 +840,8 @@ fn replay_captured_session_inner(
     };
     let (mut state, last_uuid, mut runtime_metadata) =
         build_state_from_jsonl_with_text_projection(session_id, &messages, !persistent_app_chat);
+    runtime_metadata.last_achieved_goal =
+        crate::conversation::LastAchievedGoal::from_entries(&sid_str, transcript_entries);
     // Rebuilding pre-compact display rows is independent of restoring model
     // context and durable metadata. Keep those rows on disk until requested.
     let display_start = if persistent_app_chat {
@@ -3441,6 +3446,7 @@ fn resume_runtime_metadata(messages: &[JsonlMessage]) -> ResumeRuntimeMetadata {
     }
 
     ResumeRuntimeMetadata {
+        last_achieved_goal: None,
         current_usage: current_usage_from_messages(messages),
         main_loop_latest_assistant_usage: main_loop_latest_assistant_usage_from_messages(messages),
         plan_slug: plan_files::plan_slug_from_messages(messages),
@@ -4007,7 +4013,8 @@ impl ConversationOrchestrator {
 
     /// Adopt a host-captured cold transcript before any startup hooks can write.
     /// The host has already selected and claimed the writer target; this only
-    /// restores conversation state from those same captured bytes.
+    /// restores conversation state from those same captured bytes. `entries` must
+    /// contain all routed rows in file order, not only the selected history chain.
     pub async fn restore_captured_session_history(
         &self,
         session_id: Uuid,
@@ -4018,11 +4025,47 @@ impl ConversationOrchestrator {
         expected_mode: lingxi_core::host::session_context::ConversationMode,
         source: &str,
     ) -> Result<(), String> {
+        let achieved = crate::conversation::LastAchievedGoal::from_entries(
+            &session_id.to_string(),
+            entries,
+        );
+        self.restore_captured_session_history_with_goal(
+            session_id,
+            messages,
+            entries,
+            preserve_boot_model,
+            permission_mode,
+            expected_mode,
+            source,
+            achieved,
+        )
+        .await
+    }
+
+    /// A mobile mount retains only the selected chain for prompt recovery.
+    /// Its achievement must come from the same complete capture before pruning.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn restore_captured_session_history_with_goal(
+        &self,
+        session_id: Uuid,
+        messages: &[JsonlMessage],
+        entries: &[JsonlMessage],
+        preserve_boot_model: bool,
+        permission_mode: permission::PermissionMode,
+        expected_mode: lingxi_core::host::session_context::ConversationMode,
+        source: &str,
+        achieved: Option<lingxi_core::host::GoalStatusAttachment>,
+    ) -> Result<(), String> {
         let persisted =
             JsonlWriter::fixed_session_profile_from_source(source, &session_id.to_string())?;
         if expected_mode != persisted.mode {
             return Err("captured session mode does not match the supplied profile".into());
         }
+        let captured_path = self
+            .transcript
+            .jsonl_writer
+            .as_ref()
+            .map(|writer| writer.active_path());
         self.ensure_conversation_mode(persisted.mode)
             .await
             .map_err(|error| error.to_string())?;
@@ -4060,6 +4103,16 @@ impl ConversationOrchestrator {
             state.plan_mode = permission_mode == permission::PermissionMode::Plan;
             if state.plan_mode {
                 state.plan_reminder_shown = false;
+            }
+        }
+        if let (Some(writer), Some(path)) = (&self.transcript.jsonl_writer, captured_path) {
+            let mut cache = self.transcript.last_achieved_goal.lock().await;
+            if writer.active_path() == path {
+                *cache = Some(crate::conversation::LastAchievedGoal {
+                    session_id: session_id.to_string(),
+                    path,
+                    status: achieved,
+                });
             }
         }
         self.set_permission_mode(permission_mode.wire_str()).await?;
@@ -4541,6 +4594,14 @@ impl ConversationOrchestrator {
             orch.restore_mod_attachment_provenance_from_messages(&replayed.messages)
                 .await;
             if let Some(writer) = jsonl_writer {
+                if writer.active_path() == replayed.transcript_path {
+                    *orch.transcript.last_achieved_goal.get_mut() =
+                        Some(crate::conversation::LastAchievedGoal {
+                            session_id: session_id.to_string(),
+                            path: replayed.transcript_path,
+                            status: replayed.runtime_metadata.last_achieved_goal,
+                        });
+                }
                 orch.transcript.jsonl_writer = Some(writer);
             }
             // The metadata was captured with the same source that supplied the

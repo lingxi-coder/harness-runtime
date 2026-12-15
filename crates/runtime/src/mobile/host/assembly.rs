@@ -3393,7 +3393,7 @@ pub(super) async fn build_mobile_inner_with_ask(
                 .map(permission::permission_mode_from_cli_string)
                 .unwrap_or(resolved_permission_mode)
         };
-        orch.restore_captured_session_history(
+        orch.restore_captured_session_history_with_goal(
             initial.id,
             &initial.messages,
             &initial.replayed.messages,
@@ -3401,6 +3401,7 @@ pub(super) async fn build_mobile_inner_with_ask(
             permission,
             initial.mode,
             &initial.source,
+            initial.replayed.runtime_metadata.last_achieved_goal.clone(),
         )
         .await
         .map_err(|error| MobileBuildError::Orchestrator(format!("restore session: {error}")))?;

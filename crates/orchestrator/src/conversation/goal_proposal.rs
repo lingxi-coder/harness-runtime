@@ -183,7 +183,8 @@ impl ConversationOrchestrator {
         reason: &Utf16JsonProjection,
         expected_epoch: u64,
     ) -> Result<Utf16JsonProjection, String> {
-        let (condition, reason) = {
+        let reason = normalize_pause_reason(reason);
+        let condition = {
             let _transition = self.lifecycle_runtime.goal_transition.lock().await;
             let mut session = self.session.lock().await;
             let (epoch, cancel) = self.goal_proposal_scope();
@@ -201,20 +202,12 @@ impl ConversationOrchestrator {
             if goal.iterations == 0 && goal.set_at > turn_started_at {
                 return Err("The goal was set during this turn and has not been checked yet, so it was not paused. GetGoal shows it.".into());
             }
-            let cleaned = lingxi_core::host::goal::canonicalize_goal_proposal_condition(
-                &reason.string_units("").unwrap_or_default(),
-            );
-            let reason = cleaned
-                .split(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{2800}')
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
             if reason.is_empty() {
                 return Err("The reason is empty once whitespace and invisible characters are removed. Give a visible reason.".into());
             }
             goal.paused_reason = Some(reason.clone());
             self.reset_goal_interruption();
-            (goal.condition.clone(), reason)
+            goal.condition.clone()
         };
         self.emit_goal_detail_notice(
             "Goal paused · send a message to continue, or run /goal clear",
@@ -338,6 +331,23 @@ impl ConversationOrchestrator {
     }
 }
 
+fn normalize_pause_reason(reason: &Utf16JsonProjection) -> String {
+    let cleaned = lingxi_core::host::goal::canonicalize_goal_proposal_condition(
+        &reason.string_units("").unwrap_or_default(),
+    );
+    let mut normalized = String::with_capacity(cleaned.len());
+    for word in cleaned.split(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{2800}') {
+        if word.is_empty() {
+            continue;
+        }
+        if !normalized.is_empty() {
+            normalized.push(' ');
+        }
+        normalized.push_str(word);
+    }
+    normalized
+}
+
 fn wrap_goal_notice(text: &str) -> Vec<String> {
     use unicode_segmentation::UnicodeSegmentation;
     use unicode_width::UnicodeWidthStr;
@@ -380,6 +390,13 @@ mod tests {
     };
     use lingxi_core::host::OrchestratorHandle;
     use std::sync::Arc;
+
+    #[test]
+    fn pause_reason_collapses_only_visible_word_boundaries() {
+        let reason = Utf16JsonProjection::from(" \tfirst\u{2800}\n  second\u{200b}  ");
+        assert_eq!(normalize_pause_reason(&reason), "first second");
+        assert!(normalize_pause_reason(&Utf16JsonProjection::from("\u{200b}\u{2800} ")).is_empty());
+    }
 
     #[derive(Default)]
     struct Queue(Mutex<Vec<(String, Utf16JsonProjection, GoalOrigin, CancellationToken)>>);

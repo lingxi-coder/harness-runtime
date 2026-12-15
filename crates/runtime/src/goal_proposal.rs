@@ -50,6 +50,23 @@ pub(crate) fn trusted_setting(settings: &EffectiveSettings) -> ModelProposedGoal
 pub(crate) trait GoalProposalPolicy: Send + Sync {
     fn is_interactive_local(&self) -> bool;
     fn setting(&self, owner: &ConversationOrchestrator) -> ModelProposedGoals;
+
+    fn enabled(&self, owner: &ConversationOrchestrator) -> bool {
+        self.setting(owner) != ModelProposedGoals::Disabled
+    }
+}
+
+// Tool discovery may use a cached visibility hint. Consent always comes
+// from the live trusted source, read off the async executor.
+async fn live_setting(
+    policy: &Arc<dyn GoalProposalPolicy>,
+    owner: &Arc<ConversationOrchestrator>,
+) -> ModelProposedGoals {
+    let policy = policy.clone();
+    let owner = owner.clone();
+    tokio::task::spawn_blocking(move || policy.setting(&owner))
+        .await
+        .unwrap_or(ModelProposedGoals::AlwaysAsk)
 }
 
 pub(crate) struct SessionGoalProposalHost {
@@ -91,7 +108,7 @@ impl SessionGoalProposalHost {
         self.owner.get().and_then(Weak::upgrade)
     }
 
-    async fn live_state(&self, owner: &ConversationOrchestrator) -> GoalProposalState {
+    async fn live_state(&self, owner: &Arc<ConversationOrchestrator>) -> GoalProposalState {
         let evaluator_gate_error = if owner.hooks_restricted().await {
             Some(HOOKS_MESSAGE.to_owned())
         } else if owner.goal_hooks_held().await {
@@ -105,7 +122,7 @@ impl SessionGoalProposalHost {
             interactive_local: self.policy.is_interactive_local(),
             evaluator_gate_error,
             plan_mode: owner.permission_mode().as_deref() == Some("plan"),
-            setting: self.policy.setting(owner),
+            setting: live_setting(&self.policy, owner).await,
             dialog_available: self.resolver.is_some() && owner.goal_proposal_queue_available(),
         }
     }
@@ -120,8 +137,7 @@ impl GoalProposalHost for SessionGoalProposalHost {
         let Some(owner) = self.owner() else {
             return false;
         };
-        owner.goal_proposal_queue_available()
-            && self.policy.setting(&owner) != ModelProposedGoals::Disabled
+        owner.goal_proposal_queue_available() && self.policy.enabled(&owner)
     }
 
     async fn state(&self) -> GoalProposalState {
@@ -141,11 +157,15 @@ impl GoalProposalHost for SessionGoalProposalHost {
 
     async fn pause(&self, reason: Utf16JsonProjection) -> Result<Utf16JsonProjection, String> {
         const UNAVAILABLE: &str = "Pausing a goal is only available in interactive local sessions, and only while model-proposed goals are on.";
-        let owner = self
-            .owner()
-            .filter(|_| self.is_available())
-            .ok_or(UNAVAILABLE)?;
+        let owner = self.owner().ok_or(UNAVAILABLE)?;
         let (epoch, _) = owner.goal_proposal_scope();
+        if !self.policy.is_interactive_local()
+            || self.resolver.is_none()
+            || !owner.goal_proposal_queue_available()
+            || live_setting(&self.policy, &owner).await == ModelProposedGoals::Disabled
+        {
+            return Err(UNAVAILABLE.into());
+        }
         owner.pause_active_goal(&reason, epoch).await
     }
 
@@ -245,6 +265,7 @@ impl GoalProposalHost for SessionGoalProposalHost {
             };
             if approved && !cancel.is_cancelled() {
                 if let Some(owner) = weak_owner.upgrade() {
+                    let setting = live_setting(&policy, &owner).await;
                     let current = owner.goal_proposal_scope();
                     let is_current = current.0 == epoch
                         && !current.1.is_cancelled()
@@ -253,7 +274,6 @@ impl GoalProposalHost for SessionGoalProposalHost {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             == Some((id, epoch));
                     if is_current {
-                        let setting = policy.setting(&owner);
                         let refusal = if setting == ModelProposedGoals::Disabled {
                             decision = "approved_disabled";
                             Some("Goal not set · Claude-proposed goals are now off")

@@ -165,6 +165,19 @@ pub(crate) struct LastAchievedGoal {
 }
 
 impl LastAchievedGoal {
+    /// Use the complete file-order stream, including pre-compaction and off-chain rows.
+    /// A missing status here is a known negative result for this session and path.
+    pub(crate) fn from_entries(
+        session_id: &str,
+        entries: &[session::JsonlMessage],
+    ) -> Option<lingxi_core::host::GoalStatusAttachment> {
+        entries
+            .iter()
+            .rev()
+            .filter(|row| row.session_id == session_id)
+            .find_map(Self::from_row)
+    }
+
     pub(crate) fn from_row(row: &session::JsonlMessage) -> Option<lingxi_core::host::GoalStatusAttachment> {
         if row.message_type != "attachment" {
             return None;
