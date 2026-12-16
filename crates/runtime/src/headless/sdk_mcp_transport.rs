@@ -32,6 +32,8 @@ struct Endpoint {
     handshake_admitted: AtomicBool,
     initialized_acked: AtomicBool,
     initialized_changed: tokio::sync::Notify,
+    // JSON-RPC IDs are unique only within a connection generation.
+    outstanding: Mutex<HashMap<String, (String, CancellationToken)>>,
 }
 
 struct Manifest {
@@ -533,6 +535,8 @@ struct PendingSdkMessage {
     initialize: bool,
     initialized_notification: bool,
     bounded: bool,
+    rpc_id: Option<String>,
+    cancelled: CancellationToken,
 }
 
 fn sdk_control_deadline(message: &jsonrpc::Message) -> bool {
@@ -573,6 +577,30 @@ async fn prepare_message(
         if jsonrpc_method_is(&request.method, "initialize"));
     let bounded = sdk_control_deadline(&message);
     let wire = sdk_wire_message(&message)?;
+    let rpc_id = if bounded {
+        None
+    } else {
+        wire.subprojection("/id")
+            .ok()
+            .and_then(|id| id.to_json_string().ok())
+    };
+    if matches!(&message, jsonrpc::Message::Notification(n) if jsonrpc_method_is(&n.method, "notifications/cancelled"))
+    {
+        if let Some(key) = wire
+            .subprojection("/params/requestId")
+            .ok()
+            .and_then(|id| id.to_json_string().ok())
+        {
+            if let Some((_, cancellation)) = endpoint
+                .outstanding
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&key)
+            {
+                cancellation.cancel();
+            }
+        }
+    }
     let request = Utf16JsonProjection::object(vec![
         ("subtype".into(), "mcp_message".into()),
         (
@@ -593,7 +621,20 @@ async fn prepare_message(
             transport.handshake_changed.notify_waiters();
         }
     }
+    let cancelled = CancellationToken::new();
+    if let Some(key) = &rpc_id {
+        if let Some((_, previous)) = endpoint
+            .outstanding
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone(), (id.clone(), cancelled.clone()))
+        {
+            previous.cancel();
+        }
+    }
     Ok(Some(PendingSdkMessage {
+        rpc_id,
+        cancelled,
         id,
         response,
         initialize,
@@ -608,6 +649,8 @@ async fn await_control_reply(
     pending: PendingSdkMessage,
 ) -> Result<(), jsonrpc::ConnectionError> {
     let PendingSdkMessage {
+        rpc_id,
+        cancelled,
         id,
         response,
         initialize,
@@ -626,13 +669,35 @@ async fn await_control_reply(
             response.await.map_err(|_| ())?.map_err(|_| ())
         }
     };
-    let payload = tokio::select! {
-        result = receive => match result {
+    let result = tokio::select! {
+        biased;
+        () = cancelled.cancelled() => {
+            plane.retire_request(&request_id).await;
+            return Ok(());
+        }
+        result = receive => Some(result),
+        () = endpoint.closed.cancelled() => None,
+    };
+    if let Some(key) = rpc_id {
+        let mut outstanding = endpoint
+            .outstanding
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if outstanding.get(&key).is_some_and(|(outer, _)| outer == &id) {
+            outstanding.remove(&key);
+        }
+    }
+    let payload = match result {
+        Some(result) => match result {
             Ok(payload) => payload,
-            Err(()) => { plane.cancel_request(&request_id).await; return Err(closed()); }
+            Err(()) => {
+                plane.cancel_request(&request_id).await;
+                return Err(closed());
+            }
         },
-        () = endpoint.closed.cancelled() => {
-            plane.retire_request(&request_id).await; return Err(closed());
+        None => {
+            plane.retire_request(&request_id).await;
+            return Err(closed());
         }
     };
     if payload.contains_property("mcp_response") {
@@ -746,6 +811,7 @@ impl McpTransport for SdkMcpTransport {
             handshake_admitted: AtomicBool::new(false),
             initialized_acked: AtomicBool::new(false),
             initialized_changed: tokio::sync::Notify::new(),
+            outstanding: Mutex::new(HashMap::new()),
         });
         let reader = tokio_stream::wrappers::UnboundedReceiverStream::new(receiver);
         let sender = endpoint.clone();
@@ -1054,6 +1120,15 @@ impl McpTransport for SdkMcpTransport {
     fn mark_owned_http_session(&self, id: McpConnectionId) {
         if self.endpoint(id).is_none() {
             self.delegate.transport.mark_owned_http_session(id);
+        }
+    }
+
+    async fn retire_connection(&self, id: McpConnectionId) -> Result<bool, McpError> {
+        if self.endpoint(id).is_some() {
+            self.disconnect_sync(id);
+            Ok(false)
+        } else {
+            self.delegate.transport.retire_connection(id).await
         }
     }
 
@@ -1425,6 +1500,7 @@ mod tests {
                 handshake_admitted: AtomicBool::new(false),
                 initialized_acked: AtomicBool::new(false),
                 initialized_changed: tokio::sync::Notify::new(),
+                outstanding: Mutex::new(HashMap::new()),
             },
             receiver,
         )
@@ -1595,6 +1671,51 @@ mod tests {
             outbound.try_recv().is_err(),
             "SDK close emits no outer control_cancel_request"
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_cancel_retires_only_the_matching_outer_waiter() {
+        let (tx, _outbound) = mpsc::unbounded_channel();
+        let plane = StdioControlPlane::new(Arc::new(tx));
+        let (endpoint, _rx) = endpoint();
+        let send = |raw| {
+            jsonrpc_message_from_projection(&Utf16JsonProjection::parse(raw).unwrap()).unwrap()
+        };
+        let pending = prepare_message(
+            &endpoint,
+            &plane,
+            send(r#"{"jsonrpc":"2.0","id":0,"method":"tools/list"}"#),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let other = prepare_message(
+            &endpoint,
+            &plane,
+            send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let _ack = prepare_message(
+            &endpoint,
+            &plane,
+            send(
+                r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":0}}"#,
+            ),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            await_control_reply(&endpoint, &plane, pending),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!other.cancelled.is_cancelled());
+        assert_eq!(endpoint.outstanding.lock().unwrap().len(), 1);
+        assert!(!endpoint.closed.is_cancelled());
     }
 
     #[tokio::test]

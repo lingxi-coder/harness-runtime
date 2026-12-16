@@ -4618,116 +4618,30 @@ pub(crate) fn skip_mcp_test_env_guard() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
-#[derive(Debug)]
-struct PluginPathTokenSentinels {
-    claude_root: String,
-    lingxi_root: String,
-    claude_data: String,
-    lingxi_data: String,
-}
-
-impl PluginPathTokenSentinels {
-    fn new(raw: &str) -> Self {
-        fn unique(raw: &str, name: &str) -> String {
-            let mut counter = 0u32;
-            loop {
-                let candidate = format!("__PLUGIN_INSTANCE_PATH_TOKEN_{name}_{counter}__");
-                if !raw.contains(&candidate) {
-                    return candidate;
-                }
-                counter += 1;
-            }
-        }
-
-        Self {
-            claude_root: unique(raw, "CLAUDE_ROOT"),
-            lingxi_root: unique(raw, "NATIVE_ROOT"),
-            claude_data: unique(raw, "CLAUDE_DATA"),
-            lingxi_data: unique(raw, "NATIVE_DATA"),
-        }
-    }
-
-    fn protect(&self, raw: &str) -> String {
-        let lingxi_root = format!("${{{}}}", branding::PLUGIN_ROOT_ENV);
-        let lingxi_data = format!("${{{}}}", branding::PLUGIN_DATA_ENV);
-        raw.replace("${CLAUDE_PLUGIN_ROOT}", &self.claude_root)
-            .replace(&lingxi_root, &self.lingxi_root)
-            .replace("${CLAUDE_PLUGIN_DATA}", &self.claude_data)
-            .replace(&lingxi_data, &self.lingxi_data)
-    }
-
-    fn restore(&self, value: &mut String) {
-        let lingxi_root = format!("${{{}}}", branding::PLUGIN_ROOT_ENV);
-        let lingxi_data = format!("${{{}}}", branding::PLUGIN_DATA_ENV);
-        *value = value
-            .replace(&self.claude_root, "${CLAUDE_PLUGIN_ROOT}")
-            .replace(&self.lingxi_root, &lingxi_root)
-            .replace(&self.claude_data, "${CLAUDE_PLUGIN_DATA}")
-            .replace(&self.lingxi_data, &lingxi_data);
-    }
-
-    fn restore_config(&self, config: &mut mcp::McpServerConfig) {
-        use lingxi_core::host::McpTransportSpec;
-
-        match &mut config.spec {
-            McpTransportSpec::Stdio { command, args, env } => {
-                self.restore(command);
-                for value in args {
-                    self.restore(value);
-                }
-                for value in env.values_mut() {
-                    self.restore(value);
-                }
-            }
-            McpTransportSpec::Sse {
-                url,
-                headers,
-                headers_helper,
-                ..
-            }
-            | McpTransportSpec::Http {
-                url,
-                headers,
-                headers_helper,
-                ..
-            }
-            | McpTransportSpec::WebSocket {
-                url,
-                headers,
-                headers_helper,
-            } => {
-                self.restore(url);
-                for value in headers.values_mut() {
-                    self.restore(value);
-                }
-                if let Some(helper) = headers_helper {
-                    self.restore(helper);
-                }
-            }
-            McpTransportSpec::InProcess { .. }
-            | McpTransportSpec::SseIde { .. }
-            | McpTransportSpec::WsIde { .. }
-            | McpTransportSpec::SdkControl { .. } => {}
-        }
-    }
-}
-
-/// Keep plugin-instance path tokens out of the generic MCP environment
-/// expansion pass. They must resolve later against the owning plugin's
-/// materialized root/data directory, even when the host process happens to
-/// export variables with the same upstream names.
+/// The plugin parser defers instance path expansion until materialization.
 fn parse_plugin_mcp_json_with_instance_tokens(
     raw: &str,
     scope: mcp::ConfigScope,
 ) -> Result<Vec<mcp::McpServerConfig>, String> {
-    let tokens = PluginPathTokenSentinels::new(raw);
-    let protected = tokens.protect(raw);
-    let mut configs =
-        mcp::parse_plugin_mcp_json_string(&protected, scope).map_err(|error| error.to_string())?;
-    for config in &mut configs {
-        tokens.restore_config(config);
+    mcp::parse_plugin_mcp_json_string(raw, scope).map_err(|error| error.to_string())
+}
+
+#[test]
+fn mcp_plugin_ide_urls_preserve_instance_tokens() {
+    for kind in ["sse-ide", "ws-ide"] {
+        let url = "http://localhost/${CLAUDE_PLUGIN_ROOT}";
+        let raw =
+            serde_json::json!({"server":{"type":kind,"url":url,"ideName":"editor"}}).to_string();
+        let parsed =
+            parse_plugin_mcp_json_with_instance_tokens(&raw, mcp::ConfigScope::Dynamic).unwrap();
+        match &parsed[0].spec {
+            lingxi_core::host::McpTransportSpec::SseIde { url: value, .. }
+            | lingxi_core::host::McpTransportSpec::WsIde { url: value, .. } => {
+                assert_eq!(value, url)
+            }
+            _ => panic!("expected IDE transport"),
+        }
     }
-    Ok(configs)
 }
 
 /// Read the plugin-root `.mcp.json` into `{ server name → McpServerConfig }`.

@@ -6380,6 +6380,8 @@ async fn discovery_cache_roundtrip_retains_only_server_info_identity() {
     live.connect(config.clone()).await.unwrap();
     assert_eq!(live_transport.connect_calls.load(Ordering::SeqCst), 1);
     assert_eq!(live.server_metadata("srv").await, Some(metadata));
+    // A second session must still hit the persisted entry after graceful close.
+    live.close_session_server("srv").await.unwrap();
 
     let entry = match load_test_entry(&store, &cache_key) {
         crate::discovery_cache::EntryLookup::Found(entry) => entry,
@@ -8546,6 +8548,8 @@ async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_d
         .await
         .expect("snapshot recovery");
     responder.await.expect("tools/list responder");
+    assert!(!matches!(load_test_entry(&store, &cache_key),
+        crate::discovery_cache::EntryLookup::Found(_)), "refresh must invalidate the persisted snapshot");
 
     assert_eq!(active, std::collections::HashSet::from([live_id]));
     assert!(!active.contains(&cached_id));

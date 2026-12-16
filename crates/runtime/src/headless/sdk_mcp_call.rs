@@ -110,7 +110,11 @@ fn read_local(root: &Path, relative: &str) -> Result<Option<McpStagedFile>, McpS
 #[async_trait]
 impl McpStagedFileStore for LocalMcpStagedFileStore {
     async fn read(&self, relative: &str) -> Result<Option<McpStagedFile>, McpStagedFileError> {
-        read_local(&self.root, relative)
+        let root = self.root.clone();
+        let relative = relative.to_owned();
+        tokio::task::spawn_blocking(move || read_local(&root, &relative))
+            .await
+            .map_err(|err| McpStagedFileError::failure(err.to_string()))?
     }
     async fn compare_and_write(
         &self,
@@ -134,62 +138,73 @@ impl McpStagedFileStore for LocalMcpStagedFileStore {
             });
             lease
         };
-        let _lease = lease.lock().await;
-        if bytes.len() as u64 > FILE_CAP {
-            return Err(McpStagedFileError {
-                too_large: true,
-                ..McpStagedFileError::failure("content too large")
-            });
-        }
-        if let Some(expected) = if_match {
-            if expected.is_empty() {
-                return Err(McpStagedFileError::failure("empty if_match"));
-            }
-            if read_local(&self.root, relative)?.is_none_or(|file| file.etag != expected) {
+        let guard = lease.lock_owned().await;
+        let root = self.root.clone();
+        let relative = relative.to_owned();
+        let if_match = if_match.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            // Keep the lease until the actual write finishes, even when the caller leaves.
+            let _guard = guard;
+            let relative = relative.as_str();
+            let if_match = if_match.as_deref();
+            if bytes.len() as u64 > FILE_CAP {
                 return Err(McpStagedFileError {
-                    conflict: true,
-                    ..McpStagedFileError::failure("lane row changed since if_match")
+                    too_large: true,
+                    ..McpStagedFileError::failure("content too large")
                 });
             }
-        }
-        let pin = rooted_fs::root_identity(&self.root)
-            .map_err(|error| McpStagedFileError::failure(error.to_string()))?;
-        let check = || match if_match {
-            Some(expected)
-                if read_local(&self.root, relative)
-                    .map_err(|error| rooted_fs::FsError::Io(error.message))?
-                    .is_none_or(|file| file.etag != expected) =>
-            {
-                Err(rooted_fs::FsError::Io(
-                    "lane row changed since if_match".into(),
-                ))
+            if let Some(expected) = if_match {
+                if expected.is_empty() {
+                    return Err(McpStagedFileError::failure("empty if_match"));
+                }
+                if read_local(&root, relative)?.is_none_or(|file| file.etag != expected) {
+                    return Err(McpStagedFileError {
+                        conflict: true,
+                        ..McpStagedFileError::failure("lane row changed since if_match")
+                    });
+                }
             }
-            _ => Ok(()),
-        };
-        rooted_fs::atomic_write_stream_pinned_checked(
-            &self.root,
-            Path::new(relative),
-            rooted_fs::AtomicWriteOptions {
-                overwrite: true,
-                create_parents: true,
-                dir_mode: 0o700,
-                file_mode: 0o600,
-            },
-            &pin,
-            |file| {
-                file.write_all(&bytes)
-                    .map_err(|error| rooted_fs::FsError::Io(error.to_string()))
-            },
-            check,
-        )
-        .map_err(|error| McpStagedFileError {
-            conflict: error
-                .error
-                .to_string()
-                .contains("lane row changed since if_match"),
-            ..McpStagedFileError::failure(error.to_string())
-        })?;
-        Ok(hash(&bytes))
+            let pin = rooted_fs::root_identity(&root)
+                .map_err(|error| McpStagedFileError::failure(error.to_string()))?;
+            let check = || match if_match {
+                Some(expected)
+                    if read_local(&root, relative)
+                        .map_err(|error| rooted_fs::FsError::Io(error.message))?
+                        .is_none_or(|file| file.etag != expected) =>
+                {
+                    Err(rooted_fs::FsError::Io(
+                        "lane row changed since if_match".into(),
+                    ))
+                }
+                _ => Ok(()),
+            };
+            rooted_fs::atomic_write_stream_pinned_checked(
+                &root,
+                Path::new(relative),
+                rooted_fs::AtomicWriteOptions {
+                    overwrite: true,
+                    create_parents: true,
+                    dir_mode: 0o700,
+                    file_mode: 0o600,
+                },
+                &pin,
+                |file| {
+                    file.write_all(&bytes)
+                        .map_err(|error| rooted_fs::FsError::Io(error.to_string()))
+                },
+                check,
+            )
+            .map_err(|error| McpStagedFileError {
+                conflict: error
+                    .error
+                    .to_string()
+                    .contains("lane row changed since if_match"),
+                ..McpStagedFileError::failure(error.to_string())
+            })?;
+            Ok(hash(&bytes))
+        })
+        .await
+        .map_err(|err| McpStagedFileError::failure(err.to_string()))?
     }
 }
 
@@ -469,6 +484,7 @@ pub(super) async fn execute(
     if let Some(refusal) = schema::refusal(request) {
         return Ok(refusal);
     }
+    let mut cleanup = None;
     let staged_result = async {
     if cfg!(windows) {
         return Ok(error(
@@ -562,30 +578,30 @@ pub(super) async fn execute(
             return Ok(error("tool_error",format!("invalid request: declared output not referenced by any {{{{out:NAME}}}} token in arguments: {}",unused.join(", ")),None));
         }
     }
-    let directory =
-        std::env::temp_dir().join(format!("mcp-tool-{}", uuid::Uuid::new_v4().simple()));
-    if let Err(error) = std::fs::create_dir(&directory) {
-        return Ok(self::error(
-            "tool_error",
-            format!(
-                "staging unavailable: {}",
-                error
-                    .raw_os_error()
-                    .map_or_else(|| "temp_dir_refused".into(), |code| code.to_string())
-            ),
-            None,
-        ));
-    }
-    let _cleanup = TemporaryDirectory(directory.clone());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
-    }
-    for subdirectory in ["in", "out"] {
-        std::fs::create_dir(directory.join(subdirectory)).map_err(|error| error.to_string())?;
-    }
+    let guard = tokio::task::spawn_blocking(|| -> std::io::Result<TemporaryDirectory> {
+        let path = std::env::temp_dir().join(format!("mcp-tool-{}", uuid::Uuid::new_v4().simple()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path)?;
+        let guard = TemporaryDirectory(path);
+        for name in ["in", "out"] {
+            builder.create(guard.0.join(name))?;
+        }
+        Ok(guard)
+    }).await.map_err(|err| err.to_string())?;
+    let guard = match guard {
+        Ok(guard) => guard,
+        Err(err) => {
+            let detail = err.raw_os_error().map_or_else(|| "temp_dir_refused".into(), |code| code.to_string());
+            return Ok(error("tool_error", format!("staging unavailable: {detail}"), None));
+        }
+    };
+    let directory = guard.0.clone();
+    cleanup = Some(guard);
     let store = environment.file_store;
     if let Some(file) = inputs.first().filter(|_| environment.essential_traffic_only) {
         return Ok(error("tool_error", format!("input fetch failed for {}: get gated: essential-traffic-only", file.lane), Some(false)));
@@ -631,6 +647,8 @@ pub(super) async fn execute(
             .join(format!("{index}{}", extension(&file.lane)));
         #[cfg(unix)]
         {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || {
             use std::os::unix::fs::OpenOptionsExt;
             let mut target = std::fs::OpenOptions::new()
                 .write(true)
@@ -638,9 +656,8 @@ pub(super) async fn execute(
                 .mode(0o600)
                 .open(&path)
                 .map_err(|error| error.to_string())?;
-            target
-                .write_all(&source.bytes)
-                .map_err(|error| error.to_string())?;
+            target.write_all(&source.bytes).map_err(|error| error.to_string())
+            }).await.map_err(|err| err.to_string())??;
         }
         paths.insert(
             format!("{{{{in:{}}}}}", file.name),
@@ -711,16 +728,16 @@ pub(super) async fn execute(
         }
         Ok(result) => result,
     };
-    let root = std::fs::canonicalize(&directory).map_err(|error| error.to_string())?;
-    let mut written = Vec::new();
-    for (file, path) in outputs.iter().zip(destinations) {
-        if cancel.is_cancelled() {
-            return Ok(error("tool_error", "cancelled by client", None));
-        }
+    // Preflight every output before publishing any row. Retain pinned files,
+    // not a batch of up to 64 full-sized buffers.
+    let prepared = tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(&directory).map_err(|err| error("tool_error",err.to_string(),None))?;
+        let mut files = Vec::with_capacity(outputs.len());
+        for (file, path) in outputs.into_iter().zip(destinations) {
         let canonical = match std::fs::canonicalize(&path) {
             Ok(path) => path,
             Err(_) => {
-                return Ok(error(
+                return Err(error(
                     "tool_error",
                     format!("tool did not produce output: {}", file.name),
                     None,
@@ -728,32 +745,32 @@ pub(super) async fn execute(
             }
         };
         if !canonical.starts_with(&root) {
-            return Ok(error(
+            return Err(error(
                 "tool_error",
                 format!("output path escapes the staging dir: {}", file.name),
                 None,
             ));
         }
-        let mut handle =
+        let handle =
             rooted_fs::open_read_file_pinned(&root, canonical.strip_prefix(&root).unwrap(), None)
-                .map_err(|error| error.to_string())?;
-        let metadata = handle.metadata().map_err(|error| error.to_string())?;
+                .map_err(|err| error("tool_error",err.to_string(),None))?;
+        let metadata = handle.metadata().map_err(|err| error("tool_error",err.to_string(),None))?;
         if !metadata.is_file() {
-            return Ok(error(
+            return Err(error(
                 "tool_error",
                 format!("output is not a regular file: {}", file.name),
                 None,
             ));
         }
-        if output_link_count(&handle).map_err(|error| error.to_string())? > 1 {
-            return Ok(error(
+        if output_link_count(&handle).map_err(|err| error("tool_error",err.to_string(),None))? > 1 {
+            return Err(error(
                 "tool_error",
                 format!("output has multiple hard links: {}", file.name),
                 None,
             ));
         }
         if metadata.len() > FILE_CAP {
-            return Ok(error(
+            return Err(error(
                 "output_too_large",
                 format!(
                     "output {} is {} bytes (cap {FILE_CAP})",
@@ -763,20 +780,36 @@ pub(super) async fn execute(
                 None,
             ));
         }
+
+            files.push((file, handle, metadata.len()));
+        }
+        Ok(files)
+    }).await.map_err(|err|err.to_string())?;
+    let files = match prepared { Ok(files) => files, Err(problem) => return Ok(problem) };
+    let mut written = Vec::new();
+    let publish = async {
+    for (file, mut handle, size) in files {
+        if cancel.is_cancelled() { return Err(error("tool_error","cancelled by client",None)); }
+        let name = file.name.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
         let mut bytes = Vec::new();
         Read::by_ref(&mut handle)
-            .take(metadata.len() + 1)
+            .take(size + 1)
             .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if bytes.len() as u64 != metadata.len() {
-            return Ok(error(
+            .map_err(|err| error("tool_error",err.to_string(),None))?;
+        if bytes.len() as u64 != size {
+            return Err(error(
                 "tool_error",
-                format!("output changed during collection: {}", file.name),
+                format!("output changed during collection: {}", name),
                 None,
             ));
         }
+
+            Ok(bytes)
+        }).await.map_err(|err|error("tool_error",err.to_string(),None))??;
+        if cancel.is_cancelled() { return Err(error("tool_error","cancelled by client",None)); }
         if environment.essential_traffic_only {
-            return Ok(error(
+            return Err(error(
                 "tool_error",
                 format!(
                     "output write failed for {}: put gated: essential-traffic-only",
@@ -796,7 +829,7 @@ pub(super) async fn execute(
                 ("bytes", Json::parse(&size.to_string()).unwrap()),
             ])),
             Err(failure) => {
-                return Ok(error(
+                return Err(error(
                     if failure.conflict {
                         "output_conflict"
                     } else if failure.too_large {
@@ -810,6 +843,17 @@ pub(super) async fn execute(
             }
         }
     }
+
+        Ok::<(), Json>(())
+    }.await;
+    if let Err(mut failure) = publish {
+        if !written.is_empty() {
+            let mut staging = failure.subprojection("/staging").expect("staging error");
+            staging.set_field("outputs",Json::array(written).unwrap()).map_err(|e|e.to_string())?;
+            failure.set_field("staging",staging).map_err(|e|e.to_string())?;
+        }
+        return Ok(failure);
+    }
     Ok(response(
         result,
         Some(object(vec![
@@ -819,6 +863,9 @@ pub(super) async fn execute(
         ])),
     ))
     }.await;
+    if let Some(guard) = cleanup {
+        tokio::task::spawn_blocking(move || drop(guard)).await.map_err(|err| err.to_string())?;
+    }
     Ok(staged_result.unwrap_or_else(|detail: String| {
         error("tool_error", format!("unexpected failure: {detail}"), None)
     }))
@@ -862,6 +909,15 @@ fn output_link_count(file: &std::fs::File) -> std::io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn staged_mcp_size_limit_is_not_a_revision_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalMcpStagedFileStore::new(root.path().to_owned());
+        let err = store.compare_and_write("result",vec![0;FILE_CAP as usize + 1],None).await.unwrap_err();
+        assert!(err.too_large && !err.conflict);
+        assert!(!root.path().join("result").exists());
+    }
 
     #[tokio::test]
     async fn local_staged_lane_cas_is_atomic_for_cooperating_host_calls() {

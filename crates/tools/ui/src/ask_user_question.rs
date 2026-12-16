@@ -286,6 +286,17 @@ pub trait AskUserQuestionResolver: Send + Sync {
         false
     }
 
+    /// Resolve an invocation with its original tool-use correlation ID.
+    async fn resolve_call(
+        &self,
+        questions: &[Question],
+        non_interactive: bool,
+        _input: &Utf16JsonProjection,
+        _id: Option<&str>,
+    ) -> Result<Vec<(Utf16JsonProjection, Utf16JsonProjection)>, ToolError> {
+        self.resolve(questions, non_interactive).await
+    }
+
     /// Resolve the answer map for the given questions.
     ///
     /// # Errors
@@ -296,6 +307,76 @@ pub trait AskUserQuestionResolver: Send + Sync {
         questions: &[Question],
         non_interactive: bool,
     ) -> Result<Vec<(Utf16JsonProjection, Utf16JsonProjection)>, ToolError>;
+}
+
+/// Headless SDK hosts return answers through the can_use_tool exchange.
+pub struct HostQuestionResolver(pub Arc<dyn lingxi_core::host::permission_gate::PermissionGate>);
+
+#[async_trait]
+impl AskUserQuestionResolver for HostQuestionResolver {
+    async fn resolve(
+        &self,
+        _: &[Question],
+        _: bool,
+    ) -> Result<Vec<(Utf16JsonProjection, Utf16JsonProjection)>, ToolError> {
+        Err(ToolError::InteractionRequired(
+            ASK_USER_QUESTION_BLOCKED_MESSAGE.into(),
+        ))
+    }
+
+    async fn resolve_call(
+        &self,
+        questions: &[Question],
+        _: bool,
+        input: &Utf16JsonProjection,
+        id: Option<&str>,
+    ) -> Result<Vec<(Utf16JsonProjection, Utf16JsonProjection)>, ToolError> {
+        use lingxi_core::host::permission_gate::{PermissionCheckContext, PermissionOutcome};
+        // Send only validated questions. Never accept model-supplied answers.
+        let prompt = Utf16JsonProjection::object(vec![(
+            "questions".into(),
+            questions_to_projection(input, questions),
+        )])
+        .expect("validated questions");
+        let context = PermissionCheckContext {
+            tool_use_id: id.map(str::to_owned),
+            requires_user_interaction: true,
+            suppress_always_allow_rule: true,
+            ..Default::default()
+        };
+        let unavailable =
+            || ToolError::InteractionRequired(ASK_USER_QUESTION_BLOCKED_MESSAGE.into());
+        let PermissionOutcome::Allow {
+            updated_input: Some(reply),
+            ..
+        } = self
+            .0
+            .check_with_context("AskUserQuestion", &prompt, &context)
+            .await
+        else {
+            return Err(unavailable());
+        };
+        let fields = reply
+            .get_property("answers")
+            .and_then(|v| v.object_entries())
+            .ok_or_else(unavailable)?;
+        let mut answers = Vec::new();
+        for field in fields {
+            if let Some(question) = questions.iter().find(|q| {
+                q.question.string_units("").as_deref() == Some(field.code_units)
+            }) {
+                let answer = field.value.to_projection().map_err(|_| unavailable())?;
+                if answer.string_units("").is_none() {
+                    return Err(unavailable());
+                }
+                answers.push((question.question.clone(), answer));
+            }
+        }
+        if answers.is_empty() {
+            return Err(unavailable());
+        }
+        Ok(answers)
+    }
 }
 
 /// Hermetic resolver — answers each question with its first option's label.
@@ -1074,7 +1155,12 @@ impl Tool for AskUserQuestionTool {
         // Dropping the resolver future drops its response receiver. The
         // broker can then remove exactly this request by observing a closed
         // sender, while unrelated workflow questions remain parked.
-        let resolve = self.resolver.resolve(&questions, non_interactive);
+        let resolve = self.resolver.resolve_call(
+            &questions,
+            non_interactive,
+            &input,
+            ctx.tool_use_id.as_ref().map(|id| id.as_str()),
+        );
         let answers = match if let Some(cancel) = ctx.cancel {
             tokio::select! {
                 result = resolve => result,

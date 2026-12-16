@@ -3273,10 +3273,10 @@ fn mcp_config_references_plugin_data(cfg: &McpServerConfig) -> bool {
                 || headers.values().any(|value| plugin_data_reference(value))
                 || headers_helper.as_deref().is_some_and(plugin_data_reference)
         }
-        McpTransportSpec::InProcess { .. }
-        | McpTransportSpec::SseIde { .. }
-        | McpTransportSpec::WsIde { .. }
-        | McpTransportSpec::SdkControl { .. } => false,
+        McpTransportSpec::SseIde { url, .. } | McpTransportSpec::WsIde { url, .. } => {
+            plugin_data_reference(url)
+        }
+        McpTransportSpec::InProcess { .. } | McpTransportSpec::SdkControl { .. } => false,
     }
 }
 
@@ -3372,10 +3372,10 @@ fn substitute_mcp_config(
                 *helper = expand_field(helper);
             }
         }
-        McpTransportSpec::InProcess { .. }
-        | McpTransportSpec::SseIde { .. }
-        | McpTransportSpec::WsIde { .. }
-        | McpTransportSpec::SdkControl { .. } => {}
+        McpTransportSpec::SseIde { url, .. } | McpTransportSpec::WsIde { url, .. } => {
+            *url = substitute_plugin_paths(url);
+        }
+        McpTransportSpec::InProcess { .. } | McpTransportSpec::SdkControl { .. } => {}
     }
 }
 
@@ -3980,6 +3980,10 @@ mod user_config_tests {
             args: vec!["${CLAUDE_PLUGIN_ROOT}/server.js".into()],
             env: HashMap::from([("CACHE_DIR".into(), "${CLAUDE_PLUGIN_DATA}/cache".into())]),
         });
+        // Discovery tests temporarily replace both process variables.
+        let _guard = crate::plugin_seed_env_lock()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let process_root_before = std::env::var("CLAUDE_PLUGIN_ROOT").ok();
         let process_data_before = std::env::var("CLAUDE_PLUGIN_DATA").ok();
 
@@ -4015,6 +4019,35 @@ mod user_config_tests {
             process_data_before
         );
         assert!(plugin_data.starts_with(tmp.path().join("plugins")));
+    }
+
+    #[test]
+    fn mcp_ide_urls_resolve_both_instance_directories() {
+        use lingxi_core::host::McpTransportSpec;
+        for kind in ["sse-ide", "ws-ide"] {
+            let raw = serde_json::json!({"server": {
+                "type": kind, "ideName": "editor",
+                "url": "http://localhost/${CLAUDE_PLUGIN_ROOT}/${CLAUDE_PLUGIN_DATA}"
+            }});
+            let mut servers = mcp::parse_plugin_mcp_json_string(
+                &raw.to_string(),
+                mcp::ConfigScope::Dynamic,
+            ).unwrap();
+            let server = &mut servers[0];
+            assert!(mcp_config_references_plugin_data(server));
+            substitute_mcp_config(
+                server,
+                &Utf16JsonProjection::parse("{}").unwrap(),
+                Path::new("root"),
+                Some(Path::new("data")),
+            );
+            match &server.spec {
+                McpTransportSpec::SseIde { url, .. } | McpTransportSpec::WsIde { url, .. } => {
+                    assert_eq!(url, "http://localhost/root/data");
+                }
+                _ => panic!("expected IDE transport"),
+            }
+        }
     }
 
     #[test]

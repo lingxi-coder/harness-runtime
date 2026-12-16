@@ -195,6 +195,12 @@ impl RemoteMcpTransport {
         self.connections.lock().ok()?.get(&id).cloned()
     }
 
+    pub(crate) fn has_cleanup_receipt(&self, id: lingxi_core::types::McpConnectionId) -> bool {
+        self.http_cleanup
+            .lock()
+            .is_ok_and(|map| map.contains_key(&id))
+    }
+
     /// Explicitly terminate an HTTP server session. Ordinary disconnect only
     /// closes owned streams, matching the separate native close/DELETE APIs.
     pub async fn terminate_http_session(
@@ -1093,10 +1099,13 @@ impl McpTransport for RemoteMcpTransport {
         }
     }
 
-    async fn disconnect(
+    async fn retire_connection(
         &self,
         conn_id: lingxi_core::types::McpConnectionId,
-    ) -> Result<(), McpError> {
+    ) -> Result<bool, McpError> {
+        if self.connection_for(conn_id).is_none() {
+            return Ok(self.has_cleanup_receipt(conn_id));
+        }
         let cleanup = self
             .http_cleanup
             .lock()
@@ -1117,6 +1126,19 @@ impl McpTransport for RemoteMcpTransport {
             }
         }
         self.remove(conn_id);
+        Ok(cleanup.is_some())
+    }
+
+    async fn disconnect(
+        &self,
+        conn_id: lingxi_core::types::McpConnectionId,
+    ) -> Result<(), McpError> {
+        self.retire_connection(conn_id).await?;
+        let cleanup = self
+            .http_cleanup
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&conn_id).cloned());
         if let Some(cleanup) = cleanup {
             tokio::time::timeout(Duration::from_secs(5), cleanup.closed())
                 .await

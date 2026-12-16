@@ -240,7 +240,8 @@ fn scope_from_str(scope: &str) -> Result<client::protocol::commands::WritableSco
     }
 }
 
-fn validate_single_server(scope: &str, name: &str, config: &Value) -> Result<(), String> {
+/// Validate a single writable entry using the same parser as runtime reload.
+pub fn validate_single_server(scope: &str, name: &str, config: &Value) -> Result<(), String> {
     let raw = serde_json::to_string(&json!({ "mcpServers": { name: config } }))
         .map_err(|error| error.to_string())?;
     let parsed = mcp::parse_mcp_json_string(&raw, config_scope(scope)?)

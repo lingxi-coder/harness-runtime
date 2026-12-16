@@ -376,7 +376,7 @@ impl DesktopSessionLifecycle {
         let cleanup = futures::future::join_all(
             servers
                 .iter()
-                .map(|name| self.mcp_registry.remove_without_revoking_auth(name)),
+                .map(|name| self.mcp_registry.close_session_server(name)),
         );
         match tokio::time::timeout_at(stage(std::time::Duration::from_secs(5)), cleanup).await {
             Ok(results) => {

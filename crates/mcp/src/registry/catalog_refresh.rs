@@ -318,6 +318,20 @@ impl McpRegistry {
                 new_count
             }
         };
+        drop(conns);
+        // Invalidate only the partition captured by this live generation.
+        // No registry-wide connection lock is held over filesystem I/O.
+        if let Some(store) = self.discovery_cache_store.clone() {
+            let key = self.live_cache_keys.read().await.get(&current_id).cloned();
+            if let Some(key) = key {
+                match tokio::task::spawn_blocking(move || store.purge_partitioned(&key)).await {
+                    Ok(Ok(())) => {
+                        self.live_cache_keys.write().await.remove(&current_id);
+                    }
+                    result => tracing::warn!(?result, "Could not invalidate refreshed MCP catalog"),
+                }
+            }
+        }
         if let Some(cause) = change.telemetry_cause {
             emit_list_changed(&list_changed_payload(
                 &change.server_name,

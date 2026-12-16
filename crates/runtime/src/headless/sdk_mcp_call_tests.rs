@@ -32,6 +32,7 @@ def handle(f):
   if n=='slow':time.sleep(2)
   if n=='files':
    if a.get('out'):Path(a['out']).write_bytes(b'STAGED_OUTPUT')
+   if a.get('second'):Path(a['second']).write_bytes(b'SECOND')
    t='files complete'
   else:t=json.dumps(a,separators=(',',':'))
   r={'content':[{'type':'text','text':t}],'structuredContent':{'kind':n},'_meta':{'fixture':True}}
@@ -254,6 +255,24 @@ async fn staged_mcp_call_publishes_outputs_through_host_owned_cas_store() {
         replay.string_at("/staging/error_code"),
         Some("output_conflict")
     );
+    for (key, code) in [("missing", "tool_error"), ("second", "output_conflict")] {
+        let batch = Json::from_serde_value(&serde_json::json!({
+            "subtype":"mcp_call","tool":"mcp__ordinary__files",
+            "arguments":{"out":"{{out:first}}",(key):"{{out:second}}"},
+            "expires_at":"2099-01-01T00:00:00Z",
+            "output_files":[{"name":"first","lane_path":"/working/first.txt"},
+                            {"name":"second","lane_path":"/working/result.txt","if_match":original}]
+        })).unwrap();
+        let failure = execute(&runtime.orchestrator, "mcp__ordinary__files", &batch, make_environment(),
+            CancellationToken::new()).await.unwrap();
+        assert_eq!(failure.string_at("/staging/error_code"),Some(code));
+        let saved = store.read("first.txt").await.unwrap();
+        if key == "missing" {
+            assert!(saved.is_none(), "preflight must precede any publication");
+        } else {
+            assert_eq!(failure.string_at("/staging/outputs/0/etag"),Some(saved.unwrap().etag.as_str()));
+        }
+    }
     runtime.mcp_registry.disconnect("ordinary").await.unwrap();
     runtime.mcp_registry.disconnect("fixture").await.unwrap();
 }

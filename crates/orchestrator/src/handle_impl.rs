@@ -3855,7 +3855,7 @@ impl OrchestratorHandle for ConversationOrchestrator {
         };
         let (mut ok, mut failed) = (Vec::new(), Vec::new());
         let mut reconnects = futures::stream::iter(targets.into_iter().map(|server| async move {
-            let result = reg.reconnect(&server).await;
+            let result = reg.reconnect_preserving_auth(&server).await;
             (server, result)
         }))
         .buffered(4);

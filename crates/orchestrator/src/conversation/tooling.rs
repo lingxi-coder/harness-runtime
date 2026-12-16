@@ -1192,6 +1192,14 @@ impl ConversationOrchestrator {
             return serde_json::json!({"plugin":owner,"tier":"user"});
         }
         if tool.is_mcp() {
+            if let Some(owner) = tool.mcp_server_provenance() {
+                let tier = if matches!(owner.source.as_str(), "managed" | "enterprise") {
+                    "prepend"
+                } else {
+                    "user"
+                };
+                return serde_json::json!({"plugin":format!("mcp:{}",owner.name.normalized()),"tier":tier});
+            }
             if let Some(server) = tool
                 .name()
                 .strip_prefix("mcp__")

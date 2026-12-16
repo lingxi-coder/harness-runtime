@@ -961,6 +961,7 @@ pub struct McpRegistry {
     /// Provenance captured when a cached catalog was served, including fresh
     /// hits whose first live dial can happen after the OAuth grant changes.
     cached_discovery_contexts: Arc<RwLock<HashMap<String, CachedDiscoveryContext>>>,
+    live_cache_keys: Arc<RwLock<HashMap<McpConnectionId, String>>>,
     /// Exact cached-prompt generation bridges (`C -> L1`). Kept only while the
     /// current state+client still publish that first live generation.
     prompt_predecessors: Arc<RwLock<HashMap<McpConnectionId, PromptPredecessor>>>,
@@ -1281,6 +1282,7 @@ impl McpRegistry {
             listener_reopen_state: Arc::clone(&self.listener_reopen_state),
             lazy_upgrade_slots: Arc::clone(&self.lazy_upgrade_slots),
             cached_discovery_contexts: Arc::clone(&self.cached_discovery_contexts),
+            live_cache_keys: Arc::clone(&self.live_cache_keys),
             prompt_predecessors: Arc::clone(&self.prompt_predecessors),
             configuration_frozen: Arc::clone(&self.configuration_frozen),
             background_connects: Arc::clone(&self.background_connects),
@@ -1340,6 +1342,7 @@ impl McpRegistry {
             listener_reopen_state: Arc::new(RwLock::new(HashMap::new())),
             lazy_upgrade_slots: Arc::new(RwLock::new(HashMap::new())),
             cached_discovery_contexts: Arc::new(RwLock::new(HashMap::new())),
+            live_cache_keys: Arc::new(RwLock::new(HashMap::new())),
             prompt_predecessors: Arc::new(RwLock::new(HashMap::new())),
             configuration_frozen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             background_connects: Arc::default(),
@@ -3803,6 +3806,7 @@ impl McpRegistry {
     }
 
     async fn clear_dropped_tool_snapshot(&self, connection_id: McpConnectionId) {
+        self.live_cache_keys.write().await.remove(&connection_id);
         self.dropped_tool_snapshots
             .write()
             .await
@@ -4901,6 +4905,12 @@ impl McpRegistry {
                 .await;
         }
         let metadata = self.transport.server_metadata(connection_id);
+        if let Some(partition) = &discovery.discovery_cache_partition {
+            self.live_cache_keys
+                .write()
+                .await
+                .insert(discovery.connection_id, partition.partition_key.clone());
+        }
         self.persist_or_purge_discovery_cache(
             &config,
             discovery.discovery_cache_partition.as_ref(),
@@ -5110,6 +5120,12 @@ impl McpRegistry {
         self.clear_dropped_tool_snapshot(slot.cached_connection_id)
             .await;
         let metadata = self.transport.server_metadata(discovery.connection_id);
+        if let Some(partition) = &discovery.discovery_cache_partition {
+            self.live_cache_keys
+                .write()
+                .await
+                .insert(discovery.connection_id, partition.partition_key.clone());
+        }
         self.persist_or_purge_discovery_cache(
             &slot.expected_config,
             discovery.discovery_cache_partition.as_ref(),
@@ -6078,6 +6094,24 @@ impl McpRegistry {
         revoke_oauth: bool,
         remove_state: bool,
     ) -> Result<(), McpError> {
+        self.teardown_locked(name, revoke_oauth, remove_state, true)
+            .await
+    }
+
+    /// Close a session without invalidating shared discovery records.
+    pub async fn close_session_server(&self, name: &str) -> Result<(), McpError> {
+        let lifecycle = self.lifecycle_lock(name);
+        let _guard = lifecycle.lock().await;
+        self.teardown_locked(name, false, true, false).await
+    }
+
+    async fn teardown_locked(
+        &self,
+        name: &str,
+        revoke_oauth: bool,
+        remove_state: bool,
+        purge: bool,
+    ) -> Result<(), McpError> {
         self.cancel_sdk_authentication(name);
         self.kick_pending_transport_cleanups().await;
         let invalidated_slot = self.invalidate_lazy_upgrade_slot(name).await;
@@ -6146,9 +6180,11 @@ impl McpRegistry {
         // teardown fails, callers keep the still-live state and cached client.
         // The per-server lifecycle lock prevents a concurrent connect from
         // racing this await, while snapshots for every server remain unblocked.
-        if let Some((connection_id, true)) = generation {
-            self.transport.disconnect(connection_id).await?;
-        }
+        let drain = if let Some((id, true)) = generation {
+            self.transport.retire_connection(id).await?.then_some(id)
+        } else {
+            None
+        };
 
         let transitioned = {
             // Capture/publication sees either the old connection and policies
@@ -6250,7 +6286,7 @@ impl McpRegistry {
         // A lifecycle removal must not let the same config/grant immediately
         // resurrect a retired catalog. Plugin unload uses the same purge while
         // deliberately retaining its OAuth row (`revoke_oauth == false`).
-        if let Some(store) = &self.discovery_cache_store {
+        if let Some(store) = self.discovery_cache_store.as_ref().filter(|_| purge) {
             if let Err(error) = store.purge_server_family(config.storage_name()) {
                 tracing::warn!(
                     server = %config.name,
@@ -6291,6 +6327,19 @@ impl McpRegistry {
                 )
                 .await;
             }
+        }
+        if let Some(id) = drain {
+            let owner = self.clone_for_background();
+            // The receipt must have an owner even if the shutdown waiter leaves.
+            tokio::spawn(async move {
+                if let Err(error) = owner.transport.disconnect(id).await {
+                    owner.schedule_transport_cleanup_retry(id).await;
+                    return Err(error);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|err| McpError::Internal(err.to_string().into()))??;
         }
         Ok(())
     }

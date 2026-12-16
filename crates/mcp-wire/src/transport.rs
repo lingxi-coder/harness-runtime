@@ -1735,6 +1735,13 @@ pub trait McpTransport: Send + Sync {
         req: ElicitRequestDto,
     ) -> Result<ElicitResultDto, McpError>;
 
+    /// Retire the live handle. Return true when disconnect must still drain
+    /// a receipt after the registry has stopped publishing the generation.
+    async fn retire_connection(&self, id: McpConnectionId) -> Result<bool, McpError> {
+        self.disconnect(id).await?;
+        Ok(false)
+    }
+
     /// Tear down the connection and release any resources.
     async fn disconnect(&self, conn_id: McpConnectionId) -> Result<(), McpError>;
 

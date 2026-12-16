@@ -61,8 +61,22 @@ pub fn apply_sdk_mcp_settings(
 /// process environment, appending any missing-variable names to `missing`.
 /// 1:1 with the inner `expandString` of claude-code `expandEnvVars`
 /// (`services/mcp/config.ts:562-566`).
-fn expand_field(value: &str, missing: &mut Vec<String>) -> String {
-    let r = expand_env_vars_in_string(value);
+fn expand_field(value: &str, missing: &mut Vec<String>, plugin: bool) -> String {
+    let r = if plugin {
+        crate::env_expansion::expand_with_lookups(
+            value,
+            &|name| match name {
+                "CLAUDE_PLUGIN_ROOT"
+                | "CLAUDE_PLUGIN_DATA"
+                | branding::PLUGIN_ROOT_ENV
+                | branding::PLUGIN_DATA_ENV => Some(format!("${{{name}}}")),
+                _ => std::env::var(name).ok(),
+            },
+            None,
+        )
+    } else {
+        expand_env_vars_in_string(value)
+    };
     missing.extend(r.missing_vars);
     r.expanded
 }
@@ -73,10 +87,11 @@ fn expand_field(value: &str, missing: &mut Vec<String>) -> String {
 fn expand_map_values(
     map: HashMap<String, String>,
     missing: &mut Vec<String>,
+    plugin: bool,
 ) -> HashMap<String, String> {
     map.into_iter()
         .map(|(k, v)| {
-            let v = expand_field(&v, missing);
+            let v = expand_field(&v, missing, plugin);
             (k, v)
         })
         .collect()
@@ -85,10 +100,10 @@ fn expand_map_values(
 /// Order-preserving variant of [`expand_map_values`] for `headers`. The header
 /// key order must survive parse → spec so the `getServerKey` config hash
 /// byte-matches claude-code (see [`lingxi_core::host::McpHeaders`]).
-fn expand_header_values(map: McpHeaders, missing: &mut Vec<String>) -> McpHeaders {
+fn expand_header_values(map: McpHeaders, missing: &mut Vec<String>, plugin: bool) -> McpHeaders {
     map.into_iter()
         .map(|(k, v)| {
-            let v = expand_field(&v, missing);
+            let v = expand_field(&v, missing, plugin);
             (k, v)
         })
         .collect()
@@ -1055,13 +1070,13 @@ fn build_entry(
                 return None;
             }
             McpTransportSpec::Stdio {
-                command: expand_field(&cmd, &mut missing),
+                command: expand_field(&cmd, &mut missing, ide_transports_allowed),
                 args: entry
                     .args
                     .into_iter()
-                    .map(|a| expand_field(&a, &mut missing))
+                    .map(|a| expand_field(&a, &mut missing, ide_transports_allowed))
                     .collect(),
-                env: expand_map_values(entry.env, &mut missing),
+                env: expand_map_values(entry.env, &mut missing, ide_transports_allowed),
             }
         } else {
             // Every remaining recognized `type` is a URL transport. WHICH
@@ -1114,7 +1129,7 @@ fn build_entry(
             // loader↔diagnostics agreement.
             let expands_env_vars = !matches!(ty, Some("claudeai-proxy" | "sse-ide" | "ws-ide"));
             let url = if expands_env_vars {
-                expand_field(&raw_url, &mut missing)
+                expand_field(&raw_url, &mut missing, ide_transports_allowed)
             } else {
                 raw_url.clone()
             };
@@ -1143,10 +1158,10 @@ fn build_entry(
             } else {
                 url
             };
-            let headers = expand_header_values(entry.headers, &mut missing);
+            let headers = expand_header_values(entry.headers, &mut missing, ide_transports_allowed);
             let headers_helper = entry
                 .headers_helper
-                .map(|helper| expand_field(&helper, &mut missing));
+                .map(|helper| expand_field(&helper, &mut missing, ide_transports_allowed));
             match ty {
                 Some("sse") => {
                     let Some(oauth) = validate_oauth_child(entry.oauth) else {
@@ -1456,95 +1471,141 @@ pub fn load_mcp_servers(
     global_config_path: &Path,
     cwd: &Path,
 ) -> Vec<McpServerConfig> {
+    load_scopes(project_mcp_path, global_config_path, cwd, false).unwrap_or_default()
+}
+
+/// Live reconciliation must never interpret unreadable settings as deletions.
+/// Missing files are authoritative empty scopes. Other failures stop refresh
+/// before the registry is touched.
+pub fn load_writable_snapshot(
+    project: &Path,
+    global: &Path,
+    cwd: &Path,
+) -> Result<Vec<McpServerConfig>, String> {
+    load_scopes(project, global, cwd, true)
+}
+
+fn load_scopes(
+    project_mcp_path: &Path,
+    global_config_path: &Path,
+    cwd: &Path,
+    strict: bool,
+) -> Result<Vec<McpServerConfig>, String> {
+    use lingxi_core::types::SettingsScope;
+    let read = |path: &Path, project: bool| -> Result<String, String> {
+        let raw = if project {
+            crate::config_diagnostics::read_mcp_config_file(
+                path,
+                ConfigScope::Settings(SettingsScope::Project),
+            )
+            .map_err(|err| err.message)
+        } else {
+            std::fs::read_to_string(path).map_err(|err| err.to_string())
+        };
+        match raw {
+            Ok(text) => Ok(text),
+            Err(_) if matches!(std::fs::symlink_metadata(path),Err(err) if err.kind()==std::io::ErrorKind::NotFound) => {
+                Ok("{}".into())
+            }
+            Err(detail) if strict => Err(format!("Cannot refresh {}: {detail}", path.display())),
+            Err(detail) => {
+                tracing::warn!(%detail, path=%path.display(), "Skipping unreadable MCP configuration");
+                Ok("{}".into())
+            }
+        }
+    };
+    let global_raw = read(global_config_path, false)?;
+    let project_raw = read(project_mcp_path, true)?;
+    let project_key = migrations::global_config::project_path_for_config(cwd);
+    let parse = |raw: &str, scope: SettingsScope| -> Result<Vec<McpServerConfig>, String> {
+        let parsed = match parse_source_config(raw) {
+            Ok(parsed) => parsed,
+            Err(error) if strict => return Err(format!("Invalid {scope:?} MCP settings: {error}")),
+            Err(error) => {
+                tracing::warn!(%error, ?scope, "Skipping malformed MCP configuration");
+                return Ok(vec![]);
+            }
+        };
+        let mut root = parsed.at_pointer("").expect("parsed config root");
+        if scope == SettingsScope::Local {
+            for key in ["projects", project_key.as_str()] {
+                if strict && root.object_entries().is_none() {
+                    return Err("Invalid local MCP configuration container".into());
+                }
+                let Some(child) = root.get_property(key) else {
+                    return Ok(vec![]);
+                };
+                root = child;
+            }
+        }
+        if strict && root.object_entries().is_none() {
+            return Err(format!("Invalid {scope:?} settings object"));
+        }
+        let map = match root.get_property("mcpServers") {
+            Some(map) => map,
+            None if scope == SettingsScope::Project => root,
+            None => return Ok(vec![]),
+        };
+        let configs = build_servers_from_source_map(map, ConfigScope::Settings(scope), false);
+        if strict
+            && map
+                .object_entries()
+                .is_none_or(|entries| entries.into_iter().count() != configs.len())
+        {
+            return Err(format!("Incomplete {scope:?} MCP server configuration"));
+        }
+        Ok(configs)
+    };
     let mut by_name: HashMap<Vec<u16>, McpServerConfig> = HashMap::new();
-    let global_raw = std::fs::read_to_string(global_config_path).ok();
-
-    // USER (lowest precedence): global config top-level `mcpServers`.
-    if let Some(raw) = &global_raw {
-        match parse_global_config_mcp_servers(
-            raw,
-            ConfigScope::Settings(lingxi_core::types::SettingsScope::User),
-        ) {
-            Ok(cfgs) => {
-                for c in cfgs {
-                    by_name.insert(c.authored_name_units(), c);
-                }
+    for c in parse(&global_raw, SettingsScope::User)? {
+        by_name.insert(c.authored_name_units(), c);
+    }
+    let cfgs = parse(&project_raw, SettingsScope::Project)?;
+    if !cfgs.is_empty() {
+        // Approval is evaluated before precedence. A pending/rejected
+        // project entry remains visible when it is the only candidate,
+        // but it may not shadow an already-loaded user server.
+        let policy = crate::server_gate::McpPolicyContext::load(global_config_path, cwd);
+        for mut c in cfgs {
+            let decision = policy.decide(&c);
+            let project_blocked = matches!(
+                decision,
+                crate::server_gate::McpServerDecision::Block(
+                    crate::server_gate::McpServerBlockReason::ProjectPendingApproval
+                        | crate::server_gate::McpServerBlockReason::ProjectRejected
+                        | crate::server_gate::McpServerBlockReason::ProjectUnresolvedEnvRef
+                )
+            );
+            if project_blocked {
+                c.disabled = true;
+                by_name.entry(c.authored_name_units()).or_insert(c);
+            } else {
+                by_name.insert(c.authored_name_units(), c);
             }
-            Err(e) => tracing::warn!(
-                error = %e,
-                path = %global_config_path.display(),
-                "skipping malformed global config (user-scope mcpServers)"
-            ),
         }
     }
-
-    // PROJECT (middle): `<cwd>/.mcp.json` (bare-map fallback allowed). Byte-
-    // faithful `Iqe` shape/size guard — see the sibling call in
-    // [`load_mcp_json_with_precedence`] for the rationale.
-    if let Ok(raw) = crate::config_diagnostics::read_mcp_config_file(
-        project_mcp_path,
-        ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
-    ) {
-        match parse_mcp_json_string(
-            &raw,
-            ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
-        ) {
-            Ok(cfgs) => {
-                // Approval is evaluated before precedence. A pending/rejected
-                // project entry remains visible when it is the only candidate,
-                // but it may not shadow an already-loaded user server.
-                let policy = crate::server_gate::McpPolicyContext::load(global_config_path, cwd);
-                for mut c in cfgs {
-                    let decision = policy.decide(&c);
-                    let project_blocked = matches!(
-                        decision,
-                        crate::server_gate::McpServerDecision::Block(
-                            crate::server_gate::McpServerBlockReason::ProjectPendingApproval
-                                | crate::server_gate::McpServerBlockReason::ProjectRejected
-                                | crate::server_gate::McpServerBlockReason::ProjectUnresolvedEnvRef
-                        )
-                    );
-                    if project_blocked {
-                        c.disabled = true;
-                        by_name.entry(c.authored_name_units()).or_insert(c);
-                    } else {
-                        by_name.insert(c.authored_name_units(), c);
-                    }
-                }
-            }
-            Err(e) => tracing::warn!(
-                error = %e,
-                path = %project_mcp_path.display(),
-                "skipping malformed project .mcp.json"
-            ),
-        }
+    for c in parse(&global_raw, SettingsScope::Local)? {
+        by_name.insert(c.authored_name_units(), c);
     }
-
-    // LOCAL (highest): global config `projects.<cwd_key>.mcpServers`.
-    if let Some(raw) = &global_raw {
-        let key = migrations::global_config::project_path_for_config(cwd);
-        match parse_local_config_mcp_servers(
-            raw,
-            &key,
-            ConfigScope::Settings(lingxi_core::types::SettingsScope::Local),
-        ) {
-            Ok(cfgs) => {
-                for c in cfgs {
-                    by_name.insert(c.authored_name_units(), c);
-                }
-            }
-            Err(e) => tracing::warn!(
-                error = %e,
-                path = %global_config_path.display(),
-                "skipping malformed global config (local-scope mcpServers)"
-            ),
-        }
-    }
-
     let mut out: Vec<McpServerConfig> = by_name.into_values().collect();
     crate::finalize_mcp_server_names(&mut out);
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
+    Ok(out)
+}
+
+#[test]
+fn live_mcp_snapshot_distinguishes_missing_and_incomplete_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join(".mcp.json");
+    let global = root.path().join("global.json");
+    let load = || load_writable_snapshot(&project, &global, root.path());
+    assert!(load().unwrap().is_empty());
+    for broken in ["{", "[]", r#"{"mcpServers":{"broken":false}}"#] {
+        std::fs::write(&project, broken).unwrap();
+        assert!(load().is_err());
+    }
+    std::fs::remove_file(project.clone()).unwrap();
+    assert!(load().unwrap().is_empty());
 }
 
 #[cfg(test)]

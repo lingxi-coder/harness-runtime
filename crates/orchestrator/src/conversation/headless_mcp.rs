@@ -116,7 +116,7 @@ impl ConversationOrchestrator {
         full_name: &Utf16JsonProjection,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<McpControlTarget, Utf16JsonProjection> {
-        let parsed = parse_control_mcp_tool_name(full_name)
+        let mut parsed = parse_control_mcp_tool_name(full_name)
             .filter(|name| name.tool_name.as_ref().is_some_and(|name| !name.is_empty()))
             .ok_or_else(|| {
                 format!(
@@ -130,9 +130,46 @@ impl ConversationOrchestrator {
             .mcp_registry
             .as_ref()
             .ok_or_else(|| format!("MCP server not connected: {}", parsed.server_name))?;
-        let candidates = registry
+        // Server and tool tokens can both contain "__". Resolve registered
+        // names first, keeping authored UTF-16 names for the control lookup.
+        let mut owner = None;
+        if let Some(full) = full_name
+            .string_at("")
+            .filter(|name| name.matches("__").count() > 2)
+        {
+            let connections = registry.connections.read().await;
+            for (key, state) in connections.iter() {
+                let config = state.config();
+                if key != &config.name
+                    || config.disabled
+                    || matches!(config.spec, McpTransportSpec::SdkControl { .. })
+                {
+                    continue;
+                }
+                let catalog = match state {
+                    mcp::McpConnectionState::Connected { tools, .. }
+                    | mcp::McpConnectionState::Cached { tools, .. } => tools,
+                    _ => continue,
+                };
+                for tool in catalog.iter().filter(|tool| tool.full_name == full) {
+                    if owner.is_some() {
+                        return Err("Ambiguous MCP tool name".into());
+                    }
+                    owner = Some(key.clone());
+                    parsed.server_name_units = config.authored_name().utf16_units().to_vec();
+                    parsed.server_name =
+                        mcp::normalization::sanitize_control_name_units(&parsed.server_name_units);
+                    parsed.tool_name = Some(tool.tool_name.clone());
+                    parsed.tool_name_source = Some(tool.wire_tool_name_source());
+                }
+            }
+        }
+        let mut candidates = registry
             .control_candidates(&parsed.server_name_units, true)
             .await;
+        if let Some(key) = owner {
+            candidates.retain(|(candidate, _)| candidate == &key);
+        }
         let selected = candidates
             .iter()
             .find(|(_, state)| {

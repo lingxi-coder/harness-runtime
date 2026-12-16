@@ -228,11 +228,11 @@ pub async fn reconcile_writable_servers(
     registry: &McpRegistry,
     paths: &McpPaths,
 ) -> Result<(), String> {
-    let desired = mcp::load_mcp_servers(
+    let desired = mcp::json_config::load_writable_snapshot(
         &project_mcp_path(&paths.project_dir),
         &paths.global_config_path,
         &paths.project_dir,
-    );
+    )?;
     let desired_names: std::collections::BTreeSet<String> =
         desired.iter().map(|config| config.name.clone()).collect();
 
@@ -255,13 +255,6 @@ pub async fn reconcile_writable_servers(
             failures.push(format!("{}: {error}", config.name));
         }
     }
-    if !failures.is_empty() {
-        return Err(format!(
-            "failed to build replacement MCP server state: {}",
-            failures.join("; ")
-        ));
-    }
-
     for name in registry.server_names().await {
         let Some(current) = registry.get_config(&name).await else {
             continue;
@@ -273,14 +266,20 @@ pub async fn reconcile_writable_servers(
                 | ConfigScope::Settings(lingxi_core::types::SettingsScope::Project)
         ) && !desired_names.contains(&name)
         {
-            registry
+            if let Err(error) = registry
                 .remove_without_revoking_auth_if_config(&name, &current)
                 .await
-                .map_err(|error| format!("failed to retire MCP server `{name}`: {error}"))?;
+            {
+                failures.push(format!("failed to retire MCP server `{name}`: {error}"));
+            }
         }
     }
 
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("MCP refresh incomplete: {}", failures.join("; ")))
+    }
 }
 
 #[cfg(test)]

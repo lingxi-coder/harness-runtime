@@ -1420,8 +1420,16 @@ impl McpTransport for DesktopMcpTransport {
         self.remote.mark_owned_http_session(id);
     }
 
+    async fn retire_connection(&self, id: McpConnectionId) -> Result<bool, McpError> {
+        if self.is_remote_connection(id) || self.remote.has_cleanup_receipt(id) {
+            return self.remote.retire_connection(id).await;
+        }
+        self.disconnect_sync(id);
+        Ok(false)
+    }
+
     async fn disconnect(&self, conn_id: McpConnectionId) -> Result<(), McpError> {
-        if self.is_remote_connection(conn_id) {
+        if self.is_remote_connection(conn_id) || self.remote.has_cleanup_receipt(conn_id) {
             return self.remote.disconnect(conn_id).await;
         }
         self.disconnect_sync(conn_id);

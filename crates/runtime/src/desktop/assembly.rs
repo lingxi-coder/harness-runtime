@@ -5699,15 +5699,27 @@ pub async fn build_with_credential_stack(
     // The wakeup cell for the registered `ScheduleWakeup` tool — surfaced on
     // `DesktopRuntime` so the bridge composition root fills it once the
     // per-connection queue + spawner exist (`boot::assemble`).
-    let ask_user_question_resolver = cfg.ask_user_question_tx.clone().map(|tx| {
-        Arc::new(tool_ui::ask_user_question::TuiBridgeResolver::new(
-            tool_ui::ask_user_question::AskUserQuestionTimeout::parse_or_default(
-                tool_ctx.ask_user_question_timeout.as_deref(),
-            ),
-            tx,
-        )) as Arc<dyn tool_ui::ask_user_question::AskUserQuestionResolver>
-    });
-    let advertise_ask_user_question = ask_user_question_resolver.is_some() || native_defaults;
+    let ask_user_question_resolver = cfg
+        .ask_user_question_tx
+        .clone()
+        .map(|tx| {
+            Arc::new(tool_ui::ask_user_question::TuiBridgeResolver::new(
+                tool_ui::ask_user_question::AskUserQuestionTimeout::parse_or_default(
+                    tool_ctx.ask_user_question_timeout.as_deref(),
+                ),
+                tx,
+            )) as Arc<dyn tool_ui::ask_user_question::AskUserQuestionResolver>
+        })
+        .or_else(|| {
+            cfg.injected_permission_gate
+                .clone()
+                .filter(|_| native_defaults)
+                .map(|gate| {
+                    Arc::new(tool_ui::ask_user_question::HostQuestionResolver(gate))
+                        as Arc<dyn tool_ui::ask_user_question::AskUserQuestionResolver>
+                })
+        });
+    let advertise_ask_user_question = ask_user_question_resolver.is_some();
     let computer_access_resolver = cfg.computer_access_tx.clone().map(|tx| {
         Arc::new(tool_computer_use::TuiBridgeResolver::new(tx))
             as Arc<dyn tool_computer_use::ComputerAccessResolver>

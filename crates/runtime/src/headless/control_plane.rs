@@ -1729,6 +1729,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_default_host_question_uses_only_returned_answers() {
+        use tool_ui::ask_user_question::{AskUserQuestionResolver, HostQuestionResolver, Question};
+        let (plane, mut rx) = plane_with_channel();
+        let resolver = HostQuestionResolver(Arc::new(StdioControlPermissionGate::new(plane.clone())));
+        let input = source(json!({"questions":[{"question":"Pick","header":"Choice","options":[{"label":"A","description":"first"},{"label":"B","description":"second"}]}],"answers":{"Pick":"A"}}));
+        let questions = [Question { question:"Pick".into(), header:"Choice".into(), options:vec![],multi_select:false }];
+        let host = async {
+            let frame: Value = serde_json::from_str(&outbound_line(rx.recv().await.unwrap())).unwrap();
+            assert_eq!(frame["request"]["tool_use_id"],"question-id");
+            assert!(frame["request"]["input"].get("answers").is_none());
+            plane.resolve_response(&success_response(frame["request_id"].as_str().unwrap(),
+                json!({"behavior":"allow","updatedInput":{"answers":{"Pick":"B"}}}))).await;
+        };
+        let (result,()) = tokio::join!(resolver.resolve_call(&questions,true,&input,Some("question-id")),host);
+        assert_eq!(result.unwrap()[0].1.string_at(""),Some("B"));
+    }
+
+    #[tokio::test]
     async fn send_request_emits_frame_and_resolves_success() {
         let (plane, mut rx) = plane_with_channel();
         let (req_id, fut) = plane
