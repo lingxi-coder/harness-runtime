@@ -121,8 +121,10 @@ type DesktopMcpTransport = PosixMcpTransport;
 #[cfg(windows)]
 type DesktopMcpTransport = WindowsMcpTransport;
 
-fn new_desktop_mcp_transport() -> Arc<DesktopMcpTransport> {
-    Arc::new(DesktopMcpTransport::new())
+fn start_mcp_reconnect_worker(
+    registry: Arc<mcp::McpRegistry>,
+) -> tokio_util::task::AbortOnDropHandle<()> {
+    tokio_util::task::AbortOnDropHandle::new(tokio::spawn(registry.run_reconnect_loop()))
 }
 
 /// Late-bound bridge from hook execution to the session's MCP registry.

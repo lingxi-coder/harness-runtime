@@ -277,7 +277,9 @@ async fn read_http_sse(
                                 .unwrap_or_else(std::sync::PoisonError::into_inner),
                         );
                     }
-                    state.answered |= matches!(&message, JsonRpcMessage::Response(_));
+                    state.answered |= matches!((request, &message),
+                        (Some(JsonRpcMessage::Request(sent)), JsonRpcMessage::Response(reply))
+                        if reply.id.as_ref() == Some(&sent.id));
                     if context.forward(message).is_err() {
                         state.fatal = true;
                         return state;

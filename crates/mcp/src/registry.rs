@@ -1742,11 +1742,24 @@ impl McpRegistry {
             .additional_roots
             .write()
             .expect("additional_roots lock poisoned");
-        if guard.iter().any(|d| d == &dir) {
+        if guard.dirs.iter().any(|d| d == &dir) {
             return false;
         }
         guard.push(dir);
         true
+    }
+
+    /// Publish a directory change together with the new trusted set.
+    pub fn replace_session_roots(
+        &self,
+        cwd: std::path::PathBuf,
+        mut dirs: Vec<std::path::PathBuf>,
+    ) {
+        dirs.retain(|dir| dir != &cwd);
+        *self.additional_roots.write().expect("roots lock poisoned") = crate::inbound::RootPaths {
+            primary: Some(cwd),
+            dirs,
+        };
     }
 
     /// Snapshot of the LIVE additional-roots set (test / observability).
@@ -1755,6 +1768,7 @@ impl McpRegistry {
         self.additional_roots
             .read()
             .expect("additional_roots lock poisoned")
+            .dirs
             .clone()
     }
 
@@ -3451,7 +3465,18 @@ impl McpRegistry {
         let table_key = agent_scope_table_key(agent_id, &config.name);
         let lifecycle = self.lifecycle_lock(&table_key);
         let _guard = lifecycle.lock().await;
-        let id = self.connect_locked(config, Some(table_key.clone())).await?;
+        let id = match self.connect_locked(config, Some(table_key.clone())).await {
+            Ok(id) => id,
+            Err(error) => {
+                // No cleanup handle escapes a failed private dial.
+                self.connections.write().await.remove(&table_key);
+                self.server_order
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .shift_remove(&table_key);
+                return Err(error);
+            }
+        };
         Ok((id, table_key))
     }
 
@@ -3480,6 +3505,10 @@ impl McpRegistry {
             self.transport.disconnect(connection_id).await?;
         }
         self.connections.write().await.remove(table_key);
+        self.server_order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .shift_remove(table_key);
         self.clients.write().await.shift_remove(table_key);
         self.set_output_parser_client(table_key, None).await;
         self.clear_prompt_predecessors_for_key(table_key).await;
@@ -4390,7 +4419,8 @@ impl McpRegistry {
             let mut listener_connection = None;
             if let Some(raw_conn) = &self.raw_conn {
                 if let Some(connection) = raw_conn.connection_for(connection_id) {
-                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let cwd = self.additional_roots.read().expect("roots lock poisoned").primary.clone()
+                        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                     let client_base = if matches!(config.spec, McpTransportSpec::SdkControl { .. }) {
                         McpClient::new_sdk_hosted(config.authored_name().as_str().to_owned(), cwd, connection.clone()).await
                     } else {
@@ -5568,6 +5598,9 @@ impl McpRegistry {
             let candidates = connections
                 .iter()
                 .filter_map(|(name, state)| {
+                    if name != &state.config().name {
+                        return None;
+                    }
                     let fingerprint = failed_state_fingerprint(state)?;
                     let config = state.config();
                     if !native_next_turn_redial_allowed(config) {
@@ -5851,7 +5884,7 @@ impl McpRegistry {
                             last_error: Some(_),
                         }
                         | McpConnectionState::Reconnecting { config, .. }
-                            if !native_managed.contains(name) =>
+                            if name == &config.name && !native_managed.contains(name) =>
                         {
                             Some(config.clone())
                         }
@@ -5921,28 +5954,14 @@ impl McpRegistry {
                     return;
                 }
 
-                match self.connections.read().await.get(&name) {
-                    Some(McpConnectionState::Stopped { .. }) | None => {
-                        tracing::debug!(server = %name, "reconnect aborted: server stopped");
-                        return;
-                    }
-                    // A concurrent connect/reconnect already brought the server
-                    // up — leave its live connection alone; overwriting it with
-                    // `Reconnecting` would leak that connection id. §11 Stage 2:
-                    // a concurrent connect that resolved `Cached` counts too —
-                    // it already serves this server without a dial; the
-                    // reconnect loop only exists to un-stick a broken one.
-                    Some(
-                        McpConnectionState::Connected { .. } | McpConnectionState::Cached { .. },
-                    ) => {
-                        tracing::debug!(server = %name, "reconnect aborted: already connected");
-                        return;
-                    }
-                    Some(state) if state_is_disabled(state) => {
-                        tracing::debug!(server = %name, "reconnect aborted: server disabled");
-                        return;
-                    }
-                    _ => {}
+                // A retry snapshot may outlive its configuration or lose
+                // ownership to a foreground dial, auth flow or disable.
+                if !matches!(self.connections.read().await.get(&name),
+                    Some(McpConnectionState::Disconnected { config: current, last_error: Some(_) }
+                       | McpConnectionState::Reconnecting { config: current, .. })
+                        if !current.disabled && Self::same_config_snapshot(current, &config)
+                ) {
+                    return;
                 }
 
                 // `next_retry_at` is the wall-clock time the NEXT attempt would
@@ -5970,6 +5989,7 @@ impl McpRegistry {
                         tracing::info!(server = %name, attempt, "MCP reconnect succeeded");
                         return;
                     }
+                    Err(e) if Self::connection_failure_needs_auth(&e) => return,
                     Err(e) if attempt == max => {
                         tracing::warn!(
                             server = %name,
@@ -6590,7 +6610,8 @@ impl McpRegistry {
     pub async fn snapshot(&self) -> Vec<lingxi_core::host::McpServerInfo> {
         let conns = self.connections.read().await;
         let mut out: Vec<lingxi_core::host::McpServerInfo> = conns
-            .values()
+            .iter()
+            .filter_map(|(key, state)| (key == &state.config().name).then_some(state))
             .map(|s| lingxi_core::host::McpServerInfo {
                 name: s.name().to_string(),
                 status: project_status(s),
@@ -6609,7 +6630,8 @@ impl McpRegistry {
     pub async fn action_states(&self) -> Vec<(String, lingxi_core::host::McpActionState)> {
         let conns = self.connections.read().await;
         let mut out: Vec<(String, lingxi_core::host::McpActionState)> = conns
-            .values()
+            .iter()
+            .filter_map(|(key, state)| (key == &state.config().name).then_some(state))
             .map(|s| (s.name().to_string(), project_action_state(s)))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));

@@ -246,6 +246,13 @@ async fn outbound_frames_go_to_the_endpoint_the_server_named() {
     .await
     .expect("the endpoint event completes the connect");
 
+    // The single-thread runtime cannot dequeue this frame until we yield.
+    // Drop the pending RPC now, then use ping as a barrier on the same writer.
+    {
+        let mut queued = Box::pin(conn.call::<_, Value>("tools/call", json!({"name":"cancelled"})));
+        assert!(futures::poll!(queued.as_mut()).is_pending());
+    }
+
     // The reply never comes; we only care where the request went.
     let _ = tokio::time::timeout(
         Duration::from_millis(300),

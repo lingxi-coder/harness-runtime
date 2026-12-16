@@ -13,6 +13,8 @@ pub mod http;
 pub mod llm_config;
 #[cfg(feature = "desktop")]
 pub mod lsp;
+#[cfg(feature = "desktop")]
+pub mod mcp_desktop;
 pub mod mcp_http;
 pub mod mcp_proxy;
 pub mod mcp_remote;

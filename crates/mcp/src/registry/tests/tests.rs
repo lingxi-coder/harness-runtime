@@ -3656,6 +3656,57 @@ async fn slow_disconnect_does_not_block_registry_snapshots() {
 }
 
 #[tokio::test]
+async fn retry_ignores_replaced_endpoint_and_stops_at_auth_required() {
+    let mock = Arc::new(BridgeMock::new(&["read"]));
+    let registry = Arc::new(McpRegistry::with_raw_conn(mock.clone(), mock.clone()));
+    let replacement = http_cfg("mock", "https://replacement.example/mcp");
+    registry.connections.write().await.insert(
+        "mock".into(),
+        McpConnectionState::Disconnected {
+            config: replacement.clone(),
+            last_error: Some("dropped".into()),
+        },
+    );
+    registry
+        .clone()
+        .reconnect_one(http_cfg("mock", "https://old.example/mcp"))
+        .await;
+    assert_eq!(mock.connect_calls.load(Ordering::SeqCst), 0);
+    mock.connect_auth_status.store(401, Ordering::SeqCst);
+    registry.clone().reconnect_one(replacement).await;
+    assert_eq!(mock.connect_calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        registry.connections.read().await.get("mock"),
+        Some(McpConnectionState::NeedsAuth { .. })
+    ));
+}
+
+#[tokio::test]
+async fn failed_agent_dial_leaves_only_shared_entry() {
+    let mock = Arc::new(BridgeMock::new(&["read"]));
+    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    registry.connections.write().await.insert(
+        "mock".into(),
+        McpConnectionState::Disconnected {
+            config: cfg("mock"),
+            last_error: Some("dropped".into()),
+        },
+    );
+    mock.connect_failures_remaining.store(1, Ordering::SeqCst);
+    assert!(registry
+        .connect_agent_scoped(
+            http_cfg("mock", "https://private.example/mcp"),
+            lingxi_core::types::AgentId::new()
+        )
+        .await
+        .is_err());
+    let states = registry.connections.read().await;
+    assert_eq!(states.len(), 1);
+    assert!(states.contains_key("mock"));
+    assert!(registry.server_order.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn reconnect_one_does_not_clobber_an_already_connected_server() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
     let registry = Arc::new(McpRegistry::with_raw_conn(

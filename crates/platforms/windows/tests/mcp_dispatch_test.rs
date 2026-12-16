@@ -49,3 +49,36 @@ fn supported_transports_includes_sse_and_http() {
     assert!(kinds.contains(&McpTransportKind::Sse));
     assert!(kinds.contains(&McpTransportKind::Http));
 }
+
+#[path = "../../posix/tests/support/mod.rs"]
+mod support;
+
+#[tokio::test]
+async fn windows_stdio_registry_discovers_calls_and_releases_echo_server() {
+    use lingxi_core::types::utf16_json::Utf16JsonProjection;
+    use std::sync::Arc;
+    let transport = Arc::new(WindowsMcpTransport::new());
+    let registry = mcp::McpRegistry::with_raw_conn(transport.clone(), transport);
+    let config = mcp::json_config::parse_mcp_json_string(
+        &serde_json::json!({"mcpServers":{"fixture":{"command":support::mock_stdio_mcp_bin()}}})
+            .to_string(),
+        mcp::ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
+    )
+    .unwrap()
+    .pop()
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        registry.connect(config).await.unwrap();
+        assert_eq!(registry.servers_with_tools().await, vec!["fixture"]);
+        let input = Utf16JsonProjection::parse(r#"{"text":"roundtrip"}"#).unwrap();
+        let result = registry
+            .call_tool_with_auth_retry("fixture", "mcp__fixture__echo", input, None, None)
+            .await
+            .unwrap();
+        assert!(!result.is_error);
+        registry.disconnect("fixture").await.unwrap();
+        assert!(registry.servers_with_tools().await.is_empty());
+    })
+    .await
+    .expect("stdio handshake, call and teardown must finish");
+}

@@ -938,7 +938,7 @@ pub struct StreamJsonInitParams {
     /// Tool names available to the current session.
     pub tools: Vec<String>,
     /// MCP server name/status entries included in initialization metadata.
-    pub mcp_servers: Vec<Value>,
+    pub mcp_servers: Vec<Utf16JsonProjection>,
     /// Resolved model identifier for the current session.
     pub model: String,
     /// Exact effective Native model identity when `model` is only the known
@@ -1774,27 +1774,39 @@ impl StreamJsonStream {
         *self.init_params.lock().await = Some(params);
     }
 
-    /// Replace the startup catalog after asynchronous discovery without
-    /// resetting the session identity, timing, or the rest of the init frame.
-    pub(super) async fn update_init_catalog(
-        &self,
-        tools: Vec<String>,
-        mcp_servers: Vec<Value>,
-        commands: (
-            Vec<Utf16JsonProjection>,
-            Vec<Utf16JsonProjection>,
-            Vec<Utf16JsonProjection>,
-        ),
-    ) {
+    /// Resolve membership immediately before each init. SDK registration
+    /// and toggle controls can run between any two user turns.
+    pub(super) async fn refresh_init_catalog(&self, runtime: &super::HeadlessRuntime) {
+        if self.suppress_frames {
+            return;
+        }
+        let tools = runtime.orchestrator.advertised_tool_names().await;
+        let servers = runtime.orchestrator.sdk_mcp_init_servers().await;
+        let commands = super::run::init_command_projections(runtime).await;
         if let Some(params) = self.init_params.lock().await.as_mut() {
             params.tools = tools;
-            params.mcp_servers = mcp_servers;
-            (
-                params.slash_commands,
-                params.terminal_slash_commands,
-                params.skills,
-            ) = commands;
+            params.mcp_servers = servers;
+            match commands {
+                Ok(commands) => {
+                    (
+                        params.slash_commands,
+                        params.terminal_slash_commands,
+                        params.skills,
+                    ) = commands
+                }
+                Err(error) => {
+                    runtime.record_execution_error(&error);
+                    params.slash_commands.clear();
+                    params.terminal_slash_commands.clear();
+                    params.skills.clear();
+                }
+            }
         }
+    }
+
+    pub(super) async fn emit_live_init(&self, runtime: &super::HeadlessRuntime) {
+        self.refresh_init_catalog(runtime).await;
+        self.emit_init().await;
     }
 
     pub(super) fn emit_ui_invalidation(&self, session_id: &str, written_at: jiff::Timestamp) {
@@ -4859,7 +4871,7 @@ fn build_init_frame_scaffold(session_id: &str, uuid: &str, p: &StreamJsonInitPar
     o.insert("cwd".into(), json!(p.cwd));
     o.insert("session_id".into(), json!(session_id));
     o.insert("tools".into(), json!(p.tools));
-    o.insert("mcp_servers".into(), json!(p.mcp_servers));
+    o.insert("mcp_servers".into(), json!([]));
     o.insert("model".into(), json!(p.model));
     o.insert("permissionMode".into(), json!(p.permission_mode));
     // The Value is a shape/order scaffold only. `build_init_projection`
@@ -4937,6 +4949,10 @@ fn build_init_projection(
 ) -> Result<Utf16JsonProjection, Utf16JsonProjectionError> {
     let frame = build_init_frame_scaffold(session_id, uuid, params);
     let mut projection = project_json_value(&frame);
+    projection.replace_pointer_projection(
+        "/mcp_servers",
+        Utf16JsonProjection::array(params.mcp_servers.clone())?,
+    )?;
     projection.replace_pointer_projection(
         "/slash_commands",
         Utf16JsonProjection::array(params.slash_commands.clone())?,
@@ -5051,9 +5067,9 @@ pub fn build_init_params(
 ) -> StreamJsonInitParams {
     let cwd = host.cwd.to_string_lossy().into_owned();
 
-    let mcp_servers_json: Vec<Value> = mcp_servers
+    let mcp_servers_json: Vec<Utf16JsonProjection> = mcp_servers
         .into_iter()
-        .map(|(name, status)| json!({"name": name, "status": status}))
+        .map(|(name, status)| project_json_value(&json!({"name": name, "status": status})))
         .collect();
 
     let plugins_json: Vec<Value> = plugins
@@ -6417,11 +6433,20 @@ mod tests {
         );
         params.terminal_slash_commands = vec![name.clone()];
         params.output_style = name.clone();
+        params.mcp_servers =
+            vec![
+                Utf16JsonProjection::parse(r#"{"name":"skill-\ud800","status":"connected"}"#)
+                    .unwrap(),
+            ];
 
         let projected = build_init_projection("utf16-init", "uuid", &params)
             .expect("all projected init arrays are valid JSON");
         let line = serialize_projected_ndjson_line(&projected).expect("valid NDJSON");
         let reparsed = Utf16JsonProjection::parse(line.trim_end()).expect("valid projected line");
+        assert_eq!(
+            reparsed.string_units("/mcp_servers/0/name"),
+            Some(units.clone())
+        );
         assert_eq!(
             reparsed.string_units("/slash_commands/0"),
             Some(units.clone())

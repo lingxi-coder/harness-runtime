@@ -165,7 +165,7 @@ async fn init_output_style(
         .unwrap_or_else(|| "default".into())
 }
 
-async fn init_command_projections(
+pub(super) async fn init_command_projections(
     runtime: &Runtime,
 ) -> Result<
     (
@@ -352,7 +352,7 @@ impl NativeQueryResultPublisher<'_> {
         self.suggestion_turn_origin = Some("task_notification");
         self.begin_query().await;
         let _ = self.stream.begin_request_markers(None, Vec::new(), false);
-        self.stream.emit_init().await;
+        self.stream.emit_live_init(self.runtime).await;
     }
 
     async fn publish(
@@ -913,6 +913,8 @@ async fn run_stream_compact_command(
     let uuid = command_uuid.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string);
     let timestamp = format!("{:.3}", jiff::Timestamp::now());
     let instructions_source = Utf16JsonProjection::from(instructions);
+    // A successful manual compact emits init from the boundary callback.
+    stream.refresh_init_catalog(runtime).await;
     let result = runtime
         .orchestrator
         .force_compact_with_instructions_and_cancel(
@@ -1148,7 +1150,7 @@ async fn run_stream_json_print_inner(
         return exit_codes::SUCCESS;
     }
 
-    // ① system/init frame
+    // ① system/init frame (single print has just built its live catalog)
     stream.emit_init().await;
     runtime.activate_deferred_startup().await;
 
@@ -1824,33 +1826,14 @@ async fn run_stream_json_input_loop_inner(
         // watcher publishes after replacing both tools and prompt commands,
         // then closes. Its initial zero alone does not mean it has run.
         if let Some(mut startup) = mcp_startup.take() {
-            let refreshed = tokio::select! {
-                refreshed = async {
-                    let mut refreshed = false;
+            tokio::select! {
+                _ = async {
                     while startup.changed().await.is_ok() {
-                        refreshed = true;
                         if startup.borrow_and_update().pending == 0 { break; }
                     }
-                    refreshed
-                } => refreshed,
+                } => {},
                 _ = end_notify.notified() => { explicit_end_session = true; break; }
                 _ = runtime.shutdown.cancelled() => { explicit_end_session = true; break; }
-            };
-            if refreshed {
-                let commands = match init_command_projections(runtime).await {
-                    Ok(commands) => commands,
-                    Err(error) => {
-                        last_turn_err = Some(orchestrator::OrchestratorError::Internal(error));
-                        break;
-                    }
-                };
-                stream
-                    .update_init_catalog(
-                        runtime.orchestrator.advertised_tool_names().await,
-                        runtime.orchestrator.sdk_mcp_init_servers().await,
-                        commands,
-                    )
-                    .await;
             }
         }
         // interrupt_cancel_queued_v1: a uuid cancelled while queue-resident
@@ -1923,7 +1906,7 @@ async fn run_stream_json_input_loop_inner(
 
         // Manual compact emits its own init at the compaction boundary.
         if compact_command_instructions(&prompt).is_none() {
-            stream.emit_init().await;
+            stream.emit_live_init(runtime).await;
             runtime.activate_deferred_startup().await;
         }
 

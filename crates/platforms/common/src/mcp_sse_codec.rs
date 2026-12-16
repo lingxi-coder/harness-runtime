@@ -30,13 +30,15 @@ impl Decoder {
         for &byte in bytes {
             if self.pending_cr {
                 self.pending_cr = false;
-                self.line(&mut output);
                 if byte == b'\n' {
                     continue;
                 }
             }
             match byte {
-                b'\r' => self.pending_cr = true,
+                b'\r' => {
+                    self.line(&mut output);
+                    self.pending_cr = true;
+                }
                 b'\n' => self.line(&mut output),
                 byte => self.line.push(byte),
             }
@@ -89,6 +91,15 @@ impl Decoder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cr_dispatches_without_lookahead_and_split_lf_is_ignored() {
+        let mut d = super::Decoder::default();
+        assert_eq!(d.push(b"data: first\r\r").len(), 1);
+        assert!(d.push(b"\ndata: next\r").is_empty());
+        assert_eq!(d.push(b"\n\r").len(), 1);
+        assert!(d.push(b"\n").is_empty());
+    }
+
     #[test]
     fn native_322_sse_parser_matches_retry_id_and_chunk_boundaries() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(

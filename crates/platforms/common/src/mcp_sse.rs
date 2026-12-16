@@ -555,6 +555,8 @@ where
                 frame=outbound_rx.recv()=>{
                     let Some(frame)=frame else{break;};
                     let request_cleanup=writer_tracking.0.take(&frame);
+                    if request_cleanup.is_cancelled() { continue; }
+                    let abort_post = request_cleanup.clone();
                     let watcher_active=active.clone();let watcher_stopped=stopped.clone();
                     if let JsonRpcMessage::Request(request)=&frame {
                         let id=request.id.clone();let completion=lingxi_core::host::mcp_result::CancellationToken::new();
@@ -570,7 +572,11 @@ where
                         if value["method"]=="initialize"{*initialize_request.lock().unwrap_or_else(std::sync::PoisonError::into_inner)=Some(value);}
                         let endpoint=current_endpoint.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                         let Some(endpoint)=endpoint else{return;};
-                        let response=tokio::time::timeout(MCP_SSE_HEADER_TIMEOUT,client.post(endpoint).headers(headers).json(&mcp::McpFrame(&frame)).send()).await;
+                        let response = tokio::select! {
+                            biased;
+                            _ = abort_post.cancelled() => return,
+                            result = tokio::time::timeout(MCP_SSE_HEADER_TIMEOUT,client.post(endpoint).headers(headers).json(&mcp::McpFrame(&frame)).send()) => result,
+                        };
                         let error=match response {
                             Err(_)=>transport_error_message(&frame,"MCP SSE POST timed out"),
                             Ok(Err(error))=>transport_error_message(&frame,&error.to_string()),

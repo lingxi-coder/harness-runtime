@@ -27,13 +27,30 @@ use crate::hook_dispatch::{ElicitationHookOutcome, ElicitationHookRequest, HookD
 /// server issues then reflects the addition, matching claude-code's live
 /// `additionalWorkingDirectories`. Mutating it does NOT itself notify servers;
 /// the caller pairs a push with [`crate::McpRegistry::notify_roots_list_changed_all`].
-pub type SharedRoots = Arc<RwLock<Vec<PathBuf>>>;
+pub type SharedRoots = Arc<RwLock<RootPaths>>;
+
+/// Keep the primary root and additional directories in one atomic snapshot.
+#[derive(Default, Clone, Debug)]
+pub struct RootPaths {
+    pub(crate) primary: Option<PathBuf>,
+    pub(crate) dirs: Vec<PathBuf>,
+}
+
+impl RootPaths {
+    /// Add a directory to the shared list.
+    pub fn push(&mut self, path: PathBuf) {
+        self.dirs.push(path);
+    }
+}
 
 /// Build a [`SharedRoots`] cell seeded with `dirs`. An empty seed advertises a
 /// cwd-only `roots/list` until something is pushed in.
 #[must_use]
 pub fn new_shared_roots(dirs: Vec<PathBuf>) -> SharedRoots {
-    Arc::new(RwLock::new(dirs))
+    Arc::new(RwLock::new(RootPaths {
+        primary: None,
+        dirs,
+    }))
 }
 
 /// Handler for inbound `roots/list` requests from the MCP server.
@@ -71,8 +88,13 @@ impl RootsListHandler {
             .unwrap_or_default();
         let mut seen = std::collections::HashSet::new();
         let mut roots = Vec::new();
-        for dir in std::iter::once(&self.cwd).chain(additional.iter()) {
-            let uri = format!("file://{}", dir.display());
+        for dir in std::iter::once(additional.primary.as_ref().unwrap_or(&self.cwd))
+            .chain(additional.dirs.iter())
+        {
+            let Ok(url) = url::Url::from_file_path(dir) else {
+                continue;
+            };
+            let uri = url.to_string();
             if seen.insert(uri.clone()) {
                 roots.push(json!({ "uri": uri }));
             }
@@ -85,9 +107,6 @@ impl RootsListHandler {
 impl InboundHandler for RootsListHandler {
     async fn handle(&self, req: Request) -> Response {
         // claude-code wire shape: {"roots": [{"uri": "file://<absolute-dir>"}]}.
-        // Paths are forwarded verbatim — the caller is responsible for passing
-        // absolute paths (the platform crate that constructs McpClient resolves
-        // cwd via `std::env::current_dir()` and expands the additional dirs).
         Response::success(req.id, self.roots_value())
     }
 }
@@ -338,6 +357,28 @@ mod tests {
             .expect("success result")
             .to_value()
             .expect("test response is valid JSON")
+    }
+
+    #[tokio::test]
+    async fn live_roots_replace_old_dirs_and_escape_reserved_characters() {
+        let handler = RootsListHandler {
+            cwd: "/old".into(),
+            additional: new_shared_roots(vec!["/old/extra".into()]),
+        };
+        let next = std::env::temp_dir().join("team#2").join("100%25");
+        *handler.additional.write().unwrap() = RootPaths {
+            primary: Some(next.clone()),
+            dirs: vec![],
+        };
+        let roots = handler.roots_value();
+        assert_eq!(roots["roots"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            url::Url::parse(roots["roots"][0]["uri"].as_str().unwrap())
+                .unwrap()
+                .to_file_path()
+                .unwrap(),
+            next
+        );
     }
 
     #[tokio::test]

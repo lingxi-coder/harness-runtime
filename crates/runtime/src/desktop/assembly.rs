@@ -53,8 +53,8 @@ use super::{
     load_merged_workflow_keyword_trigger_enabled, load_plugin_configs,
     managed_mod_seats_from_raw_tiers, managed_only_sandbox_overrides, mcp_on_authorization_url,
     mcp_servers_inventory_payload, merge_agent_frontmatter_mcp_servers, merge_cli_flag_agents,
-    new_desktop_mcp_transport, new_live_sandbox_runner_with_permission_gate, pane_teammate,
-    platform_in_enabled_list, plugin_dir_watch_enabled, policy_helpers, register_desktop_tools,
+    new_live_sandbox_runner_with_permission_gate, pane_teammate, platform_in_enabled_list,
+    plugin_dir_watch_enabled, policy_helpers, register_desktop_tools,
     registry_skill_listing_provider_for_desktop, resolve_bash_edit_diff,
     resolve_llm_stack_with_credentials, resolve_memory_feature_gates,
     resolve_workflow_session_enabled_from_effective,
@@ -3144,20 +3144,12 @@ pub async fn build_with_credential_stack(
     // (live-client bridge). Unix keeps `PosixMcpTransport`; Windows selects
     // `WindowsMcpTransport`, whose remote IDE connections expose the same
     // shared JSON-RPC handle to the registry.
-    #[cfg(unix)]
-    let mcp_transport: Arc<DesktopMcpTransport> = match proxy_auth_helper_transport.clone() {
-        Some(helper) => {
-            Arc::new(platform_posix::PosixMcpTransport::new().with_proxy_auth_helper(helper))
-        }
-        None => new_desktop_mcp_transport(),
-    };
-    #[cfg(windows)]
-    let mcp_transport: Arc<DesktopMcpTransport> = match proxy_auth_helper_transport.clone() {
-        Some(helper) => {
-            Arc::new(platform_windows::WindowsMcpTransport::new().with_proxy_auth_helper(helper))
-        }
-        None => new_desktop_mcp_transport(),
-    };
+    let mcp_cwd = Arc::new(std::sync::Mutex::new(cwd.clone()));
+    let mut transport = DesktopMcpTransport::new().with_live_cwd(mcp_cwd.clone());
+    if let Some(helper) = proxy_auth_helper_transport.clone() {
+        transport = transport.with_proxy_auth_helper(helper);
+    }
+    let mcp_transport = Arc::new(transport);
     let mcp_services = super::DesktopMcpServices {
         transport: mcp_transport.clone() as Arc<dyn McpTransport>,
         raw_connections: mcp_transport.clone() as Arc<dyn mcp::RawConnectionProvider>,
@@ -4182,15 +4174,7 @@ pub async fn build_with_credential_stack(
     // via `mcp_registry.add_root(...)` is seen by every connected server on its
     // next `roots/list` without a reconnect (parity 2.1.207 P1-08).
     //
-    // Seed with the EXPANDED absolute paths (same `expand_trusted_dir` the
-    // file-tool `trusted_dirs` set uses below), NOT the raw settings/`--add-dir`
-    // entries. `RootsListHandler::roots_value` forwards each dir verbatim into
-    // `format!("file://{dir}")`, so a raw `~/shared` / relative `data` would
-    // emit a malformed `file://~/shared` (authority `~`, non-resolvable) instead
-    // of claude-code's `pathToFileURL(resolved)` = `file:///home/user/shared`.
-    // Expanding here also keeps the MCP-roots cell and the trusted-dir set in
-    // lock-step, so a later runtime `/add-dir <same abs path>` dedupes
-    // identically in both surfaces (review RV3).
+    // Expand settings paths relative to the session before URL encoding.
     let mcp_roots_seed: Vec<std::path::PathBuf> = {
         let home = dirs::home_dir();
         boot_additional_working_dirs
@@ -4293,6 +4277,7 @@ pub async fn build_with_credential_stack(
         // matching claude-code r1d() = [cwd, ...additionalWorkingDirectories].
         .with_additional_roots(mcp_additional_roots),
     );
+    mcp_registry.replace_session_roots(cwd.clone(), mcp_registry.additional_roots_snapshot());
     hook_mcp_invoker.bind(mcp_registry.clone());
     // Interactive hosts open the session while startup servers dial. Until the
     // window closes after assembly, every `connect_all` (the configured servers
@@ -5148,6 +5133,19 @@ pub async fn build_with_credential_stack(
     // `trusted_dirs` set (cwd + `--add-dir`/`additionalDirectories`) so the
     // file tools' `ctx.trusted_dirs()` gate keeps allowing the additional dirs.
     let session_cwd = SessionCwd::new(cwd.clone(), trusted_dirs);
+    session_cwd.link_live_cwd(mcp_cwd);
+    let root_owner = Arc::downgrade(&mcp_registry);
+    let live_dirs = Arc::downgrade(&session_cwd);
+    let root_runtime = tokio::runtime::Handle::current();
+    session_cwd.set_on_swap(Box::new(move |_| {
+        if let (Some(registry), Some(session)) = (root_owner.upgrade(), live_dirs.upgrade()) {
+            let (dir, trusted) = session.snapshot();
+            registry.replace_session_roots(dir, trusted);
+            root_runtime.spawn(async move {
+                registry.notify_roots_list_changed_all().await;
+            });
+        }
+    }));
     let working_directory_config = cfg.clone_for_runtime_controls();
     let _ = teammate_session_cwd_cell.set(session_cwd.clone());
     // Local IDE endpoints are discovered lazily by the provider-neutral
@@ -6165,11 +6163,9 @@ pub async fn build_with_credential_stack(
     // `DesktopRuntime::tools` (the orchestrator takes ownership below).
     let runtime_tools = tools.clone();
 
-    // Start the perpetual reconnect owner only after every fallible build step
-    // has completed. A detached reconnect loop spawned before a later `?` /
-    // policy rejection would otherwise retain the half-built MCP/hooks/pool
-    // graph with no `DesktopSessionLifecycle` available to stop it.
-    let mcp_reconnect_task = tokio::spawn(Arc::clone(&mcp_registry).run_reconnect_loop());
+    // Session hydration can still fail. Keep workers guarded until the
+    // completed session takes ownership of both handles.
+    let mcp_reconnect_task = super::start_mcp_reconnect_worker(Arc::clone(&mcp_registry));
 
     // MCP servers can mutate their tool/prompt/resource catalogs while the
     // session is running. Refresh the registry snapshot on every generation-
@@ -6326,6 +6322,8 @@ pub async fn build_with_credential_stack(
             }
         })
     };
+    let mcp_catalog_refresh_task =
+        tokio_util::task::AbortOnDropHandle::new(mcp_catalog_refresh_task);
 
     // (5.5a) M10 (T13): bind the teammate handler's `DeferredToolInvoker` to the
     //        real `RegistryToolInvoker` now that `tools` exists. The invoker
@@ -8388,8 +8386,8 @@ pub async fn build_with_credential_stack(
         file_changed_watcher: file_changed_watcher.clone(),
         cron_scheduler,
         orchestrator: orch.clone(),
-        mcp_reconnect_task: tokio::sync::Mutex::new(Some(mcp_reconnect_task)),
-        mcp_catalog_refresh_task: tokio::sync::Mutex::new(Some(mcp_catalog_refresh_task)),
+        mcp_reconnect_task: tokio::sync::Mutex::new(Some(mcp_reconnect_task.detach())),
+        mcp_catalog_refresh_task: tokio::sync::Mutex::new(Some(mcp_catalog_refresh_task.detach())),
         mcp_startup_task: tokio::sync::Mutex::new(mcp_startup_task),
         mcp_registry: mcp_registry.clone(),
         task_registry: task_registry.clone(),
