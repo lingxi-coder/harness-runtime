@@ -217,7 +217,7 @@ impl ModSettingsReader for DesktopModSettingsReader {
                 }
             }
             Some("local") => {
-                if project_allowed {
+                if self.cfg.local_settings_enabled() {
                     Ok(read_file(&local).await)
                 } else {
                     Ok(empty())
@@ -235,6 +235,8 @@ impl ModSettingsReader for DesktopModSettingsReader {
                 }
                 if project_allowed {
                     fold(&mut raw, &read_file(&project).await)?;
+                }
+                if self.cfg.local_settings_enabled() {
                     fold(&mut raw, &read_file(&local).await)?;
                 }
                 fold(&mut raw, &flag)?;

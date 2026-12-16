@@ -547,7 +547,11 @@ impl GlobListingCache {
     /// Expand one glob. Listings for the same static directory prefix are
     /// walked once per traversal mode per cache.
     pub fn expand(&mut self, glob_path: &str) -> Vec<String> {
-        let normalized_pattern = normalize_path_for_sandbox(glob_path);
+        self.expand_in(glob_path, None)
+    }
+
+    pub(crate) fn expand_in(&mut self, glob_path: &str, cwd: Option<&str>) -> Vec<String> {
+        let normalized_pattern = normalize_path_for_sandbox_in(glob_path, cwd);
 
         // Extract the static directory prefix before any glob characters.
         let static_prefix = split_at_first_glob(&normalized_pattern);

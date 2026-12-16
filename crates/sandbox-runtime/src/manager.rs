@@ -714,7 +714,7 @@ impl SandboxManager {
             .mitm_ca()
             .map(|ca| ca.cert_path.to_string_lossy().into_owned());
         let (read_config, write_config) =
-            build_fs_configs(active, custom_config, ca_cert_path.as_deref());
+            build_fs_configs(active, custom_config, ca_cert_path.as_deref(), cwd);
 
         // Network restriction is needed whenever network config defines
         // allowedDomains (even empty = block-all). Mirrors the TS
@@ -782,8 +782,8 @@ impl SandboxManager {
             http_proxy_port,
             socks_proxy_port,
             ca_cert_path: ca_cert_path.as_deref(),
-            read_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&read_config),
-            write_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&write_config),
+            read_config: filesystem_restricted(active, custom_config).then_some(&read_config),
+            write_config: filesystem_restricted(active, custom_config).then_some(&write_config),
             enable_weaker_nested_sandbox,
             allow_all_unix_sockets,
             seccomp_apply_path: seccomp.and_then(|s| s.apply_path.as_deref()),
@@ -870,8 +870,8 @@ impl SandboxManager {
             allow_all_unix_sockets,
             allow_local_binding,
             allow_mach_lookup,
-            read_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&read_config),
-            write_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&write_config),
+            read_config: filesystem_restricted(active, custom_config).then_some(&read_config),
+            write_config: filesystem_restricted(active, custom_config).then_some(&write_config),
             allow_pty,
             allow_git_config,
             enable_weaker_network_isolation,
@@ -910,15 +910,19 @@ impl SandboxManager {
     /// `updateConfig` also re-resolves `parentProxy` only for the next
     /// `initialize`, and bakes FS at wrap time.)
     pub fn update_config(&mut self, new_config: SandboxRuntimeConfig) {
-        // Live-swap the running proxies' allow/deny lists (no-op if not running).
-        if let Some(running) = self.running.as_ref() {
-            // Read+write a std RwLock; never held across an await (synchronous).
-            if let Ok(mut guard) = running.shared_network.write() {
-                *guard = Arc::new(new_config.network.clone());
-            }
-        }
-        // Keep the full config for get_config / wrap_with_sandbox / next init.
+        self.update_network(&new_config.network);
         self.config = Some(new_config);
+    }
+
+    /// Swap live proxy policy without taking exclusive ownership of the manager.
+    /// Existing wraps retain their filesystem snapshot.
+    pub fn update_network(&self, network: &crate::config::NetworkConfig) {
+        if let Some(running) = &self.running {
+            *running
+                .shared_network
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(network.clone());
+        }
     }
 
     /// Reset and wait for both owned accept loops to release their sockets.
@@ -992,6 +996,27 @@ fn env_map() -> HashMap<String, String> {
     std::env::vars().collect()
 }
 
+/// A per-command policy can tighten the session but cannot turn off
+/// restrictions that the session requires.
+fn effective_filesystem<'a>(
+    active: Option<&'a SandboxRuntimeConfig>,
+    custom: Option<&'a SandboxRuntimeConfig>,
+) -> Option<&'a SandboxRuntimeConfig> {
+    match (active, custom) {
+        (Some(session), Some(cmd)) if cmd.filesystem.disabled && !session.filesystem.disabled => {
+            Some(session)
+        }
+        _ => custom.or(active),
+    }
+}
+
+fn filesystem_restricted(
+    active: Option<&SandboxRuntimeConfig>,
+    custom: Option<&SandboxRuntimeConfig>,
+) -> bool {
+    !effective_filesystem(active, custom).is_some_and(|c| c.filesystem.disabled)
+}
+
 /// Map the user-facing filesystem config (`custom` overrides `active`, else
 /// empty) into the derived `(ReadConfig, WriteConfig)` for the Linux wrap, plus
 /// force-add `ca_cert_path` (if any) to the read allow-set. The glob handling is
@@ -1001,10 +1026,13 @@ fn build_fs_configs(
     active: Option<&SandboxRuntimeConfig>,
     custom: Option<&SandboxRuntimeConfig>,
     ca_cert_path: Option<&str>,
+    cwd: &str,
 ) -> (ReadConfig, WriteConfig) {
     // Resolve each FS list: custom config wins, else active config, else [].
     let pick = |f: &dyn Fn(&SandboxRuntimeConfig) -> Vec<String>| -> Vec<String> {
-        custom.map(f).or_else(|| active.map(f)).unwrap_or_default()
+        effective_filesystem(active, custom)
+            .map(f)
+            .unwrap_or_default()
     };
     let allow_write = pick(&|c| c.filesystem.allow_write.clone());
     let deny_write = pick(&|c| c.filesystem.deny_write.clone());
@@ -1035,7 +1063,7 @@ fn build_fs_configs(
         for p in paths {
             let stripped = remove_trailing_glob_suffix(p);
             if contains_glob_chars(&stripped) {
-                out.extend(listings.expand(p));
+                out.extend(listings.expand_in(p, Some(cwd)));
             } else {
                 out.push(stripped);
             }
@@ -1068,7 +1096,9 @@ fn build_fs_configs_macos(
     ca_cert_path: Option<&str>,
 ) -> (ReadConfig, WriteConfig) {
     let pick = |f: &dyn Fn(&SandboxRuntimeConfig) -> Vec<String>| -> Vec<String> {
-        custom.map(f).or_else(|| active.map(f)).unwrap_or_default()
+        effective_filesystem(active, custom)
+            .map(f)
+            .unwrap_or_default()
     };
     let allow_write = pick(&|c| c.filesystem.allow_write.clone());
     let deny_write = pick(&|c| c.filesystem.deny_write.clone());
@@ -1568,4 +1598,26 @@ async fn proxy_upgrade_owns_slot_until_completion() {
         drop(permit);
     })
     .await;
+}
+
+#[cfg(test)]
+#[test]
+fn command_file_policy_can_tighten_but_never_relax_the_session() {
+    let strict = SandboxRuntimeConfig::default();
+    let mut relaxed = strict.clone();
+    relaxed.filesystem.disabled = true;
+    assert!(filesystem_restricted(Some(&strict), Some(&relaxed)));
+    assert!(filesystem_restricted(Some(&relaxed), Some(&strict)));
+    assert!(!filesystem_restricted(Some(&relaxed), None));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sample.txt"), "fixture").unwrap();
+    let mut cmd = strict.clone();
+    cmd.filesystem.deny_read = vec!["*.txt".into()];
+    let root = dir.path().canonicalize().unwrap();
+    let (protected, _) = build_fs_configs(Some(&cmd), Some(&relaxed), None, root.to_str().unwrap());
+    assert_eq!(protected.deny_only.len(), 1);
+    let (read, _) = build_fs_configs(Some(&strict), Some(&cmd), None, root.to_str().unwrap());
+    assert!(read
+        .deny_only
+        .contains(&root.join("sample.txt").to_string_lossy().into_owned()));
 }

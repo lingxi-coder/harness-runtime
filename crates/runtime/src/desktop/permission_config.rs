@@ -162,7 +162,7 @@ pub(super) fn should_enforce_permissions(
 }
 
 /// Everything the boot permission-policy construction folds out of the
-/// settings tiers, produced by [`load_boot_permission_tiers_with_policy_snapshot`].
+/// settings tiers, produced by [`load_scoped_boot_permission_tiers`].
 pub(super) struct BootPermissionTiers {
     /// Permission rules accumulated from every tier (bucketed by source at
     /// `PermissionPolicy::from_rules` time; `authorize` walks them by priority).
@@ -282,10 +282,32 @@ fn disables_auto_during_plan(raw: &str) -> bool {
         .is_some_and(|settings| settings["useAutoModeDuringPlan"].as_bool() == Some(false))
 }
 
+#[cfg(test)]
 pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
     lingxi_home: &std::path::Path,
     cwd: &std::path::Path,
     setting_source_scope: (bool, bool),
+    flag_settings: Option<&lingxi_core::settings::SettingsJson>,
+    flag_settings_source: Option<&str>,
+    managed_snapshot: &crate::desktop::settings_watch::ManagedSettingsSnapshot,
+) -> BootPermissionTiers {
+    load_scoped_boot_permission_tiers(
+        lingxi_home,
+        cwd,
+        setting_source_scope,
+        setting_source_scope.1,
+        flag_settings,
+        flag_settings_source,
+        managed_snapshot,
+    )
+    .await
+}
+
+pub(super) async fn load_scoped_boot_permission_tiers(
+    lingxi_home: &std::path::Path,
+    cwd: &std::path::Path,
+    setting_source_scope: (bool, bool),
+    incl_local_settings: bool,
     flag_settings: Option<&lingxi_core::settings::SettingsJson>,
     flag_settings_source: Option<&str>,
     managed_snapshot: &crate::desktop::settings_watch::ManagedSettingsSnapshot,
@@ -323,7 +345,7 @@ pub(super) async fn load_boot_permission_tiers_with_policy_snapshot(
         (
             cwd.join(branding::DOT_DIR).join("settings.local.json"),
             permission::PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Local),
-            incl_project_settings,
+            incl_local_settings,
         ),
     ] {
         if !included {
@@ -962,14 +984,26 @@ pub(super) fn sandbox_runtime_config_from_settings_tiers(
         .iter()
         .filter_map(|raw| Source::parse(raw).ok())
         .collect::<Vec<_>>();
-    sandbox_from_projections(layers.iter(), settings_dir, ctx)
+    sandbox_from_projections(layers.iter(), settings_dir, ctx).expect("valid sandbox fixture")
+}
+
+/// Use the same decoding and merge rules for CLI status and startup.
+pub fn validate_sandbox_layers(
+    layers: &[lingxi_core::settings::SettingsRawLayer],
+) -> Result<(), String> {
+    sandbox_from_projections(
+        layers.iter().map(|layer| &layer.projection),
+        std::path::Path::new("."),
+        &Default::default(),
+    )
+    .map(|_| ())
 }
 
 pub(super) fn sandbox_from_projections<'a>(
     layers: impl Iterator<Item = &'a lingxi_core::types::utf16_json::Utf16JsonProjection>,
     settings_dir: &std::path::Path,
     ctx: &sandbox::policy_convert::SandboxConvertContext,
-) -> sandbox::runtime_config::SandboxRuntimeConfig {
+) -> Result<sandbox::runtime_config::SandboxRuntimeConfig, String> {
     use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
     let mut merged = Source::parse("{}").expect("empty settings");
     for (tier, layer) in layers.enumerate() {
@@ -980,12 +1014,17 @@ pub(super) fn sandbox_from_projections<'a>(
                 continue;
             };
             if value.object_entries().is_none() {
+                if key == "sandbox" && !value.at_pointer("").is_some_and(|v| v.is_null()) {
+                    return Err(format!("Expected sandbox object in settings layer {tier}"));
+                }
                 continue;
             }
             let one = Source::object(vec![(key.to_owned(), value)]).expect("one section");
             if sandbox_settings_from_projection(&one).is_some() {
                 lingxi_core::settings::merger::merge_raw_source_layer(&mut merged, &one)
                     .expect("object settings layers");
+            } else if key == "sandbox" {
+                return Err(format!("Invalid sandbox settings in layer {tier}"));
             } else {
                 tracing::warn!(
                     tier,
@@ -995,15 +1034,13 @@ pub(super) fn sandbox_from_projections<'a>(
             }
         }
     }
-    let mut settings = sandbox_settings_from_projection(&merged).unwrap_or_else(|| {
-        tracing::warn!("invalid merged sandbox settings");
-        Default::default()
-    });
+    let mut settings =
+        sandbox_settings_from_projection(&merged).ok_or("Invalid merged sandbox settings")?;
     settings.settings_dir = Some(settings_dir.to_path_buf());
     // 2.1.347 reports false/default unless a source opted into Bash auto-allow.
     let mut config = sandbox::policy_convert::convert_settings_to_runtime_config(&settings, ctx);
     config.network.allow_managed_domains_only |= ctx.managed_allowed_domains.is_some();
-    config
+    Ok(config)
 }
 
 /// Compute the managed-only sandbox overrides for the

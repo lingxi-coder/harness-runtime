@@ -106,7 +106,7 @@ fn domain_lists(rt: &sandbox_runtime::SandboxRuntimeConfig) -> (Vec<String>, Vec
 /// Mutable per-session sandbox state, guarded by the runner's async mutex.
 struct RunnerState {
     /// The live manager, `Some` after the first successful [`wrap`].
-    manager: Option<SandboxManager>,
+    manager: Option<std::sync::Arc<SandboxManager>>,
     /// `(allowed_domains, denied_domains)` of the active config — compared on
     /// each `wrap` to detect a live-swappable domain change.
     active_net: Option<(Vec<String>, Vec<String>)>,
@@ -119,6 +119,7 @@ struct RunnerState {
 struct Execution {
     paths: Vec<PathBuf>,
     identity: Option<String>,
+    manager: Option<std::sync::Arc<SandboxManager>>,
 }
 static OWNERS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -278,20 +279,25 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
             )
             .await
             .map_err(map_err)?;
-            state.manager = Some(m);
+            state.manager = Some(std::sync::Arc::new(m));
             state.last_full_key = Some(key);
             state.active_net = Some(net.clone());
         } else if state.active_net.as_ref() != Some(&net) {
             // ── Domain-only change → live update (no rebind) ──
-            let m = state.manager.as_mut().expect("manager checked Some");
-            m.update_config(rt.clone());
+            let m = state.manager.as_ref().expect("manager checked Some");
+            m.update_network(&rt.network);
             state.active_net = Some(net.clone());
         }
 
         // The sandbox root `rt` was resolved against. Without one the manager
         // falls back to the host process's cwd, as before.
         let cwd_s = cwd.and_then(Path::to_str).unwrap_or(".");
-        let m = state.manager.as_ref().expect("manager initialized above");
+        let m = state
+            .manager
+            .as_ref()
+            .expect("manager initialized above")
+            .clone();
+        drop(state);
         // HP-6: drop `sandbox.credentials` variables before the command runs.
         //
         // Prefixing the COMMAND (rather than the bwrap/seatbelt invocation) is
@@ -314,41 +320,63 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         } else {
             format!("{unset}{command}")
         };
+        let shell = bin_shell.map(str::to_owned);
+        let root = cwd_s.to_owned();
+        // The blocking worker owns all acquired resources. Cancellation drops
+        // its result even when the caller no longer awaits the worker.
+        let (wrapped, mut command_scope) = tokio::task::spawn_blocking(move || {
+            let mut lease = Execution::default();
+            // Temporarily pin existing destinations while inspecting the FS.
+            // No lock is held across the glob walk, rg process or wrapper.
+            let mut pending = Execution::default();
+            if cfg!(target_os = "linux") {
+                let mut owners = OWNERS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (path, count) in owners.iter_mut() {
+                    *count += 1;
+                    pending.paths.push(path.clone());
+                }
+            }
+            let (wrapped, mut mounts) = m
+                .wrap_with_sandbox(&actual, shell.as_deref(), Some(&rt), &root)
+                .map_err(map_err)?;
+            if cfg!(target_os = "linux") {
+                let mut counts = OWNERS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for path in counts.keys() {
+                    if !mounts.contains(path)
+                        && (mounts.iter().any(|child| child.starts_with(path))
+                            || rt
+                                .filesystem
+                                .deny_write
+                                .iter()
+                                .any(|child| Path::new(child).starts_with(path)))
+                    {
+                        mounts.push(path.clone());
+                    }
+                }
+                for path in &mounts {
+                    *counts.entry(path.clone()).or_default() += 1;
+                }
+            }
+            lease.paths = mounts;
+            lease.manager = Some(m);
+            lease.identity = Some(actual);
+            Ok::<_, SandboxWrapError>((wrapped, lease))
+        })
+        .await
+        .map_err(|err| {
+            SandboxWrapError::Unsupported(format!("sandbox preparation failed: {err}"))
+        })??;
         let mut execution = self
             .resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Only Linux builds host mount points. Cover the interval from
-        // inspecting existing destinations to acquiring references for them.
-        let mut owners = cfg!(target_os = "linux").then(|| {
-            OWNERS
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
-        let (wrapped, mut mounts) = m
-            .wrap_with_sandbox(&actual, bin_shell, Some(&rt), cwd_s)
-            .map_err(map_err)?;
-        if let Some(counts) = owners.as_mut() {
-            // A preceding command can already have materialized the first
-            // missing component. In that case bwrap reuses it as an ancestor.
-            for path in counts.keys() {
-                if !mounts.contains(path)
-                    && (mounts.iter().any(|child| child.starts_with(path))
-                        || rt
-                            .filesystem
-                            .deny_write
-                            .iter()
-                            .any(|child| Path::new(child).starts_with(path)))
-                {
-                    mounts.push(path.clone());
-                }
-            }
-            for path in &mounts {
-                *counts.entry(path.clone()).or_default() += 1;
-            }
-        }
-        execution.paths.extend(mounts);
-        execution.identity = Some(actual);
+        execution.paths.append(&mut command_scope.paths);
+        execution.identity = command_scope.identity.take();
+        execution.manager = command_scope.manager.take();
         Ok(wrapped)
     }
 
@@ -369,10 +397,11 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         let mut state = self.state.lock().await;
-        if let Some(m) = &mut state.manager {
-            m.reset_and_wait().await;
+        if let Some(mut manager) = state.manager.take() {
+            if let Some(m) = std::sync::Arc::get_mut(&mut manager) {
+                m.reset_and_wait().await;
+            }
         }
-        state.manager = None;
         state.active_net = None;
         state.last_full_key = None;
     }
@@ -387,9 +416,10 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let identity = execution.identity.as_deref().unwrap_or(command);
-        let mut lines = state
+        let mut lines = execution
             .manager
             .as_ref()
+            .or(state.manager.as_ref())
             .map(|manager| manager.violation_lines_for_command(identity))
             .unwrap_or_default();
         if cfg!(target_os = "macos") && !command.contains("kern.iossupportversion") {
@@ -739,7 +769,7 @@ mod tests {
             state
                 .manager
                 .as_ref()
-                .and_then(SandboxManager::http_proxy_port)
+                .and_then(|manager| manager.http_proxy_port())
                 .expect("live HTTP proxy")
         };
         let mut socket = TcpStream::connect(("127.0.0.1", proxy_port))
@@ -782,7 +812,7 @@ mod tests {
             .await
             .manager
             .as_ref()
-            .and_then(SandboxManager::http_proxy_port)
+            .and_then(|manager| manager.http_proxy_port())
             .is_some());
         runner.reset().await;
     }
@@ -928,6 +958,7 @@ mod tests {
         let scope = || Execution {
             paths: vec![path.clone()],
             identity: None,
+            manager: None,
         };
         let (a, b) = (scope(), scope());
         drop(b);
@@ -941,7 +972,9 @@ mod tests {
         let runner = SandboxRuntimeRunner::new();
         {
             let mut state = runner.state.lock().await;
-            let manager = state.manager.get_or_insert_with(SandboxManager::new);
+            let manager = state
+                .manager
+                .get_or_insert_with(|| std::sync::Arc::new(SandboxManager::new()));
             manager
                 .violation_store()
                 .add_violation(sandbox_runtime::Violation {

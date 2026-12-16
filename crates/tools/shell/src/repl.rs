@@ -209,10 +209,21 @@ impl Tool for REPLTool {
     async fn call(
         &self,
         input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-        _ctx: ToolUseContext,
+        ctx: ToolUseContext,
         _progress_tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         use lingxi_core::host::sandbox::ProcessCommand as SbxCommand;
+        // The experimental interpreter does not implement isolated execution.
+        let policy = self.ctx.toggled_sandbox_runtime();
+        if ctx.cwd.is_some()
+            || self.ctx.isolated_shell.is_some()
+            || policy.enabled
+            || !policy.credential_deny_env.is_empty()
+        {
+            return Err(ToolError::PermissionDenied(
+                "REPL cannot enforce this session's sandbox, credential or workspace policy".into(),
+            ));
+        }
 
         let lang = input
             .string_at("/language")
@@ -423,6 +434,26 @@ mod tests {
             .await;
         assert!(r.is_err());
         assert!(source_text(&r.unwrap_err().0).contains("unsupported"));
+    }
+
+    #[tokio::test]
+    async fn repl_refuses_agent_workspace_before_spawn() {
+        let tool = REPLTool::new(shell_test_ctx(ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+        }));
+        let mut ctx = fresh_ctx();
+        ctx.cwd = Some(std::env::temp_dir());
+        let result = tool
+            .call(
+                source_json!({"language":"python","code":"pass"}),
+                ctx,
+                fresh_tx(),
+            )
+            .await;
+        assert!(matches!(result, Err(ToolError::PermissionDenied(_))));
     }
 
     #[tokio::test]

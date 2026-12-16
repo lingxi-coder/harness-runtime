@@ -74,6 +74,7 @@ pub struct PromptShellRunner {
     process: Arc<dyn lingxi_core::host::process::ProcessRunner>,
     sandbox: Arc<dyn lingxi_core::host::sandbox::Sandbox>,
     workspace: std::path::PathBuf,
+    agent_root: bool,
     // ===== Sandbox-decision inputs, captured from the `BuiltinToolContext`
     // (mirrors what `BashTool::call` reads off `self.ctx`). 1:1 with claude-code
     // `shouldUseSandbox.ts`, which has NO permission-mode, project-trust, or
@@ -301,7 +302,7 @@ impl ShellRunner for PromptShellRunner {
     async fn run(
         &self,
         command: &Utf16JsonProjection,
-        _shell: Option<FrontmatterShell>,
+        shell: Option<FrontmatterShell>,
         cancellation: lingxi_core::host::CancellationToken,
     ) -> Result<ShellOut, ShellRunError> {
         if self.side_chat
@@ -358,8 +359,28 @@ impl ShellRunner for PromptShellRunner {
             });
         }
 
-        let shell_path = self.shell_path.as_str();
-        let snapshot = if self.mobile_shell || self.side_chat {
+        let powershell = uses_powershell(self.mobile_shell, shell);
+        if self.agent_root && !self.workspace.is_dir()
+            || powershell
+                && self.sandbox_runtime.enabled
+                && !self.sandbox_runtime.are_unsandboxed_commands_allowed()
+        {
+            return Err(ShellRunError {
+                stdout: String::new(),
+                stderr: String::new(),
+                interrupted: false,
+                generic_message: Some(
+                    "Prompt command requires an available workspace and supported shell sandbox"
+                        .into(),
+                ),
+            });
+        }
+        let shell_path = if powershell {
+            "powershell.exe"
+        } else {
+            self.shell_path.as_str()
+        };
+        let snapshot = if powershell || self.agent_root || self.mobile_shell || self.side_chat {
             None
         } else {
             self.snapshot
@@ -374,7 +395,11 @@ impl ShellRunner for PromptShellRunner {
         // Snapshot mode sources the captured aliases/functions/options and uses
         // `eval` so aliases expand. If snapshot creation/access failed, retain
         // the login-shell fallback.
-        let spawn_cmd = command_with_snapshot(&command_text, shell_path, snapshot);
+        let spawn_cmd = if powershell {
+            command_text.clone()
+        } else {
+            command_with_snapshot(&command_text, shell_path, snapshot)
+        };
 
         // ===== Sandbox decision (mirror of `BashTool::call`) =====
         // A prompt `!command` has NO per-command `dangerouslyDisableSandbox` flag
@@ -384,7 +409,7 @@ impl ShellRunner for PromptShellRunner {
         // is the canonical `are_unsandboxed_commands_allowed()` accessor.
         let decision = should_use_sandbox(
             &command_text,
-            self.sandbox_available,
+            self.sandbox_available && !powershell,
             /* dangerously_disable_sandbox */ false,
             self.sandbox_runtime.are_unsandboxed_commands_allowed(),
             &self.sandbox_runtime,
@@ -415,18 +440,10 @@ impl ShellRunner for PromptShellRunner {
             // generic failure (the inner string is preserved verbatim — the same
             // string bash surfaces). See the struct doc.
             SandboxDecision::Sandbox { policy: _ } => {
-                // Wrap through the injected async `SandboxRunner` (same seam the
-                // Bash tool uses), rooted at the session workspace the prompt
-                // shell runs in.
-                let rooted_runtime = sandbox::root::rooted_at(
-                    &self.sandbox_runtime,
-                    &self.workspace,
-                    sandbox::root::SandboxRootScope::Session,
-                );
                 match runner
                     .wrap(
                         &spawn_cmd,
-                        &rooted_runtime,
+                        &self.sandbox_runtime,
                         self.platform,
                         Some(shell_path),
                         Some(self.workspace.as_path()),
@@ -453,7 +470,14 @@ impl ShellRunner for PromptShellRunner {
             command: shell_path.to_string(),
             // A valid snapshot replaces per-command login-shell startup. If the
             // snapshot vanished or failed to build, preserve the `-c -l` fallback.
-            args: if self.mobile_shell || snapshot.is_some() {
+            args: if powershell {
+                vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-Command".into(),
+                    inner,
+                ]
+            } else if self.mobile_shell || snapshot.is_some() {
                 vec!["-c".into(), inner]
             } else {
                 vec!["-c".into(), "-l".into(), inner]
@@ -613,6 +637,9 @@ struct PolicyShellPermissionGate {
     shell_enabled: bool,
 }
 
+fn uses_powershell(mobile: bool, shell: Option<FrontmatterShell>) -> bool {
+    !mobile && cfg!(target_os = "windows") && matches!(shell, Some(FrontmatterShell::PowerShell))
+}
 impl ShellPermissionGate for PolicyShellPermissionGate {
     fn check(
         &self,
@@ -633,11 +660,10 @@ impl ShellPermissionGate for PolicyShellPermissionGate {
         // Builtins pass `None` → Bash.
         let tool_name = if self.mobile_shell {
             "Shell"
+        } else if uses_powershell(false, shell) {
+            "PowerShell"
         } else {
-            match shell {
-                Some(FrontmatterShell::PowerShell) if cfg!(target_os = "windows") => "PowerShell",
-                _ => "Bash",
-            }
+            "Bash"
         };
         let input = Utf16JsonProjection::object(vec![("command".into(), command.clone())])
             .expect("shell permission input is a JSON object");
@@ -1752,11 +1778,25 @@ impl ShellExpansionProvider for PromptShellExpansionProvider {
         owner: Option<String>,
         cancel: Option<lingxi_core::host::CancellationToken>,
     ) -> ShellExpansionCtx {
-        // NOTE: the `_shell` build-time hint is redundant with the per-command
-        // `shell` that `execute_shell_commands_in_prompt` threads into both
-        // `ShellPermissionGate::check` and `ShellRunner::run` (the SAME
-        // frontmatter value), so the gate reads it there per call.
-        let sandbox_runtime = self.ctx.effective_sandbox_runtime();
+        self.build_for_workspace(allowed_tools, _shell, owner, cancel, None)
+    }
+
+    fn build_for_workspace(
+        &self,
+        allowed_tools: &[String],
+        _shell: Option<FrontmatterShell>,
+        owner: Option<String>,
+        cancel: Option<lingxi_core::host::CancellationToken>,
+        cwd: Option<std::path::PathBuf>,
+    ) -> ShellExpansionCtx {
+        let agent_root = cwd.is_some();
+        let workspace = cwd.unwrap_or_else(|| self.ctx.cwd());
+        let scope = if agent_root {
+            sandbox::root::SandboxRootScope::Agent
+        } else {
+            sandbox::root::SandboxRootScope::Session
+        };
+        let sandbox_runtime = self.ctx.sandbox_runtime_at(&workspace, scope);
         let mobile_shell = self.ctx.mobile_shell();
         let shell_enabled = mobile_shell.is_some_and(|carrier| carrier.enabled);
         let runner = Arc::new(PromptShellRunner {
@@ -1770,7 +1810,8 @@ impl ShellExpansionProvider for PromptShellExpansionProvider {
             cancel,
             process: self.ctx.process.clone(),
             sandbox: self.ctx.sandbox.clone(),
-            workspace: self.ctx.cwd(),
+            agent_root,
+            workspace,
             sandbox_available: self.ctx.sandbox_available,
             sandbox_runtime: sandbox_runtime.clone(),
             platform: self.ctx.platform,
@@ -2647,6 +2688,35 @@ mod tests {
             *sandbox.last_network.lock().unwrap(),
             Some(mobile_linux_api::NetworkPolicy::Disabled)
         );
+    }
+
+    #[tokio::test]
+    async fn sandbox_skill_refuses_missing_agent_directory() {
+        let mut ctx = test_ctx();
+        let sandbox = Arc::new(RecordingSandbox::default());
+        ctx.sandbox = sandbox.clone();
+        ctx.process = Arc::new(RecordingProcessRunner);
+        let expansion = build_prompt_shell_provider(&ctx).build_for_workspace(
+            &[],
+            None,
+            None,
+            None,
+            Some(
+                std::env::temp_dir()
+                    .join("missing-agent-dir")
+                    .join("absent"),
+            ),
+        );
+        assert!(expansion
+            .runner
+            .run(
+                &Utf16JsonProjection::from("echo ok"),
+                None,
+                lingxi_core::host::CancellationToken::new()
+            )
+            .await
+            .is_err());
+        assert!(sandbox.last_process_args.lock().unwrap().is_none());
     }
 
     #[tokio::test]

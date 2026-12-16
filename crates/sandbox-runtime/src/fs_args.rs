@@ -690,6 +690,7 @@ fn build_args(
     // Files masked by --ro-bind /dev/null below. Filters denyWriteArgs so a
     // re-bind doesn't undo the mask. (:678)
     let mut masked_files: HashSet<String> = HashSet::new();
+    let mut hidden_dirs = Vec::<&Path>::new();
 
     // Expand a root deny into its direct children (skip proc/dev/sys). (:684-695)
     let root_skip: HashSet<&str> = ["proc", "dev", "sys"].into_iter().collect();
@@ -735,6 +736,7 @@ fn build_args(
             continue;
         };
         if read_deny_stat.is_dir() {
+            hidden_dirs.push(Path::new(normalized_path));
             args.push("--tmpfs".to_string());
             args.push(normalized_path.clone());
             // Restore write binds wiped by the tmpfs. (:718-723)
@@ -781,7 +783,23 @@ fn build_args(
     let mut i = 0;
     while i < deny_write_args.len() {
         let dest = &deny_write_args[i + 2];
-        if !masked_files.contains(dest) {
+        // A read-only bind is still readable. Rebind only below an explicit
+        // exception restored inside the innermost tmpfs mask.
+        let path = Path::new(dest);
+        let hidden = hidden_dirs
+            .iter()
+            .rev()
+            .find(|dir| path.starts_with(dir))
+            .is_some_and(|dir| {
+                !allowed_write_paths
+                    .iter()
+                    .chain(&read_allow_paths)
+                    .any(|entry| {
+                        let restored = Path::new(entry);
+                        restored.starts_with(dir) && path.starts_with(restored) && restored.exists()
+                    })
+            });
+        if !hidden && !masked_files.contains(dest) {
             args.push(deny_write_args[i].clone());
             args.push(deny_write_args[i + 1].clone());
             args.push(deny_write_args[i + 2].clone());
@@ -1346,6 +1364,24 @@ mod tests {
         let allow_idx =
             triple_index(&args, "--ro-bind", &allow_sub, &allow_sub).expect("re-bind allowRead");
         assert!(tmpfs_idx < allow_idx);
+    }
+
+    #[test]
+    fn hidden_directory_does_not_regain_readonly_children() {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join("deny")).unwrap();
+        std::fs::write(root.path().join("deny/file"), "fixture").unwrap();
+        let file = cp(&root, "deny/file");
+        let wc = WriteConfig {
+            allow_only: vec![canon(&root)],
+            deny_within_allow: vec![file.clone()],
+        };
+        let rc = ReadConfig {
+            deny_only: vec![cp(&root, "deny")],
+            allow_within_deny: vec![],
+        };
+        let (args, _) = build_args(Some(&rc), Some(&wc), vec![], &canon(&root));
+        assert!(triple_index(&args, "--ro-bind", &file, &file).is_none());
     }
 
     #[test]

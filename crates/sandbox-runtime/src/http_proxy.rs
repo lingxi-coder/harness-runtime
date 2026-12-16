@@ -30,7 +30,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
 use crate::config::{
     current_network_config, shared_network_config, NetworkConfig, SharedNetworkConfig,
@@ -43,7 +43,7 @@ use crate::parent_proxy::{
     should_bypass_parent_proxy, strip_hop_by_hop, ResolvedParentProxy,
 };
 use crate::request_filter::{decide_and_respond, FilterOutcome, FilterRequestFn};
-use crate::tls_terminate::{peek_client_hello, terminate_and_forward, TlsTarget};
+use crate::tls_terminate::{peek_client_hello, terminate_via_route, TlsTarget};
 use crate::violation_store::{record_network_violation, SandboxViolationStore};
 
 /// Options for the forward proxy server.
@@ -343,8 +343,15 @@ async fn run_connect_tunnel(
                 port,
                 upstream_ca: options.tls_terminate_upstream_ca.clone(),
             };
-            return terminate_and_forward(ca, options.filter_request.clone(), client, head, target)
-                .await;
+            return terminate_via_route(
+                ca,
+                options.filter_request.clone(),
+                client,
+                head,
+                target,
+                parent_url,
+            )
+            .await;
         }
         // Non-TLS: opaque-tunnel, replaying the sniffed head first.
         return opaque_tunnel(client, hostname, port, parent_url, head).await;
@@ -407,7 +414,9 @@ where
 async fn handle_plain(req: Request<Incoming>, options: &Arc<ProxyOptions>) -> Response<ProxyBody> {
     let uri = req.uri().clone();
     let scheme = uri.scheme_str().unwrap_or("http").to_string();
-    let is_https = scheme == "https";
+    if !scheme.eq_ignore_ascii_case("http") {
+        return status_only(StatusCode::BAD_REQUEST);
+    }
 
     // The absolute-form URI must carry an authority (host). Without one we
     // cannot allowlist-check, so reject as malformed.
@@ -415,9 +424,7 @@ async fn handle_plain(req: Request<Incoming>, options: &Arc<ProxyOptions>) -> Re
         return status_only(StatusCode::BAD_REQUEST);
     };
     let hostname = crate::host::strip_brackets(authority.host());
-    let port = authority
-        .port_u16()
-        .unwrap_or(if is_https { 443 } else { 80 });
+    let port = authority.port_u16().unwrap_or(80);
 
     // Read the CURRENT live config (clone the inner Arc), then DROP the guard
     // before the await — the std RwLock is never held across a suspension point.
@@ -483,7 +490,7 @@ async fn handle_plain(req: Request<Incoming>, options: &Arc<ProxyOptions>) -> Re
         .parent_proxy
         .as_ref()
         .filter(|p| !should_bypass_parent_proxy(p, &hostname))
-        .and_then(|p| select_parent_proxy_url(p, is_https).cloned());
+        .and_then(|p| select_parent_proxy_url(p, false).cloned());
 
     if let Some(url) = parent_url {
         forward_via_parent(&url, &method, &abs_url, fwd_headers, body_to_forward).await
@@ -538,24 +545,31 @@ async fn forward_via_parent(
     if let Some(auth) = proxy_auth_header(parent_url) {
         fwd_headers.push(("proxy-authorization".to_string(), auth));
     }
-    // NOTE: an `https://` parent proxy needs a TLS handshake to the parent for
-    // plain-HTTP forwarding. The base sandbox config only emits `http://`
-    // parent proxies for the plain-HTTP path in practice; an https-parent
-    // plain-HTTP forward would need a tokio-rustls client here. Documented
-    // compromise: we dial the parent over TCP (http parent). For https-parent
-    // CONNECT chaining (the common case) see `connect_via_parent_proxy`.
     let Ok(stream) = dial_direct(&parent_host, parent_port).await else {
         return bad_gateway();
     };
-    // The parent receives the absolute URI as the request target.
-    send_upstream(stream, method, abs_url, fwd_headers, body).await
+    match parent_url.scheme() {
+        "https" => {
+            let Ok(Ok(tls)) = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                crate::parent_proxy::tls_connect(stream, &parent_host),
+            )
+            .await
+            else {
+                return bad_gateway();
+            };
+            send_upstream(tls, method, abs_url, fwd_headers, body).await
+        }
+        "http" => send_upstream(stream, method, abs_url, fwd_headers, body).await,
+        _ => bad_gateway(),
+    }
 }
 
 /// Perform the `http1` client handshake over `stream`, send the request with
 /// `request_target` as the request line, and relay the response with hop-by-hop
 /// headers stripped.
 async fn send_upstream(
-    stream: TcpStream,
+    stream: impl crate::parent_proxy::TunnelTransport + 'static,
     method: &Method,
     request_target: &str,
     fwd_headers: Vec<(String, String)>,
@@ -660,7 +674,9 @@ mod tests {
     use rustls::pki_types::pem::PemObject;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpListener;
+    #[cfg(test)]
+    use tokio::net::TcpStream;
 
     fn opts(cfg: NetworkConfig) -> Arc<ProxyOptions> {
         Arc::new(ProxyOptions::with_static_config(
@@ -961,6 +977,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordinary_forwarding_rejects_non_http_schemes() {
+        let port = start_proxy(opts(NetworkConfig::default())).await;
+        for url in ["https://example.test/", "ftp://example.test/"] {
+            let response = http_request_via_proxy(port, url, "example.test").await;
+            assert!(response.starts_with(b"HTTP/1.1 400"));
+        }
+    }
+
+    #[tokio::test]
     async fn plain_http_allow_forwards_to_origin() {
         let (ohost, oport, _cap) = hyper_origin().await;
         let cfg = NetworkConfig {
@@ -1224,6 +1249,30 @@ mod tests {
     /// a new config (`allowedDomains=[host]`) into the SHARED handle the proxy is
     /// reading, a NEW CONNECT to the same host is allowed (tunnels) — no rebind,
     /// no restart. This is the Rust equivalent of the TS per-request config read.
+    #[tokio::test]
+    async fn https_parent_starts_with_tls_before_sending_http() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = url::Url::parse(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut record = [0; 3];
+            tokio::io::AsyncReadExt::read_exact(&mut client, &mut record)
+                .await
+                .unwrap();
+            assert_eq!(&record[..2], &[22, 3]);
+        });
+        let response = forward_via_parent(
+            &url,
+            &Method::GET,
+            "http://example.org/",
+            vec![],
+            empty_body(),
+        )
+        .await;
+        assert_eq!(response.status(), 502);
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn live_config_swap_changes_decision_on_running_proxy() {
         use crate::config::shared_network_config;

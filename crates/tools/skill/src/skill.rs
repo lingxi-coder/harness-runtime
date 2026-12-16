@@ -1458,7 +1458,11 @@ impl Tool for SkillTool {
 
         let coordinator_read_only = ctx.agent_id.is_none()
             && !self.ctx.side_chat
-            && self.ctx.coordinator_mode.as_ref().is_some_and(|mode| mode.is_enabled());
+            && self
+                .ctx
+                .coordinator_mode
+                .as_ref()
+                .is_some_and(|mode| mode.is_enabled());
         if !self.ctx.side_chat && !coordinator_read_only {
             self.loader.skill_invoked(&desc.name, &command_name).await;
         }
@@ -1623,7 +1627,7 @@ impl Tool for SkillTool {
             // claude-code building a fresh `toolPermissionContext` before
             // `executeShellCommandsInPrompt`. The `shell` selector drives both the
             // gate's tool-name choice and the runner's routing.
-            let shell_ctx = self.prompt_shell.build_for_call(
+            let shell_ctx = self.prompt_shell.build_for_workspace(
                 &desc.allowed_tools,
                 desc.shell,
                 ctx.agent_id
@@ -1631,6 +1635,7 @@ impl Tool for SkillTool {
                     .map(ToString::to_string)
                     .or_else(|| self.ctx.session_id.map(|id| id.to_string())),
                 ctx.cancel.clone(),
+                ctx.cwd.clone(),
             );
             let slash_command_name = join_source_parts(&["/".into(), command_name.clone()]);
             match command_api::execute_shell_commands_in_prompt(
@@ -1676,7 +1681,9 @@ impl Tool for SkillTool {
 
         if coordinator_read_only {
             use lingxi_core::types::{ConversationMessage, MessageId};
-            let units = expanded_prompt.string_units("").expect("skill body is a root string");
+            let units = expanded_prompt
+                .string_units("")
+                .expect("skill body is a root string");
             let message = ConversationMessage::user_meta_js_utf16(
                 MessageId::new(),
                 String::from_utf16_lossy(&units),

@@ -410,7 +410,7 @@ pub(super) fn enforce_team_config(config: &mut DesktopConfig) -> Result<(), Team
     scoped.scope_output_quota = Some(profile.quota.clone());
     scoped.restricted = true;
     scoped.restricted_tools = Some(profile.tool_names());
-    scoped.setting_source_scope = (false, false);
+    scoped.set_settings_file_scope((false, false, false));
     scoped.customization_gates = CustomizationGates {
         safe_mode: true,
         bare: false,

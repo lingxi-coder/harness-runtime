@@ -205,8 +205,7 @@ impl Sandbox for PosixSandbox {
 
         // Deny-write by FS existence (finding 3). The bare-repo escape-defense
         // set + the existing generic denied paths re-mount read-only IN PLACE
-        // for paths that exist now; absent bare-repo files go to the scrub list
-        // (wired into the wrap suffix in Task 5 — inert until then). This port's
+        // for existing paths. Missing paths are masked inside bwrap. This port's
         // `prepare` carries one cwd, so `original_cwd == cwd` (the TS
         // `[originalCwd, cwd]` widening collapses to a single dir).
         if !runtime_cfg.filesystem.disabled {
@@ -226,11 +225,9 @@ impl Sandbox for PosixSandbox {
         }
 
         // Build the full original command string for wrapping (command + args).
-        let mut cmd_string = cmd.command.clone();
-        for arg in &cmd.args {
-            cmd_string.push(' ');
-            cmd_string.push_str(arg);
-        }
+        let cmd_string = sandbox::wrap::join_shell_args(
+            std::iter::once(cmd.command.as_str()).chain(cmd.args.iter().map(String::as_str)),
+        );
 
         let wrapped = wrap_with_sandbox_at(&cmd_string, &runtime_cfg, platform, cmd.cwd.as_deref())
             .map_err(|e| SandboxError::Unavailable(format!("wrap_with_sandbox failed: {e}")))?;
@@ -292,8 +289,7 @@ impl Sandbox for PosixSandbox {
 const BARE_GIT_REPO_FILES: [&str; 5] = ["HEAD", "objects", "refs", "hooks", "config"];
 
 /// Split the bare-repo escape-defense paths under each dir by FS existence:
-/// existing → ro-bind-in-place (deny write); absent → scrub list (delete
-/// post-command). Mirrors sandbox-adapter.ts:264-280. `original_cwd == cwd`
+/// existing → ro-bind-in-place (deny write); absent → namespace-only masks. Mirrors sandbox-adapter.ts:264-280. `original_cwd == cwd`
 /// in this port (single `prepare` cwd), so the TS `[originalCwd, cwd]` widening
 /// collapses to the one dir.
 fn split_bare_repo_paths(dirs: &[std::path::PathBuf]) -> (Vec<String>, Vec<String>) {
@@ -393,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_denied_paths_go_ro_in_place_absent_go_scrub() {
+    fn existing_denied_paths_go_ro_in_place_absent_are_masked() {
         let tmp = tempfile::tempdir().unwrap();
         let exists = tmp.path().join("HEAD");
         std::fs::write(&exists, "x").unwrap();

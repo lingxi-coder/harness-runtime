@@ -9912,3 +9912,34 @@ async fn agent_by_name_never_promotes_a_sibling_private_server() {
     assert!(connections.contains_key(&key));
     assert!(!connections.contains_key("private"));
 }
+
+#[tokio::test]
+async fn sandbox_setting_sources_keep_local_and_project_snapshots_separate() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let root = cwd.path().join(branding::DOT_DIR);
+    std::fs::create_dir_all(&root).unwrap();
+    let project = root.join("settings.json");
+    let local = root.join("settings.local.json");
+    std::fs::write(&project, r#"{"sandbox":{"enabled":false}}"#).unwrap();
+    std::fs::write(&local, r#"{"sandbox":{"enabled":true}}"#).unwrap();
+    let snapshot = super::settings_watch::read_managed_settings_snapshot(home.path()).await;
+    for (include_project, include_local) in
+        [(false, true), (true, false), (false, false), (true, true)]
+    {
+        let mut cfg = super::DesktopConfig::default();
+        cfg.set_settings_file_scope((false, include_project, include_local));
+        let tiers = super::load_scoped_boot_permission_tiers(
+            home.path(),
+            cwd.path(),
+            cfg.setting_source_scope,
+            cfg.local_settings_enabled(),
+            None,
+            None,
+            &snapshot,
+        )
+        .await;
+        assert_eq!(tiers.settings_files.contains_key(&project), include_project);
+        assert_eq!(tiers.settings_files.contains_key(&local), include_local);
+    }
+}

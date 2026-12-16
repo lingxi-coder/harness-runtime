@@ -300,8 +300,8 @@ pub struct SandboxRuntimeConfig {
     /// setting.
     #[serde(skip)]
     pub ro_bind_in_place: Vec<String>,
-    /// Host paths to delete AFTER the command (non-existent-at-config-time
-    /// bare-repo files planted during the run). See finding 4 / Task 5.
+    /// Missing bare-repository paths masked within the Linux namespace.
+    /// Retains the historical field name for compatibility.
     /// `#[serde(skip)]` for the same reason as [`Self::ro_bind_in_place`].
     #[serde(skip)]
     pub scrub_paths: Vec<String>,

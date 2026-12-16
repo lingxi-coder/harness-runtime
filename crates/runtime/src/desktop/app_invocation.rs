@@ -534,7 +534,7 @@ pub(super) fn enforce_app_config(config: &mut DesktopConfig) -> Result<(), AppIn
     }
     config.restricted_tools = Some(profile.tool_policy.builtin_tools.iter().cloned().collect());
     config.restricted = true; // Managed policy still participates in every gate.
-    config.setting_source_scope = (false, false);
+    config.set_settings_file_scope((false, false, false));
     config.customization_gates = CustomizationGates {
         safe_mode: true,
         bare: false,

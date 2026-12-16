@@ -42,8 +42,7 @@ use super::{
     desktop_skill_registry, discover_plugin_set, emit_mcp_servers_inventory,
     ephemeral_session_home, expand_trusted_dir, file_changed_watch, fork_resume, fusion_command,
     fusion_recorder, is_env_truthy, job_dir_from_env, lingxi_temp_dir,
-    load_ask_user_question_timeout, load_blocked_marketplaces,
-    load_boot_permission_tiers_with_policy_snapshot, load_effective_settings_for_config,
+    load_ask_user_question_timeout, load_blocked_marketplaces, load_effective_settings_for_config,
     load_managed_plugin_names, load_merged_agent_push_notif_enabled,
     load_merged_allow_managed_hooks_only, load_merged_attribution,
     load_merged_bash_output_max_chars, load_merged_disable_all_hooks, load_merged_hooks_restricted,
@@ -51,8 +50,9 @@ use super::{
     load_merged_show_thinking_summaries, load_merged_skip_web_fetch_preflight,
     load_merged_task_output_max_chars, load_merged_vision_delegation_enabled,
     load_merged_workflow_keyword_trigger_enabled, load_plugin_configs,
-    managed_mod_seats_from_raw_tiers, managed_only_sandbox_overrides, mcp_on_authorization_url,
-    mcp_servers_inventory_payload, merge_agent_frontmatter_mcp_servers, merge_cli_flag_agents,
+    load_scoped_boot_permission_tiers, managed_mod_seats_from_raw_tiers,
+    managed_only_sandbox_overrides, mcp_on_authorization_url, mcp_servers_inventory_payload,
+    merge_agent_frontmatter_mcp_servers, merge_cli_flag_agents,
     new_live_sandbox_runner_with_permission_gate, pane_teammate, platform_in_enabled_list,
     plugin_dir_watch_enabled, policy_helpers, register_desktop_tools,
     registry_skill_listing_provider_for_desktop, resolve_bash_edit_diff,
@@ -302,12 +302,7 @@ fn managed_sandbox_enabled(layers: &[lingxi_core::settings::SettingsRawLayer]) -
         .find_map(|layer| layer_setting_bool(layer, "/sandbox/enabled"))
 }
 
-fn managed_layer_has_filesystem_or_denied_credentials(
-    layer: &lingxi_core::settings::SettingsRawLayer,
-) -> bool {
-    if layer.projection.at_pointer("/sandbox/filesystem").is_some() {
-        return true;
-    }
+fn managed_layer_has_credential_files(layer: &lingxi_core::settings::SettingsRawLayer) -> bool {
     let Some(len) = layer
         .projection
         .at_pointer("/sandbox/credentials/files")
@@ -318,12 +313,12 @@ fn managed_layer_has_filesystem_or_denied_credentials(
     (0..len).any(|index| {
         layer
             .projection
-            .string_at(&format!("/sandbox/credentials/files/{index}/mode"))
-            == Some("deny")
+            .string_at(&format!("/sandbox/credentials/files/{index}/path"))
+            .is_some_and(|path| !path.trim().is_empty())
     })
 }
 
-fn native_filesystem_policy_relaxed(
+pub fn native_filesystem_policy_relaxed(
     layers: &[lingxi_core::settings::SettingsRawLayer],
     platform: Option<&str>,
     subprocess_env_scrub_enabled: bool,
@@ -335,6 +330,12 @@ fn native_filesystem_policy_relaxed(
         .iter()
         .filter(|layer| layer.source == lingxi_core::settings::tracer::Source::Managed)
         .collect::<Vec<_>>();
+    if managed
+        .iter()
+        .any(|layer| managed_layer_has_credential_files(layer))
+    {
+        return false;
+    }
     if let Some(disabled) = managed
         .iter()
         .rev()
@@ -344,7 +345,7 @@ fn native_filesystem_policy_relaxed(
     }
     if managed
         .iter()
-        .any(|layer| managed_layer_has_filesystem_or_denied_credentials(layer))
+        .any(|layer| layer.projection.at_pointer("/sandbox/filesystem").is_some())
     {
         return false;
     }
@@ -437,6 +438,43 @@ mod sandbox_prompt_policy_tests {
             source,
             path: None,
             projection: Utf16JsonProjection::parse(json).unwrap(),
+        }
+    }
+
+    #[test]
+    fn sandbox_managed_files_require_filesystem_for_all_modes() {
+        for mode in ["mask", "deny", "unknown"] {
+            let managed = layer(
+                Source::Managed,
+                &format!(
+                    r#"{{"sandbox":{{"credentials":{{"files":[{{"path":"file","mode":"{mode}"}}]}}}}}}"#
+                ),
+            );
+            let user = layer(
+                Source::User,
+                r#"{"sandbox":{"filesystem":{"disabled":true}}}"#,
+            );
+            assert!(!native_filesystem_policy_relaxed(
+                &[managed, user],
+                Some("linux"),
+                false
+            ));
+        }
+    }
+
+    #[test]
+    fn sandbox_invalid_section_stops_boot() {
+        for json in [
+            r#"{"sandbox":{"enabled":true,"network":"bad"}}"#,
+            r#"{"sandbox":42}"#,
+        ] {
+            let raw = Utf16JsonProjection::parse(json).unwrap();
+            assert!(super::super::permission_config::sandbox_from_projections(
+                std::iter::once(&raw),
+                std::path::Path::new("."),
+                &Default::default()
+            )
+            .is_err());
         }
     }
 
@@ -869,6 +907,7 @@ fn desktop_memory_preferences_provider(
     // services from the full launch configuration are not retained here.
     let config_home = config.lingxi_home.clone();
     let scope = config.setting_source_scope;
+    let local_scope = config.local_settings_override;
     let restricted = config.restricted;
     let flag_settings = config.flag_settings.clone();
     let flag_source = config.flag_settings_source.clone();
@@ -897,6 +936,7 @@ fn desktop_memory_preferences_provider(
                 config.cwd = cwd.clone();
                 config.restricted = restricted;
                 config.setting_source_scope = scope;
+                config.local_settings_override = local_scope;
                 config.flag_settings = flag_settings;
                 config.flag_settings_source = flag_source;
                 let snapshot = policy
@@ -1384,10 +1424,11 @@ pub async fn build_with_credential_stack(
         );
     let mut boot_permission_tiers = if enforce_permissions {
         Some(
-            load_boot_permission_tiers_with_policy_snapshot(
+            load_scoped_boot_permission_tiers(
                 &cfg.lingxi_home,
                 &cwd,
                 cfg.setting_source_scope,
+                cfg.local_settings_enabled(),
                 cfg.flag_settings.as_ref(),
                 cfg.flag_settings_source.as_deref(),
                 &managed_snapshot,
@@ -2866,7 +2907,7 @@ pub async fn build_with_credential_stack(
         ),
         (
             cwd.join(branding::DOT_DIR).join("settings.local.json"),
-            include_project_policy,
+            cfg.local_settings_enabled(),
         ),
     ] {
         if !included {
@@ -3222,7 +3263,7 @@ pub async fn build_with_credential_stack(
         (
             local_settings_path,
             hooks::definition::HookSource::Settings(lingxi_core::types::SettingsScope::Local),
-            incl_project_settings,
+            cfg.local_settings_enabled(),
         ),
     ] {
         if !included || skip_settings_hooks || strict_plugin_only_hooks {
@@ -3424,7 +3465,7 @@ pub async fn build_with_credential_stack(
                     cwd.join(branding::DOT_DIR).join("settings.json"),
                 ),
                 (
-                    cfg.setting_source_scope.1,
+                    cfg.local_settings_enabled(),
                     cwd.join(branding::DOT_DIR).join("settings.local.json"),
                 ),
             ] {
@@ -3454,7 +3495,7 @@ pub async fn build_with_credential_stack(
                 lingxi_core::settings::FileLayerScope {
                     include_user,
                     include_project,
-                    include_local: include_project,
+                    include_local: cfg.local_settings_enabled(),
                 },
                 lingxi_core::settings::RawSupplementalLayers {
                     cli_layer: flag_settings_raw.as_deref(),
@@ -3538,7 +3579,8 @@ pub async fn build_with_credential_stack(
             use lingxi_core::settings::tracer::Source;
             (!matches!(layer.source, Source::Env | Source::Defaults)).then_some(&layer.projection)
         });
-        let mut runtime = super::permission_config::sandbox_from_projections(layers, &cwd, &ctx);
+        let mut runtime = super::permission_config::sandbox_from_projections(layers, &cwd, &ctx)
+            .map_err(BuildError::SandboxUnavailable)?;
         let scrub = subprocess_env_scrub_enabled();
         if scrub {
             runtime.auto_allow_bash_if_sandboxed = false;
@@ -8288,7 +8330,7 @@ pub async fn build_with_credential_stack(
             .with_permission_gate(settings_permission_gate)
             .with_classifier_auto_mode_sources(
                 cfg.setting_source_scope.0,
-                cfg.setting_source_scope.1,
+                cfg.local_settings_enabled(),
                 cfg.flag_settings.is_some(),
                 cfg.flag_settings_source.clone(),
             )

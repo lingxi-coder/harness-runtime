@@ -487,7 +487,7 @@ pub async fn connect_via_parent_proxy(
 /// TLS-handshake a connected TCP stream to a parent proxy using `tokio-rustls`
 /// 0.25 with the `webpki-roots` trust anchors. SNI is the proxy host only when
 /// it is not an IP literal (RFC 6066 §3).
-async fn tls_connect(
+pub(crate) async fn tls_connect(
     tcp: TcpStream,
     proxy_host: &str,
 ) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {

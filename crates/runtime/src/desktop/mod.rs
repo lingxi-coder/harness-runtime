@@ -1891,7 +1891,7 @@ fn resolve_workflow_size_guideline(
         lingxi_core::settings::FileLayerScope {
             include_user: cfg.setting_source_scope.0,
             include_project: cfg.setting_source_scope.1,
-            include_local: cfg.setting_source_scope.1,
+            include_local: cfg.local_settings_enabled(),
         },
         lingxi_core::settings::SupplementalLayers {
             cli_layer: cfg.flag_settings.as_ref(),
@@ -1934,7 +1934,7 @@ fn resolve_workflow_session_enabled(
         lingxi_core::settings::FileLayerScope {
             include_user: cfg.setting_source_scope.0,
             include_project: cfg.setting_source_scope.1,
-            include_local: cfg.setting_source_scope.1,
+            include_local: cfg.local_settings_enabled(),
         },
         lingxi_core::settings::SupplementalLayers {
             cli_layer: cfg.flag_settings.as_ref(),
@@ -2961,7 +2961,7 @@ impl DesktopRuntime {
                 "change_working_directory: managed settings could not be loaded".into(),
             ));
         }
-        let tiers = permission_config::load_boot_permission_tiers_with_policy_snapshot(
+        let tiers = permission_config::load_scoped_boot_permission_tiers(
             &cfg.lingxi_home,
             &target,
             if cfg.restricted {
@@ -2969,6 +2969,7 @@ impl DesktopRuntime {
             } else {
                 cfg.setting_source_scope
             },
+            cfg.local_settings_enabled(),
             cfg.flag_settings.as_ref(),
             cfg.flag_settings_source.as_deref(),
             &managed,
@@ -3901,7 +3902,7 @@ fn load_effective_settings_for_config_with_defaults(
         lingxi_core::settings::FileLayerScope {
             include_user,
             include_project,
-            include_local: include_project,
+            include_local: cfg.local_settings_enabled(),
         },
         &env,
         defaults,
@@ -6174,7 +6175,7 @@ fn load_native_skill_listing_settings(
         lingxi_core::settings::FileLayerScope {
             include_user,
             include_project,
-            include_local: include_project,
+            include_local: cfg.local_settings_enabled(),
         },
         lingxi_core::settings::RawSupplementalLayers {
             cli_layer: cli_source.as_deref(),
@@ -6819,7 +6820,9 @@ use permission_config::current_uid;
 use permission_config::effective_model_source_for_config;
 use permission_config::expand_trusted_dir;
 use permission_config::lingxi_temp_dir;
+#[cfg(test)]
 use permission_config::load_boot_permission_tiers_with_policy_snapshot;
+use permission_config::load_scoped_boot_permission_tiers;
 pub use permission_config::managed_model_allowlist;
 use permission_config::managed_model_policy_source;
 use permission_config::managed_model_setting_for_config;
@@ -6843,6 +6846,7 @@ pub use shutdown::DesktopSessionShutdownReport;
 use shutdown::ProcessSessionActivationObserver;
 pub use shutdown::DESKTOP_SHUTDOWN_BUDGET;
 
+pub use assembly::native_filesystem_policy_relaxed;
 #[cfg(test)]
 use assembly::resolve_workspace_trust;
 #[cfg(test)]
@@ -6851,6 +6855,7 @@ use async_trait::async_trait;
 use orchestrator::{QUERY_SOURCE_REPL_MAIN_THREAD, QUERY_SOURCE_SDK};
 #[cfg(test)]
 use permission_config::fold_managed_otel_env_overrides;
+pub use permission_config::validate_sandbox_layers;
 
 mod side_chat;
 

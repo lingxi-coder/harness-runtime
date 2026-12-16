@@ -240,7 +240,7 @@ mod tests {
         let mut config = DesktopConfig::default();
         config.cwd = root.path().to_owned();
         config.lingxi_home = root.path().join("config");
-        config.setting_source_scope = (true, false);
+        config.set_settings_file_scope((true, false, false));
         config.composition = Some(super::super::DesktopSessionComposition::InteractiveCli);
         config.managed_policy_snapshot_cache.replace(
             super::super::settings_watch::read_managed_settings_snapshot(

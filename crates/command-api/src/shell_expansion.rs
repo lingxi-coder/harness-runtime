@@ -189,6 +189,18 @@ pub trait ShellExpansionProvider: Send + Sync {
     ) -> ShellExpansionCtx {
         self.build(allowed_tools, shell)
     }
+
+    /// Bind prompt expansion to an explicit per-call working directory.
+    fn build_for_workspace(
+        &self,
+        allowed_tools: &[String],
+        shell: Option<FrontmatterShell>,
+        owner: Option<String>,
+        cancel: Option<CancellationToken>,
+        _cwd: Option<std::path::PathBuf>,
+    ) -> ShellExpansionCtx {
+        self.build_for_call(allowed_tools, shell, owner, cancel)
+    }
 }
 
 /// A single extracted shell command: its full matched span (for replacement)

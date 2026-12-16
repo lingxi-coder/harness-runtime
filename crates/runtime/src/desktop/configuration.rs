@@ -694,13 +694,15 @@ pub struct DesktopConfig {
     /// include_project)`. Gates which on-disk settings TIERS `build()` reads for
     /// hook registration and permission rules (defaultMode / allow-deny rules /
     /// additionalDirectories): skip the user tier when `!include_user`, skip the
-    /// project + local tiers when `!include_project`. This mirrors the
+    /// project tier when `!include_project`. This mirrors the
     /// `Settings::load_scoped` gating the CLI already applies to provider /
     /// routing / lingxiMdExcludes loaders, so `--setting-sources project` no
     /// longer loads user-level hooks or permission rules. `(true, true)` (the
     /// default, also the absent-flag case) ⟶ all tiers load, byte-identical to
     /// before this field.
     pub setting_source_scope: (bool, bool),
+    /// Legacy callers inherit the project switch unless explicitly overridden.
+    pub local_settings_override: Option<bool>,
     /// CLI `--safe-mode` / `--bare` customization gates (M3, cc 2.1.198).
     /// Consumed at each registration site in `build()` (hooks / agents /
     /// plugins / custom commands + skills); the CLI also gates the
@@ -1379,6 +1381,7 @@ impl Default for DesktopConfig {
             exclude_dynamic_system_prompt_sections: false,
             // Default: all setting tiers load (absent `--setting-sources`).
             setting_source_scope: (true, true),
+            local_settings_override: None,
             // Default: no reduced mode (neither --safe-mode nor --bare).
             customization_gates: CustomizationGates::default(),
             // Default: persist the session JSONL (absent --no-session-persistence).
@@ -1422,6 +1425,18 @@ impl Default for DesktopConfig {
 pub const MAX_PERMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 impl DesktopConfig {
+    pub fn set_settings_file_scope(&mut self, (user, project, local): (bool, bool, bool)) {
+        self.setting_source_scope = (user, project);
+        self.local_settings_override = Some(local);
+    }
+
+    pub(crate) fn local_settings_enabled(&self) -> bool {
+        !self.restricted
+            && self
+                .local_settings_override
+                .unwrap_or(self.setting_source_scope.1)
+    }
+
     /// Borrow the prepared parse only while it still names the current source
     /// capture. A config clone may replace its snapshot before another build;
     /// the source allocation and session token prevent stale history reuse.

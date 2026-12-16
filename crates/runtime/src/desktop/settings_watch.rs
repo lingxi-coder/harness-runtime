@@ -183,6 +183,7 @@ pub struct MainModelSelectionRefresh {
     default_model_env_pinned: bool,
     restricted: bool,
     setting_source_scope: (bool, bool),
+    local_settings_override: Option<bool>,
     flag_settings: Option<lingxi_core::settings::SettingsJson>,
     cwd: PathBuf,
     lingxi_home: PathBuf,
@@ -204,6 +205,7 @@ impl MainModelSelectionRefresh {
             default_model_env_pinned: config.default_model_env_pinned,
             restricted: config.restricted,
             setting_source_scope: config.setting_source_scope,
+            local_settings_override: config.local_settings_override,
             flag_settings: config.flag_settings.clone(),
             cwd: config.cwd.clone(),
             lingxi_home: config.lingxi_home.clone(),
@@ -219,6 +221,7 @@ impl MainModelSelectionRefresh {
         config.default_model_env_pinned = self.default_model_env_pinned;
         config.restricted = self.restricted;
         config.setting_source_scope = self.setting_source_scope;
+        config.local_settings_override = self.local_settings_override;
         config.flag_settings.clone_from(&self.flag_settings);
         config.cwd.clone_from(&self.cwd);
         config.lingxi_home.clone_from(&self.lingxi_home);
@@ -2769,6 +2772,7 @@ mod tests {
             lingxi_home: home,
             default_model: "catalog-model".into(),
             setting_source_scope: (true, true),
+            local_settings_override: None,
             ..Default::default()
         };
         let refresh = MainModelSelectionRefresh::from_config(&config, &model_catalog);
@@ -2947,6 +2951,7 @@ mod tests {
             cwd: cwd.clone(),
             lingxi_home: home.clone(),
             setting_source_scope: (true, true),
+            local_settings_override: None,
             ..Default::default()
         };
         let refresh = MainModelSelectionRefresh::from_config(&config, &[]);

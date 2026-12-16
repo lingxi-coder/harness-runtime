@@ -62,6 +62,22 @@ pub struct TlsTarget {
     pub upstream_ca: Option<Arc<Vec<rustls::pki_types::CertificateDer<'static>>>>,
 }
 
+impl TlsTarget {
+    fn authority(&self) -> String {
+        let host = crate::host::unbracketed(&self.hostname);
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        if self.port == 443 {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+}
+
 impl std::fmt::Debug for TlsTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TlsTarget")
@@ -197,10 +213,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrependReader<S> {
 ///   from the SNI, default = `target.hostname`) and advertises `http/1.1` ALPN.
 /// - Each decrypted request runs `filter_request` (when set) via
 ///   [`decide_and_respond`] against the absolute URL `https://<host><path>`,
-///   where `<host>` is the request `Host` header, or `hostname[:port]` when the
+///   where `<host>` is the validated CONNECT hostname with a port when the
 ///   port is not 443. A deny yields the byte-exact 403; an allow re-issues
 ///   upstream.
-/// - The upstream re-issue strips hop-by-hop headers, **drops the `Host`
+/// - The upstream re-issue strips hop-by-hop headers, **rebuilds the `Host`
 ///   header** (the client derives it from `{host, port}` — correct SAN
 ///   verification), and dials a fresh `tokio-rustls` client to `hostname:port`
 ///   with the system roots (+ `upstream_ca` if set) and SNI = `hostname` (skipped
@@ -221,6 +237,17 @@ pub async fn terminate_and_forward<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    terminate_via_route(ca, filter_request, client_stream, head, target, None).await
+}
+
+pub(crate) async fn terminate_via_route<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    ca: Arc<MitmCa>,
+    filter_request: Option<FilterRequestFn>,
+    client_stream: S,
+    head: Vec<u8>,
+    target: TlsTarget,
+    parent: Option<url::Url>,
+) -> std::io::Result<()> {
     // Server TLS config: SNI cert resolver (default host = the CONNECT target),
     // http/1.1 ALPN only (we do not terminate HTTP/2 — clients negotiate down).
     let resolver = Arc::new(MitmCertResolver::new(
@@ -249,11 +276,19 @@ where
     let io = TokioIo::new(tls_stream);
     let service = service_fn(move |req: Request<Incoming>| {
         let target = Arc::clone(&target);
+        let parent = parent.clone();
         let ca = Arc::clone(&ca);
         let filter_request = filter_request.clone();
         async move {
             Ok::<_, hyper::Error>(
-                handle_request(req, &target, filter_request.as_deref(), &ca.upstream).await,
+                handle_request(
+                    req,
+                    &target,
+                    filter_request.as_deref(),
+                    &ca.upstream,
+                    parent.as_ref(),
+                )
+                .await,
             )
         }
     });
@@ -270,6 +305,7 @@ async fn handle_request(
     target: &TlsTarget,
     filter_request: Option<&FilterRequestFn>,
     cache: &ConnectorCache,
+    parent: Option<&url::Url>,
 ) -> Response<ProxyBody> {
     // The decrypted request is origin-form: the path-and-query is the URI.
     let path = req
@@ -279,21 +315,8 @@ async fn handle_request(
         .to_string();
     let method = req.method().clone();
 
-    // Absolute URL for the filter: Host header, else hostname[:port] (port≠443).
-    let host = req
-        .headers()
-        .get(http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map_or_else(
-            || {
-                if target.port == 443 {
-                    target.hostname.clone()
-                } else {
-                    format!("{}:{}", target.hostname, target.port)
-                }
-            },
-            ToString::to_string,
-        );
+    // Use the validated CONNECT authority consistently for routing and filtering.
+    let host = target.authority();
     let abs_url = format!("https://{host}{path}");
 
     // Snapshot the forward headers (hop-by-hop stripped, Host dropped) BEFORE
@@ -306,7 +329,12 @@ async fn handle_request(
     let mut fwd_headers = strip_hop_by_hop(&in_headers);
     fwd_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("host"));
 
-    let (parts, body) = req.into_parts();
+    fwd_headers.push(("host".to_owned(), host.clone()));
+    let (mut parts, body) = req.into_parts();
+    let Ok(value) = http::HeaderValue::from_str(&host) else {
+        return bad_gateway();
+    };
+    parts.headers.insert(http::header::HOST, value);
 
     // Run the per-request filter. On deny → byte-exact 403; on allow → the
     // (buffered) body to forward upstream.
@@ -333,6 +361,7 @@ async fn handle_request(
         fwd_headers,
         body_to_forward,
         TlsConnector::from(config),
+        parent,
     )
     .await
 }
@@ -346,14 +375,24 @@ async fn forward_upstream(
     fwd_headers: Vec<(String, String)>,
     body: ProxyBody,
     connector: TlsConnector,
+    parent: Option<&url::Url>,
 ) -> Response<ProxyBody> {
     // Fresh TCP + TLS to the origin (no pool — a proxy's outbound leg must not
     // share a connection pool keyed on the proxy process).
     let deadline = std::time::Duration::from_secs(30);
-    let Ok(Ok(tcp)) = tokio::time::timeout(
-        deadline,
-        tokio::net::TcpStream::connect((target.hostname.as_str(), target.port)),
-    )
+    let Ok(Ok(tcp)) = tokio::time::timeout(deadline, async {
+        match parent {
+            Some(url) => {
+                crate::parent_proxy::connect_via_parent_proxy(url, &target.hostname, target.port)
+                    .await
+            }
+            None => crate::dial::dial_direct(&target.hostname, target.port)
+                .await
+                .map(|stream| {
+                    Box::pin(stream) as std::pin::Pin<Box<dyn crate::parent_proxy::TunnelTransport>>
+                }),
+        }
+    })
     .await
     else {
         tracing::error!(
@@ -673,7 +712,8 @@ mod tests {
                         return;
                     };
                     let io = TokioIo::new(tls);
-                    let svc = service_fn(|_req: Request<Incoming>| async {
+                    let svc = service_fn(move |req: Request<Incoming>| async move {
+                        assert_eq!(req.headers()["host"], format!("127.0.0.1:{port}"));
                         Ok::<_, hyper::Error>(Response::new(Full::new(Bytes::from_static(b"ok"))))
                     });
                     let _ = http1::Builder::new().serve_connection(io, svc).await;
@@ -785,6 +825,15 @@ mod tests {
     /// the client sees has a SAN matching the host.
     #[tokio::test]
     async fn mitm_round_trips_origin_response() {
+        round_trip(false).await;
+    }
+
+    #[tokio::test]
+    async fn mitm_preserves_parent_route() {
+        round_trip(true).await;
+    }
+
+    async fn round_trip(via_parent: bool) {
         // Host = the loopback IP so the upstream TCP connect (to target.hostname)
         // resolves in-process; cert SANs are IP:127.0.0.1 end-to-end (origin leaf,
         // minted MITM leaf, and the client's SNI/verification).
@@ -801,10 +850,32 @@ mod tests {
             port: oport,
             upstream_ca: Some(Arc::new(vec![origin_cert])),
         };
+        let (parent, observed) = if via_parent {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let url =
+                url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(client.read_u8().await.unwrap());
+                }
+                assert!(headers.starts_with(format!("CONNECT 127.0.0.1:{oport} ").as_bytes()));
+                let mut origin = TcpStream::connect(("127.0.0.1", oport)).await.unwrap();
+                client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                tx.send(()).unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut origin).await;
+            });
+            (Some(url), Some(rx))
+        } else {
+            (None, None)
+        };
         let ca2 = Arc::clone(&ca);
         tokio::spawn(async move {
             let (server_side, _) = pair.accept().await.unwrap();
-            terminate_and_forward(ca2, None, server_side, Vec::new(), target)
+            terminate_via_route(ca2, None, server_side, Vec::new(), target, parent)
                 .await
                 .unwrap();
         });
@@ -812,6 +883,9 @@ mod tests {
 
         let (status, body, sans) = drive_mitm_client(client_side, ca_der, host, "/hello").await;
         assert_eq!(status, 200);
+        if let Some(mut rx) = observed {
+            rx.try_recv().expect("parent CONNECT must precede response");
+        }
         assert_eq!(body, "ok", "MITM must round-trip the origin response");
         assert!(
             sans.contains(&host.to_string()),

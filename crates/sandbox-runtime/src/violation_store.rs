@@ -39,7 +39,7 @@ pub struct Violation {
 }
 
 /// A subscriber callback. Receives the full current tail on every notification.
-type Listener = Box<dyn Fn(&[Violation]) + Send>;
+type Listener = std::sync::Arc<dyn Fn(&[Violation]) + Send + Sync>;
 
 #[cfg(feature = "proxy")]
 fn format_host_port(host: &str, port: u16) -> String {
@@ -209,30 +209,24 @@ impl SandboxViolationStore {
     /// with the full tail until unsubscribed.
     pub fn subscribe<F>(&self, listener: F) -> Unsubscribe<'_>
     where
-        F: Fn(&[Violation]) + Send + 'static,
+        F: Fn(&[Violation]) + Send + Sync + 'static,
     {
+        let listener: Listener = std::sync::Arc::new(listener);
         let (id, snapshot) = {
             let mut inner = self.lock();
             let id = inner.next_listener_id;
             inner.next_listener_id += 1;
-            inner.listeners.push((id, Box::new(listener)));
+            inner.listeners.push((id, listener.clone()));
             (id, inner.violations.iter().cloned().collect::<Vec<_>>())
         };
-        // Fire immediately with the current violations (TS calls the listener
-        // synchronously inside subscribe).
-        {
-            let inner = self.lock();
-            if let Some((_, l)) = inner.listeners.iter().find(|(lid, _)| *lid == id) {
-                l(&snapshot);
-            }
-        }
+        listener(&snapshot);
         Unsubscribe { store: self, id }
     }
 
     /// `notifyListeners`: invoke every listener with the supplied tail.
     fn notify(&self, violations: &[Violation]) {
-        let inner = self.lock();
-        for (_, l) in &inner.listeners {
+        let listeners = self.lock().listeners.clone();
+        for (_, l) in listeners {
             l(violations);
         }
     }
@@ -270,6 +264,17 @@ mod tests {
             encoded_command: encode_sandboxed_command(cmd),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn listeners_can_read_the_store() {
+        let store = Arc::new(SandboxViolationStore::new());
+        let reader = Arc::downgrade(&store);
+        let sub = store
+            .subscribe(move |tail| assert_eq!(tail.len(), reader.upgrade().unwrap().get_count()));
+        store.add_violation(v("test"));
+        store.clear();
+        sub.call();
     }
 
     #[test]

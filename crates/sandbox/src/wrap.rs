@@ -140,24 +140,33 @@ fn wrap_linux_bwrap(command: &str, policy: &SandboxRuntimeConfig) -> String {
     }
 
     let quoted = shell_escape_single(command);
-    let joined = args.join(" ");
-    let base = format!("bwrap {joined} -- /bin/sh -c {quoted}");
-    if filesystem_disabled || policy.scrub_paths.is_empty() {
-        return base;
+    // Missing protected paths are masked inside the namespace. Never remove
+    // anything from the host based on a pre-launch existence check.
+    if !filesystem_disabled {
+        for path in &policy.scrub_paths {
+            args.extend(["--ro-bind".into(), "/dev/null".into(), path.clone()]);
+        }
     }
-    // Host-side post-command scrub of planted bare-repo files (finding 4,
-    // scrubBareGitRepoFiles in sandbox-adapter.ts:404). Runs OUTSIDE bwrap on
-    // the host cwd after the command — captures bwrap's exit code immediately
-    // (`rc=$?`), deletes the planted paths ENOENT-tolerantly (`rm -rf -- …
-    // 2>/dev/null`), then restores the exit code (`exit "$rc"`). Empty list →
-    // no suffix (byte-identical to the un-hardened string, handled above).
-    let scrub_args = policy
-        .scrub_paths
-        .iter()
-        .map(|p| shell_escape_single(p))
+    let joined = join_shell_args(args.iter().map(String::as_str));
+    format!("bwrap {joined} -- /bin/sh -c {quoted}")
+}
+
+/// Serialize argv for a POSIX shell without reinterpreting argument boundaries.
+pub fn join_shell_args<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    args.into_iter()
+        .map(|arg| {
+            if !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_./-+:,@%=".contains(&b))
+            {
+                arg.to_owned()
+            } else {
+                shell_escape_single(arg)
+            }
+        })
         .collect::<Vec<_>>()
-        .join(" ");
-    format!("{base}\nrc=$?; rm -rf -- {scrub_args} 2>/dev/null; exit \"$rc\"")
+        .join(" ")
 }
 
 /// Single-quote-escape `s` for `/bin/sh -c`.
@@ -604,22 +613,19 @@ mod tests {
     }
 
     #[test]
-    fn scrub_paths_append_exit_preserving_host_side_rm() {
+    fn missing_paths_are_masked_without_host_cleanup() {
         let cfg = SandboxRuntimeConfig {
             // includes a quote to test escaping
             scrub_paths: vec!["/s/HEAD".into(), "/s/ob'j".into()],
             ..Default::default()
         };
         let w = wrap_linux_bwrap("true", &cfg);
-        assert!(w.contains("rc=$?"), "must capture bwrap exit: {w}");
-        assert!(
-            w.contains("exit \"$rc\"") || w.contains("exit $rc"),
-            "must restore exit code: {w}"
-        );
-        assert!(w.contains("rm -rf --"), "must rm the scrub paths: {w}");
-        assert!(
-            w.contains(r"'/s/ob'\''j'"),
-            "scrub paths single-quote escaped: {w}"
+        assert!(w.contains("--ro-bind /dev/null /s/HEAD"));
+        assert!(!w.contains("rm -rf"));
+        assert!(w.contains(r"'/s/ob'\''j'"));
+        assert_eq!(
+            super::join_shell_args(["echo", "", "a b", "c'd"]),
+            r"echo '' 'a b' 'c'\''d'"
         );
     }
 

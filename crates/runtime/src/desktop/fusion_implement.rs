@@ -74,7 +74,7 @@ fn sandbox_engaged(ctx: &BuiltinToolContext) -> bool {
         .map_or(ctx.sandbox_runtime.enabled, |cell| {
             cell.load(Ordering::Relaxed)
         });
-    ctx.sandbox_available && enabled
+    ctx.sandbox_available && enabled && !ctx.toggled_sandbox_runtime().filesystem.disabled
 }
 
 fn human_bytes(bytes: u64) -> String {
@@ -225,8 +225,14 @@ impl FusionImplementHost for DesktopFusionImplementHost {
         // shares one proxy across commands, so a per-command network config
         // would swap the allow-list under the main session.
         let cfg = ctx.sandbox_runtime_at(worktree, sandbox::root::SandboxRootScope::Agent);
-        let wrapped = match ctx
+        if !cfg.enabled || cfg.filesystem.disabled {
+            return error("verification requires filesystem isolation");
+        }
+        let runner = ctx
             .sandbox_runner
+            .execution()
+            .unwrap_or_else(|| ctx.sandbox_runner.clone());
+        let wrapped = match runner
             .wrap(
                 command,
                 &cfg,
@@ -263,7 +269,7 @@ impl FusionImplementHost for DesktopFusionImplementHost {
                 },
             },
         };
-        ctx.sandbox_runner.cleanup_after_command().await;
+        runner.cleanup_after_command().await;
         finish(
             outcome,
             truncate_tail(&tail.text(), FUSION_VERIFICATION_OUTPUT_BYTE_CAP),
