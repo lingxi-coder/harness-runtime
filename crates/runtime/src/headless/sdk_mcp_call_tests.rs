@@ -164,6 +164,14 @@ async fn native_322_direct_mcp_calls_replay_process_fixture_through_real_registr
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|frame| frame.get("id").is_some())
         .collect::<Vec<_>>();
+    // 2.1.347 probes stdio on a disposable connection. This 2.1.322
+    // fixture is legacy, so the real session must still restart at id 0.
+    let requests = if requests[0]["method"] == "server/discover" {
+        assert_eq!(requests[0]["id"], "server-discover-probe-1");
+        &requests[1..]
+    } else {
+        requests.as_slice()
+    };
     assert_eq!(requests[0]["method"], "initialize");
     assert_eq!(requests[0]["id"], 0);
     let list = requests

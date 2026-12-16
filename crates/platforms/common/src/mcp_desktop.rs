@@ -1307,11 +1307,20 @@ impl McpTransport for DesktopMcpTransport {
         &self,
         conn: &McpRawConnection,
     ) -> Result<McpNotificationStream, McpError> {
-        if self.is_remote_connection(conn.connection_id) {
-            return self.remote.notifications(conn).await;
-        }
         use futures::stream::unfold;
-        let connection = self.connection_for_result(conn.connection_id)?;
+        // Disconnect may win the race with subscription. In that case the
+        // consumer observes EOF, just like a subscriber attached before close.
+        if self.is_remote_connection(conn.connection_id) {
+            return match self.remote.notifications(conn).await {
+                Err(McpError::Connection(_)) => Ok(Box::pin(futures::stream::empty())),
+                result => result,
+            };
+        }
+        let connection = match self.connection_for_result(conn.connection_id) {
+            Ok(connection) => connection,
+            Err(McpError::Connection(_)) => return Ok(Box::pin(futures::stream::empty())),
+            Err(error) => return Err(error),
+        };
         let rx = connection.notifications();
         // Adapt the `broadcast::Receiver<Notification>` into the trait's
         // `Stream<Item = McpNotificationDto>`. Lagged/closed receivers end the
