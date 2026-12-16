@@ -79,7 +79,10 @@ pub fn discover(config_home: &Path) -> Option<McpServerConfig> {
         tools: Vec::new(),
         tool_permissions: Default::default(),
         config_error: None,
-        metadata: McpServerMetadata::default(),
+        metadata: McpServerMetadata {
+            local_app_gateway: true,
+            ..Default::default()
+        },
     })
 }
 
@@ -115,6 +118,10 @@ mod tests {
         write(home.path(), descriptor());
         let config = discover(home.path()).unwrap();
         assert_eq!(config.discovery_cache, Some(false));
+        assert!(config.metadata.local_app_gateway);
+        let supplied: McpServerMetadata =
+            serde_json::from_str(r#"{"local_app_gateway":true}"#).unwrap();
+        assert!(!supplied.local_app_gateway);
         match &config.spec {
             McpTransportSpec::Http { url, headers, .. } => {
                 assert_eq!(url, "http://127.0.0.1:12345/mcp");

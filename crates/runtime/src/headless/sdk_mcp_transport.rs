@@ -1051,6 +1051,12 @@ impl McpTransport for SdkMcpTransport {
                 .await
         }
     }
+    fn mark_owned_http_session(&self, id: McpConnectionId) {
+        if self.endpoint(id).is_none() {
+            self.delegate.transport.mark_owned_http_session(id);
+        }
+    }
+
     async fn disconnect(&self, id: McpConnectionId) -> Result<(), McpError> {
         if self.endpoint(id).is_some() {
             self.disconnect_sync(id);

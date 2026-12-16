@@ -1085,6 +1085,14 @@ impl McpTransport for RemoteMcpTransport {
         ))
     }
 
+    fn mark_owned_http_session(&self, id: lingxi_core::types::McpConnectionId) {
+        if let Ok(mut sessions) = self.http_cleanup.lock() {
+            if let Some(session) = sessions.get_mut(&id) {
+                session.terminate_on_disconnect = true;
+            }
+        }
+    }
+
     async fn disconnect(
         &self,
         conn_id: lingxi_core::types::McpConnectionId,
@@ -1094,6 +1102,20 @@ impl McpTransport for RemoteMcpTransport {
             .lock()
             .ok()
             .and_then(|cleanup| cleanup.get(&conn_id).cloned());
+        if let Some(session) = cleanup.as_ref().filter(|s| s.terminate_on_disconnect) {
+            // Bound DELETE inside the shutdown budget, then always close the
+            // local streams even if the gateway has already exited.
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                session.terminate_session(),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => tracing::warn!("Local Apps MCP session termination failed"),
+                Err(_) => tracing::warn!("Local Apps MCP session termination timed out"),
+            }
+        }
         self.remove(conn_id);
         if let Some(cleanup) = cleanup {
             tokio::time::timeout(Duration::from_secs(5), cleanup.closed())

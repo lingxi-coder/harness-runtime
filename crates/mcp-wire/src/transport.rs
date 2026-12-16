@@ -1738,6 +1738,10 @@ pub trait McpTransport: Send + Sync {
     /// Tear down the connection and release any resources.
     async fn disconnect(&self, conn_id: McpConnectionId) -> Result<(), McpError>;
 
+    /// The host owns this HTTP session and must explicitly end it on disconnect.
+    /// Ordinary configured servers retain their independent session lifetime.
+    fn mark_owned_http_session(&self, _id: McpConnectionId) {}
+
     /// Synchronous best-effort teardown hook used when a combined handshake
     /// future is cancelled. Implementations owning resources that cannot be
     /// dropped safely should override this alongside [`Self::disconnect`].

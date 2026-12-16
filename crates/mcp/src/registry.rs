@@ -3875,7 +3875,8 @@ impl McpRegistry {
     }
 
     fn same_config_snapshot(left: &McpServerConfig, right: &McpServerConfig) -> bool {
-        Self::stable_config_signature(left) == Self::stable_config_signature(right)
+        left.metadata.local_app_gateway == right.metadata.local_app_gateway
+            && Self::stable_config_signature(left) == Self::stable_config_signature(right)
     }
 
     async fn lazy_upgrade_slot(&self, key: &str) -> Option<Arc<LazyUpgradeSlot>> {
@@ -4376,6 +4377,11 @@ impl McpRegistry {
                 ));
             }
         };
+        // Attach ownership to this generation before discovery can fail or
+        // be cancelled. Replacement and cleanup may outlive the config row.
+        if config.metadata.local_app_gateway {
+            self.transport.mark_owned_http_session(conn.connection_id);
+        }
         let mut cancellation_cleanup =
             DiscoveryCancellationGuard(Some((self.clone_for_background(), conn.connection_id)));
         // Capture the grant-bound partition immediately after the authenticated
@@ -7295,9 +7301,16 @@ struct CapturedMcpTelemetryEvent {
 }
 
 #[cfg(test)]
-fn test_telemetry_events() -> &'static StdMutex<Vec<CapturedMcpTelemetryEvent>> {
-    static EVENTS: OnceLock<StdMutex<Vec<CapturedMcpTelemetryEvent>>> = OnceLock::new();
-    EVENTS.get_or_init(|| StdMutex::new(Vec::new()))
+#[derive(Default)]
+struct TestTelemetryCapture {
+    runtime: Option<tokio::runtime::Id>,
+    events: Vec<CapturedMcpTelemetryEvent>,
+}
+
+#[cfg(test)]
+fn test_telemetry_events() -> &'static StdMutex<TestTelemetryCapture> {
+    static EVENTS: OnceLock<StdMutex<TestTelemetryCapture>> = OnceLock::new();
+    EVENTS.get_or_init(Default::default)
 }
 
 #[cfg(test)]
@@ -7308,20 +7321,29 @@ fn test_telemetry_capture_lock() -> &'static StdMutex<()> {
 
 #[cfg(test)]
 fn clear_test_telemetry_events() {
-    test_telemetry_events().lock().unwrap().clear();
+    // Test runtimes may run concurrently. Include spawned tasks from this
+    // runtime, but never unrelated emitters on another test's executor.
+    let mut capture = test_telemetry_events().lock().unwrap();
+    capture.runtime = Some(tokio::runtime::Handle::current().id());
+    capture.events.clear();
 }
 
 #[cfg(test)]
 fn take_test_telemetry_events() -> Vec<CapturedMcpTelemetryEvent> {
-    std::mem::take(&mut *test_telemetry_events().lock().unwrap())
+    std::mem::take(&mut test_telemetry_events().lock().unwrap().events)
 }
 
 #[cfg(test)]
 fn record_test_telemetry_event(name: &'static str, payload: serde_json::Value) {
-    test_telemetry_events()
-        .lock()
-        .unwrap()
-        .push(CapturedMcpTelemetryEvent { name, payload });
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let mut capture = test_telemetry_events().lock().unwrap();
+    if capture.runtime == Some(handle.id()) {
+        capture
+            .events
+            .push(CapturedMcpTelemetryEvent { name, payload });
+    }
 }
 
 #[cfg(test)]

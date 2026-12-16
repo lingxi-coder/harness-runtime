@@ -91,6 +91,13 @@ async fn delete_session(State(state): State<Arc<StateData>>, headers: HeaderMap)
     StatusCode::OK
 }
 async fn fixture(supported: bool) -> (Arc<StateData>, McpRegistry, tokio::task::JoinHandle<()>) {
+    fixture_with_owner(supported, false).await
+}
+
+async fn fixture_with_owner(
+    supported: bool,
+    local_app_gateway: bool,
+) -> (Arc<StateData>, McpRegistry, tokio::task::JoinHandle<()>) {
     let (events, _) = broadcast::channel(16);
     let state = Arc::new(StateData {
         running: AtomicBool::new(false),
@@ -132,7 +139,10 @@ async fn fixture(supported: bool) -> (Arc<StateData>, McpRegistry, tokio::task::
             tools: vec![],
             tool_permissions: Default::default(),
             config_error: None,
-            metadata: McpServerMetadata::default(),
+            metadata: McpServerMetadata {
+                local_app_gateway,
+                ..Default::default()
+            },
         })
         .await
         .unwrap();
@@ -233,5 +243,16 @@ async fn normal_disconnect_does_not_wait_for_an_explicit_delete_handler() {
     assert_eq!(state.deletes.load(Ordering::SeqCst), 0);
     registry.disconnect("apps").await.unwrap();
     assert_eq!(state.deletes.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn owned_gateway_shutdown_waits_for_one_delete_before_returning() {
+    let (state, registry, server) = fixture_with_owner(true, true).await;
+    state.delay_delete.store(true, Ordering::SeqCst);
+    registry.remove_without_revoking_auth("apps").await.unwrap();
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 1);
+    registry.remove_without_revoking_auth("apps").await.unwrap();
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 1);
     server.abort();
 }

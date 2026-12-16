@@ -455,6 +455,7 @@ pub fn user_agent() -> String {
 /// Closing a connection aborts readers; only explicit termination sends DELETE.
 #[derive(Clone)]
 pub struct HttpSessionControl {
+    pub(crate) terminate_on_disconnect: bool,
     client: reqwest::Client,
     url: String,
     auth: Option<String>,
@@ -886,6 +887,7 @@ where
     let writer_abort = connection_abort.clone();
     let protocol_version = Arc::new(Mutex::new(None::<String>));
     let session_control = HttpSessionControl {
+        terminate_on_disconnect: false,
         client: client.clone(),
         url: post_url.clone(),
         auth: post_auth.clone(),

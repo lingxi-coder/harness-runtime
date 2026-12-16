@@ -1416,7 +1416,14 @@ impl McpTransport for DesktopMcpTransport {
         }
     }
 
+    fn mark_owned_http_session(&self, id: McpConnectionId) {
+        self.remote.mark_owned_http_session(id);
+    }
+
     async fn disconnect(&self, conn_id: McpConnectionId) -> Result<(), McpError> {
+        if self.is_remote_connection(conn_id) {
+            return self.remote.disconnect(conn_id).await;
+        }
         self.disconnect_sync(conn_id);
         Ok(())
     }

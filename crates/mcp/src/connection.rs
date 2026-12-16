@@ -19,6 +19,10 @@ use std::time::SystemTime;
 /// persists an LLM provider credential, profile, or account identifier.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerMetadata {
+    /// Only the private Desktop descriptor grants session ownership.
+    /// Never accept this authority from a serialized server definition.
+    #[serde(skip)]
+    pub local_app_gateway: bool,
     /// Exact authored config key when it cannot be represented by a Rust
     /// scalar string. The ordinary config schema cannot inject this sidecar.
     #[serde(

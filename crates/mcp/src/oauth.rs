@@ -4549,7 +4549,9 @@ mod tests {
         }
 
         fn backend(&self) -> lingxi_core::host::SecureStorageBackend {
-            lingxi_core::host::SecureStorageBackend::PlainText
+            // These rows never leave this fixture. A file-backed identity
+            // would acquire a shared desktop credential lock for the dummy key.
+            lingxi_core::host::SecureStorageBackend::MemorySession
         }
     }
 

@@ -2363,6 +2363,31 @@ async fn check_mixed_catalog_failures(age_ms: u64, resources_fail: bool) {
 }
 
 #[tokio::test]
+async fn telemetry_capture_excludes_concurrent_runtimes_but_includes_own_tasks() {
+    let _capture = test_telemetry_capture_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_test_telemetry_events();
+    let other = std::thread::spawn(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                record_test_telemetry_event("foreign", serde_json::Value::Null);
+            });
+    });
+    tokio::spawn(async {
+        record_test_telemetry_event("local", serde_json::Value::Null);
+    })
+    .await
+    .unwrap();
+    other.join().unwrap();
+    let captured = take_test_telemetry_events();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].name, "local");
+}
+
+#[tokio::test]
 async fn mixed_catalog_failures_keep_successful_catalogs_and_preserve_cached_failed_slices() {
     check_mixed_catalog_failures(1_000_000, false).await;
 }
