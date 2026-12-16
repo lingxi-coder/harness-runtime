@@ -729,16 +729,27 @@ impl ConversationOrchestrator {
     }
 
     /// Narrow MCP roster for system/init, with the same trusted source as mcp_status.
-    pub async fn sdk_mcp_init_servers(&self) -> Vec<Value> {
+    pub async fn sdk_mcp_init_servers(&self) -> Vec<Utf16JsonProjection> {
         let Some(registry) = &self.mcp_registry else {
             return Vec::new();
         };
-        Self::sdk_mcp_rows(registry, |name, state| {
-            json!({
-                "name": name,
-                "status": Self::sdk_mcp_status_label(state),
-                "source": mcp::McpServerProvenance::from_config(state.config()).source,
-            })
+        Self::sdk_mcp_rows(registry, |_, state| {
+            let config = state.config();
+            source_object(vec![
+                (
+                    "name".into(),
+                    source_text_units(config.authored_name_units()),
+                ),
+                (
+                    "status".into(),
+                    source_text(Self::sdk_mcp_status_label(state)),
+                ),
+                (
+                    "source".into(),
+                    source_text(&mcp::McpServerProvenance::from_config(config).source),
+                ),
+            ])
+            .expect("fixed MCP init fields")
         })
         .await
     }

@@ -423,6 +423,19 @@ async fn native_322_cli_http_and_sdk_shadow_replay_real_handshakes_and_namespace
             runtime.orchestrator.sdk_mcp_status().await.unwrap(),
             &peer.origin,
         );
+        let status = runtime.orchestrator.sdk_mcp_status().await.unwrap();
+        let init = runtime.orchestrator.sdk_mcp_init_servers().await;
+        let rows = status.subprojection("/mcpServers").unwrap();
+        assert_eq!(rows.array_len(""), Some(init.len()), "{name}");
+        for (index, row) in init.iter().enumerate() {
+            for key in ["name", "status"] {
+                assert_eq!(
+                    row.string_units(&format!("/{key}")),
+                    rows.string_units(&format!("/{index}/{key}")),
+                    "{name} at {index}"
+                );
+            }
+        }
         if name == "sdk-tool-update" {
             assert!(
                 runtime

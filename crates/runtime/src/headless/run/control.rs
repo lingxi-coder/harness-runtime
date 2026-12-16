@@ -621,21 +621,49 @@ pub(super) async fn dispatch_control_request(
             writer.reply_success(request_id, None);
         }
         "mcp_read_resource" => {
-            let result = match (
+            let (server, uri) = match (
                 field("serverName").and_then(JsonValueView::as_str),
                 field("uri").and_then(JsonValueView::as_str),
             ) {
-                (None, _) => Err("mcp_read_resource: serverName must be a string".to_owned()),
-                (_, None) => Err("mcp_read_resource: uri must be a string".to_owned()),
-                (Some(_), Some(uri)) if !uri.starts_with("ui://") => {
-                    Err("mcp_read_resource: uri must use the ui:// scheme".to_owned())
+                (Some(server), Some(uri)) if uri.starts_with("ui://") => {
+                    (server.to_owned(), uri.to_owned())
                 }
-                (Some(server), Some(uri)) => orchestrator.read_sdk_mcp_resource(server, uri).await,
+                invalid => {
+                    let message = match invalid {
+                        (None, _) => "mcp_read_resource: serverName must be a string",
+                        (_, None) => "mcp_read_resource: uri must be a string",
+                        _ => "mcp_read_resource: uri must use the ui:// scheme",
+                    };
+                    writer.reply_error(request_id, message);
+                    return writer.finish();
+                }
             };
-            match result {
-                Ok(payload) => writer.reply_projected_payload(payload),
-                Err(error) => writer.reply_error(request_id, &error),
-            }
+            let owner = control_plane.begin_inbound_ui_request(&writer.request_id)?;
+            let id = writer.request_id.clone();
+            let reply = control_plane.outbound_writer();
+            let orchestrator = orchestrator.clone();
+            let cancel = owner.cancellation_token();
+            let errors = execution_errors.clone();
+            let stopped = end_notify.clone();
+            auxiliary_tasks.push(tokio::spawn(async move {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err("mcp_read_resource: cancelled".to_owned()),
+                    answer = tokio::time::timeout(std::time::Duration::from_secs(30),
+                        orchestrator.read_sdk_mcp_resource(&server, &uri)) =>
+                        answer.unwrap_or_else(|_| Err("mcp_read_resource: timed out".to_owned())),
+                };
+                if let Err(error) = owner.reply_if_current(|| match result {
+                    Ok(payload) => reply.reply_success_projected(id, Some(payload)),
+                    Err(error) => reply.reply_error_projected(id, error.into()),
+                }) {
+                    errors
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(error.to_string());
+                    stopped.notify_one();
+                }
+            }));
         }
         "ui_attach" => match validate_ui_attach(&request_projection) {
             Ok((client, surface, viewport)) => {

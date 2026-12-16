@@ -21,19 +21,8 @@
 //! [`client::protocol::commands::ClientCommand::UpsertMcpServer`] /
 //! `RemoveMcpServer`.
 //!
-//! `User` and `Local` both live inside the SAME `~/.lingxi.json` file, which
-//! also carries dozens of unrelated keys (`numStartups`, `oauthAccount`,
-//! `projects.<key>.allowedTools`, …). Rather than reimplementing that file's
-//! locked, atomic, unknown-key-preserving read-modify-write here, this module
-//! reuses the SAME canonical writer the rest of the port already uses for it —
-//! [`migrations::global_config::save_map`] (top-level keys) and
-//! [`migrations::global_config::save_project_config`] (the
-//! `projects[<key>]` sub-object) — rather than growing a second,
-//! divergent implementation of that file's write contract. `Project` has no
-//! such shared writer (`.mcp.json` is a plain, unlocked file, matching
-//! `settings_bridge::apply_patch`'s own documented non-atomic-write
-//! divergence for the settings files), so it gets a small bespoke
-//! read/merge/write pair below.
+//! CLI and admin edits use the same file locks. Revision and shape checks
+//! run inside the lock before publishing a replacement.
 //!
 //! ## Internal-write marking
 //!
@@ -54,8 +43,7 @@ use std::path::{Path, PathBuf};
 use client::protocol::commands::WritableScopeDto;
 use mcp::{ConfigScope, McpRegistry};
 use migrations::global_config::{
-    get_project_config, project_path_for_config, read_map as read_global_map, save_map,
-    save_project_config,
+    edit_project_document, project_path_for_config, save_map, save_project_config,
 };
 use serde_json::{Map, Value};
 
@@ -94,21 +82,6 @@ fn read_json_object(path: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
-/// Write a JSON object file for the `Project` scope. Plain
-/// `std::fs::write` (not tmp+rename) — the same DOCUMENTED non-atomic-write
-/// divergence `settings_bridge::apply_patch` carries for the settings files;
-/// `.mcp.json` has no cross-process lock either, matching that sibling.
-fn write_json_object(path: &Path, map: Map<String, Value>) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-    }
-    let text = serde_json::to_string_pretty(&Value::Object(map))
-        .map_err(|e| format!("failed to serialize {}: {e}", path.display()))?;
-    std::fs::write(path, text + "\n")
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))
-}
-
 /// Refuse to touch a `mcpServers` value that already exists but is not a JSON
 /// object — coercing it (e.g. replacing a string with an object) would
 /// silently destroy whatever was actually there. An ABSENT key is fine (it
@@ -140,211 +113,96 @@ fn ensure_project_file_is_wrapped_or_empty(map: &Map<String, Value>) -> Result<(
     )
 }
 
-/// Post-write check for `User`/`Local` scope: confirm `name` actually landed
-/// in `map`'s `mcpServers` with exactly `config`.
-///
-/// This exists because the shared writers ([`save_map`] /
-/// [`save_project_config`]) can report a successful write that changed
-/// NOTHING relevant, in two ways this module cannot prevent up front without
-/// re-introducing a check-then-write race:
-/// - a concurrent edit (another process) replaces `mcpServers` with a
-///   non-object BETWEEN this call's own read and the mutator's locked
-///   re-read; [`upsert_into`]'s `if let Value::Object` then silently no-ops,
-///   and the mutator's output is byte-identical to its input, so the shared
-///   writer sees "nothing changed" and returns `Ok(false)` — indistinguishable
-///   from "these exact bytes were already there".
-/// - [`migrations::global_config::save_project_config`] has its own documented
-///   behaviour when the global config's `projects` key exists but is not an
-///   object: the top-level merge-back silently fails to insert, yet the
-///   function still returns `Ok(true)`. This module cannot change that shared
-///   writer, so it detects the condition here instead.
-///
-/// Reading the ACTUAL post-write state back and checking it is the only way
-/// to tell the caller the truth in either case.
-fn verify_server_present(
-    map: &Map<String, Value>,
+pub enum ServerEdit {
+    Add(Value),
+    Save(Value),
+    Remove,
+}
+
+/// Returns false for an add collision or an absent removal.
+pub fn edit_server(
+    paths: &McpPaths,
+    scope: WritableScopeDto,
     name: &str,
-    config: &Value,
-) -> Result<(), String> {
-    match map
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .and_then(|s| s.get(name))
-    {
-        Some(actual) if actual == config => Ok(()),
-        _ => Err(format!(
-            "the write appeared to succeed but `mcpServers.{name}` was not found afterward \
-             with the expected config (a concurrent edit, or a malformed `mcpServers`/\
-             `projects` value, likely made the write silently no-op); refusing to report \
-             success"
-        )),
+    edit: ServerEdit,
+    revision: Option<&str>,
+) -> Result<bool, String> {
+    use WritableScopeDto::{Local, Project, User};
+    let label = match scope {
+        Local => "local",
+        User => "user",
+        Project => "project",
+    };
+    let mutate = |map: &mut Map<String, Value>| -> Result<bool, String> {
+        if let Some(expected) = revision {
+            crate::mcp_admin::ensure_scope_revision(paths, label, expected)?;
+        }
+        ensure_servers_key_is_object_or_absent(map).map_err(|e| format!("{name}: {e}"))?;
+        let present = map
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key(name));
+        match edit {
+            ServerEdit::Add(_) if present => Ok(false),
+            ServerEdit::Remove if !present => Ok(false),
+            operation => {
+                let servers = map
+                    .entry("mcpServers")
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("invalid mcpServers for {name}"))?;
+                match operation {
+                    ServerEdit::Remove => {
+                        servers.remove(name);
+                    }
+                    ServerEdit::Add(value) | ServerEdit::Save(value) => {
+                        servers.insert(name.to_owned(), value);
+                    }
+                }
+                Ok(true)
+            }
+        }
+    };
+    if matches!(scope, Project) {
+        return edit_project_document(&project_mcp_path(&paths.project_dir), |path| {
+            let mut map = read_json_object(path)?;
+            ensure_project_file_is_wrapped_or_empty(&map)?;
+            let before = map.clone();
+            let changed = mutate(&mut map)?;
+            let text = if before == map {
+                None
+            } else {
+                Some(serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?)
+            };
+            Ok((changed, text))
+        });
     }
+    let mut outcome = Ok(false);
+    let key = project_path_for_config(&paths.project_dir);
+    let apply = |mut map: Map<String, Value>| {
+        outcome = mutate(&mut map);
+        map
+    };
+    if matches!(scope, User) {
+        save_map(&paths.global_config_path, apply)
+    } else {
+        save_project_config(&paths.global_config_path, &key, apply)
+    }
+    .map_err(|e| format!("cannot edit mcpServers.{name}: {e}"))?;
+    outcome
 }
 
-/// The removal counterpart of [`verify_server_present`]: confirm `name` is
-/// actually absent from `map`'s `mcpServers` afterward. A missing
-/// `mcpServers` key, or an object without `name`, is success — that is the
-/// wanted post-condition. `mcpServers` still containing `name` means the
-/// removal silently no-op'd (the race case above). `mcpServers` present but
-/// NOT an object means the post-write state cannot be confirmed either way,
-/// so this refuses to claim success over a shape it cannot read.
-fn verify_server_absent(map: &Map<String, Value>, name: &str) -> Result<(), String> {
-    match map.get("mcpServers") {
-        None => Ok(()),
-        Some(Value::Object(obj)) if !obj.contains_key(name) => Ok(()),
-        Some(Value::Object(_)) => Err(format!(
-            "the removal appeared to succeed but `mcpServers.{name}` is still present \
-             afterward (a concurrent edit likely made the removal silently no-op); refusing \
-             to report success"
-        )),
-        Some(_) => Err(
-            "`mcpServers` is not a JSON object after the removal attempt; refusing to \
-             report success"
-                .to_string(),
-        ),
-    }
-}
-
-/// Insert/replace `name` in `map`'s `mcpServers` object. Callers must have
-/// already confirmed (via [`ensure_servers_key_is_object_or_absent`]) that an
-/// existing `mcpServers` value is an object, so the `entry`/`if let` below
-/// can never silently no-op.
-fn upsert_into(map: &mut Map<String, Value>, name: &str, config: Value) {
-    let servers = map
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Value::Object(obj) = servers {
-        obj.insert(name.to_string(), config);
-    }
-}
-
-/// Remove `name` from `map`'s `mcpServers` object, if present. A missing
-/// `mcpServers` key or a missing `name` within it is a no-op, not an error —
-/// removal is idempotent.
-fn remove_from(map: &mut Map<String, Value>, name: &str) {
-    if let Some(Value::Object(obj)) = map.get_mut("mcpServers") {
-        obj.remove(name);
-    }
-}
-
-/// Add or replace one MCP server definition in `scope`. `config` must already
-/// be validated as a JSON object by the caller (the router decodes and
-/// validates the wire `config_json` string before calling in — see
-/// `router::parse_mcp_config_json`); this function does not re-validate its
-/// shape beyond what `mcp/src/json_config.rs` itself tolerates (an entry
-/// missing both `command` and `url` parses fine here and is simply skipped by
-/// the reader, matching claude-code's own per-entry `safeParse` skip).
-///
-/// # Errors
-/// The destination file exists but fails to parse as a JSON object (never
-/// overwritten), an existing `mcpServers` value is not an object (never
-/// coerced), a `Project`-scope file is a legacy bare-map `.mcp.json` (never
-/// silently double-shaped), the underlying write fails, or — `User`/`Local`
-/// only — a post-write read-back shows `name` did not actually land (see
-/// [`verify_server_present`]).
 pub fn upsert_server(
     paths: &McpPaths,
     scope: WritableScopeDto,
     name: &str,
     config: Value,
 ) -> Result<(), String> {
-    match scope {
-        WritableScopeDto::Project => {
-            let path = project_mcp_path(&paths.project_dir);
-            let root = read_json_object(&path)?;
-            ensure_project_file_is_wrapped_or_empty(&root)?;
-            ensure_servers_key_is_object_or_absent(&root)?;
-            let mut next = root.clone();
-            upsert_into(&mut next, name, config);
-            if next == root {
-                // Nothing actually changed (e.g. re-upserting byte-identical
-                // config) — skip the write, mirroring `save_map` /
-                // `save_project_config`'s own unchanged-skip, rather than
-                // rewriting the file for no reason.
-                return Ok(());
-            }
-            write_json_object(&path, next)
-        }
-        WritableScopeDto::User => {
-            // The domain-specific `mcpServers`-is-an-object check does NOT run
-            // as a pre-check here (a pre-check race that `save_map`'s own
-            // locked re-read can invalidate is exactly the Minor-2 bug this
-            // shape closes) — it is enforced by verifying the ACTUAL
-            // post-write state below, which catches both a pre-existing
-            // malformed value and one introduced concurrently between any
-            // two reads.
-            let expected = config.clone();
-            save_map(&paths.global_config_path, move |mut map| {
-                upsert_into(&mut map, name, config);
-                map
-            })
-            .map_err(|e| e.to_string())?;
-            let after = read_global_map(&paths.global_config_path).map_err(|e| e.to_string())?;
-            verify_server_present(&after, name, &expected)
-        }
-        WritableScopeDto::Local => {
-            let key = project_path_for_config(&paths.project_dir);
-            let expected = config.clone();
-            save_project_config(&paths.global_config_path, &key, move |mut proj| {
-                upsert_into(&mut proj, name, config);
-                proj
-            })
-            .map_err(|e| e.to_string())?;
-            let after_proj =
-                get_project_config(&paths.global_config_path, &key).map_err(|e| e.to_string())?;
-            verify_server_present(&after_proj, name, &expected)
-        }
-    }
+    edit_server(paths, scope, name, ServerEdit::Save(config), None).map(|_| ())
 }
 
-/// Remove one MCP server definition from `scope`. Idempotent: removing an
-/// already-absent `name` is not an error and performs no write.
-///
-/// # Errors
-/// Same file-safety conditions as [`upsert_server`] (never overwrites a
-/// broken file, never coerces a non-object `mcpServers`, never touches a
-/// legacy bare-map `Project` file), plus the underlying write failing, or —
-/// `User`/`Local` only — a post-write read-back shows `name` is still
-/// present (see [`verify_server_absent`]).
 pub fn remove_server(paths: &McpPaths, scope: WritableScopeDto, name: &str) -> Result<(), String> {
-    match scope {
-        WritableScopeDto::Project => {
-            let path = project_mcp_path(&paths.project_dir);
-            let root = read_json_object(&path)?;
-            ensure_project_file_is_wrapped_or_empty(&root)?;
-            ensure_servers_key_is_object_or_absent(&root)?;
-            let mut next = root.clone();
-            remove_from(&mut next, name);
-            if next == root {
-                // Nothing to remove (already absent, or no `mcpServers` key
-                // at all) — skip the write. Without this, removing a name
-                // from a project that has no `.mcp.json` yet would create one
-                // containing `{}` as the side effect of a pure no-op.
-                return Ok(());
-            }
-            write_json_object(&path, next)
-        }
-        WritableScopeDto::User => {
-            save_map(&paths.global_config_path, move |mut map| {
-                remove_from(&mut map, name);
-                map
-            })
-            .map_err(|e| e.to_string())?;
-            let after = read_global_map(&paths.global_config_path).map_err(|e| e.to_string())?;
-            verify_server_absent(&after, name)
-        }
-        WritableScopeDto::Local => {
-            let key = project_path_for_config(&paths.project_dir);
-            save_project_config(&paths.global_config_path, &key, move |mut proj| {
-                remove_from(&mut proj, name);
-                proj
-            })
-            .map_err(|e| e.to_string())?;
-            let after_proj =
-                get_project_config(&paths.global_config_path, &key).map_err(|e| e.to_string())?;
-            verify_server_absent(&after_proj, name)
-        }
-    }
+    edit_server(paths, scope, name, ServerEdit::Remove, None).map(|_| ())
 }
 
 /// Reconcile the live registry against the three writable on-disk MCP scopes.
@@ -421,6 +279,46 @@ mod tests {
             project_dir: dir.to_path_buf(),
             global_config_path: dir.join(".lingxi.json"),
         }
+    }
+
+    #[test]
+    fn concurrent_project_edits_preserve_both_changes_and_reject_stale_revisions() {
+        let dir = tempdir().unwrap();
+        let p = paths(dir.path());
+        let path = project_mcp_path(&p.project_dir);
+        let race = |ops: [(&str, ServerEdit); 2], rev: Option<&str>| {
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let tasks = ops.map(|(name, op)| {
+                    let (p, b) = (&p, &barrier);
+                    scope.spawn(move || {
+                        b.wait();
+                        edit_server(p, WritableScopeDto::Project, name, op, rev)
+                    })
+                });
+                tasks.map(|t| t.join().unwrap())
+            })
+        };
+        let add = || ServerEdit::Add(json!({"command":"echo"}));
+        assert_eq!(
+            race([("a", add()), ("b", add())], None),
+            [Ok(true), Ok(true)]
+        );
+        assert_eq!(
+            race([("a", ServerEdit::Remove), ("c", add())], None),
+            [Ok(true), Ok(true)]
+        );
+        let doc = read_json_object(&path).unwrap();
+        assert_eq!(
+            doc["mcpServers"],
+            json!({"b":{"command":"echo"},"c":{"command":"echo"}})
+        );
+        let rev = plugin::plugin_source_sha256(&std::fs::read(path).unwrap());
+        let results = race([("d", add()), ("e", add())], Some(&rev));
+        assert_eq!(results.iter().filter(|r| matches!(r, Ok(true))).count(), 1);
+        assert!(results
+            .iter()
+            .any(|r| matches!(r,Err(e) if e.contains("revision conflict"))));
     }
 
     /// Brief's canonical Project-scope round-trip: write lands in

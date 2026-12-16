@@ -955,6 +955,25 @@ fn write_atomic(path: &Path, map: &JsonMap) -> Result<(), GlobalConfigError> {
             tracing::warn!(%error, path = %target.display(), "global config backup failed");
         }
     }
+    publish_text(&target, &serialized)
+}
+
+/// Serialize independent configuration writers on the resolved file and publish
+/// only successful edits. Project documents have no global defaults or history.
+pub fn edit_project_document<T>(
+    path: &Path,
+    edit: impl FnOnce(&Path) -> Result<(T, Option<String>), String>,
+) -> Result<T, String> {
+    let target = resolve_write_target(path);
+    let _lock = ConfigLockGuard::acquire(&target).map_err(|e| e.to_string())?;
+    let (result, text) = edit(&target)?;
+    if let Some(text) = text {
+        publish_text(&target, &text).map_err(|e| e.to_string())?;
+    }
+    Ok(result)
+}
+
+fn publish_text(target: &Path, serialized: &str) -> Result<(), GlobalConfigError> {
     let tmp = target
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -967,7 +986,7 @@ fn write_atomic(path: &Path, map: &JsonMap) -> Result<(), GlobalConfigError> {
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
-    write_tmp_and_rename(&tmp, &target, &serialized).map_err(|e| {
+    write_tmp_and_rename(&tmp, target, serialized).map_err(|e| {
         // Best-effort tmp cleanup on ANY failure (`file.ts:445-451`): the
         // tmp may or may not have been created — a failed remove is ignored,
         // exactly like the TS catch around `unlinkSync`.
@@ -1306,6 +1325,19 @@ pub fn save_project_config(
     let target = resolve_write_target(path);
     let _lock = ConfigLockGuard::acquire(&target)?;
     let current = read_map(&target)?;
+    if let Some(projects) = current.get("projects") {
+        let projects = projects
+            .as_object()
+            .ok_or_else(|| GlobalConfigError::Broken("projects is not an object".into()))?;
+        if projects
+            .get(project_key)
+            .is_some_and(|value| !value.is_object())
+        {
+            return Err(GlobalConfigError::Broken(format!(
+                "projects.{project_key} is not an object"
+            )));
+        }
+    }
     let current_proj = current
         .get("projects")
         .and_then(Value::as_object)

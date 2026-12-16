@@ -10,7 +10,7 @@ use plugin::plugin_source_sha256;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::mcp_bridge::{remove_server, upsert_server, McpPaths};
+use crate::mcp_bridge::{edit_server, McpPaths, ServerEdit};
 use crate::settings_bridge::{apply_patch_source, settings_error_message, SettingsContext};
 use client::protocol::commands::WritableScopeDto;
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonBuilder, Utf16JsonProjection};
@@ -114,8 +114,14 @@ pub fn save_server_entry(
         .cloned()
         .ok_or_else(|| "payload is missing `config`".to_string())?;
     validate_single_server(scope, name, &config)?;
-    ensure_scope_revision(paths, scope, revision_sha256)?;
-    upsert_server(paths, scope_from_str(scope)?, name, config)
+    edit_server(
+        paths,
+        scope_from_str(scope)?,
+        name,
+        ServerEdit::Save(config),
+        Some(revision_sha256),
+    )
+    .map(|_| ())
 }
 
 pub fn remove_server_entry(
@@ -126,8 +132,14 @@ pub fn remove_server_entry(
     let payload = parse_payload(payload_json)?;
     let scope = required_string(&payload, "scope")?;
     let name = required_string(&payload, "name")?;
-    ensure_scope_revision(paths, scope, revision_sha256)?;
-    remove_server(paths, scope_from_str(scope)?, name)
+    edit_server(
+        paths,
+        scope_from_str(scope)?,
+        name,
+        ServerEdit::Remove,
+        Some(revision_sha256),
+    )
+    .map(|_| ())
 }
 
 pub fn set_project_approval(
@@ -257,7 +269,11 @@ fn config_scope(scope: &str) -> Result<ConfigScope, String> {
     }
 }
 
-fn ensure_scope_revision(paths: &McpPaths, scope: &str, expected: &str) -> Result<(), String> {
+pub(crate) fn ensure_scope_revision(
+    paths: &McpPaths,
+    scope: &str,
+    expected: &str,
+) -> Result<(), String> {
     let raw = match scope {
         "user" => read_text(&paths.global_config_path)?,
         "local" => {

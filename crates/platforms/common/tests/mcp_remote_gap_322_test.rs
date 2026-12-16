@@ -143,7 +143,7 @@ async fn post_frame(
             }
             Mode::Resume => {
                 *peer.cursor_id.lock().await = frame["id"].clone();
-                return response("retry: 5\n\nid: post-cursor\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"unmatched\",\"progress\":1}}\n\n","text/event-stream");
+                return response("retry: 5\n\nid: post-cursor\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"unrelated\",\"result\":{}}\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"unmatched\",\"progress\":1}}\n\n","text/event-stream");
             }
             _ => {}
         }
