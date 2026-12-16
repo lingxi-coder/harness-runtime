@@ -56,97 +56,106 @@ pub(crate) fn privacy_disabled() -> bool {
 
 /// Keep dimensions useful for aggregate diagnostics; never copy arbitrary
 /// metadata, request bodies, paths, account IDs or session IDs into telemetry.
+pub(crate) fn filtered_attributes(
+    attrs: &Attributes,
+    metrics: bool,
+) -> impl Iterator<Item = (String, AttrValue)> + '_ {
+    attrs.iter().filter_map(move |(key, value)| {
+        filter_attribute(key, value, metrics).map(|value| (key.clone(), value))
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn filter_attributes(attrs: &Attributes, metrics: bool) -> Attributes {
-    attrs
-        .iter()
-        .filter_map(|(key, value)| {
-            let dimension = matches!(
-                key.as_str(),
-                "entrypoint"
-                    | "version"
-                    | "platform"
-                    | "release_channel"
-                    | "provider"
-                    | "model"
-                    | "tool_name"
-                    | "tool_source"
-                    | "tool_type"
-                    | "status"
-                    | "result"
-                    | "outcome"
-                    | "success"
-                    | "cancelled"
-                    | "error_kind"
-                    | "error.type"
-                    | "status_code"
-                    | "token_type"
-                    | "type"
-                    | "language"
-                    | "decision"
-                    | "source"
-                    | "speed"
-                    | "query_source"
-                    | "querySource"
-                    | "request.kind"
-                    | "operation"
-                    | "method"
-                    | "phase"
-                    | "hook_event"
-                    | "hook_type"
-                    | "metrics_exporter"
-                    | "logs_exporter"
-                    | "traces_exporter"
-                    | "stream"
-                    | "streaming"
-            );
-            let measurement = matches!(
-                key.as_str(),
-                "duration_ms"
-                    | "durationMs"
-                    | "elapsed_ms"
-                    | "uptime_ms"
-                    | "attempt"
-                    | "attempt_number"
-                    | "retry_count"
-                    | "turn_index"
-                    | "input_tokens"
-                    | "output_tokens"
-                    | "cache_read_tokens"
-                    | "cache_creation_tokens"
-                    | "inputTokens"
-                    | "outputTokens"
-                    | "cachedInputTokens"
-                    | "uncachedInputTokens"
-                    | "cost_usd"
-                    | "cost_usd_micros"
-                    | "costUSD"
-                    | "first_token_ms"
-                    | "prompt_length"
-                    | "response_length"
-                    | "tool_count"
-            );
-            if !dimension && (metrics || !measurement) {
+    filtered_attributes(attrs, metrics).collect()
+}
+
+pub(crate) fn filter_attribute(key: &str, value: &AttrValue, metrics: bool) -> Option<AttrValue> {
+    let dimension = matches!(
+        key,
+        "entrypoint"
+            | "version"
+            | "platform"
+            | "release_channel"
+            | "provider"
+            | "model"
+            | "tool_name"
+            | "tool_source"
+            | "tool_type"
+            | "status"
+            | "result"
+            | "outcome"
+            | "success"
+            | "cancelled"
+            | "error_kind"
+            | "error.type"
+            | "status_code"
+            | "token_type"
+            | "type"
+            | "language"
+            | "decision"
+            | "source"
+            | "speed"
+            | "query_source"
+            | "querySource"
+            | "request.kind"
+            | "operation"
+            | "method"
+            | "phase"
+            | "hook_event"
+            | "hook_type"
+            | "metrics_exporter"
+            | "logs_exporter"
+            | "traces_exporter"
+            | "stream"
+            | "streaming"
+    );
+    let measurement = matches!(
+        key,
+        "duration_ms"
+            | "durationMs"
+            | "elapsed_ms"
+            | "uptime_ms"
+            | "attempt"
+            | "attempt_number"
+            | "retry_count"
+            | "turn_index"
+            | "input_tokens"
+            | "output_tokens"
+            | "cache_read_tokens"
+            | "cache_creation_tokens"
+            | "inputTokens"
+            | "outputTokens"
+            | "cachedInputTokens"
+            | "uncachedInputTokens"
+            | "cost_usd"
+            | "cost_usd_micros"
+            | "costUSD"
+            | "first_token_ms"
+            | "prompt_length"
+            | "response_length"
+            | "tool_count"
+    );
+    if !dimension && (metrics || !measurement) {
+        return None;
+    }
+    if key == "phase" && !matches!(value, AttrValue::Str(_)) {
+        return None;
+    }
+    let value = match value {
+        AttrValue::Float(value) if !value.is_finite() => return None,
+        AttrValue::Str(value) if measurement => {
+            // Some legacy events encode a numeric duration as a string.
+            let number = value.parse::<f64>().ok()?;
+            if !number.is_finite() {
                 return None;
             }
-            if key == "phase" && !matches!(value, AttrValue::Str(_)) {
-                return None;
-            }
-            let value = match value {
-                AttrValue::Float(value) if !value.is_finite() => return None,
-                AttrValue::Str(value) if measurement => {
-                    // Some legacy events encode a numeric duration as a string.
-                    let number = value.parse::<f64>().ok()?;
-                    if !number.is_finite() {
-                        return None;
-                    }
-                    AttrValue::Float(number)
-                }
-                AttrValue::Str(value) => AttrValue::Str(safe_dimension(key, value)?),
-                value => value.clone(),
-            };
-            Some((key.clone(), value))
-        })
-        .collect()
+            AttrValue::Float(number)
+        }
+        AttrValue::Str(value) => AttrValue::Str(safe_dimension(key, value)?),
+        value => value.clone(),
+    };
+    Some(value)
 }
 
 fn safe_dimension(key: &str, value: &str) -> Option<String> {

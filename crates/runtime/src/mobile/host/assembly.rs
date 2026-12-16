@@ -988,7 +988,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // tool context (`tool_ctx.bus`), and the orchestrator (`.with_analytics_bus`)
     // — instead of the prior split where a private bus served only the tools and
     // the ApiService got `None`. Mirrors the desktop root's single logEvent sink.
-    let analytics_bus = Arc::new(telemetry::AnalyticsBus::new());
+    let analytics_bus = Arc::new(telemetry::AnalyticsBus::with_default_sink());
 
     // Model networking is owned by the shared SDK.
     //

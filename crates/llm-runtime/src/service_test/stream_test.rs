@@ -841,7 +841,8 @@ async fn stream_emit_succeeded_fires_on_message_stop() {
     use ::telemetry::AnalyticsValue;
     use futures::StreamExt as _;
 
-    let transport = ScriptedStreamTransport::anthropic_success();
+    let mut transport = ScriptedStreamTransport::anthropic_success();
+    Arc::get_mut(&mut transport).unwrap().status = 201;
     let (adapter, sink) = make_stream_adapter_with_bus(transport).await;
 
     let mut stream = adapter
@@ -882,11 +883,23 @@ async fn stream_emit_succeeded_fires_on_message_stop() {
         "succeeded must fire exactly once; got {succeeded_count}"
     );
 
+    assert!(!names.contains(&"tengu_api_request_failed"));
+    let success = events
+        .iter()
+        .find(|e| e.name == "tengu_api_request_succeeded")
+        .unwrap();
+    assert!(matches!(
+        &success.metadata["status"],
+        AnalyticsValue::Int(201)
+    ));
     // Verify stream=true on the started event.
     let started = events
         .iter()
         .find(|e| e.name == "tengu_api_request_started")
         .unwrap();
+    assert!(
+        matches!((&success.metadata["request_id"], &started.metadata["request_id"]), (AnalyticsValue::String(a), AnalyticsValue::String(b)) if a == b)
+    );
     assert!(
         matches!(&started.metadata["stream"], AnalyticsValue::Bool(true)),
         "stream must be true on the started event"
@@ -926,6 +939,13 @@ async fn stream_emit_failed_fires_on_decode_error() {
     let events = sink.events().await;
     let names: Vec<&str> = events.iter().map(|e| e.name.as_str()).collect();
 
+    assert_eq!(
+        names
+            .iter()
+            .filter(|&&name| name == "tengu_api_request_failed")
+            .count(),
+        1
+    );
     // failed must fire (decode error or stream-interrupted)
     // succeeded must NOT fire
     assert!(

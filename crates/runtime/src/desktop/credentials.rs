@@ -1018,7 +1018,7 @@ pub fn api_service_from_stack(
     };
     let settings_max_retries = stack.chains.retry.as_ref().map(|r| r.max_retries());
     let settings_backoff_ms = stack.chains.retry.as_ref().map(|r| r.backoff_ms);
-    let analytics_bus = Arc::new(telemetry::AnalyticsBus::new());
+    let analytics_bus = Arc::new(telemetry::AnalyticsBus::with_default_sink());
 
     let service = llm_runtime::ApiService::new_with_routing(
         stack.llm_runtime,

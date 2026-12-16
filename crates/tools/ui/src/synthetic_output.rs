@@ -63,8 +63,8 @@ static SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     }))
 });
 
-fn pii_str(s: &str) -> AnalyticsValue {
-    AnalyticsValue::String(PiiTagged::assert_pii_tagged_column(s.to_string()).into_inner())
+fn pii_str(s: String) -> AnalyticsValue {
+    AnalyticsValue::String(PiiTagged::assert_pii_tagged_column(s).into_inner())
 }
 
 fn verified_str(s: &str) -> AnalyticsValue {
@@ -176,7 +176,7 @@ impl Tool for SyntheticOutputTool {
         _progress: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         let started = Instant::now();
-        let bus = self.ctx.bus.clone();
+        let bus = &self.ctx.bus;
 
         // TS base tool `z.object({}).passthrough()` accepts any object. Reject
         // non-object input so a malformed call maps to the trait's error
@@ -187,7 +187,7 @@ impl Tool for SyntheticOutputTool {
             .is_none()
         {
             emit_failed(
-                &bus,
+                bus,
                 "non_object_input",
                 started.elapsed().as_millis() as u64,
             )
@@ -197,26 +197,33 @@ impl Tool for SyntheticOutputTool {
             ));
         }
 
-        let serialized = input.to_json_string().unwrap_or_default();
-        let preview: String = serialized.chars().take(80).collect();
-        let mut md: LogEventMetadata = HashMap::new();
-        md.insert(
-            "content_len".into(),
-            AnalyticsValue::Int(serialized.chars().count() as i64),
-        );
-        md.insert("_PROTO_content_preview".into(), pii_str(&preview));
-        bus.log_event(SYNTHETIC_OUTPUT_STARTED, md).await;
+        let mut content_len = None;
+        bus.log_event_lazy(SYNTHETIC_OUTPUT_STARTED, || {
+            let serialized = input.to_json_string().unwrap_or_default();
+            let len = serialized.chars().count() as i64;
+            content_len = Some(len);
+            let preview = serialized.chars().take(80).collect();
+            HashMap::from([
+                ("content_len".into(), AnalyticsValue::Int(len)),
+                ("_PROTO_content_preview".into(), pii_str(preview)),
+            ])
+        })
+        .await;
 
-        let mut md: LogEventMetadata = HashMap::new();
-        md.insert(
-            "duration_ms".into(),
-            AnalyticsValue::Int(started.elapsed().as_millis() as i64),
-        );
-        md.insert(
-            "output_len".into(),
-            AnalyticsValue::Int(serialized.chars().count() as i64),
-        );
-        bus.log_event(SYNTHETIC_OUTPUT_COMPLETED, md).await;
+        bus.log_event_lazy(SYNTHETIC_OUTPUT_COMPLETED, || {
+            // The gate can open between the two events.
+            let len = content_len.unwrap_or_else(|| {
+                input.to_json_string().unwrap_or_default().chars().count() as i64
+            });
+            HashMap::from([
+                (
+                    "duration_ms".into(),
+                    AnalyticsValue::Int(started.elapsed().as_millis() as i64),
+                ),
+                ("output_len".into(), AnalyticsValue::Int(len)),
+            ])
+        })
+        .await;
 
         // Model-facing return value is identical to the TS tool
         // (`SyntheticOutputTool.ts:59-65`): echo the input verbatim.
@@ -325,6 +332,32 @@ mod tests {
         assert_eq!(
             data["structured_output"],
             json!({ "bugs": ["a", "b"], "count": 2 })
+        );
+    }
+
+    #[tokio::test]
+    async fn telemetry_counts_unicode_scalars_and_caps_the_preview() {
+        let mut ctx = shell_test_ctx(dummy_out());
+        ctx.bus = Arc::new(AnalyticsBus::new());
+        let sink = Arc::new(telemetry::InMemorySink::new());
+        ctx.bus.attach_sink(sink.clone()).await;
+        let input = fixture(json!({"text": "例🌱".repeat(50)}));
+        let serialized = input.to_json_string().unwrap();
+        let len = serialized.chars().count() as i64;
+        let preview: String = serialized.chars().take(80).collect();
+        SyntheticOutputTool::new(ctx)
+            .call(input, fresh_ctx(), fresh_tx())
+            .await
+            .expect("ok");
+
+        let events = sink.events().await;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name, SYNTHETIC_OUTPUT_STARTED);
+        assert_eq!(events[1].name, SYNTHETIC_OUTPUT_COMPLETED);
+        assert!(matches!(events[0].metadata["content_len"], AnalyticsValue::Int(n) if n == len));
+        assert!(matches!(events[1].metadata["output_len"], AnalyticsValue::Int(n) if n == len));
+        assert!(
+            matches!(&events[0].metadata["_PROTO_content_preview"], AnalyticsValue::String(s) if s == &preview)
         );
     }
 

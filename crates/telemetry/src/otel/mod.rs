@@ -1,6 +1,10 @@
 //! Process-level LingXi diagnostics: default-off metrics, logs and traces.
 //!
 //! `LINGXI_ENABLE_TELEMETRY` enables the configured standard `OTEL_*` exporters.
+//! Android and iOS omit OTLP and Prometheus by default. Those exporter
+//! selections leave the respective signal disabled unless the embedding app
+//! enables the `telemetry/mobile-exporters` Cargo feature. Console export and
+//! trace context propagation remain available without it.
 //! Privacy vetoes (`DO_NOT_TRACK`, `DISABLE_TELEMETRY`, nonessential traffic)
 //! override enablement. Hosts call [`disable_process`] before shutting down an
 //! opted-out session; queued exports are then discarded. In-flight requests

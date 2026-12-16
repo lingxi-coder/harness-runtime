@@ -518,6 +518,27 @@ pub struct OtlpExporterConfig {
 }
 
 impl OtlpExporterConfig {
+    // The SDK independently merges environment headers even when the caller
+    // supplies a map. Never construct a transport if it could reintroduce
+    // credentials rejected during policy resolution.
+    #[cfg(any(
+        test,
+        feature = "mobile-exporters",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    pub(super) fn check_process_headers(&self) -> Result<(), String> {
+        let key = format!("OTEL_EXPORTER_OTLP_{}_HEADERS", self.signal.otlp_infix());
+        let raw = std::env::var(key).or_else(|_| std::env::var(ENV_OTLP_HEADERS));
+        if let Ok(raw) = raw {
+            if !raw.trim().is_empty()
+                && (parse_otlp_headers(Some(&raw)) != self.headers || self.headers.is_empty())
+            {
+                return Err("OTLP credentials do not match the configured destination".into());
+            }
+        }
+        Ok(())
+    }
+
     fn from_lookup_with_source(signal: Signal, get: &impl Fn(&str) -> Option<ConfigValue>) -> Self {
         let infix = signal.otlp_infix();
         let per_then_generic = |suffix: &str, generic: &str| -> Option<ConfigValue> {
@@ -536,12 +557,6 @@ impl OtlpExporterConfig {
 
         let protocol = OtlpProtocol::parse(
             per_then_generic("PROTOCOL", ENV_OTLP_PROTOCOL)
-                .map(|v| v.value)
-                .as_deref(),
-        );
-
-        let headers = parse_otlp_headers(
-            per_then_generic("HEADERS", ENV_OTLP_HEADERS)
                 .map(|v| v.value)
                 .as_deref(),
         );
@@ -576,21 +591,41 @@ impl OtlpExporterConfig {
             _ => false,
         };
         let endpoint = if endpoint_is_signal_specific {
-            per_endpoint
+            per_endpoint.as_ref()
         } else {
-            generic_endpoint
+            generic_endpoint.as_ref()
         };
+        // Credentials belong to the selected policy tier and destination.
+        // A signal-specific override cannot borrow a different base URL's secrets.
+        let source = endpoint.map_or(ConfigValueSource::Runtime, |v| v.source);
+        let same_scope = |v: &ConfigValue| v.source == source;
+        let allow_generic = !endpoint_is_signal_specific
+            || generic_endpoint.is_none()
+            || generic_endpoint == per_endpoint;
+        let bound = |key: &str| {
+            get(&format!("OTEL_EXPORTER_OTLP_{infix}_{key}"))
+                .filter(same_scope)
+                .or_else(|| {
+                    if allow_generic {
+                        get(&format!("OTEL_EXPORTER_OTLP_{key}")).filter(same_scope)
+                    } else {
+                        None
+                    }
+                })
+                .map(|v| v.value)
+        };
+        let headers = parse_otlp_headers(bound("HEADERS").as_deref());
 
         OtlpExporterConfig {
             signal,
             kind,
-            endpoint: endpoint.map(|v| v.value),
+            endpoint: endpoint.map(|v| v.value.clone()),
             endpoint_is_signal_specific,
             protocol,
             headers,
-            certificate: get(ENV_OTLP_CERTIFICATE).map(|v| v.value),
-            client_key: get(ENV_OTLP_CLIENT_KEY).map(|v| v.value),
-            client_certificate: get(ENV_OTLP_CLIENT_CERTIFICATE).map(|v| v.value),
+            certificate: bound("CERTIFICATE"),
+            client_key: bound("CLIENT_KEY"),
+            client_certificate: bound("CLIENT_CERTIFICATE"),
             compression: get(ENV_OTLP_COMPRESSION).map(|v| v.value),
             timeout_ms: get(ENV_OTLP_TIMEOUT)
                 .as_ref()
@@ -778,6 +813,44 @@ mod tests {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         move |k: &str| map.get(k).cloned()
+    }
+
+    #[test]
+    fn managed_destination_does_not_inherit_runtime_credentials() {
+        use ConfigValueSource::{Managed, Runtime};
+        let cfg = OtelConfig::from_lookup_with_source(|key| {
+            let (value, source) = match key {
+                ENV_OTLP_ENDPOINT => ("https://managed.invalid", Managed),
+                ENV_OTLP_HEADERS => ("x-managed=ok", Managed),
+                "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+                | "OTEL_EXPORTER_OTLP_LOGS_HEADERS"
+                | "OTEL_EXPORTER_OTLP_METRICS_HEADERS" => ("Authorization=synthetic", Runtime),
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" => ("https://runtime.invalid", Runtime),
+                ENV_OTLP_CLIENT_KEY | ENV_OTLP_CLIENT_CERTIFICATE => ("synthetic", Runtime),
+                _ => return None,
+            };
+            Some(ConfigValue {
+                value: value.into(),
+                source,
+            })
+        });
+        for signal in [&cfg.metrics, &cfg.logs, &cfg.traces] {
+            assert_eq!(signal.headers.len(), 1);
+            assert_eq!(signal.headers["x-managed"], "ok");
+            assert!(signal.client_key.is_none() && signal.client_certificate.is_none());
+        }
+    }
+
+    #[test]
+    fn signal_override_does_not_borrow_another_destinations_headers() {
+        let cfg = OtelConfig::from_lookup(|key| match key {
+            ENV_OTLP_ENDPOINT => Some("https://a.invalid".into()),
+            ENV_OTLP_HEADERS => Some("Authorization=synthetic".into()),
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" => Some("https://b.invalid/v1/logs".into()),
+            _ => None,
+        });
+        assert!(cfg.logs.headers.is_empty());
+        assert_eq!(cfg.metrics.headers.len(), 1);
     }
 
     #[test]

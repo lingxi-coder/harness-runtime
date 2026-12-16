@@ -29,6 +29,7 @@ mod conversation;
 mod count;
 mod hosted_search;
 mod request;
+mod request_telemetry;
 mod response;
 mod retry;
 pub(crate) use retry::is_per_turn_effort_marker;

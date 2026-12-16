@@ -16,12 +16,31 @@ tokio = { workspace = true }
 tracing.workspace = true
 opentelemetry = { version = "=0.31.0", default-features = false, features = ["metrics", "logs", "trace"] }
 opentelemetry_sdk = { version = "=0.31.0", default-features = false, features = ["metrics", "logs", "trace"] }
-opentelemetry-otlp = { version = "=0.31.1", default-features = false, features = ["trace", "metrics", "logs", "http-proto", "http-json", "reqwest-blocking-client", "grpc-tonic", "gzip-tonic", "tls-webpki-roots"] }
-opentelemetry-prometheus = "=0.31.0"
 jiff = { workspace = true }
-prometheus = "=0.14.0"
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "blocking"] }
-tonic = { version = "=0.14.2", default-features = false, features = ["transport", "tls-ring", "codegen"] }
+
+# Keep desktop/CLI exports available to all existing hosts. Mobile embedders
+# can opt in explicitly without enabling exporters across the runtime graph.
+[features]
+mobile-exporters = ["dep:opentelemetry-otlp", "dep:opentelemetry-prometheus", "dep:prometheus", "dep:tonic"]
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+opentelemetry-otlp = { workspace = true }
+opentelemetry-prometheus = { workspace = true }
+prometheus = { workspace = true }
+tonic = { workspace = true }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+opentelemetry-otlp = { workspace = true, optional = true }
+opentelemetry-prometheus = { workspace = true, optional = true }
+prometheus = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dev-dependencies]
+opentelemetry-otlp = { workspace = true }
+opentelemetry-prometheus = { workspace = true }
+prometheus = { workspace = true }
+tonic = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3.13"

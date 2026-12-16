@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::thread;
@@ -14,9 +13,11 @@ use opentelemetry::trace::{
 };
 use opentelemetry::Context;
 use opentelemetry::KeyValue;
-use opentelemetry_otlp::{
-    Compression, Protocol as OtlpWireProtocol, WithExportConfig, WithHttpConfig,
-};
+#[cfg(any(
+    test,
+    feature = "mobile-exporters",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 use opentelemetry_prometheus::exporter as prometheus_exporter;
 use opentelemetry_sdk::logs::{
     BatchConfigBuilder as LogBatchConfigBuilder, BatchLogProcessor, SdkLoggerProvider,
@@ -27,15 +28,41 @@ use opentelemetry_sdk::trace::{
     BatchConfigBuilder as TraceBatchConfigBuilder, BatchSpanProcessor, SdkTracerProvider,
 };
 use opentelemetry_sdk::Resource;
+#[cfg(any(
+    test,
+    feature = "mobile-exporters",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 use prometheus::{Encoder, Registry, TextEncoder};
+#[cfg(all(
+    not(test),
+    not(feature = "mobile-exporters"),
+    any(target_os = "android", target_os = "ios")
+))]
+type Registry = std::convert::Infallible;
+
+#[cfg(any(
+    test,
+    feature = "mobile-exporters",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+mod network;
+#[cfg(any(
+    test,
+    feature = "mobile-exporters",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+use network::{build_log_exporter, build_metric_exporter, build_span_exporter};
 
 use super::code_language::language_for_path;
-use super::config::{ExporterKind, OtelConfig, OtlpExporterConfig, OtlpProtocol};
+use super::config::{ExporterKind, OtelConfig};
 use super::console::{ConsoleLogExporter, ConsoleMetricExporter, ConsoleSpanExporter};
 use super::export_policy::GatedExporter;
 use super::git_ops::git_counter_hits;
 use super::metrics;
-use super::policy::{self, filter_attributes, ExportPolicy};
+#[cfg(test)]
+use super::policy::filter_attributes;
+use super::policy::{self, filtered_attributes, ExportPolicy};
 use super::record::{truncate_content, AttrValue, Attributes};
 use crate::sink::{AnalyticsValue, LogEventMetadata};
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
@@ -76,9 +103,9 @@ impl TelemetryGuard {
             return Ok(());
         };
         detach_runtime(&runtime);
-        tokio::task::spawn_blocking(move || runtime.shutdown())
+        tokio::task::spawn_blocking(move || runtime.try_shutdown())
             .await
-            .map_err(|_| "telemetry shutdown worker failed".to_string())
+            .map_err(|_| "telemetry shutdown worker failed".to_string())?
     }
 
     /// Flush accepted diagnostics for deterministic shutdown or validation.
@@ -95,35 +122,7 @@ fn force_flush_runtime(runtime: &OtelRuntime) -> Result<(), String> {
     if !runtime.policy.allowed() {
         return Ok(());
     }
-    let timeout = duration_ms(runtime.config.timeouts.flush_timeout_ms);
-    if let Some(metrics) = &runtime.metrics {
-        let provider = metrics.provider.clone();
-        run_with_timeout(
-            "metrics.force_flush",
-            timeout,
-            &runtime.http_clients,
-            move || provider.force_flush().map_err(|err| err.to_string()),
-        )?;
-    }
-    if let Some(logs) = &runtime.logs {
-        let provider = logs.clone();
-        run_with_timeout(
-            "logs.force_flush",
-            timeout,
-            &runtime.http_clients,
-            move || provider.force_flush().map_err(|err| err.to_string()),
-        )?;
-    }
-    if let Some(traces) = &runtime.traces {
-        let provider = traces.clone();
-        run_with_timeout(
-            "traces.force_flush",
-            timeout,
-            &runtime.http_clients,
-            move || provider.force_flush().map_err(|err| err.to_string()),
-        )?;
-    }
-    Ok(())
+    runtime.provider_phase(false, duration_ms(runtime.config.timeouts.flush_timeout_ms))
 }
 
 fn detach_runtime(runtime: &Arc<OtelRuntime>) {
@@ -187,6 +186,8 @@ struct OtelRuntime {
     logs: Option<SdkLoggerProvider>,
     traces: Option<SdkTracerProvider>,
     shutdown: AtomicBool,
+    // The permit remains live on timed-out workers until the SDK returns.
+    flushing: Mutex<std::sync::Weak<()>>,
     policy: Arc<ExportPolicy>,
     /// Extra owners of OTLP HTTP clients. Flush drops these so a blocked send
     /// can return when this runtime is the last owner.
@@ -302,6 +303,7 @@ impl OtelRuntime {
             logs,
             traces,
             shutdown: AtomicBool::new(false),
+            flushing: Mutex::default(),
             policy,
             http_clients,
             #[cfg(test)]
@@ -337,10 +339,15 @@ impl OtelRuntime {
     }
 
     fn shutdown(&self) {
-        if self.shutdown.swap(true, Ordering::SeqCst) {
-            return;
+        if let Err(message) = self.try_shutdown() {
+            emit_diag(true, &message, self.config.timeouts.diag_stderr);
         }
+    }
 
+    fn try_shutdown(&self) -> Result<(), String> {
+        if self.shutdown.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
         let uptime_ms = self.started_at.elapsed().as_millis().min(i64::MAX as u128) as i64;
         let shutdown_attrs = attrs_from_pairs(&[
             ("entrypoint", AttrValue::from(self.entrypoint)),
@@ -352,63 +359,81 @@ impl OtelRuntime {
             self.process_attributes_with_extra([KeyValue::new("uptime_ms", uptime_ms)]),
         );
 
-        let flush_timeout = duration_ms(self.config.timeouts.flush_timeout_ms);
-        let shutdown_timeout = duration_ms(self.config.timeouts.shutdown_timeout_ms);
+        let flush = self.provider_phase(false, duration_ms(self.config.timeouts.flush_timeout_ms));
+        // Always submit cleanup, even when a flush failed or consumed the deadline.
+        let stop = self.provider_phase(true, duration_ms(self.config.timeouts.shutdown_timeout_ms));
+        match (flush, stop) {
+            (Err(a), Err(b)) => Err(format!("{a}, {b}")),
+            (a, b) => a.and(b),
+        }
+    }
 
+    fn provider_phase(&self, stopping: bool, timeout: Duration) -> Result<(), String> {
+        let started = Instant::now();
+        let permit = Arc::new(());
+        if !stopping {
+            let mut previous = self.flushing.lock().unwrap_or_else(|e| e.into_inner());
+            if previous.upgrade().is_some() {
+                return Err("telemetry force_flush already in progress".into());
+            }
+            *previous = Arc::downgrade(&permit);
+        }
+        let mut workers = Vec::new();
+        let phase = if stopping { "shutdown" } else { "force_flush" };
+        // One worker per signal per phase. Shutdown is single-shot, and a
+        // stalled flush cannot create more workers through repeated retries.
+        macro_rules! submit {
+            ($name:literal, $provider:expr) => {{
+                let provider = $provider.clone();
+                let token = permit.clone();
+                let (tx, rx) = mpsc::sync_channel(1);
+                let label = format!("{}.{phase}", $name);
+                let worker =
+                    thread::Builder::new()
+                        .name(format!("otel-{label}"))
+                        .spawn(move || {
+                            let ok = if stopping {
+                                provider.shutdown().is_ok()
+                            } else {
+                                provider.force_flush().is_ok()
+                            };
+                            drop(token);
+                            let _ = tx.send(ok);
+                        });
+                workers.push((label, worker.map(|_| rx)));
+            }};
+        }
         if let Some(metrics) = &self.metrics {
-            let provider = metrics.provider.clone();
-            let _ = run_with_timeout(
-                "metrics.force_flush",
-                flush_timeout,
-                &self.http_clients,
-                move || provider.force_flush().map_err(|err| err.to_string()),
-            );
+            submit!("metrics", metrics.provider);
         }
         if let Some(logs) = &self.logs {
-            let provider = logs.clone();
-            let _ = run_with_timeout(
-                "logs.force_flush",
-                flush_timeout,
-                &self.http_clients,
-                move || provider.force_flush().map_err(|err| err.to_string()),
-            );
+            submit!("logs", logs);
         }
         if let Some(traces) = &self.traces {
-            let provider = traces.clone();
-            let _ = run_with_timeout(
-                "traces.force_flush",
-                flush_timeout,
-                &self.http_clients,
-                move || provider.force_flush().map_err(|err| err.to_string()),
-            );
+            submit!("traces", traces);
         }
-
-        if let Some(metrics) = &self.metrics {
-            let provider = metrics.provider.clone();
-            let _ = run_with_timeout(
-                "metrics.shutdown",
-                shutdown_timeout,
-                &self.http_clients,
-                move || provider.shutdown().map_err(|err| err.to_string()),
-            );
+        let mut errors = Vec::new();
+        for (label, worker) in workers {
+            let Ok(rx) = worker else {
+                errors.push(format!("{label} worker unavailable"));
+                continue;
+            };
+            match rx.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+                Ok(true) => {}
+                Ok(false) => errors.push(format!("{label} failed")),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    errors.push(format!("{label} worker disconnected"))
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    release_http_clients(&self.http_clients);
+                    errors.push(format!("{label} timed out"));
+                }
+            }
         }
-        if let Some(logs) = &self.logs {
-            let provider = logs.clone();
-            let _ = run_with_timeout(
-                "logs.shutdown",
-                shutdown_timeout,
-                &self.http_clients,
-                move || provider.shutdown().map_err(|err| err.to_string()),
-            );
-        }
-        if let Some(traces) = &self.traces {
-            let provider = traces.clone();
-            let _ = run_with_timeout(
-                "traces.shutdown",
-                shutdown_timeout,
-                &self.http_clients,
-                move || provider.shutdown().map_err(|err| err.to_string()),
-            );
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(", "))
         }
     }
 
@@ -439,20 +464,22 @@ impl OtelRuntime {
             return;
         };
         let key_values = self.metric_attributes(attrs);
-        {
+        let counter = {
             let mut map = metrics
                 .counters
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let counter = map.entry(instrument.to_string()).or_insert_with(|| {
-                metrics
+            map.get(instrument).cloned().unwrap_or_else(|| {
+                let handle = metrics
                     .provider
                     .meter(metrics::METER_NAME)
                     .f64_counter(instrument.to_string())
-                    .build()
-            });
-            counter.add(value, &key_values);
-        }
+                    .build();
+                map.insert(instrument.to_string(), handle.clone());
+                handle
+            })
+        };
+        counter.add(value, &key_values);
         #[cfg(test)]
         self.debug
             .lock()
@@ -473,20 +500,22 @@ impl OtelRuntime {
             return;
         };
         let key_values = self.metric_attributes(attrs);
-        {
+        let histogram = {
             let mut map = metrics
                 .histograms
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let histogram = map.entry(instrument.to_string()).or_insert_with(|| {
-                metrics
+            map.get(instrument).cloned().unwrap_or_else(|| {
+                let handle = metrics
                     .provider
                     .meter(metrics::METER_NAME)
                     .f64_histogram(instrument.to_string())
-                    .build()
-            });
-            histogram.record(value, &key_values);
-        }
+                    .build();
+                map.insert(instrument.to_string(), handle.clone());
+                handle
+            })
+        };
+        histogram.record(value, &key_values);
         #[cfg(test)]
         self.debug
             .lock()
@@ -510,7 +539,7 @@ impl OtelRuntime {
         if self.config.metrics_include.resource_attributes {
             out.extend(resource_kvs(&self.resource));
         }
-        out.extend(attrs_to_kvs(&filter_attributes(attrs, true)));
+        out.extend(filtered_attributes(attrs, true).map(attr_to_key_value));
         out
     }
 
@@ -534,7 +563,7 @@ impl OtelRuntime {
         let mut record = logger.create_log_record();
         record.set_event_name(event_name);
         record.set_body(AnyValue::String(event_name.into()));
-        record.add_attributes(log_attrs(&filter_attributes(attrs, false)));
+        record.add_attributes(log_attrs(attrs));
         set_log_trace_context(&mut record);
         logger.emit(record);
         #[cfg(test)]
@@ -548,7 +577,7 @@ impl OtelRuntime {
             });
     }
 
-    fn emit_dynamic_log_event(&self, body_name: &str, attrs: &Attributes) {
+    fn emit_dynamic_log_event(&self, body_name: &str, mut dynamic_attrs: Attributes) {
         if !self.policy.allowed() {
             return;
         }
@@ -557,7 +586,6 @@ impl OtelRuntime {
         } else {
             "analytics_event"
         };
-        let mut dynamic_attrs = attrs.clone();
         dynamic_attrs.insert(
             "analytics_event".into(),
             AttrValue::from(body_name.to_string()),
@@ -578,7 +606,7 @@ impl OtelRuntime {
         let mut record = logger.create_log_record();
         record.set_event_name("analytics_bus_event");
         record.set_body(AnyValue::String(body_name.to_string().into()));
-        record.add_attributes(log_attrs(&filter_attributes(&dynamic_attrs, false)));
+        record.add_attributes(log_attrs(&dynamic_attrs));
         set_log_trace_context(&mut record);
         logger.emit(record);
         #[cfg(test)]
@@ -748,6 +776,14 @@ pub fn record_histogram(instrument: &str, value: f64, attrs: &Attributes) {
     with_runtime(|runtime| runtime.record_histogram(instrument, value, attrs));
 }
 
+pub(crate) fn has_analytics_consumer() -> bool {
+    let mut active = false;
+    with_runtime(|runtime| {
+        active = runtime.metrics.is_some() || runtime.logs.is_some() || cfg!(test);
+    });
+    active
+}
+
 /// Mirror one post-privacy-gate analytics-bus event into the active OTEL
 /// runtime's metric and log signals.
 pub fn mirror_analytics_event(name: &str, metadata: &LogEventMetadata) {
@@ -821,7 +857,7 @@ pub fn emit_hook_lifecycle(
                 ("post", "completed") => "hook_post_completed",
                 _ => "hook_event",
             },
-            &attrs,
+            attrs,
         );
     });
 }
@@ -1106,6 +1142,22 @@ pub fn record_git_operation_counters(command: &str, exit_code: i32) {
     });
 }
 
+/// No Prometheus registry is linked in mobile builds without exporters.
+#[cfg(all(
+    not(test),
+    not(feature = "mobile-exporters"),
+    any(target_os = "android", target_os = "ios")
+))]
+#[must_use]
+pub fn prometheus_text() -> Option<String> {
+    None
+}
+
+#[cfg(any(
+    test,
+    feature = "mobile-exporters",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 /// Render the active Prometheus registry, when the metrics exporter is
 /// configured for `prometheus`.
 #[must_use]
@@ -1278,7 +1330,7 @@ fn current_operation_span_context(span_name: &'static str, attrs: &Attributes) -
     let provider = runtime.traces.as_ref()?;
     let tracer = provider.tracer(super::logs::TRACING_SIGNAL);
     let mut attributes = runtime.process_attributes();
-    attributes.extend(attrs_to_kvs(&filter_attributes(attrs, false)));
+    attributes.extend(filtered_attributes(attrs, false).map(attr_to_key_value));
     let span = tracer
         .span_builder(span_name)
         .with_attributes(attributes)
@@ -1359,19 +1411,27 @@ impl Extractor for TraceCarrier {
 
 impl OtelRuntime {
     fn mirror_analytics_event(&self, name: &str, metadata: &LogEventMetadata) {
-        for update in metric_updates_for_event(name, metadata) {
-            match update.kind {
-                MetricUpdateKind::Counter => {
-                    self.record_counter(update.instrument, update.value, &update.attributes);
-                }
-                MetricUpdateKind::Histogram => {
-                    self.record_histogram(update.instrument, update.value, &update.attributes);
+        if !self.policy.allowed() {
+            return;
+        }
+        if self.metrics.is_some() {
+            for update in metric_updates_for_event(name, metadata) {
+                match update.kind {
+                    MetricUpdateKind::Counter => {
+                        self.record_counter(update.instrument, update.value, &update.attributes);
+                    }
+                    MetricUpdateKind::Histogram => {
+                        self.record_histogram(update.instrument, update.value, &update.attributes);
+                    }
                 }
             }
         }
-
+        // Tests also capture the two log formats without a provider.
+        if self.logs.is_none() && !cfg!(test) {
+            return;
+        }
         let attrs = analytics_log_attrs(&self.config, metadata);
-        self.emit_dynamic_log_event(name, &attrs);
+        self.emit_dynamic_log_event(name, attrs);
 
         // CC-name translation: collectors keying on the binary's
         // `claude_code.events` bodies (`api_request` / `api_error` /
@@ -1918,6 +1978,17 @@ fn build_metrics_runtime(
     }
     let provider = match &config.metrics.kind {
         ExporterKind::None => return Ok(None),
+        #[cfg(all(
+            not(test),
+            not(feature = "mobile-exporters"),
+            any(target_os = "android", target_os = "ios")
+        ))]
+        ExporterKind::Prometheus => return Ok(None),
+        #[cfg(any(
+            test,
+            feature = "mobile-exporters",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
         ExporterKind::Prometheus => {
             let registry = Registry::new();
             let reader = prometheus_exporter()
@@ -1942,6 +2013,17 @@ fn build_metrics_runtime(
                 .with_reader(reader)
                 .build()
         }
+        #[cfg(all(
+            not(test),
+            not(feature = "mobile-exporters"),
+            any(target_os = "android", target_os = "ios")
+        ))]
+        ExporterKind::Otlp => return Ok(None),
+        #[cfg(any(
+            test,
+            feature = "mobile-exporters",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
         ExporterKind::Otlp => {
             let exporter = build_metric_exporter(&config.metrics)?;
             let reader = PeriodicReader::builder(GatedExporter::new(exporter, policy))
@@ -1995,6 +2077,17 @@ fn build_logger_provider(
                 .with_log_processor(batch)
                 .build()
         }
+        #[cfg(all(
+            not(test),
+            not(feature = "mobile-exporters"),
+            any(target_os = "android", target_os = "ios")
+        ))]
+        ExporterKind::Otlp => return Ok(None),
+        #[cfg(any(
+            test,
+            feature = "mobile-exporters",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
         ExporterKind::Otlp => {
             let exporter = build_log_exporter(&config.logs)?;
             let batch = BatchLogProcessor::builder(GatedExporter::new(exporter, policy))
@@ -2050,6 +2143,17 @@ fn build_tracer_provider(
                 .with_sampler(trace_sampler(config))
                 .build()
         }
+        #[cfg(all(
+            not(test),
+            not(feature = "mobile-exporters"),
+            any(target_os = "android", target_os = "ios")
+        ))]
+        ExporterKind::Otlp => return Ok(None),
+        #[cfg(any(
+            test,
+            feature = "mobile-exporters",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
         ExporterKind::Otlp => {
             let exporter = build_span_exporter(&config.traces)?;
             let batch = BatchSpanProcessor::builder(GatedExporter::new(exporter, policy))
@@ -2074,115 +2178,16 @@ fn build_tracer_provider(
     Ok(Some(provider))
 }
 
-fn build_metric_exporter(
-    config: &OtlpExporterConfig,
-) -> Result<opentelemetry_otlp::MetricExporter, String> {
-    match config.protocol {
-        OtlpProtocol::Grpc => {
-            let mut builder = opentelemetry_otlp::MetricExporter::builder().with_tonic();
-            builder = apply_grpc_export_config(builder, config)?;
-            builder.build().map_err(|err| err.to_string())
-        }
-        OtlpProtocol::HttpProtobuf | OtlpProtocol::HttpJson => {
-            let mut builder = opentelemetry_otlp::MetricExporter::builder().with_http();
-            builder = apply_http_export_config(builder, config)?;
-            builder.build().map_err(|err| err.to_string())
-        }
-    }
-}
-
-fn build_log_exporter(
-    config: &OtlpExporterConfig,
-) -> Result<opentelemetry_otlp::LogExporter, String> {
-    match config.protocol {
-        OtlpProtocol::Grpc => {
-            let mut builder = opentelemetry_otlp::LogExporter::builder().with_tonic();
-            builder = apply_grpc_export_config(builder, config)?;
-            builder.build().map_err(|err| err.to_string())
-        }
-        OtlpProtocol::HttpProtobuf | OtlpProtocol::HttpJson => {
-            let mut builder = opentelemetry_otlp::LogExporter::builder().with_http();
-            builder = apply_http_export_config(builder, config)?;
-            builder.build().map_err(|err| err.to_string())
-        }
-    }
-}
-
-fn build_span_exporter(
-    config: &OtlpExporterConfig,
-) -> Result<opentelemetry_otlp::SpanExporter, String> {
-    match config.protocol {
-        OtlpProtocol::Grpc => {
-            let mut builder = opentelemetry_otlp::SpanExporter::builder().with_tonic();
-            builder = apply_grpc_export_config(builder, config)?;
-            builder.build().map_err(|err| err.to_string())
-        }
-        OtlpProtocol::HttpProtobuf | OtlpProtocol::HttpJson => {
-            let mut builder = opentelemetry_otlp::SpanExporter::builder().with_http();
-            builder = apply_http_export_config(builder, config)?;
-            builder.build().map_err(|err| err.to_string())
-        }
-    }
-}
-
-fn apply_http_export_config<T>(mut builder: T, config: &OtlpExporterConfig) -> Result<T, String>
-where
-    T: WithExportConfig + WithHttpConfig,
-{
-    if let Some(endpoint) = normalize_http_endpoint(config)? {
-        builder = builder.with_endpoint(endpoint);
-    }
-    builder = builder.with_protocol(protocol_for(config.protocol));
-    if let Some(timeout_ms) = config.timeout_ms {
-        builder = builder.with_timeout(duration_ms(timeout_ms));
-    }
-    if !config.headers.is_empty() {
-        builder = builder.with_headers(
-            config
-                .headers
-                .clone()
-                .into_iter()
-                .collect::<HashMap<_, _>>(),
-        );
-    }
-    if compression_from_config(config.compression.as_deref())?.is_some() {
-        return Err(
-            "OTLP HTTP compression is not supported on the Rust-1.82-compatible OpenTelemetry line"
-                .to_string(),
-        );
-    }
-    builder = builder.with_http_client(build_http_client(config)?);
-    Ok(builder)
-}
-
-fn apply_grpc_export_config<T>(mut builder: T, config: &OtlpExporterConfig) -> Result<T, String>
-where
-    T: WithExportConfig + opentelemetry_otlp::WithTonicConfig,
-{
-    if let Some(endpoint) = normalize_grpc_endpoint(config) {
-        builder = builder.with_endpoint(endpoint);
-    }
-    builder = builder.with_protocol(OtlpWireProtocol::Grpc);
-    if let Some(timeout_ms) = config.timeout_ms {
-        builder = builder.with_timeout(duration_ms(timeout_ms));
-    }
-    if !config.headers.is_empty() {
-        builder = builder.with_metadata(metadata_from_headers(&config.headers)?);
-    }
-    if let Some(compression) = compression_from_config(config.compression.as_deref())? {
-        builder = builder.with_compression(compression);
-    }
-    if let Some(tls) = build_tonic_tls_config(config)? {
-        builder = builder.with_tls_config(tls);
-    }
-    Ok(builder)
-}
-
 thread_local! {
     static BUILT_HTTP_CLIENTS: RefCell<Vec<reqwest::blocking::Client>> =
         const { RefCell::new(Vec::new()) };
 }
 
+#[cfg(any(
+    test,
+    feature = "mobile-exporters",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 fn remember_built_http_client(client: &reqwest::blocking::Client) {
     BUILT_HTTP_CLIENTS.with(|slot| slot.borrow_mut().push(client.clone()));
 }
@@ -2198,165 +2203,6 @@ struct ClearBuiltHttpClients;
 impl Drop for ClearBuiltHttpClients {
     fn drop(&mut self) {
         drop(take_built_http_clients());
-    }
-}
-
-fn build_http_client(config: &OtlpExporterConfig) -> Result<reqwest::blocking::Client, String> {
-    let client = if tokio::runtime::Handle::try_current().is_ok() {
-        let config = config.clone();
-        thread::Builder::new()
-            .name("lingxi-otel-http-init".into())
-            .spawn(move || build_http_client_blocking(&config))
-            .map_err(|_| "failed to spawn OTLP HTTP initialization worker".to_string())?
-            .join()
-            .map_err(|_| "OTLP HTTP initialization worker failed".to_string())??
-    } else {
-        build_http_client_blocking(config)?
-    };
-    // Remember on the caller thread. The init worker's locals die with it.
-    remember_built_http_client(&client);
-    Ok(client)
-}
-
-fn build_http_client_blocking(
-    config: &OtlpExporterConfig,
-) -> Result<reqwest::blocking::Client, String> {
-    let timeout = otlp_timeout(config);
-    let mut builder = reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(timeout);
-    if config.insecure {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-    if let Some(path) = &config.certificate {
-        let cert = fs::read(path)
-            .map_err(|err| format!("failed to read OTLP CA certificate `{path}`: {err}"))?;
-        let cert = reqwest::Certificate::from_pem(&cert).map_err(|err| err.to_string())?;
-        builder = builder.add_root_certificate(cert);
-    }
-    match (&config.client_certificate, &config.client_key) {
-        (Some(cert_path), Some(key_path)) => {
-            let cert = fs::read(cert_path).map_err(|err| {
-                format!("failed to read OTLP client certificate `{cert_path}`: {err}")
-            })?;
-            let key = fs::read(key_path)
-                .map_err(|err| format!("failed to read OTLP client key `{key_path}`: {err}"))?;
-            let mut pem = cert;
-            pem.push(b'\n');
-            pem.extend(key);
-            let identity = reqwest::Identity::from_pem(&pem).map_err(|err| err.to_string())?;
-            builder = builder.identity(identity);
-        }
-        (None, None) => {}
-        _ => {
-            return Err(
-                "OTLP HTTP mTLS requires both client certificate and client key paths".to_string(),
-            );
-        }
-    }
-    builder.build().map_err(|err| err.to_string())
-}
-
-fn build_tonic_tls_config(
-    config: &OtlpExporterConfig,
-) -> Result<Option<tonic::transport::ClientTlsConfig>, String> {
-    let needs_tls = config
-        .endpoint
-        .as_deref()
-        .is_some_and(|endpoint| endpoint.starts_with("https://"));
-    if !needs_tls && config.certificate.is_none() && config.client_certificate.is_none() {
-        return Ok(None);
-    }
-
-    let mut tls = tonic::transport::ClientTlsConfig::new();
-    if let Some(endpoint) = &config.endpoint {
-        if let Ok(url) = reqwest::Url::parse(endpoint) {
-            if let Some(host) = url.host_str() {
-                tls = tls.domain_name(host.to_string());
-            }
-        }
-    }
-    if let Some(path) = &config.certificate {
-        let cert = fs::read(path)
-            .map_err(|err| format!("failed to read OTLP CA certificate `{path}`: {err}"))?;
-        tls = tls.ca_certificate(tonic::transport::Certificate::from_pem(cert));
-    }
-    match (&config.client_certificate, &config.client_key) {
-        (Some(cert_path), Some(key_path)) => {
-            let cert = fs::read(cert_path).map_err(|err| {
-                format!("failed to read OTLP client certificate `{cert_path}`: {err}")
-            })?;
-            let key = fs::read(key_path)
-                .map_err(|err| format!("failed to read OTLP client key `{key_path}`: {err}"))?;
-            tls = tls.identity(tonic::transport::Identity::from_pem(cert, key));
-        }
-        (None, None) => {}
-        _ => {
-            return Err(
-                "OTLP gRPC mTLS requires both client certificate and client key paths".to_string(),
-            );
-        }
-    }
-    Ok(Some(tls))
-}
-
-fn metadata_from_headers(
-    headers: &std::collections::BTreeMap<String, String>,
-) -> Result<tonic::metadata::MetadataMap, String> {
-    let mut metadata = tonic::metadata::MetadataMap::new();
-    for (key, value) in headers {
-        let metadata_key: tonic::metadata::AsciiMetadataKey = key
-            .parse()
-            .map_err(|err| format!("invalid OTLP gRPC metadata key `{key}`: {err}"))?;
-        let parsed = value
-            .parse()
-            .map_err(|err| format!("invalid OTLP gRPC metadata value for `{key}`: {err}"))?;
-        metadata.insert(metadata_key, parsed);
-    }
-    Ok(metadata)
-}
-
-fn protocol_for(protocol: OtlpProtocol) -> OtlpWireProtocol {
-    match protocol {
-        OtlpProtocol::Grpc => OtlpWireProtocol::Grpc,
-        OtlpProtocol::HttpProtobuf => OtlpWireProtocol::HttpBinary,
-        OtlpProtocol::HttpJson => OtlpWireProtocol::HttpJson,
-    }
-}
-
-fn compression_from_config(raw: Option<&str>) -> Result<Option<Compression>, String> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Ok(None),
-        Some("none") => Ok(None),
-        Some("gzip") => Ok(Some(Compression::Gzip)),
-        Some(other) => Err(format!("unsupported OTLP compression `{other}`")),
-    }
-}
-
-fn normalize_http_endpoint(config: &OtlpExporterConfig) -> Result<Option<String>, String> {
-    let Some(endpoint) = config.endpoint.clone() else {
-        return Ok(None);
-    };
-    let mut url = reqwest::Url::parse(&endpoint).map_err(|err| err.to_string())?;
-    if !config.endpoint_is_signal_specific {
-        let suffix = match config.signal {
-            super::config::Signal::Metrics => "/v1/metrics",
-            super::config::Signal::Logs => "/v1/logs",
-            super::config::Signal::Traces => "/v1/traces",
-        };
-        url.set_path(&format!("{}{suffix}", url.path().trim_end_matches('/')));
-    }
-    Ok(Some(url.to_string()))
-}
-
-fn normalize_grpc_endpoint(config: &OtlpExporterConfig) -> Option<String> {
-    let Some(endpoint) = config.endpoint.clone() else {
-        return None;
-    };
-    if config.insecure && endpoint.starts_with("https://") {
-        Some(format!("http://{}", &endpoint["https://".len()..]))
-    } else {
-        Some(endpoint)
     }
 }
 
@@ -2426,13 +2272,6 @@ fn new_instance_id() -> String {
     )
 }
 
-fn attrs_to_kvs(attrs: &Attributes) -> Vec<KeyValue> {
-    attrs
-        .iter()
-        .map(|(key, value)| attr_to_key_value(key, value))
-        .collect()
-}
-
 fn filter_span_kvs(attrs: Vec<KeyValue>) -> Vec<KeyValue> {
     attrs.into_iter().filter(|attr| {
         let key = attr.key.as_str();
@@ -2446,7 +2285,7 @@ fn filter_span_kvs(attrs: Vec<KeyValue>) -> Vec<KeyValue> {
             opentelemetry::Value::F64(value) => AttrValue::from(*value),
             _ => return false,
         };
-        filter_attributes(&attrs_from_pairs(&[(key, value)]), false).contains_key(key)
+        policy::filter_attribute(key, &value, false).is_some()
     }).collect()
 }
 
@@ -2464,28 +2303,25 @@ fn set_log_trace_context(record: &mut impl opentelemetry::logs::LogRecord) {
     });
 }
 
-fn log_attrs(attrs: &Attributes) -> Vec<(String, AnyValue)> {
-    attrs
-        .iter()
-        .map(|(key, value)| (key.clone(), attr_to_log_value(value)))
-        .collect()
+fn log_attrs(attrs: &Attributes) -> impl Iterator<Item = (String, AnyValue)> + '_ {
+    filtered_attributes(attrs, false).map(|(key, value)| (key, attr_to_log_value(value)))
 }
 
-fn attr_to_key_value(key: &str, value: &AttrValue) -> KeyValue {
+fn attr_to_key_value((key, value): (String, AttrValue)) -> KeyValue {
     match value {
-        AttrValue::Str(v) => KeyValue::new(key.to_string(), v.clone()),
-        AttrValue::Int(v) => KeyValue::new(key.to_string(), *v),
-        AttrValue::Float(v) => KeyValue::new(key.to_string(), *v),
-        AttrValue::Bool(v) => KeyValue::new(key.to_string(), *v),
+        AttrValue::Str(v) => KeyValue::new(key, v),
+        AttrValue::Int(v) => KeyValue::new(key, v),
+        AttrValue::Float(v) => KeyValue::new(key, v),
+        AttrValue::Bool(v) => KeyValue::new(key, v),
     }
 }
 
-fn attr_to_log_value(value: &AttrValue) -> AnyValue {
+fn attr_to_log_value(value: AttrValue) -> AnyValue {
     match value {
-        AttrValue::Str(v) => AnyValue::String(v.clone().into()),
-        AttrValue::Int(v) => AnyValue::Int(*v),
-        AttrValue::Float(v) => AnyValue::Double(*v),
-        AttrValue::Bool(v) => AnyValue::Boolean(*v),
+        AttrValue::Str(v) => AnyValue::String(v.into()),
+        AttrValue::Int(v) => AnyValue::Int(v),
+        AttrValue::Float(v) => AnyValue::Double(v),
+        AttrValue::Bool(v) => AnyValue::Boolean(v),
     }
 }
 
@@ -2544,41 +2380,8 @@ fn duration_ms(ms: i64) -> Duration {
     Duration::from_millis(ms.max(0) as u64)
 }
 
-/// `OTEL_EXPORTER_OTLP_TIMEOUT` when set, otherwise the OTLP spec default.
-fn otlp_timeout(config: &OtlpExporterConfig) -> Duration {
-    config
-        .timeout_ms
-        .map(duration_ms)
-        .unwrap_or(Duration::from_secs(10))
-}
-
 fn duration_ms_opt(ms: Option<i64>) -> Duration {
     duration_ms(ms.unwrap_or(0))
-}
-
-fn run_with_timeout(
-    label: &'static str,
-    timeout: Duration,
-    http_clients: &Mutex<Vec<reqwest::blocking::Client>>,
-    f: impl FnOnce() -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
-    let (tx, rx) = mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let _ = tx.send(f());
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            // Last-client drop joins the reqwest runtime and is what lets a
-            // blocked send return. Do that off the flush caller.
-            release_http_clients(http_clients);
-            Err(format!(
-                "{label} timed out after {} ms",
-                timeout.as_millis()
-            ))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!("{label} worker disconnected")),
-    }
 }
 
 fn release_http_clients(http_clients: &Mutex<Vec<reqwest::blocking::Client>>) {
@@ -2607,15 +2410,17 @@ fn emit_diag(error: bool, message: &str, stderr_gate: bool) {
 
 #[cfg(test)]
 mod tests {
+    use super::network::{normalize_grpc_endpoint, normalize_http_endpoint};
     use super::*;
     use crate::bus::AnalyticsBus;
+    use crate::otel::config::OtlpProtocol;
     use opentelemetry::trace::{
         Span, SpanContext, SpanId, Status, TraceContextExt, TraceFlags, TraceId, TraceState,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::str::FromStr;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use tokio::runtime::Runtime;
 
     use crate::TEST_POLICY_LOCK as RUNTIME_SLOT_LOCK;
@@ -2912,7 +2717,7 @@ mod tests {
 
     #[test]
     fn telemetry_wrappers_bound_large_future_size_including_disabled_path() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -2940,7 +2745,7 @@ mod tests {
 
     #[tokio::test]
     async fn with_turn_span_keeps_trace_context_across_await() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _guard =
             install_process_with_config("turn-test", false, trace_console_runtime_config());
 
@@ -2960,39 +2765,63 @@ mod tests {
         assert!(capture_current_trace_context().is_none());
     }
 
-    fn spawn_http_collector() -> (
-        u16,
-        Arc<Mutex<Vec<CapturedRequest>>>,
-        std::thread::JoinHandle<()>,
-    ) {
+    struct Collector {
+        stop: mpsc::Sender<()>,
+        worker: thread::JoinHandle<Vec<CapturedRequest>>,
+    }
+
+    impl Collector {
+        fn finish(self, result: Result<(), String>) -> Vec<CapturedRequest> {
+            let _ = self.stop.send(());
+            let requests = self.worker.join().expect("collector panicked");
+            let paths: Vec<_> = requests.iter().map(|r| r.path.as_str()).collect();
+            let complete = ["metrics", "logs", "traces"].iter().all(|signal| {
+                paths
+                    .iter()
+                    .any(|path| path.ends_with(&format!("/v1/{signal}")))
+            });
+            assert!(
+                complete && result.is_ok(),
+                "export={result:?}, received {} requests: {paths:?}",
+                paths.len()
+            );
+            requests
+        }
+    }
+
+    fn spawn_http_collector() -> (u16, Collector) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test collector");
         let port = listener.local_addr().unwrap().port();
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking collector");
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let shared = captured.clone();
-        let handle = thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        let (stop, done) = mpsc::channel();
+        let worker = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
-            for _ in 0..3 {
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && Instant::now() < deadline =>
-                        {
-                            thread::sleep(Duration::from_millis(5));
+            let mut requests = Vec::new();
+            // SDK shutdown may send another metrics batch. Keep serving until
+            // the exporter has finished instead of closing on request three.
+            while Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        match done.recv_timeout(Duration::from_millis(1)) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            _ => break,
                         }
-                        result => panic!("collector did not receive three signals: {result:?}"),
                     }
+                    Err(error) => panic!("collector accept: {error}"),
                 };
+                // BSD may inherit O_NONBLOCK from the listener. A client can
+                // connect before its request bytes are readable.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
                 let mut header_buf = Vec::new();
                 let mut byte = [0u8; 1];
-                while stream.read_exact(&mut byte).is_ok() {
+                loop {
+                    stream
+                        .read_exact(&mut byte)
+                        .expect("complete HTTP request headers");
                     header_buf.push(byte[0]);
                     if header_buf.ends_with(b"\r\n\r\n") {
                         break;
@@ -3001,7 +2830,11 @@ mod tests {
                 let header_text = String::from_utf8(header_buf.clone()).expect("header utf8");
                 let mut lines = header_text.split("\r\n");
                 let first = lines.next().unwrap();
-                let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let path = first
+                    .split_whitespace()
+                    .nth(1)
+                    .expect("request path")
+                    .to_string();
                 let mut headers = HashMap::new();
                 let mut content_length = 0usize;
                 for line in lines {
@@ -3018,24 +2851,25 @@ mod tests {
                 }
                 let mut body = vec![0; content_length];
                 stream.read_exact(&mut body).expect("body");
-                shared.lock().unwrap().push(CapturedRequest {
+                requests.push(CapturedRequest {
                     path,
                     headers,
                     body,
                 });
                 stream
-                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                    .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 0\r\n\r\n")
                     .expect("response");
             }
+            requests
         });
-        (port, captured, handle)
+        (port, Collector { stop, worker })
     }
 
     #[test]
     fn wire_export_preserves_hook_phases_and_canonical_api_error_kinds() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
-        let (port, captured, collector) = spawn_http_collector();
+        let (port, collector) = spawn_http_collector();
         let mut config = enabled_lookup(port);
         config.metrics.protocol = OtlpProtocol::HttpJson;
         config.logs.protocol = OtlpProtocol::HttpJson;
@@ -3055,9 +2889,9 @@ mod tests {
             bus.log_event("tengu_api_rate_limited", LogEventMetadata::new())
                 .await;
         });
+        let result = guard.runtime.as_ref().unwrap().try_shutdown();
         drop(guard);
-        collector.join().unwrap();
-        let requests = captured.lock().unwrap();
+        let requests = collector.finish(result);
         let metrics: serde_json::Value = serde_json::from_slice(
             &requests
                 .iter()
@@ -3121,8 +2955,8 @@ mod tests {
 
     #[test]
     fn http_runtime_exports_all_three_signals() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
-        let (port, captured, handle) = spawn_http_collector();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (port, collector) = spawn_http_collector();
         let runtime = OtelRuntime::new(enabled_lookup(port), "test-entry", true).expect("runtime");
 
         runtime.record_counter(metrics::SESSION_COUNT, 1.0, &Attributes::new());
@@ -3131,15 +2965,7 @@ mod tests {
             &attrs_from_pairs(&[("body", AttrValue::from("ok"))]),
         );
         runtime.emit_span("test.span", vec![KeyValue::new("entrypoint", "test-entry")]);
-        runtime.shutdown();
-
-        handle.join().expect("collector join");
-
-        let requests = captured.lock().unwrap().clone();
-        assert_eq!(requests.len(), 3);
-        assert!(requests.iter().any(|request| request.path == "/v1/metrics"));
-        assert!(requests.iter().any(|request| request.path == "/v1/logs"));
-        assert!(requests.iter().any(|request| request.path == "/v1/traces"));
+        let requests = collector.finish(runtime.try_shutdown());
         for request in requests {
             assert_eq!(
                 request.headers.get("authorization").map(String::as_str),
@@ -3151,16 +2977,14 @@ mod tests {
 
     #[test]
     fn generic_base_path_and_encoded_auth_headers_reach_all_signal_endpoints() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
-        let (port, captured, collector) = spawn_http_collector();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (port, collector) = spawn_http_collector();
         let mut config = enabled_lookup(port);
         for exporter in [&mut config.metrics, &mut config.logs, &mut config.traces] {
             exporter.endpoint = Some(format!("http://127.0.0.1:{port}/otel"));
         }
         let runtime = OtelRuntime::new(config, "path-test", true).unwrap();
-        runtime.shutdown();
-        collector.join().unwrap();
-        let requests = captured.lock().unwrap();
+        let requests = collector.finish(runtime.try_shutdown());
         for signal in ["metrics", "logs", "traces"] {
             let request = requests
                 .iter()
@@ -3174,10 +2998,66 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn http_install_flush_and_drop_are_safe_inside_current_thread_runtime() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+    async fn stalled_collector_shares_deadlines_and_does_not_accumulate_flush_workers() {
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
-        let (port, captured, collector) = spawn_http_collector();
+        // TCP handshakes complete but responses cannot arrive until we release
+        // the listener. No sleeps or forced SDK errors are needed.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = enabled_lookup(listener.local_addr().unwrap().port());
+        config.timeouts.flush_timeout_ms = 150;
+        config.timeouts.shutdown_timeout_ms = 100;
+        let guard = install_process_with_config_async("stall", true, config).await;
+        let runtime = guard.runtime.as_ref().unwrap().clone();
+        let started = Instant::now();
+        let error = guard.force_flush_async().await.unwrap_err();
+        for signal in ["metrics", "logs", "traces"] {
+            assert!(
+                error.contains(&format!("{signal}.force_flush timed out")),
+                "{error}"
+            );
+        }
+        for _ in 0..10 {
+            assert!(guard
+                .force_flush()
+                .unwrap_err()
+                .contains("already in progress"));
+        }
+        let error = guard.shutdown_async().await.unwrap_err();
+        assert!(error.contains("already in progress"), "{error}");
+        assert!(error.contains(".shutdown timed out"), "{error}");
+        assert!(!error.contains("127.0.0.1"));
+        assert!(started.elapsed() < Duration::from_millis(650));
+        drop(listener);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while runtime.flushing.lock().unwrap().upgrade().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("flush workers did not release their permit");
+        drop(runtime);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn shutdown_reports_rejected_exports_without_request_details() {
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_runtime();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = enabled_lookup(listener.local_addr().unwrap().port());
+        let guard = install_process_with_config_async("unreachable", true, config).await;
+        drop(listener);
+        let error = guard.shutdown_async().await.unwrap_err();
+        assert!(error.contains(".force_flush failed"), "{error}");
+        assert!(!error.contains("127.0.0.1") && !error.contains("Bearer"));
+        assert!(runtime_slot().read().unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn http_install_flush_and_drop_are_safe_inside_current_thread_runtime() {
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_runtime();
+        let (port, collector) = spawn_http_collector();
         // Exercises the synchronous fallback used by existing async consumers.
         // reqwest::blocking construction previously panicked here before a turn.
         let guard = install_process_with_config("async-sync-fallback", true, enabled_lookup(port));
@@ -3185,18 +3065,17 @@ mod tests {
             emit_named_log_event("async_event", &Attributes::new());
         })
         .await;
-        guard.force_flush().unwrap();
+        let result = guard.force_flush();
         disable_process();
         drop(guard);
-        collector.join().unwrap();
-        assert_eq!(captured.lock().unwrap().len(), 3);
+        collector.finish(result);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn async_http_lifecycle_exports_without_blocking_host_executor() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
-        let (port, captured, collector) = spawn_http_collector();
+        let (port, collector) = spawn_http_collector();
         let guard =
             install_process_with_config_async("async-host", true, enabled_lookup(port)).await;
         assert!(
@@ -3208,20 +3087,19 @@ mod tests {
             emit_named_log_event("async_event", &Attributes::new());
         })
         .await;
-        guard.force_flush_async().await.unwrap();
+        let result = guard.force_flush_async().await;
         disable_process_async().await;
         assert!(runtime_slot().read().unwrap().is_none());
         assert!(!guard.runtime.as_ref().unwrap().policy.allowed());
         guard.shutdown_async().await.unwrap();
-        collector.join().unwrap();
-        assert_eq!(captured.lock().unwrap().len(), 3);
+        collector.finish(result);
     }
 
     #[test]
     fn wire_export_preserves_parent_log_correlation_and_ends_cancelled_spans_without_content() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
-        let (port, captured, collector) = spawn_http_collector();
+        let (port, collector) = spawn_http_collector();
         let mut config = enabled_lookup(port);
         config.metrics.protocol = OtlpProtocol::HttpJson;
         config.logs.protocol = OtlpProtocol::HttpJson;
@@ -3256,9 +3134,9 @@ mod tests {
                 assert!(cancelled.is_err());
             },
         ));
+        let result = guard.runtime.as_ref().unwrap().try_shutdown();
         drop(guard);
-        collector.join().unwrap();
-        let requests = captured.lock().unwrap();
+        let requests = collector.finish(result);
         for request in requests.iter() {
             let body = String::from_utf8_lossy(&request.body);
             assert!(
@@ -3319,7 +3197,7 @@ mod tests {
 
     #[test]
     fn disabled_config_never_constructs_providers_or_connects() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind collector");
         listener.set_nonblocking(true).unwrap();
@@ -3338,7 +3216,7 @@ mod tests {
 
     #[test]
     fn normal_enabled_telemetry_includes_traces_without_legacy_beta_gate() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let config = OtelConfig::from_lookup(|key| match key {
             super::super::config::ENV_ENABLE_TELEMETRY => Some("1".to_string()),
             "OTEL_METRICS_EXPORTER" => Some("prometheus".to_string()),
@@ -3355,7 +3233,7 @@ mod tests {
 
     #[test]
     fn disable_revokes_runtime_waiting_for_publication() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -3383,7 +3261,7 @@ mod tests {
 
     #[test]
     fn disable_revokes_detached_runtime_before_queued_export() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -3407,7 +3285,7 @@ mod tests {
 
     #[test]
     fn stale_disabled_or_failed_installer_preserves_newer_runtime() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
         let stale_generation = reserve_install_generation();
         let mut enabled = enabled_lookup(1);
@@ -3432,7 +3310,7 @@ mod tests {
 
     #[test]
     fn revoke_discards_queued_otlp_batches_before_shutdown() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_runtime();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind collector");
         listener.set_nonblocking(true).unwrap();
@@ -3453,8 +3331,8 @@ mod tests {
 
     #[test]
     fn managed_generic_endpoint_keeps_all_signals_on_managed_collector() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
-        let (port, captured, handle) = spawn_http_collector();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (port, collector) = spawn_http_collector();
         let config = OtelConfig::from_lookup_with_source(|key| match key {
             super::super::config::ENV_ENABLE_TELEMETRY => Some(super::super::config::ConfigValue {
                 value: "1".to_string(),
@@ -3507,11 +3385,7 @@ mod tests {
             &attrs_from_pairs(&[("body", AttrValue::from("ok"))]),
         );
         runtime.emit_span("test.span", vec![KeyValue::new("entrypoint", "test-entry")]);
-        runtime.shutdown();
-
-        handle.join().expect("collector join");
-        let requests = captured.lock().unwrap().clone();
-        assert_eq!(requests.len(), 3);
+        let requests = collector.finish(runtime.try_shutdown());
         assert!(requests.iter().any(|request| request.path == "/v1/metrics"));
         assert!(requests.iter().any(|request| request.path == "/v1/logs"));
         assert!(requests.iter().any(|request| request.path == "/v1/traces"));
@@ -3519,7 +3393,7 @@ mod tests {
 
     #[test]
     fn prometheus_exporter_renders_metrics_text() {
-        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap();
+        let _lock = RUNTIME_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let config = OtelConfig::from_lookup(|key| match key {
             super::super::config::ENV_ENABLE_TELEMETRY => Some("1".to_string()),
             "OTEL_METRICS_EXPORTER" => Some("prometheus".to_string()),

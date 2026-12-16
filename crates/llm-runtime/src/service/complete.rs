@@ -7,12 +7,13 @@ use crate::model::retry::{
 use crate::model::retry_scope::ModelCallRetryScope;
 use crate::model::telemetry;
 use crate::service::anthropic::recovery::strip_signature_blocks_for_fallback;
-use crate::service::attempt::{boxed_model_future, new_telemetry_id};
+use crate::service::attempt::boxed_model_future;
 use crate::service::conversation::ConversationLease;
 use crate::service::request::{
     query_source_category, request_query_source_category, ConfiguredFallbackTarget, FallbackPolicy,
     MessagesCreateRequest, NonStreamingRequestClass, NonStreamingRetryOptions, QuerySourceCategory,
 };
+use crate::service::request_telemetry::RequestTelemetry;
 use crate::service::retry::{
     allows_account_switch, allows_continuation_recovery, allows_route_replay,
     bind_rate_limit_retry_policy, guard_max_tokens_adjustment, reasoning_budget,
@@ -23,7 +24,6 @@ use crate::service::usage::{
 use crate::service::{ApiService, ACCOUNT_CALL_CLIENT};
 use crate::{HistoryResponse, LlmError, LlmRequest};
 use std::sync::Arc;
-use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NonStreamDrivePolicy {
@@ -105,6 +105,7 @@ impl ApiService {
             ACCOUNT_CALL_CLIENT
                 .scope((owner, client), async move {
                     let mut dispatched_route_allows_replay = true;
+                    let mut lifecycle = None;
                     let drive = async {
                         let mut coordinator = None;
                         let result =
@@ -116,6 +117,7 @@ impl ApiService {
                                     chain,
                                     dispatch,
                                     policy,
+                                    &mut lifecycle,
                                     &mut coordinator,
                                     &mut dispatched_route_allows_replay,
                                 )
@@ -129,12 +131,17 @@ impl ApiService {
                     let result = if let Some(deadline) = deadline {
                         tokio::time::timeout_at(deadline, scope.run(drive))
                             .await
-                            .unwrap_or_else(|_| Err(LlmError::TransportTimeout {
-                                message: "logical account call deadline exceeded".into(),
-                            }))
+                            .unwrap_or_else(|_| {
+                                Err(LlmError::TransportTimeout {
+                                    message: "logical account call deadline exceeded".into(),
+                                })
+                            })
                     } else {
                         scope.run(drive).await
                     };
+                    if let Some(request) = lifecycle {
+                        request.finish(result.as_ref().map(|_| ())).await;
+                    }
                     result.map_err(|error| error.with_route_replay(dispatched_route_allows_replay))
                 })
                 .await
@@ -150,6 +157,7 @@ impl ApiService {
         chain: &[ConfiguredFallbackTarget],
         mut dispatch: DispatchHeaderState,
         policy: NonStreamDrivePolicy,
+        lifecycle: &mut Option<RequestTelemetry>,
         account_coordinator: &mut Option<crate::accounts::AttemptCoordinator>,
         dispatched_route_allows_replay: &mut bool,
     ) -> Result<HistoryResponse, LlmError> {
@@ -171,12 +179,10 @@ impl ApiService {
             req.execution.input_protocol =
                 Some(self.protocol_for_model(&req.input.model, req.profile.as_deref())?);
         }
-        let request_id = new_telemetry_id();
-        let started = Instant::now();
         let mut connections = super::retry::ConnectionRetry::new();
         let logical_reasoning = super::retry::LogicalReasoning::capture(&req);
         let caller_profile = req.profile.clone();
-        telemetry::emit_started(&self.analytics, &req.input.model, &request_id, false).await;
+        *lifecycle = RequestTelemetry::start(&self.analytics, &req.input.model, false).await;
         if let Some(query_source) = req.execution.query_source.as_deref() {
             telemetry::emit_query_source(&self.analytics, &req.input.model, query_source).await;
         }
@@ -314,14 +320,6 @@ impl ApiService {
                         continue;
                     }
 
-                    telemetry::emit_failed(
-                        &self.analytics,
-                        &req.input.model,
-                        &request_id,
-                        Self::error_kind(&error),
-                        Self::status_of(&error),
-                    )
-                    .await;
                     return Err(error);
                 }
             };
@@ -451,14 +449,6 @@ impl ApiService {
                     });
                     attempt.finish().await?;
                     if timeout_limit_exhausted {
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            None,
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if let Some(retried) = self
@@ -474,14 +464,6 @@ impl ApiService {
                         if retried {
                             continue;
                         }
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if transport_err.is_proxy_tunnel_auth_rejection()
@@ -491,25 +473,9 @@ impl ApiService {
                                 | LlmError::ResponseBodyInterrupted { .. }
                         )
                     {
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if !allow_replay {
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if policy == NonStreamDrivePolicy::ModelValidation {
@@ -522,14 +488,6 @@ impl ApiService {
                             self.report_dispatch_fallback(&req, fallback, None).await;
                             continue;
                         }
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if account_coordinator.is_some()
@@ -612,14 +570,6 @@ impl ApiService {
                             .await;
                         continue;
                     }
-                    telemetry::emit_failed(
-                        &self.analytics,
-                        &req.input.model,
-                        &request_id,
-                        Self::error_kind(&transport_err),
-                        None,
-                    )
-                    .await;
                     return Err(transport_err);
                 }
                 Ok(collected) => {
@@ -782,16 +732,6 @@ impl ApiService {
                             // 3c-T3: populate response.cost when an estimator is wired.
                             // Unpriced or unknown models leave response.cost = None — never an error.
                             response.cost = estimate;
-                            let elapsed_ms =
-                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                            telemetry::emit_succeeded(
-                                &self.analytics,
-                                &req.input.model,
-                                &request_id,
-                                elapsed_ms,
-                                provider_resp.status,
-                            )
-                            .await;
                             let diagnostics = crate::history::ResponseDiagnostics::new(
                                 provider_request_id,
                                 retry_scope.retry_count(),
@@ -837,6 +777,9 @@ impl ApiService {
                             }
                             if let Some(coordinator) = account_coordinator.as_mut() {
                                 coordinator.succeeded().await;
+                            }
+                            if let Some(request) = lifecycle {
+                                request.response(&req.input.model, provider_resp.status);
                             }
                             return Ok(response);
                         }
@@ -892,25 +835,9 @@ impl ApiService {
                                 if retried {
                                     continue;
                                 }
-                                telemetry::emit_failed(
-                                    &self.analytics,
-                                    &req.input.model,
-                                    &request_id,
-                                    Self::error_kind(&decode_err),
-                                    Self::status_of(&decode_err),
-                                )
-                                .await;
                                 return Err(decode_err.with_response_diagnostics(response_id, None));
                             }
                             if decode_err.is_proxy_tunnel_auth_rejection() {
-                                telemetry::emit_failed(
-                                    &self.analytics,
-                                    &req.input.model,
-                                    &request_id,
-                                    Self::error_kind(&decode_err),
-                                    Self::status_of(&decode_err),
-                                )
-                                .await;
                                 return Err(decode_err.with_response_diagnostics(response_id, None));
                             }
                             if policy == NonStreamDrivePolicy::ModelValidation
@@ -990,14 +917,6 @@ impl ApiService {
                                         continue;
                                     }
                                 }
-                                telemetry::emit_failed(
-                                    &self.analytics,
-                                    &req.input.model,
-                                    &request_id,
-                                    Self::error_kind(&decode_err),
-                                    Self::status_of(&decode_err),
-                                )
-                                .await;
                                 return Err(decode_err.with_response_diagnostics(response_id, None));
                             }
                             if Self::repair_server_fallback_beta_rejection(
@@ -1061,14 +980,6 @@ impl ApiService {
                                 if retried {
                                     continue;
                                 }
-                                telemetry::emit_failed(
-                                    &self.analytics,
-                                    &req.input.model,
-                                    &request_id,
-                                    Self::error_kind(&decode_err),
-                                    Self::status_of(&decode_err),
-                                )
-                                .await;
                                 return Err(decode_err.with_response_diagnostics(response_id, None));
                             }
                             // Capacity acceptance precedes retry-decline headers in native eWo.
@@ -1080,14 +991,6 @@ impl ApiService {
                                 lingxi_llm_client::providers::anthropic::response_policy::has_overload_payload(&provider_resp.body_json),
                                 crate::model::retry::retry_watchdog_from_env(),
                             )) {
-                                telemetry::emit_failed(
-                                    &self.analytics,
-                                    &req.input.model,
-                                    &request_id,
-                                    Self::error_kind(&decode_err),
-                                    Self::status_of(&decode_err),
-                                )
-                                .await;
                                 return Err(decode_err.with_response_diagnostics(response_id, None));
                             }
 
@@ -1152,19 +1055,8 @@ impl ApiService {
                                     decode_err.classification_source(),
                                     LlmError::RateLimited { .. }
                                 ) {
-                                    self.promote_pending_429(
-                                        pending_429,
-                                        pending_overage,
-                                    );
+                                    self.promote_pending_429(pending_429, pending_overage);
                                 }
-                                telemetry::emit_failed(
-                                    &self.analytics,
-                                    &req.input.model,
-                                    &request_id,
-                                    Self::error_kind(&decode_err),
-                                    Self::status_of(&decode_err),
-                                )
-                                .await;
                                 return Err(decode_err
                                     .with_response_diagnostics(response_id, rate_limit_message));
                             }
@@ -1325,14 +1217,6 @@ impl ApiService {
                                     {
                                         continue;
                                     }
-                                    telemetry::emit_failed(
-                                        &self.analytics,
-                                        &req.input.model,
-                                        &request_id,
-                                        Self::error_kind(&decode_err),
-                                        Self::status_of(&decode_err),
-                                    )
-                                    .await;
                                     return Err(decode_err.with_response_diagnostics(
                                         response_id,
                                         rate_limit_message,
@@ -1411,19 +1295,8 @@ impl ApiService {
                                         decode_err.classification_source(),
                                         LlmError::RateLimited { .. }
                                     ) {
-                                        self.promote_pending_429(
-                                            pending_429,
-                                            pending_overage,
-                                        );
+                                        self.promote_pending_429(pending_429, pending_overage);
                                     }
-                                    telemetry::emit_failed(
-                                        &self.analytics,
-                                        &req.input.model,
-                                        &request_id,
-                                        Self::error_kind(&decode_err),
-                                        Self::status_of(&decode_err),
-                                    )
-                                    .await;
                                     return Err(decode_err.with_response_diagnostics(
                                         response_id,
                                         rate_limit_message,
@@ -1436,14 +1309,6 @@ impl ApiService {
                                     // byte-locked "Repeated 529 Overloaded errors" copy
                                     // (errors.ts:166).
                                     let repeated_err = LlmError::Overloaded { repeated: true };
-                                    telemetry::emit_failed(
-                                        &self.analytics,
-                                        &req.input.model,
-                                        &request_id,
-                                        Self::error_kind(&repeated_err),
-                                        Self::status_of(&repeated_err),
-                                    )
-                                    .await;
                                     return Err(
                                         repeated_err.with_response_diagnostics(response_id, None)
                                     );

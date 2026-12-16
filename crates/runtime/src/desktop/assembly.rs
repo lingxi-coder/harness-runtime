@@ -1700,7 +1700,7 @@ pub async fn build_with_credential_stack(
     // orchestrator (`tengu_api_success` per completed response) so all live
     // telemetry lands on the same sink set — 1:1 with claude-code, where
     // `logEvent` is a single global pipeline.
-    let analytics_bus = Arc::new(telemetry::AnalyticsBus::new());
+    let analytics_bus = Arc::new(telemetry::AnalyticsBus::with_default_sink());
     // Headless embeddings provide request state explicitly; no install-wide
     // identity or process environment is read on that path.
     let explicit_headless = cfg.team_invocation.is_some()
@@ -5274,7 +5274,7 @@ pub async fn build_with_credential_stack(
         // above; empty when enforcement is off or no Read-deny rule applies).
         read_deny_exclude_globs,
         fs: Arc::new(DesktopFileSystem::new(cwd.clone())),
-        bus: Arc::new(telemetry::AnalyticsBus::new()),
+        bus: analytics_bus.clone(),
         // P1-08 trusted dirs now live inside `session_cwd` (built above from the
         // `trusted_dirs` set); `BuiltinToolContext` no longer has a standalone
         // `trusted_dirs` field — tools read `ctx.trusted_dirs()` off `session_cwd`.

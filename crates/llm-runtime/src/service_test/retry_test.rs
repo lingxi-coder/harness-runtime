@@ -970,3 +970,45 @@ fn custom_context_beta_preserves_automatic_output_budget_intent() {
         .expect("1m request");
     assert_eq!(beta_req.input.max_tokens, None);
 }
+
+#[tokio::test]
+async fn non_stream_emit_once_after_retry_with_actual_status() {
+    use ::telemetry::{AnalyticsBus, AnalyticsValue, InMemorySink};
+    let transport = FakeTransport::sequence(vec![
+        FakeResponse::Err(LlmError::ProviderInternal),
+        FakeResponse::Ok(ProviderResponse::json(201, ok_response_json())),
+    ]);
+    let mut service = make_request_adapter(transport.clone());
+    let bus = Arc::new(AnalyticsBus::new());
+    let sink = Arc::new(InMemorySink::new());
+    bus.attach_sink(sink.clone()).await;
+    service.analytics = Some(bus);
+    service.settings_max_retries = Some(2);
+    service.settings_backoff_ms = Some(1);
+    service
+        .messages_create(MessagesCreateRequest::new(
+            "claude-opus-4-6",
+            Some("anthropic"),
+            None,
+            vec![text_user_msg("retry")],
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(transport.seen_count(), 2);
+    let events = sink.events().await;
+    let lifecycle: Vec<_> = events
+        .iter()
+        .filter(|e| e.name.starts_with("tengu_api_request_"))
+        .collect();
+    assert_eq!(lifecycle.len(), 2);
+    assert_eq!(lifecycle[0].name, "tengu_api_request_started");
+    assert_eq!(lifecycle[1].name, "tengu_api_request_succeeded");
+    assert!(
+        matches!((&lifecycle[0].metadata["request_id"], &lifecycle[1].metadata["request_id"]), (AnalyticsValue::String(a), AnalyticsValue::String(b)) if a == b)
+    );
+    assert!(matches!(
+        &lifecycle[1].metadata["status"],
+        AnalyticsValue::Int(201)
+    ));
+}

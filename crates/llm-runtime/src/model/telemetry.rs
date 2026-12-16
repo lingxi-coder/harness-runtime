@@ -28,41 +28,39 @@ pub async fn emit_started(
     stream: bool,
 ) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(model.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "request_id".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(request_id.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert("stream".into(), AnalyticsValue::Bool(stream));
-    bus.log_event("tengu_api_request_started", m).await;
+    bus.log_event_lazy("tengu_api_request_started", || {
+        let mut m = LogEventMetadata::new();
+        m.insert(
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
+        );
+        m.insert(
+            "request_id".into(),
+            AnalyticsValue::String(Verified::assert_safe(request_id.to_string()).into_inner()),
+        );
+        m.insert("stream".into(), AnalyticsValue::Bool(stream));
+        m
+    })
+    .await;
 }
 
 /// Emit the internal purpose of a side query without adding it to the provider
 /// wire request. Main-turn requests leave this event absent.
 pub async fn emit_query_source(bus: &Option<Arc<AnalyticsBus>>, model: &str, query_source: &str) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
-    );
-    m.insert(
-        "querySource".into(),
-        AnalyticsValue::String(Verified::assert_safe(query_source.to_string()).into_inner()),
-    );
-    bus.log_event("tengu_api_query_source", m).await;
+    bus.log_event_lazy("tengu_api_query_source", || {
+        let mut m = LogEventMetadata::new();
+        m.insert(
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
+        );
+        m.insert(
+            "querySource".into(),
+            AnalyticsValue::String(Verified::assert_safe(query_source.to_string()).into_inner()),
+        );
+        m
+    })
+    .await;
 }
 
 /// Emit `tengu_api_request_succeeded` with wall-clock duration and HTTP status.
@@ -80,29 +78,24 @@ pub async fn emit_succeeded(
     status: u16,
 ) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(model.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "request_id".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(request_id.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "duration_ms".into(),
-        AnalyticsValue::Int(duration_ms as i64),
-    );
-    m.insert("status".into(), AnalyticsValue::Int(i64::from(status)));
-    bus.log_event("tengu_api_request_succeeded", m).await;
+    bus.log_event_lazy("tengu_api_request_succeeded", || {
+        let mut m = LogEventMetadata::new();
+        m.insert(
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
+        );
+        m.insert(
+            "request_id".into(),
+            AnalyticsValue::String(Verified::assert_safe(request_id.to_string()).into_inner()),
+        );
+        m.insert(
+            "duration_ms".into(),
+            AnalyticsValue::Int(duration_ms as i64),
+        );
+        m.insert("status".into(), AnalyticsValue::Int(i64::from(status)));
+        m
+    })
+    .await;
 }
 
 /// Emit `tengu_api_request_failed` with a stable `error_kind` label and an
@@ -117,39 +110,30 @@ pub async fn emit_failed(
     status_code: Option<u16>,
 ) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(model.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "request_id".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(request_id.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "error_kind".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(error_kind.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "status_code".into(),
-        match status_code {
-            Some(s) => AnalyticsValue::Int(i64::from(s)),
-            None => AnalyticsValue::None,
-        },
-    );
-    bus.log_event("tengu_api_request_failed", m).await;
+    bus.log_event_lazy("tengu_api_request_failed", || {
+        let mut m = LogEventMetadata::new();
+        m.insert(
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
+        );
+        m.insert(
+            "request_id".into(),
+            AnalyticsValue::String(Verified::assert_safe(request_id.to_string()).into_inner()),
+        );
+        m.insert(
+            "error_kind".into(),
+            AnalyticsValue::String(Verified::assert_safe(error_kind.to_string()).into_inner()),
+        );
+        m.insert(
+            "status_code".into(),
+            match status_code {
+                Some(s) => AnalyticsValue::Int(i64::from(s)),
+                None => AnalyticsValue::None,
+            },
+        );
+        m
+    })
+    .await;
 }
 
 /// Emit `tengu_api_rate_limited` with the resolved retry-after delay in
@@ -162,20 +146,19 @@ pub async fn emit_failed(
 )]
 pub async fn emit_rate_limited(bus: &Option<Arc<AnalyticsBus>>, model: &str, retry_after_ms: u64) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(model.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "retry_after_ms".into(),
-        AnalyticsValue::Int(retry_after_ms as i64),
-    );
-    bus.log_event("tengu_api_rate_limited", m).await;
+    bus.log_event_lazy("tengu_api_rate_limited", || {
+        let mut m = LogEventMetadata::new();
+        m.insert(
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
+        );
+        m.insert(
+            "retry_after_ms".into(),
+            AnalyticsValue::Int(retry_after_ms as i64),
+        );
+        m
+    })
+    .await;
 }
 
 /// Emit `tengu_max_tokens_context_overflow_adjustment` (claude-code
@@ -195,30 +178,28 @@ pub async fn emit_max_tokens_overflow_adjustment(
     attempt: u32,
 ) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(
-            Verified::assert_safe(model.to_string())
-                .as_str()
-                .to_string(),
-        ),
-    );
-    m.insert(
-        "inputTokens".into(),
-        AnalyticsValue::Int(input_tokens as i64),
-    );
-    m.insert(
-        "contextLimit".into(),
-        AnalyticsValue::Int(context_limit as i64),
-    );
-    m.insert(
-        "adjustedMaxTokens".into(),
-        AnalyticsValue::Int(i64::from(adjusted_max_tokens)),
-    );
-    m.insert("attempt".into(), AnalyticsValue::Int(i64::from(attempt)));
-    bus.log_event("tengu_max_tokens_context_overflow_adjustment", m)
-        .await;
+    bus.log_event_lazy("tengu_max_tokens_context_overflow_adjustment", || {
+        let mut m = LogEventMetadata::new();
+        m.insert(
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
+        );
+        m.insert(
+            "inputTokens".into(),
+            AnalyticsValue::Int(input_tokens as i64),
+        );
+        m.insert(
+            "contextLimit".into(),
+            AnalyticsValue::Int(context_limit as i64),
+        );
+        m.insert(
+            "adjustedMaxTokens".into(),
+            AnalyticsValue::Int(i64::from(adjusted_max_tokens)),
+        );
+        m.insert("attempt".into(), AnalyticsValue::Int(i64::from(attempt)));
+        m
+    })
+    .await;
 }
 
 /// Emit `tengu_thinking_signature_strip_retry` (claude-code 2.1.259): the
@@ -234,27 +215,31 @@ pub async fn emit_thinking_signature_strip_retry(
     stripped_unsigned_count: u32,
 ) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    if let Some(query_source) = query_source {
+    bus.log_event_lazy("tengu_thinking_signature_strip_retry", || {
+        let mut m = LogEventMetadata::new();
+        if let Some(query_source) = query_source {
+            m.insert(
+                "query_source".into(),
+                AnalyticsValue::String(
+                    Verified::assert_safe(query_source.to_string()).into_inner(),
+                ),
+            );
+        }
         m.insert(
-            "query_source".into(),
-            AnalyticsValue::String(Verified::assert_safe(query_source.to_string()).into_inner()),
+            "model".into(),
+            AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
         );
-    }
-    m.insert(
-        "model".into(),
-        AnalyticsValue::String(Verified::assert_safe(model.to_string()).into_inner()),
-    );
-    m.insert(
-        "stripped_signed_count".into(),
-        AnalyticsValue::Int(i64::from(stripped_signed_count)),
-    );
-    m.insert(
-        "stripped_unsigned_count".into(),
-        AnalyticsValue::Int(i64::from(stripped_unsigned_count)),
-    );
-    bus.log_event("tengu_thinking_signature_strip_retry", m)
-        .await;
+        m.insert(
+            "stripped_signed_count".into(),
+            AnalyticsValue::Int(i64::from(stripped_signed_count)),
+        );
+        m.insert(
+            "stripped_unsigned_count".into(),
+            AnalyticsValue::Int(i64::from(stripped_unsigned_count)),
+        );
+        m
+    })
+    .await;
 }
 
 /// Current native dispatch recovery metadata; absent optional fields are omitted.
@@ -272,31 +257,34 @@ pub async fn emit_dispatch_header_fallback(
     event: DispatchFallbackEvent<'_>,
 ) {
     let Some(bus) = bus else { return };
-    let mut m = LogEventMetadata::new();
-    for (key, value) in [
-        ("model", event.model),
-        ("dispatch", event.dispatch.unwrap_or("none")),
-        ("resend_dispatch", "v2p"),
-        ("reason", event.reason),
-    ] {
-        m.insert(key.into(), AnalyticsValue::String(value.into()));
-    }
-    m.insert(
-        "status".into(),
-        event.status.map_or_else(
-            || AnalyticsValue::String("none".into()),
-            |status| AnalyticsValue::Int(i64::from(status)),
-        ),
-    );
-    for (key, value) in [
-        ("query_source", event.query_source),
-        ("request_id", event.request_id),
-    ] {
-        if let Some(value) = value {
+    bus.log_event_lazy("tengu_dispatch_header_fallback", || {
+        let mut m = LogEventMetadata::new();
+        for (key, value) in [
+            ("model", event.model),
+            ("dispatch", event.dispatch.unwrap_or("none")),
+            ("resend_dispatch", "v2p"),
+            ("reason", event.reason),
+        ] {
             m.insert(key.into(), AnalyticsValue::String(value.into()));
         }
-    }
-    bus.log_event("tengu_dispatch_header_fallback", m).await;
+        m.insert(
+            "status".into(),
+            event.status.map_or_else(
+                || AnalyticsValue::String("none".into()),
+                |status| AnalyticsValue::Int(i64::from(status)),
+            ),
+        );
+        for (key, value) in [
+            ("query_source", event.query_source),
+            ("request_id", event.request_id),
+        ] {
+            if let Some(value) = value {
+                m.insert(key.into(), AnalyticsValue::String(value.into()));
+            }
+        }
+        m
+    })
+    .await;
 }
 
 #[cfg(test)]

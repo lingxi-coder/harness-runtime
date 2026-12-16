@@ -974,7 +974,7 @@ impl LocalWorkflowHandler {
             worktree_manager: None,
             workers: Arc::new(Mutex::new(HashMap::new())),
             pending_kill: Arc::new(StdMutex::new(Vec::new())),
-            bus: Arc::new(AnalyticsBus::new()),
+            bus: Arc::new(AnalyticsBus::with_default_sink()),
             token_budget_total: None,
             output_pool_cell: None,
             output_scopes: None,

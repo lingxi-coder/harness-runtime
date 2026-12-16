@@ -160,7 +160,7 @@ impl FusionOrchestrator {
             config_source,
             catalog,
             prices: Arc::new(()),
-            bus: Arc::new(AnalyticsBus::new()),
+            bus: Arc::new(AnalyticsBus::with_default_sink()),
             attempt_registrar: None,
             attempt_run: None,
             panel_admission: false,

@@ -7,12 +7,13 @@ use crate::model::retry::{
 use crate::model::retry_scope::ModelCallRetryScope;
 use crate::model::telemetry;
 use crate::service::anthropic::thinking::NativeThinkingResumptionRefusalLatch;
-use crate::service::attempt::{boxed_model_future, new_telemetry_id};
+use crate::service::attempt::boxed_model_future;
 use crate::service::conversation::ConversationLease;
 use crate::service::request::{
     custom_system_prompt, native_custom_system_prompt_source, query_source_category,
     MessagesCreateRequest, QuerySourceCategory,
 };
+use crate::service::request_telemetry::RequestTelemetry;
 use crate::service::retry::{
     allows_account_switch, allows_continuation_recovery, allows_route_replay,
     bind_rate_limit_retry_policy, guard_max_tokens_adjustment, reasoning_budget,
@@ -24,7 +25,7 @@ use futures::stream::BoxStream;
 use lingxi_core::types::ConversationMessage;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod events;
 
@@ -73,16 +74,8 @@ struct StreamState {
     seed: Option<Result<Option<lingxi_llm_client::StreamBatch>, LlmError>>,
     queue: VecDeque<HistoryEvent>,
     finished: bool,
-    /// Guard against double-emit: once we have fired succeed/fail we never fire again.
+    /// A terminal event has already settled the attempt.
     done: bool,
-    /// Optional analytics bus for stream telemetry twins (`emit_succeeded` / `emit_failed`).
-    analytics: Option<Arc<::telemetry::AnalyticsBus>>,
-    /// Request model string for telemetry labels.
-    model: String,
-    /// Client-side request id for telemetry correlation.
-    request_id: String,
-    /// Wall-clock start of the stream for `duration_ms`.
-    started: Instant,
     /// Streaming idle watchdog (cc 2.1.196 default-on). `Some(timeout)` when
     /// the watchdog is enabled: each blocking frame read is bounded by this
     /// duration and, on elapse, the stream yields a watchdog
@@ -223,6 +216,7 @@ impl ApiService {
             ACCOUNT_CALL_CLIENT
                 .scope((owner, client), async move {
                     let mut dispatched_route_allows_replay = true;
+                    let mut lifecycle = None;
                     let drive = async {
                         let mut coordinator = None;
                         let result =
@@ -231,6 +225,7 @@ impl ApiService {
                                     req,
                                     wrap_up,
                                     &mut dispatched_route_allows_replay,
+                                    &mut lifecycle,
                                     &mut coordinator,
                                 )
                             }))
@@ -240,8 +235,8 @@ impl ApiService {
                         }
                         result
                     };
-                    if let Some(deadline) = deadline {
-                        let stream = tokio::time::timeout_at(deadline, scope.run(drive))
+                    let result = if let Some(deadline) = deadline {
+                        tokio::time::timeout_at(deadline, scope.run(drive))
                             .await
                             .unwrap_or_else(|_| {
                                 Err(LlmError::TransportTimeout {
@@ -250,42 +245,56 @@ impl ApiService {
                             })
                             .map_err(|error| {
                                 error.with_route_replay(dispatched_route_allows_replay)
-                            })?;
-                        // The deadline includes response reading. Once an item has
-                        // been delivered, this wrapper only ends the stream; it never
-                        // re-enters account selection or replays prior output.
-                        let bounded: BoxStream<'static, Result<HistoryEvent, LlmError>> =
-                            Box::pin(futures::stream::unfold(
-                                (Some(stream), scope),
-                                move |(stream, retry_scope)| async move {
-                                    let mut stream = stream?;
-                                    match tokio::time::timeout_at(
-                                        deadline,
-                                        futures::StreamExt::next(&mut stream),
-                                    )
-                                    .await
-                                    {
-                                        Ok(Some(item)) => Some((item, (Some(stream), retry_scope))),
-                                        Ok(None) => None,
-                                        Err(_) => {
-                                            let error = LlmError::TransportTimeout {
-                                                message: "logical account call deadline exceeded"
-                                                    .into(),
-                                            };
-                                            let error = error
-                                                .with_route_replay(dispatched_route_allows_replay);
-                                            retry_scope.record_account_stream_error(&error);
-                                            drop(stream);
-                                            Some((Err(error), (None, retry_scope)))
-                                        }
-                                    }
-                                },
-                            ));
-                        Ok(bounded)
+                            })
+                            .map(|stream| {
+                                // The deadline includes response reading. Once an item has
+                                // been delivered, this wrapper only ends the stream; it never
+                                // re-enters account selection or replays prior output.
+                                let bounded: BoxStream<'static, Result<HistoryEvent, LlmError>> =
+                                    Box::pin(futures::stream::unfold(
+                                        (Some(stream), scope),
+                                        move |(stream, retry_scope)| async move {
+                                            let mut stream = stream?;
+                                            match tokio::time::timeout_at(
+                                                deadline,
+                                                futures::StreamExt::next(&mut stream),
+                                            )
+                                            .await
+                                            {
+                                                Ok(Some(item)) => {
+                                                    Some((item, (Some(stream), retry_scope)))
+                                                }
+                                                Ok(None) => None,
+                                                Err(_) => {
+                                                    let error = LlmError::TransportTimeout {
+                                                        message:
+                                                            "logical account call deadline exceeded"
+                                                                .into(),
+                                                    };
+                                                    let error = error.with_route_replay(
+                                                        dispatched_route_allows_replay,
+                                                    );
+                                                    retry_scope.record_account_stream_error(&error);
+                                                    drop(stream);
+                                                    Some((Err(error), (None, retry_scope)))
+                                                }
+                                            }
+                                        },
+                                    ));
+                                bounded
+                            })
                     } else {
                         scope.run(drive).await.map_err(|error| {
                             error.with_route_replay(dispatched_route_allows_replay)
                         })
+                    };
+                    match (result, lifecycle) {
+                        (Ok(stream), Some(request)) => Ok(request.observe(stream)),
+                        (Err(error), Some(request)) => {
+                            request.finish(Err(&error)).await;
+                            Err(error)
+                        }
+                        (result, None) => result,
                     }
                 })
                 .await
@@ -298,6 +307,7 @@ impl ApiService {
         mut req: LlmRequest,
         wrap_up: Option<super::BoundWrapUpHint>,
         dispatched_route_allows_replay: &mut bool,
+        lifecycle: &mut Option<RequestTelemetry>,
         account_coordinator: &mut Option<crate::accounts::AttemptCoordinator>,
     ) -> Result<BoxStream<'static, Result<HistoryEvent, LlmError>>, LlmError> {
         let retain_native_stream_frames = crate::native_stream_capture::requested();
@@ -312,8 +322,7 @@ impl ApiService {
             req.execution.input_protocol =
                 Some(self.protocol_for_model(&req.input.model, req.profile.as_deref())?);
         }
-        let request_id = new_telemetry_id();
-        telemetry::emit_started(&self.analytics, &req.input.model, &request_id, true).await;
+        *lifecycle = RequestTelemetry::start(&self.analytics, &req.input.model, true).await;
         if let Some(query_source) = req.execution.query_source.as_deref() {
             telemetry::emit_query_source(&self.analytics, &req.input.model, query_source).await;
         }
@@ -463,11 +472,18 @@ impl ApiService {
                 account_coordinator.is_none(),
             );
             tracing::debug!(model = %req.input.model, event = "request_prepared");
-            let (dispatch_attempt, server_fallback_parameter_added) = crate::execution::classifier_attempt_bound(
-                classifier_attempt_deadline,
-                self.finish_attempt_preparation(&req, &mut prepared, &retry_scope, dispatch, true),
-            )
-            .await?;
+            let (dispatch_attempt, server_fallback_parameter_added) =
+                crate::execution::classifier_attempt_bound(
+                    classifier_attempt_deadline,
+                    self.finish_attempt_preparation(
+                        &req,
+                        &mut prepared,
+                        &retry_scope,
+                        dispatch,
+                        true,
+                    ),
+                )
+                .await?;
 
             let mut allow_replay = allows_route_replay(&req, &prepared);
             let draft = crate::ModelRuntime::shared_stream_draft(&mut prepared)?;
@@ -595,8 +611,9 @@ impl ApiService {
                                         ))
                                     },
                                     &mut |binding, response| {
-                                        prompt_cache_header_order =
-                                            Some(self.anthropic.prompt_cache_overage.observe_headers());
+                                        prompt_cache_header_order = Some(
+                                            self.anthropic.prompt_cache_overage.observe_headers(),
+                                        );
                                         rate_limit_headers = self
                                             .observe_rate_limit_headers(binding, response.status());
                                     },
@@ -633,36 +650,12 @@ impl ApiService {
                         if retried {
                             continue;
                         }
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if transport_err.is_proxy_tunnel_auth_rejection() {
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     if !allow_replay {
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&transport_err),
-                            Self::status_of(&transport_err),
-                        )
-                        .await;
                         return Err(transport_err);
                     }
                     // The oracle permits one `StreamNoResponse` retry across the
@@ -930,25 +923,9 @@ impl ApiService {
                             if retried {
                                 continue;
                             }
-                            telemetry::emit_failed(
-                                &self.analytics,
-                                &req.input.model,
-                                &request_id,
-                                Self::error_kind(&decode_err),
-                                Self::status_of(&decode_err),
-                            )
-                            .await;
                             return Err(decode_err);
                         }
                         if decode_err.is_proxy_tunnel_auth_rejection() {
-                            telemetry::emit_failed(
-                                &self.analytics,
-                                &req.input.model,
-                                &request_id,
-                                Self::error_kind(&decode_err),
-                                Self::status_of(&decode_err),
-                            )
-                            .await;
                             return Err(decode_err);
                         }
 
@@ -1087,14 +1064,6 @@ impl ApiService {
                             if retried {
                                 continue;
                             }
-                            telemetry::emit_failed(
-                                &self.analytics,
-                                &req.input.model,
-                                &request_id,
-                                Self::error_kind(&decode_err),
-                                Self::status_of(&decode_err),
-                            )
-                            .await;
                             return Err(decode_err
                                 .with_response_diagnostics(response_id, rate_limit_message));
                         }
@@ -1115,14 +1084,6 @@ impl ApiService {
                             ) {
                                 self.promote_pending_429(pending_429, pending_overage);
                             }
-                            telemetry::emit_failed(
-                                &self.analytics,
-                                &req.input.model,
-                                &request_id,
-                                Self::error_kind(&decode_err),
-                                Self::status_of(&decode_err),
-                            )
-                            .await;
                             return Err(decode_err.with_response_diagnostics(response_id, rate_limit_message));
                         }
 
@@ -1273,16 +1234,6 @@ impl ApiService {
                         ) {
                             self.promote_pending_429(pending_429, pending_overage);
                         }
-                        // Terminal twin for the connect-phase emit_started
-                        // (mirrors the non-stream terminal arms).
-                        telemetry::emit_failed(
-                            &self.analytics,
-                            &req.input.model,
-                            &request_id,
-                            Self::error_kind(&decode_err),
-                            Self::status_of(&decode_err),
-                        )
-                        .await;
                         return Err(
                             decode_err.with_response_diagnostics(response_id, rate_limit_message)
                         );
@@ -1364,6 +1315,7 @@ impl ApiService {
                             &prepared.provider_request,
                         )?;
                     }
+                    let stream_status = streaming.status();
                     let mut frames = streaming
                         .into_stream()
                         .map_err(|_| LlmError::ProviderInternal)?;
@@ -1382,12 +1334,6 @@ impl ApiService {
 
                     Self::settle_thinking_display_probe(&prepared, &retry_scope);
 
-                    // Clone analytics + metadata into the unfold state so
-                    // emit_succeeded / emit_failed can fire from inside the async closure.
-                    let stream_started = Instant::now();
-                    let stream_analytics = self.analytics.clone();
-                    let stream_model = req.input.model.clone();
-                    let stream_request_id = request_id.clone();
                     // Streaming idle watchdog (cc 2.1.196 default-on): resolve
                     // the per-event idle timeout from the env once at
                     // stream-open. `None` when disabled.
@@ -1645,10 +1591,6 @@ impl ApiService {
                         queue: VecDeque::new(),
                         finished: false,
                         done: false,
-                        analytics: stream_analytics,
-                        model: stream_model,
-                        request_id: stream_request_id,
-                        started: stream_started,
                         idle_timeout: stream_idle_timeout,
                         classifier_attempt_deadline,
                         side_ws_lease: conversation_lease.take(),
@@ -1656,6 +1598,9 @@ impl ApiService {
 
                     let boxed: BoxStream<'static, Result<HistoryEvent, LlmError>> =
                         Box::pin(futures::stream::unfold(stream_state, events::next));
+                    if let Some(request) = lifecycle {
+                        request.response(&req.input.model, stream_status);
+                    }
                     return Ok(boxed);
                 }
             }

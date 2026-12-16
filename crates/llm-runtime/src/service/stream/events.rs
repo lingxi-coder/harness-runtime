@@ -1,12 +1,10 @@
 //! Event delivery and settlement after the stream connects.
 
 use super::StreamState;
-use crate::model::telemetry;
 use crate::service::usage::{
     attach_frozen_stream_quote, frozen_server_fallback_quote, frozen_stream_quote,
     server_fallback_quote_candidate, ServerFallbackQuoteProjection,
 };
-use crate::service::ApiService;
 use crate::{HistoryEvent, LlmError};
 
 pub(super) async fn next(
@@ -51,8 +49,6 @@ pub(super) async fn next(
                 }
                 s.mark_context_1m_latch_on_message_start = false;
             }
-            // Emit succeed telemetry on the terminal event
-            // (MessageStop or Completed) — once, guarded by `done`.
             let is_terminal = matches!(
                 event,
                 HistoryEvent::MessageStop | HistoryEvent::Completed { .. }
@@ -64,50 +60,19 @@ pub(super) async fn next(
                     return Some((Err(error), s));
                 }
                 s.done = true;
-                let elapsed_ms =
-                    u64::try_from(s.started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX);
-                telemetry::emit_succeeded(
-                    &s.analytics,
-                    &s.model,
-                    &s.request_id,
-                    elapsed_ms,
-                    200,
-                )
-                .await;
             }
             return Some((Ok(event), s));
         }
         if let Some(error) = s.pending_service_error.take() {
             let error = s.attempt.finish().await.err().unwrap_or(error);
             s.finished = true;
-            if !s.done {
-                s.done = true;
-                telemetry::emit_failed(
-                    &s.analytics,
-                    &s.model,
-                    &s.request_id,
-                    ApiService::error_kind(&error),
-                    ApiService::status_of(&error),
-                )
-                .await;
-            }
+            s.done = true;
             return Some((Err(error), s));
         }
         if let Some(error) = s.decoder.take_error() {
             let error = s.attempt.finish().await.err().unwrap_or(error);
             s.finished = true;
-            if !s.done {
-                s.done = true;
-                telemetry::emit_failed(
-                    &s.analytics,
-                    &s.model,
-                    &s.request_id,
-                    ApiService::error_kind(&error),
-                    ApiService::status_of(&error),
-                )
-                .await;
-            }
+            s.done = true;
             return Some((Err(error), s));
         }
         if s.finished {
@@ -418,17 +383,7 @@ pub(super) async fn next(
                         }
                         let e = s.attempt.finish().await.err().unwrap_or(e);
                         s.finished = true;
-                        if !s.done {
-                            s.done = true;
-                            telemetry::emit_failed(
-                                &s.analytics,
-                                &s.model,
-                                &s.request_id,
-                                ApiService::error_kind(&e),
-                                ApiService::status_of(&e),
-                            )
-                            .await;
-                        }
+                        s.done = true;
                         if let Some(observation) = quote_observation {
                             s.pending_service_error = Some(e);
                             return Some((Ok(observation), s));
@@ -517,17 +472,7 @@ pub(super) async fn next(
                             s.attempt.observe(&usage, completeness);
                         }
                         let e = s.attempt.finish().await.err().unwrap_or(e);
-                        if !s.done {
-                            s.done = true;
-                            telemetry::emit_failed(
-                                &s.analytics,
-                                &s.model,
-                                &s.request_id,
-                                ApiService::error_kind(&e),
-                                ApiService::status_of(&e),
-                            )
-                            .await;
-                        }
+                        s.done = true;
                         return Some((Err(e), s));
                     }
                 }
@@ -542,17 +487,7 @@ pub(super) async fn next(
                 }
                 let e = s.attempt.finish().await.err().unwrap_or(e);
                 s.finished = true;
-                if !s.done {
-                    s.done = true;
-                    telemetry::emit_failed(
-                        &s.analytics,
-                        &s.model,
-                        &s.request_id,
-                        ApiService::error_kind(&e),
-                        ApiService::status_of(&e),
-                    )
-                    .await;
-                }
+                s.done = true;
                 return Some((Err(e), s));
             }
         }
@@ -565,7 +500,8 @@ pub(super) async fn next(
                 state.side_ws_lease.take();
             }
             let item = item.map_err(|error| {
-                error.with_response_diagnostics(state.diagnostics.provider_request_id(), None)
+                error
+                    .with_response_diagnostics(state.diagnostics.provider_request_id(), None)
                     .with_route_replay(state.allow_replay)
             });
             if let Some(coordinator) = state.account_coordinator.as_mut() {

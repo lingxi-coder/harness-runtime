@@ -8,26 +8,43 @@ use crate::killswitch::Killswitch;
 use crate::otel::runtime::mirror_analytics_event;
 use crate::sink::{AnalyticsSink, LogEventMetadata};
 use std::collections::VecDeque;
-use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Single-sink event bus with a bounded pre-attach buffer.
 ///
 /// Construction is cheap (`new` / `default`); the heavy work happens in
 /// [`Self::attach_sink`], which drains the buffer in order.
 pub struct AnalyticsBus {
-    sink: RwLock<Option<Arc<dyn AnalyticsSink>>>,
-    pending: Mutex<VecDeque<QueuedEvent>>,
-    max_pending: usize,
+    state: Mutex<BusState>,
     killswitch: Killswitch,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Default)]
+struct BusState {
+    sink: Option<Arc<dyn AnalyticsSink>>,
+    pending: VecDeque<QueuedEvent>,
+    draining: bool,
+    default_sink: bool,
+}
+
 struct QueuedEvent {
     name: String,
     metadata: LogEventMetadata,
-    #[allow(dead_code)]
-    is_async: bool,
+}
+
+// If the caller is cancelled inside a sink, the next log or attachment
+// resumes the queue. Never retry a possibly delivered in-flight event.
+struct DrainGuard<'a> {
+    bus: &'a AnalyticsBus,
+    active: bool,
+}
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.bus.state().draining = false;
+        }
+    }
 }
 
 impl AnalyticsBus {
@@ -35,9 +52,7 @@ impl AnalyticsBus {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            sink: RwLock::new(None),
-            pending: Mutex::new(VecDeque::new()),
-            max_pending: 1000,
+            state: Mutex::new(BusState::default()),
             killswitch: Killswitch::new(),
         }
     }
@@ -71,25 +86,38 @@ impl AnalyticsBus {
     where
         F: FnOnce() -> LogEventMetadata + Send,
     {
-        if self.killswitch.is_active() {
-            self.pending.lock().await.clear();
+        if self.disabled_now() {
+            self.state().pending.clear();
             return;
         }
-        if lingxi_core::host::traffic_mode::is_telemetry_disabled() {
-            self.pending.lock().await.clear();
+        if !self.has_consumer() {
             return;
         }
         let metadata = build();
         mirror_analytics_event(name, &metadata);
-        if let Some(sink) = self.sink.read().await.as_ref().cloned() {
+        let sink = {
+            let mut state = self.state();
+            if state.sink.is_none() || state.draining || !state.pending.is_empty() {
+                if state.pending.len() >= 1000 {
+                    state.pending.pop_front();
+                }
+                state.pending.push_back(QueuedEvent {
+                    name: name.into(),
+                    metadata,
+                });
+                if state.sink.is_none() || state.draining {
+                    return;
+                }
+                state.draining = true;
+                None
+            } else {
+                state.sink.clone().map(|sink| (sink, metadata))
+            }
+        };
+        if let Some((sink, metadata)) = sink {
             sink.log_event(name, metadata).await;
         } else {
-            self.buffer(QueuedEvent {
-                name: name.into(),
-                metadata,
-                is_async: false,
-            })
-            .await;
+            self.drain().await;
         }
     }
 
@@ -98,17 +126,61 @@ impl AnalyticsBus {
     /// internal capture independently of the default-off OTel master switch.
     /// Privacy vetoes discard pending events so opting back in cannot replay them.
     pub async fn attach_sink(&self, sink: Arc<dyn AnalyticsSink>) {
-        *self.sink.write().await = Some(sink.clone());
-        // Drain pending.
-        let mut pending = self.pending.lock().await;
-        while let Some(e) = pending.pop_front() {
-            if self.killswitch.is_active()
-                || lingxi_core::host::traffic_mode::is_telemetry_disabled()
-            {
-                pending.clear();
-                break;
+        {
+            let mut state = self.state();
+            state.default_sink = false;
+            state.sink = Some(sink);
+            if state.draining || state.pending.is_empty() {
+                return;
             }
-            sink.log_event(&e.name, e.metadata).await;
+            state.draining = true;
+        }
+        self.drain().await;
+    }
+
+    fn state(&self) -> MutexGuard<'_, BusState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn has_consumer(&self) -> bool {
+        let default_sink = self.state().default_sink;
+        !default_sink
+            || tracing::enabled!(target: "telemetry::sinks::noop", tracing::Level::DEBUG)
+            || crate::otel::runtime::has_analytics_consumer()
+    }
+
+    /// Whether starting a multi-event operation would currently record anything.
+    /// Export policy is checked again for each event, including its terminal event.
+    #[must_use]
+    pub fn is_recording(&self) -> bool {
+        !self.disabled_now() && self.has_consumer()
+    }
+
+    fn disabled_now(&self) -> bool {
+        self.killswitch.is_active() || lingxi_core::host::traffic_mode::is_telemetry_disabled()
+    }
+
+    // Keep arrivals queued until the last buffered callback finishes. Switching
+    // back to direct delivery and observing an empty queue must be atomic.
+    async fn drain(&self) {
+        let mut guard = DrainGuard {
+            bus: self,
+            active: true,
+        };
+        loop {
+            let (sink, event) = {
+                let mut state = self.state();
+                if self.disabled_now() {
+                    state.pending.clear();
+                }
+                let Some(event) = state.pending.pop_front() else {
+                    state.draining = false;
+                    guard.active = false;
+                    return;
+                };
+                (state.sink.clone().expect("drain requires a sink"), event)
+            };
+            sink.log_event(&event.name, event.metadata).await;
         }
     }
 
@@ -116,14 +188,6 @@ impl AnalyticsBus {
     #[must_use]
     pub fn killswitch(&self) -> &Killswitch {
         &self.killswitch
-    }
-
-    async fn buffer(&self, e: QueuedEvent) {
-        let mut p = self.pending.lock().await;
-        if p.len() >= self.max_pending {
-            p.pop_front();
-        }
-        p.push_back(e);
     }
 }
 
@@ -137,8 +201,7 @@ impl Default for AnalyticsBus {
 ///
 /// v3 §26.3 mandates the bus expose its overflow behaviour to platform
 /// init code so operators can choose between losing oldest events,
-/// losing newest, or blocking. M3-06 only implements `DropOldest`
-/// (matches the existing `buffer()` implementation); the enum is
+/// losing newest, or blocking. Only `DropOldest` is implemented. The enum is
 /// `#[non_exhaustive]` so adding `DropNewest`/`Block` later is
 /// non-breaking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,14 +228,14 @@ impl AnalyticsBus {
     #[must_use]
     pub fn with_default_sink() -> Self {
         use crate::sinks::NoOpSink;
-        let bus = Self::new();
-        // Synchronous attach: NoOpSink construction is infallible and the bus
-        // is freshly built, so no other holder of the lock can exist. Use
-        // `try_write` to avoid requiring an async context for this constructor.
-        if let Ok(mut guard) = bus.sink.try_write() {
-            *guard = Some(Arc::new(NoOpSink));
+        Self {
+            state: Mutex::new(BusState {
+                sink: Some(Arc::new(NoOpSink)),
+                default_sink: true,
+                ..BusState::default()
+            }),
+            killswitch: Killswitch::new(),
         }
-        bus
     }
 }
 
@@ -197,6 +260,89 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct SlowSink {
+        release: tokio::sync::Notify,
+        events: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AnalyticsSink for SlowSink {
+        async fn log_event(&self, name: &str, _: LogEventMetadata) {
+            if name == "first" {
+                self.release.notified().await;
+            }
+            self.events.lock().unwrap().push(name.to_owned());
+        }
+
+        async fn log_event_async(&self, name: &str, metadata: LogEventMetadata) {
+            self.log_event(name, metadata).await;
+        }
+
+        fn name(&self) -> &str {
+            "slow"
+        }
+    }
+
+    #[tokio::test]
+    async fn arrivals_during_attachment_wait_in_fifo_without_holding_state_lock() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        clear();
+        let bus = AnalyticsBus::new();
+        for name in ["first", "second"] {
+            bus.log_event(name, LogEventMetadata::default()).await;
+        }
+        let sink = Arc::new(SlowSink::default());
+        let attach = bus.attach_sink(sink.clone());
+        tokio::pin!(attach);
+        tokio::select! {
+            biased;
+            _ = &mut attach => panic!("first event must still be blocked"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(bus.state.try_lock().is_ok());
+        bus.log_event("third", LogEventMetadata::default()).await;
+        assert!(sink.events.lock().unwrap().is_empty());
+        sink.release.notify_one();
+        attach.await;
+        assert_eq!(*sink.events.lock().unwrap(), ["first", "second", "third"]);
+        assert!(bus.state().pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_attachment_resumes_remaining_events_on_next_log() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        clear();
+        let bus = AnalyticsBus::new();
+        for name in ["first", "second"] {
+            bus.log_event(name, LogEventMetadata::default()).await;
+        }
+        let sink = Arc::new(SlowSink::default());
+        tokio::select! {
+            biased;
+            _ = bus.attach_sink(sink.clone()) => panic!("expected blocked callback"),
+            _ = std::future::ready(()) => {}
+        }
+        bus.log_event("third", LogEventMetadata::default()).await;
+        assert_eq!(*sink.events.lock().unwrap(), ["second", "third"]);
+    }
+
+    #[tokio::test]
+    async fn default_sink_never_replays_old_events() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        clear();
+        let bus = AnalyticsBus::with_default_sink();
+        assert!(!bus.is_recording());
+        bus.log_event_lazy("skipped", || panic!("no exporter or debug consumer"))
+            .await;
+        bus.log_event("discarded", LogEventMetadata::default())
+            .await;
+        assert!(bus.state().pending.is_empty());
+        let sink = Arc::new(InMemorySink::new());
+        bus.attach_sink(sink.clone()).await;
+        assert!(sink.events().await.is_empty());
+    }
+
     #[tokio::test]
     async fn lazy_metadata_is_skipped_and_pending_cleared_when_disabled() {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -204,7 +350,7 @@ mod tests {
         for killswitch in [false, true] {
             let bus = AnalyticsBus::new();
             bus.log_event("buffered", LogEventMetadata::default()).await;
-            assert_eq!(bus.pending.lock().await.len(), 1);
+            assert_eq!(bus.state().pending.len(), 1);
             if killswitch {
                 bus.killswitch().activate();
             } else {
@@ -212,7 +358,7 @@ mod tests {
             }
             bus.log_event_lazy("disabled", || panic!("disabled metadata must not be built"))
                 .await;
-            assert!(bus.pending.lock().await.is_empty());
+            assert!(bus.state().pending.is_empty());
             clear();
             let sink = Arc::new(InMemorySink::new());
             bus.attach_sink(sink.clone()).await;
@@ -263,13 +409,13 @@ mod tests {
 
         side.log_event("side_private_event", LogEventMetadata::default())
             .await;
-        assert!(side.pending.lock().await.is_empty());
+        assert!(side.state().pending.is_empty());
         let side_sink = Arc::new(InMemorySink::new());
         side.attach_sink(side_sink.clone()).await;
         side.log_event("side_private_event", LogEventMetadata::default())
             .await;
         assert!(side_sink.events().await.is_empty());
-        assert!(side.pending.lock().await.is_empty());
+        assert!(side.state().pending.is_empty());
 
         let main_sink = Arc::new(InMemorySink::new());
         main.attach_sink(main_sink.clone()).await;
@@ -285,13 +431,13 @@ mod tests {
         let bus = AnalyticsBus::new();
         bus.log_event("before_opt_out", LogEventMetadata::default())
             .await;
-        assert_eq!(bus.pending.lock().await.len(), 1);
+        assert_eq!(bus.state().pending.len(), 1);
         std::env::set_var("DO_NOT_TRACK", "1");
         let sink = Arc::new(InMemorySink::new());
         bus.attach_sink(sink.clone()).await;
         clear();
         bus.attach_sink(sink.clone()).await;
-        assert!(bus.pending.lock().await.is_empty());
+        assert!(bus.state().pending.is_empty());
         assert!(sink.events().await.is_empty());
     }
 
