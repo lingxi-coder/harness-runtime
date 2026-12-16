@@ -608,6 +608,7 @@ async fn safe_mode_and_bare_skip_custom_command_discovery() {
         let (workflow_tool, workflow_snapshot) =
             test_workflow_runtime(shared_registry.clone(), cwd.clone());
         let reg = super::desktop_command_registry(
+            false,
             handle,
             &cwd,
             &cwd, // lingxi_home rooted in the sandbox too (no user leakage)
@@ -684,6 +685,7 @@ async fn an_add_dir_root_contributes_its_skills() {
         let (workflow_tool, workflow_snapshot) =
             test_workflow_runtime(shared_registry.clone(), cwd.clone());
         let reg = super::desktop_command_registry(
+            false,
             handle,
             &cwd,
             &cwd,

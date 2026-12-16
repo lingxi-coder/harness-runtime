@@ -72,6 +72,7 @@ pub struct ToolRegistry {
     /// Optional session-scoped built-in filter. `None` preserves historical
     /// behavior; restricted sessions install this before sharing the registry.
     builtin_filter: Option<BuiltinToolFilter>,
+    native_headless_defaults: bool,
     /// Builtins needed to fulfill explicit execution configuration. These
     /// bypass selection and composition filters, but still obey the complete
     /// session capability allowlist.
@@ -135,6 +136,7 @@ impl ToolRegistry {
             deferral: Arc::new(DeferralState::disabled()),
             tool_search_view: Arc::new(SharedToolSearchView::new()),
             builtin_filter: None,
+            native_headless_defaults: false,
             required_builtins: std::collections::HashSet::new(),
             builtin_catalog: None,
             session_allowlist: None,
@@ -386,11 +388,27 @@ impl ToolRegistry {
             .is_none_or(|allowed| allowed.contains(name))
     }
 
+    fn native_catalog_allows(&self, name: &str) -> bool {
+        if !self.native_headless_defaults {
+            return true;
+        }
+        match name {
+            "Config" | "ObserverReport" | "RemoteTrigger" | "Sleep" | "TaskOutput" => false,
+            "PowerShell" | "Glob" | "Grep" => cfg!(windows),
+            _ => true,
+        }
+    }
+
+    /// Dynamic tools retain their producer's metadata even on a name collision.
+    pub fn is_registered_builtin(&self, tool: &Arc<dyn Tool>) -> bool {
+        self.builtin.iter().any(|builtin| Arc::ptr_eq(builtin, tool))
+    }
+
     fn builtin_allowed(&self, name: &str) -> bool {
         self.session_allows(name)
             && (self.required_builtins.contains(name)
-                || (self
-                    .builtin_catalog
+                || (self.native_catalog_allows(name)
+                    && self.builtin_catalog
                     .as_ref()
                     .is_none_or(|catalog| catalog.contains(name))
                     && self
@@ -567,13 +585,26 @@ impl ToolRegistry {
     /// value on the incoming context wins, which is what lets a test pin a
     /// model without touching registry state.
     fn effective_static_ctx(&self, ctx: &ToolStaticContext) -> ToolStaticContext {
-        if ctx.main_loop_model.is_some() {
-            return ctx.clone();
+        let mut ctx = ctx.clone();
+        if ctx.main_loop_model.is_none() {
+            ctx.main_loop_model = self.main_loop_model();
         }
-        ToolStaticContext {
-            main_loop_model: self.main_loop_model(),
-            ..ctx.clone()
+        if self.native_headless_defaults {
+            ctx.feature_flags
+                .insert("native_headless_defaults".into(), true);
         }
+        ctx
+    }
+
+    /// Select the native print catalog. Session policy, tool enablement and
+    /// explicit deny rules still apply to every registered builtin.
+    pub fn set_native_headless_defaults(&mut self) {
+        self.native_headless_defaults = true;
+    }
+
+    /// Whether this registry belongs to the native CLI default composition.
+    pub fn native_headless_defaults(&self) -> bool {
+        self.native_headless_defaults
     }
 
     /// Return all tools enabled for the given static context, in claude-code's
@@ -1099,6 +1130,21 @@ mod tests {
                 subagent_hooks_fired: false,
             })
         }
+    }
+
+    #[test]
+    fn native_headless_defaults_preserve_mcp_and_session_policy() {
+        let mut registry = ToolRegistry::new();
+        registry.register_builtin(Arc::new(NamedTool("RemoteTrigger")));
+        registry.register_builtin(Arc::new(NamedTool("Read")));
+        registry.register_mcp_tools(McpConnectionId::new(), vec![Arc::new(NamedTool("mcp__s__Read"))]);
+        assert!(registry.find_by_name("RemoteTrigger").is_some());
+        registry.set_native_headless_defaults();
+        assert!(registry.find_by_name("RemoteTrigger").is_none());
+        assert!(registry.is_registered_builtin(&registry.find_by_name("Read").unwrap()));
+        assert!(!registry.is_registered_builtin(&registry.find_by_name("mcp__s__Read").unwrap()));
+        registry.set_session_tool_allowlist(&[]);
+        assert!(registry.available_tools(&ToolStaticContext::default()).is_empty());
     }
 
     #[test]

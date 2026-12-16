@@ -702,67 +702,54 @@ json.dump(reply, sys.stdout)
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn blocked_stdin_is_bounded_after_the_mutation_caller_is_cancelled() {
-        let (root, mut storage) = gated_broker();
-        let inner = Arc::get_mut(&mut storage).unwrap();
-        inner.broker_timeout = std::time::Duration::from_millis(500);
+        use std::time::Duration;
+
+        let (root, storage) = gated_broker();
+        let marker = root.path().join("store-entered");
         fs::write(
-            &inner.broker_client,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\n: > '{}'\nexec sleep 5\n",
-                root.path().join("broker-pid").display(),
-                root.path().join("store-entered").display()
-            ),
+            &storage.broker_client,
+            format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", marker.display()),
         )
         .unwrap();
-        let data = sample_data(&vec![0; 30000]);
-        let encoded = encode_storage_payload(&data).unwrap();
-        let address = storage.broker_address("fixture", "key");
-        let request = serde_json::to_vec(&BrokerRequest {
-            op: "store",
-            service: Some(&address.service),
-            account: Some(&address.account),
-            payload: Some(encoded.clone()),
-        })
-        .unwrap();
-        eprintln!(
-            "synthetic blocked-stdin fixture: encoded_bytes={} request_bytes={} limit_bytes={}",
-            encoded.len(),
-            request.len(),
-            MAX_BROKER_REQUEST_BYTES
-        );
-        assert!(request.len() < MAX_BROKER_REQUEST_BYTES);
+
+        // A blocking task inhibits Tokio's automatic clock advance while the
+        // real subprocess starts. Only the readiness watchdog uses wall time.
+        let ready = tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            while !marker.exists() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "broker did not start"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let gate = storage
+            .operation_gate(&("fixture".into(), "key".into()))
+            .await;
         let clone = storage.clone();
-        let started = Instant::now();
+        let data = sample_data(&vec![0; 30000]);
         let mut mutation = tokio::spawn(async move { clone.store("fixture", "key", data).await });
         tokio::select! {
-            biased;
-            _ = broker_entered(root.path(), "store") => {
-                eprintln!(
-                    "synthetic broker marker observed after {:?}; broker_pid={:?}",
-                    started.elapsed(),
-                    fs::read_to_string(root.path().join("broker-pid")).ok()
-                );
-            }
-            result = &mut mutation => {
-                panic!(
-                    "synthetic store finished before broker marker: result={result:?}, elapsed={:?}, marker_exists={}, broker_pid={:?}",
-                    started.elapsed(),
-                    root.path().join("store-entered").exists(),
-                    fs::read_to_string(root.path().join("broker-pid")).ok()
-                );
-            }
+            result = ready => result.unwrap(),
+            result = &mut mutation => panic!("store finished before cancellation: {result:?}"),
         }
         mutation.abort();
-        let _ = mutation.await;
-        assert!(tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            storage.retrieve("fixture", "key")
+        assert!(mutation.await.unwrap_err().is_cancelled());
+        // The detached write must retain the key until the real broker
+        // deadline expires. Observe its gate directly so a second broker
+        // timeout cannot satisfy this assertion.
+        assert!(gate.lock.try_lock().is_err());
+        let started = tokio::time::Instant::now();
+        let _guard = tokio::time::timeout(
+            storage.broker_timeout + Duration::from_secs(1),
+            gate.lock.lock(),
         )
         .await
-        .unwrap()
-        .is_err());
+        .expect("blocked write did not release the key after timeout");
+        assert!(started.elapsed() >= storage.broker_timeout);
     }
 
     #[tokio::test]

@@ -34,6 +34,11 @@ pub mod workflow_authoring_skill;
 /// `/loop` half mirrors the reference `isEnabled: isKairosCronEnabled` gate
 /// (loop.ts:83); `/cron` shares it so it cannot advertise a stopped scheduler.
 pub fn register_bundled_skills(reg: &mut CommandRegistry, cron_enabled: bool) {
+    register_for_host(reg, cron_enabled, false);
+}
+
+/// Build the native print catalog at registration, before user and plugin overrides.
+pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_defaults: bool) {
     // Native 2.1.295 Kbo puts workflow commands before v9's bundledSkills,
     // then builtin-plugin skills afterwards. SEe/Ws append order is retained
     // before the independent user/model invocation projections.
@@ -50,7 +55,11 @@ pub fn register_bundled_skills(reg: &mut CommandRegistry, cron_enabled: bool) {
     register_checkup_skill(reg);
     register_explain_usage_skill(reg);
     register_loop_skill(reg, cron_enabled);
-    register_lingxi_api_skill(reg);
+    if native_defaults {
+        register_claude_api_skill(reg);
+    } else {
+        register_lingxi_api_skill(reg);
+    }
     register_workflow_authoring_skill(reg);
     register_run_skill(reg);
     register_run_skill_generator_skill(reg);
@@ -83,6 +92,42 @@ fn register_commit_skill(reg: &mut CommandRegistry) {
         is_enabled: telemetry::flag_bool("tengu_cinder_relay", false),
         has_user_specified_description: true,
         argument_hint: Some("[guidance]".into()),
+        ..SlashCommand::default()
+    });
+}
+
+struct ClaudeApiPrompt;
+
+impl crate::model::BundledPromptFn for ClaudeApiPrompt {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
+    fn build(
+        &self,
+        args: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
+        let mut prompt = "Help with the Claude API or Anthropic SDK. Identify the language, installed SDK version, and selected provider from the project. Check current official Anthropic documentation for model availability, pricing and SDK signatures. Preserve the project's authentication mechanism and never print credentials. For implementation work, use the project's existing client, cover streaming and error handling where applicable, and validate with a local test.\n\n".encode_utf16().collect::<Vec<_>>();
+        prompt.extend(args.string_units("").unwrap_or_default());
+        crate::model::source_from_units(prompt)
+    }
+}
+
+fn register_claude_api_skill(reg: &mut CommandRegistry) {
+    reg.register_command(SlashCommand {
+        name: "claude-api".into(),
+        description: "Reference for the Claude API and Anthropic SDK".into(),
+        source: CommandSource::Bundled,
+        native_source: Some("built-in".into()),
+        native_type: Some(crate::model::NativeCommandType::Prompt),
+        kind: SlashCommandKind::Bundled {
+            frontmatter: CommandFrontmatter::default(),
+            prompt_fn: Some(Arc::new(ClaudeApiPrompt)),
+        },
+        loaded_from: Some("bundled".into()),
+        user_invocable: Some(true),
+        is_enabled: true,
+        has_user_specified_description: true,
         ..SlashCommand::default()
     });
 }

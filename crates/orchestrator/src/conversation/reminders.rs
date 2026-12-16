@@ -1233,7 +1233,10 @@ impl ConversationOrchestrator {
             return Ok(None);
         }
         let listing_snapshot = crate::prompt::skill_listing::preparation_snapshot(provider).await?;
-        let entries = listing_snapshot.entries.clone();
+        let mut entries = listing_snapshot.entries.clone();
+        if self.tools.native_headless_defaults() {
+            native_catalog::project_skills(&mut entries);
+        }
 
         // Build a candidate without acknowledging it. Initial ingress can still
         // be blocked or cancelled before any catalog row reaches history.
@@ -2466,6 +2469,9 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
         // a built-in, matching the inline `AgentTool` prompt's
         // `PoolSubagentSpawner::listing_entries` (built-in < user/project).
         let mut defs = agent::builtin_agent_definitions();
+        if self.tools.native_headless_defaults() {
+            native_catalog::project_agents(&mut defs);
+        }
         let built_in_types = defs
             .iter()
             .map(|definition| definition.agent_type.clone())
@@ -2475,7 +2481,15 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
         }
         // `agent.offer` filters only this model-facing projection. The
         // catalog itself remains untouched for explicit Agent dispatch.
-        let candidates = agent::agent_listing_candidates(&defs);
+        let mut candidates = agent::agent_listing_candidates(&defs);
+        if self.tools.native_headless_defaults() {
+            for entry in &mut candidates {
+                if entry.source == "built-in" && entry.listing.tools_description == "All tools" {
+                    entry.listing.tools_description = "*".into();
+                }
+            }
+            candidates.sort_by_cached_key(|entry| entry.listing.agent_type.to_lowercase());
+        }
         let mod_host = if let Some(registry) = &self.lifecycle_runtime.hook_registry {
             registry.read().await.mod_host()
         } else {

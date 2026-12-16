@@ -190,23 +190,17 @@ try {
     report.cases[mode] = checks;
     await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n');
     const differences = new Set();
-    const widerDifferences = new Set();
     for (const [lane, comparison] of Object.entries(checks)) {
       if (comparison.peerExceptIdentity) differences.add(lane + '/peer');
       for (const [key, value] of Object.entries(comparison.sdk)) if (value) differences.add(lane + '/sdk/' + key);
       for (const row of comparison.requests) {
         for (const key of ['tools', 'messages', 'system', 'mcp', 'instructions', 'results', 'bodyExceptDevice']) {
           if (!row[key]) continue;
-          // The default catalog also exposes unrelated product builtins,
-          // skills and agent listings. Keep the whole request diff in the
-          // report and independently verify every MCP definition and result.
-          const wider = mode === 'default' && ['tools', 'messages', 'bodyExceptDevice'].includes(key);
-          (wider ? widerDifferences : differences).add(lane + '/' + key);
+          differences.add(lane + '/' + key);
         }
       }
     }
-    console.log(mode, differences.size ? [...differences].join(' ') : 'MCP matched except identity and device',
-      widerDifferences.size ? 'other differences ' + [...widerDifferences].join(' ') : '');
+    console.log(mode, differences.size ? [...differences].join(' ') : 'MCP matched except identity and device');
     if (differences.size) process.exitCode = 1;
   }
   assert.equal(await hashFile(candidate), candidateHash, 'CLI changed during capture');

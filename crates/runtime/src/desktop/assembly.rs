@@ -3137,6 +3137,24 @@ pub async fn build_with_credential_stack(
     // Project approval remains scope-aware, so agent servers are not
     // incorrectly treated as `.mcp.json` candidates.
     mcp::apply_project_server_gate(&mut mcp_configs, &global_mcp_path, &cwd);
+    let native_defaults = cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli)
+        && cfg.anthropic_compatible_version.as_deref() == Some("2.1.347")
+        && !cfg.customization_gates.bare
+        && !cfg.restricted
+        && cfg
+            .restricted_tools
+            .as_deref()
+            .is_some_and(|tools| matches!(tools, [name] if name == "default"));
+    if native_defaults && !agents.iter().any(|agent| agent.agent_type == "claude") {
+        if let Some(mut fallback) = agent::builtin_agent_definitions()
+            .into_iter()
+            .find(|def| def.agent_type == "general-purpose")
+        {
+            fallback.agent_type = "claude".into();
+            fallback.when_to_use = "Catch-all for any task that doesn't fit a more specific agent. FleetView's default when no agent name is typed.".into();
+            agents.push(fallback);
+        }
+    }
     let agent_catalog = Arc::new(tokio::sync::RwLock::new(agents));
 
     // Build one concrete host MCP transport and hand the SAME `Arc` to the
@@ -5689,7 +5707,7 @@ pub async fn build_with_credential_stack(
             tx,
         )) as Arc<dyn tool_ui::ask_user_question::AskUserQuestionResolver>
     });
-    let advertise_ask_user_question = ask_user_question_resolver.is_some();
+    let advertise_ask_user_question = ask_user_question_resolver.is_some() || native_defaults;
     let computer_access_resolver = cfg.computer_access_tx.clone().map(|tx| {
         Arc::new(tool_computer_use::TuiBridgeResolver::new(tx))
             as Arc<dyn tool_computer_use::ComputerAccessResolver>
@@ -6083,6 +6101,9 @@ pub async fn build_with_credential_stack(
         } else {
             &["Bash", "Read", "Edit"]
         });
+    }
+    if native_defaults && !coordinator_mode.is_enabled() {
+        tools_inner.set_native_headless_defaults();
     }
     if cfg.restricted || cfg.restricted_tools.is_some() {
         tools_inner.set_restricted_builtin_filter(cfg.restricted_tools.as_deref());
@@ -7324,6 +7345,7 @@ pub async fn build_with_credential_stack(
     // API-key writer over the host secure prompt (tui-supplied; headless no-op).
     // M8: also wire the ChatGPT OAuth seam (`/connect chatgpt`).
     let mut reg = desktop_command_registry(
+        native_defaults,
         handle.clone(),
         &cfg.cwd,
         &cfg.lingxi_home,

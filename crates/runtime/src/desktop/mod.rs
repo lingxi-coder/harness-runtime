@@ -1991,6 +1991,7 @@ pub(super) fn resolve_workflow_session_enabled_from_effective(
 /// core handlers with their orchestrator/auth-bound implementations.
 #[must_use]
 async fn desktop_command_registry(
+    native_defaults: bool,
     handle: Arc<dyn OrchestratorHandle>,
     cwd: &std::path::Path,
     lingxi_home: &std::path::Path,
@@ -2021,7 +2022,7 @@ async fn desktop_command_registry(
     // shadow conflict.
     let cron_enabled =
         cron_scheduler_enabled(std::env::var("CLAUDE_CODE_DISABLE_CRON").ok().as_deref());
-    command_api::builtins::register_bundled_skills(&mut reg, cron_enabled);
+    command_api::builtins::bundled::register_for_host(&mut reg, cron_enabled, native_defaults);
     register_core_batch_1(&mut reg, handle.clone());
     register_core_batch_2(&mut reg, handle.clone());
     register_core_batch_4(&mut reg, handle.clone());

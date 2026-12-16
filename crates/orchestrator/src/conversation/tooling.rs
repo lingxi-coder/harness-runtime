@@ -950,6 +950,9 @@ impl ConversationOrchestrator {
         if headless {
             for (tool, definition) in tools.iter().zip(&mut wire) {
                 tool.project_headless_wire(self.config.bare, &prompt_options, definition);
+                if self.tools.native_headless_defaults() && self.tools.is_registered_builtin(tool) {
+                    native_catalog::project_builtin(definition);
+                }
             }
         }
         // Supply resource defaults to the same pass that publishes Mod

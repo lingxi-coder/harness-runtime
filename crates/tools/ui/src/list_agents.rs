@@ -290,8 +290,9 @@ impl Tool for ListAgentsTool {
         100_000
     }
 
-    fn is_enabled(&self, _: &ToolStaticContext) -> bool {
-        lingxi_core::host::live_sessions::cross_session_messaging_enabled()
+    fn is_enabled(&self, ctx: &ToolStaticContext) -> bool {
+        ctx.feature_flags.get("native_headless_defaults") == Some(&true)
+            || lingxi_core::host::live_sessions::cross_session_messaging_enabled()
     }
 
     fn is_read_only(&self, _: &Utf16JsonProjection) -> bool {

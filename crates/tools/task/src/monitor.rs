@@ -958,10 +958,13 @@ impl Tool for MonitorTool {
         )
     }
 
-    fn is_enabled(&self, _ctx: &ToolStaticContext) -> bool {
-        // PARITY: 2.1.263 `isEnabled(){return QI()&&Ys()}`
-        // (`src_168769646.js` @12008) — default OFF.
-        amber_sentinel_enabled() && shell_available()
+    fn is_enabled(&self, ctx: &ToolStaticContext) -> bool {
+        let enabled = if ctx.feature_flags.get("native_headless_defaults") == Some(&true) {
+            telemetry::flag_bool(AMBER_SENTINEL_FLAG, true)
+        } else {
+            amber_sentinel_enabled()
+        };
+        enabled && shell_available()
     }
 
     fn should_defer(&self) -> bool {

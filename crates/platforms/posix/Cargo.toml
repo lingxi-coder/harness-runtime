@@ -41,6 +41,7 @@ bytes = "1"
 base64 = "0.22"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.13"
 # Axum + tokio TcpListener for the MCP WebSocket roundtrip integration test
 # (`tests/mcp_ws_test.rs`). `ws` enables the WebSocketUpgrade extractor.
