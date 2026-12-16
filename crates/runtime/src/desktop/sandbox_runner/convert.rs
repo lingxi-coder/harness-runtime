@@ -115,7 +115,7 @@ pub fn to_runtime_config(engine: &EngineConfig) -> RuntimeConfig {
         allow_unix_sockets: some_if_nonempty(net.allow_unix_sockets.clone()),
         allow_all_unix_sockets: Some(net.allow_all_unix_sockets),
         allow_local_binding: Some(net.allow_local_binding),
-        allow_mach_lookup: None,
+        allow_mach_lookup: some_if_nonempty(net.allow_mach_lookup.clone()),
         http_proxy_port: net.http_proxy_port,
         socks_proxy_port: net.socks_proxy_port,
         mitm_proxy: None,
@@ -124,6 +124,7 @@ pub fn to_runtime_config(engine: &EngineConfig) -> RuntimeConfig {
     };
 
     let filesystem = FilesystemConfig {
+        disabled: fs.disabled,
         deny_read: fs.deny_read.clone(),
         allow_read: some_if_nonempty(fs.allow_read.clone()),
         allow_write: fs.allow_write.clone(),
@@ -216,6 +217,22 @@ mod tests {
             enable_weaker_network_isolation: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn sandbox_trusted_filesystem_and_mach_config() {
+        let mut cfg = engine_full();
+        assert!(to_runtime_config(&cfg).network.allow_mach_lookup.is_none());
+        cfg.filesystem.disabled = true;
+        cfg.network.allow_mach_lookup = vec!["com.example.*".into()];
+        let mapped = to_runtime_config(&cfg);
+        assert!(mapped.filesystem.disabled);
+        assert_eq!(
+            mapped.network.allow_mach_lookup,
+            Some(cfg.network.allow_mach_lookup.clone())
+        );
+        cfg.network.allow_mach_lookup = vec!["bad.*.entry".into()];
+        assert!(to_runtime_config(&cfg).validate().is_err());
     }
 
     #[test]

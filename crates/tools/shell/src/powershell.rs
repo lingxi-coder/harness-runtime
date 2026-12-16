@@ -342,6 +342,13 @@ impl Tool for PowerShellTool {
             &sandbox_runtime,
             workspace.clone(),
         );
+        let wrapped = matches!(&decision, SandboxDecision::Sandbox { .. });
+        let runner = if wrapped {
+            self.ctx.sandbox_runner.execution()
+        } else {
+            None
+        };
+        let runner = runner.as_ref().unwrap_or(&self.ctx.sandbox_runner);
         let final_cmd = match decision {
             // HP-6: `sandbox.credentials` holds on the unsandboxed path too —
             // see the same arm in `bash.rs` for why `excludedCommands` and
@@ -358,9 +365,7 @@ impl Tool for PowerShellTool {
                 // Rooted at the directory the command runs in, like Bash.
                 let bin_shell = bin.display().to_string();
                 let rooted_runtime = self.ctx.sandbox_runtime_at(&run_dir, sandbox_scope);
-                match self
-                    .ctx
-                    .sandbox_runner
+                match runner
                     .wrap(
                         &cmd_str,
                         &rooted_runtime,
@@ -382,8 +387,12 @@ impl Tool for PowerShellTool {
         };
 
         let pcmd = SbxCommand {
-            command: bin.display().to_string(),
-            args: vec!["-Command".into(), final_cmd],
+            command: if wrapped {
+                "/bin/sh".into()
+            } else {
+                bin.display().to_string()
+            },
+            args: vec![if wrapped { "-c" } else { "-Command" }.into(), final_cmd],
             cwd: Some(run_dir.clone()),
             env: HashMap::new(),
             timeout: Some(Duration::from_millis(timeout_ms)),
@@ -397,7 +406,9 @@ impl Tool for PowerShellTool {
         let run_result = self.ctx.process.run(&sandboxed).await;
         // The wrapped command has finished: tear down any per-command sandbox
         // state. No-op for the default `LegacyWrapRunner`.
-        self.ctx.sandbox_runner.cleanup_after_command().await;
+        if wrapped {
+            runner.cleanup_after_command().await;
+        }
         match run_result {
             Ok(out) => {
                 // OTEL `claude_code.commit.count` / `claude_code.pull_request.count`

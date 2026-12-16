@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use rcgen::{
     CertificateParams, DnType, ExtendedKeyUsagePurpose, Ia5String, IsCa, KeyPair, KeyUsagePurpose,
-    SanType, SerialNumber, PKCS_RSA_SHA256,
+    SanType, PKCS_RSA_SHA256,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -22,7 +22,8 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use time::{Duration, OffsetDateTime};
 
-use crate::mitm_ca::{Leaf, MitmCa};
+use crate::mitm_ca::{random_serial, Leaf, MitmCa};
+use std::sync::Mutex;
 
 /// Errors from leaf minting / `ServerConfig` construction.
 #[derive(Debug)]
@@ -44,10 +45,68 @@ impl std::fmt::Display for LeafError {
 
 impl std::error::Error for LeafError {}
 
+// Only the host index is shared across names. Key generation, PEM parsing
+// and publication are serialized per host, never under the index lock.
+const MAX_HOSTS: usize = 256;
+type Slot = Arc<Mutex<Option<Identity>>>;
+
+#[derive(Default)]
+pub(crate) struct HostCache {
+    entries: std::collections::HashMap<String, (std::time::Instant, Slot)>,
+}
+
+impl HostCache {
+    fn slot(&mut self, host: &str) -> Result<Slot, LeafError> {
+        let now = std::time::Instant::now();
+        if let Some((used, slot)) = self.entries.get_mut(host) {
+            *used = now;
+            return Ok(slot.clone());
+        }
+        if self.entries.len() >= MAX_HOSTS {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, (_, slot))| Arc::strong_count(slot) == 1)
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(key, _)| key.clone())
+                .ok_or_else(|| LeafError::Mint("all certificate cache slots are busy".into()))?;
+            self.entries.remove(&oldest);
+        }
+        let slot = Slot::default();
+        self.entries.insert(host.to_owned(), (now, slot.clone()));
+        Ok(slot)
+    }
+}
+
+struct Identity {
+    leaf: Leaf,
+    expires: OffsetDateTime,
+    config: Option<Arc<rustls::ServerConfig>>,
+    key: Option<Arc<CertifiedKey>>,
+}
+
+fn with_identity<T>(
+    ca: &MitmCa,
+    host: &str,
+    read: impl FnOnce(&mut Identity) -> Result<T, LeafError>,
+) -> Result<T, LeafError> {
+    let slot = ca.hosts.lock().expect("host index poisoned").slot(host)?;
+    let mut state = slot.lock().expect("host identity poisoned");
+    let now = OffsetDateTime::now_utc();
+    if state
+        .as_ref()
+        .is_none_or(|entry| entry.expires <= now + Duration::minutes(1))
+    {
+        // A failed mint leaves the slot retryable and never serves stale material.
+        *state = None;
+        *state = Some(mint_identity(ca, host)?);
+    }
+    read(state.as_mut().expect("identity initialized"))
+}
+
 /// Mint (or return cached) an RSA-2048 leaf cert for `hostname`, signed by `ca`.
 ///
-/// The cache lives on [`MitmCa::leaf_certs`](crate::mitm_ca::MitmCa). The
-/// returned [`Leaf::cert_pem`] is the leaf PEM concatenated with the CA PEM (the
+/// The CA caches the leaf with its derived TLS objects. The returned [`Leaf::cert_pem`] is the leaf PEM concatenated with the CA PEM (the
 /// full chain), exactly as `mintLeafCert` does.
 ///
 /// The leaf has: serial = 16 random bytes (high bit cleared); validity
@@ -68,24 +127,23 @@ impl std::error::Error for LeafError {}
 ///
 /// Returns [`LeafError::Mint`] if RSA keygen, key encoding, or CA signing fails.
 pub fn mint_leaf_cert(ca: &MitmCa, hostname: &str) -> Result<Leaf, LeafError> {
-    if let Some(cached) = ca
-        .leaf_certs
-        .lock()
-        .expect("leaf_certs mutex poisoned")
-        .get(hostname)
-    {
-        return Ok(cached.clone());
-    }
+    with_identity(ca, hostname, |entry| Ok(entry.leaf.clone()))
+}
 
+fn mint_identity(ca: &MitmCa, hostname: &str) -> Result<Identity, LeafError> {
     let leaf_key = KeyPair::generate_for(&PKCS_RSA_SHA256)
         .map_err(|err| LeafError::Mint(format!("[mitm-leaf] RSA keygen failed: {err}")))?;
     let key_pem = leaf_key.serialize_pem();
 
     let not_before = OffsetDateTime::now_utc() - Duration::days(1);
     let mut params = CertificateParams::default();
-    params.serial_number = Some(SerialNumber::from(random_serial()));
+    params.serial_number = Some(random_serial().map_err(LeafError::Mint)?);
     params.not_before = not_before;
-    params.not_after = clamp_validity(ca, not_before);
+    let expires = clamp_validity(ca, not_before);
+    if expires <= OffsetDateTime::now_utc() {
+        return Err(LeafError::Mint("issuer has expired".into()));
+    }
+    params.not_after = expires;
     params.distinguished_name.push(DnType::CommonName, hostname);
     // Explicit `cA:false` (critical) — matches the TS `basicConstraints cA:false`.
     // (rcgen's ExplicitNoCa also emits a leaf SKI; harmless and does not affect
@@ -109,19 +167,20 @@ pub fn mint_leaf_cert(ca: &MitmCa, hostname: &str) -> Result<Leaf, LeafError> {
         key_pem,
     };
 
-    ca.leaf_certs
-        .lock()
-        .expect("leaf_certs mutex poisoned")
-        .insert(hostname.to_string(), leaf.clone());
     tracing::debug!(target: "mitm_leaf", "[mitm-leaf] minted RSA leaf for {hostname}");
-    Ok(leaf)
+    Ok(Identity {
+        leaf,
+        expires,
+        config: None,
+        key: None,
+    })
 }
 
 /// Mint-or-cache an `Arc<rustls::ServerConfig>` for `hostname`.
 ///
 /// The Rust analogue of the TS `secureContextFor`: builds a server config from
 /// the leaf chain (leaf + CA) + leaf key, advertising `http/1.1` ALPN. The cache
-/// lives on [`MitmCa::server_configs`](crate::mitm_ca::MitmCa).
+/// lives on the CA host cache.
 ///
 /// # Errors
 ///
@@ -131,55 +190,50 @@ pub fn server_config_for(
     ca: &MitmCa,
     hostname: &str,
 ) -> Result<Arc<rustls::ServerConfig>, LeafError> {
-    if let Some(cached) = ca
-        .server_configs
-        .lock()
-        .expect("server_configs mutex poisoned")
-        .get(hostname)
-    {
-        return Ok(Arc::clone(cached));
-    }
+    with_identity(ca, hostname, |entry| {
+        if let Some(cached) = &entry.config {
+            return Ok(cached.clone());
+        }
+        let leaf = &entry.leaf;
 
-    let leaf = mint_leaf_cert(ca, hostname)?;
+        // Parse the PEM chain + key into DER for rustls. rustls-pemfile yields
+        // borrowed/owned DER; collect the full chain (leaf + CA).
+        let mut chain_reader = std::io::BufReader::new(leaf.cert_pem.as_bytes());
+        let cert_chain: Vec<CertificateDer<'static>> =
+            rustls::pki_types::CertificateDer::pem_reader_iter(&mut chain_reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| {
+                    LeafError::Config(format!("[mitm-leaf] cert parse failed: {err}"))
+                })?;
+        if cert_chain.is_empty() {
+            return Err(LeafError::Config(
+                "[mitm-leaf] empty cert chain".to_string(),
+            ));
+        }
 
-    // Parse the PEM chain + key into DER for rustls. rustls-pemfile yields
-    // borrowed/owned DER; collect the full chain (leaf + CA).
-    let mut chain_reader = std::io::BufReader::new(leaf.cert_pem.as_bytes());
-    let cert_chain: Vec<CertificateDer<'static>> =
-        rustls::pki_types::CertificateDer::pem_reader_iter(&mut chain_reader)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| LeafError::Config(format!("[mitm-leaf] cert parse failed: {err}")))?;
-    if cert_chain.is_empty() {
-        return Err(LeafError::Config(
-            "[mitm-leaf] empty cert chain".to_string(),
-        ));
-    }
+        let mut key_reader = std::io::BufReader::new(leaf.key_pem.as_bytes());
+        let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_reader(&mut key_reader)
+            .map_err(|err| LeafError::Config(format!("[mitm-leaf] key parse failed: {err}")))?;
 
-    let mut key_reader = std::io::BufReader::new(leaf.key_pem.as_bytes());
-    let key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_reader(&mut key_reader)
-        .map_err(|err| LeafError::Config(format!("[mitm-leaf] key parse failed: {err}")))?;
+        let mut config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(cert_chain, key)
+            .map_err(|err| {
+                LeafError::Config(format!("[mitm-leaf] ServerConfig build failed: {err}"))
+            })?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
 
-    let mut config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(cert_chain, key)
-        .map_err(|err| {
-            LeafError::Config(format!("[mitm-leaf] ServerConfig build failed: {err}"))
-        })?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-
-    let arc = Arc::new(config);
-    ca.server_configs
-        .lock()
-        .expect("server_configs mutex poisoned")
-        .insert(hostname.to_string(), Arc::clone(&arc));
-    Ok(arc)
+        let arc = Arc::new(config);
+        entry.config = Some(arc.clone());
+        Ok(arc)
+    })
 }
 
 /// Mint-or-cache an `Arc<rustls::sign::CertifiedKey>` for `hostname`.
 ///
 /// The SNI-resolution primitive used by [`MitmCertResolver`]: builds a
 /// [`CertifiedKey`] (leaf+CA chain DER + an RSA-PKCS1 [`rustls::sign::SigningKey`])
-/// from the minted leaf, caching it on [`MitmCa::cert_keys`](crate::mitm_ca::MitmCa).
+/// from the minted leaf, caching it on the CA host cache.
 /// This is the per-connection analogue of the TS `secureContextFor` consumed by
 /// node's `SNICallback`.
 ///
@@ -188,43 +242,40 @@ pub fn server_config_for(
 /// Returns [`LeafError`] if leaf minting fails, the PEM chain/key cannot be
 /// parsed to DER, or the RSA key cannot be loaded into a `rustls` signing key.
 pub fn certified_key_for(ca: &MitmCa, hostname: &str) -> Result<Arc<CertifiedKey>, LeafError> {
-    if let Some(cached) = ca
-        .cert_keys
-        .lock()
-        .expect("cert_keys mutex poisoned")
-        .get(hostname)
-    {
-        return Ok(Arc::clone(cached));
-    }
+    with_identity(ca, hostname, |entry| {
+        if let Some(cached) = &entry.key {
+            return Ok(cached.clone());
+        }
+        let leaf = &entry.leaf;
 
-    let leaf = mint_leaf_cert(ca, hostname)?;
+        let mut chain_reader = std::io::BufReader::new(leaf.cert_pem.as_bytes());
+        let cert_chain: Vec<CertificateDer<'static>> =
+            rustls::pki_types::CertificateDer::pem_reader_iter(&mut chain_reader)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| {
+                    LeafError::Config(format!("[mitm-leaf] cert parse failed: {err}"))
+                })?;
+        if cert_chain.is_empty() {
+            return Err(LeafError::Config(
+                "[mitm-leaf] empty cert chain".to_string(),
+            ));
+        }
 
-    let mut chain_reader = std::io::BufReader::new(leaf.cert_pem.as_bytes());
-    let cert_chain: Vec<CertificateDer<'static>> =
-        rustls::pki_types::CertificateDer::pem_reader_iter(&mut chain_reader)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| LeafError::Config(format!("[mitm-leaf] cert parse failed: {err}")))?;
-    if cert_chain.is_empty() {
-        return Err(LeafError::Config(
-            "[mitm-leaf] empty cert chain".to_string(),
-        ));
-    }
+        let mut key_reader = std::io::BufReader::new(leaf.key_pem.as_bytes());
+        let key_der: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_reader(&mut key_reader)
+            .map_err(|err| LeafError::Config(format!("[mitm-leaf] key parse failed: {err}")))?;
 
-    let mut key_reader = std::io::BufReader::new(leaf.key_pem.as_bytes());
-    let key_der: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_reader(&mut key_reader)
-        .map_err(|err| LeafError::Config(format!("[mitm-leaf] key parse failed: {err}")))?;
+        // Sign with the ring provider (matching rustls 0.22's default provider), so
+        // the resolver and the rest of the stack share one crypto backend.
+        let signing_key =
+            rustls::crypto::ring::sign::any_supported_type(&key_der).map_err(|err| {
+                LeafError::Config(format!("[mitm-leaf] load signing key failed: {err}"))
+            })?;
 
-    // Sign with the ring provider (matching rustls 0.22's default provider), so
-    // the resolver and the rest of the stack share one crypto backend.
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key_der)
-        .map_err(|err| LeafError::Config(format!("[mitm-leaf] load signing key failed: {err}")))?;
-
-    let certified = Arc::new(CertifiedKey::new(cert_chain, signing_key));
-    ca.cert_keys
-        .lock()
-        .expect("cert_keys mutex poisoned")
-        .insert(hostname.to_string(), Arc::clone(&certified));
-    Ok(certified)
+        let certified = Arc::new(CertifiedKey::new(cert_chain, signing_key));
+        entry.key = Some(certified.clone());
+        Ok(certified)
+    })
 }
 
 /// A `rustls` [`ResolvesServerCert`] that mints a per-host leaf on demand from
@@ -308,23 +359,6 @@ fn clamp_validity(ca: &MitmCa, not_before: OffsetDateTime) -> OffsetDateTime {
     } else {
         max
     }
-}
-
-/// 16 CSPRNG bytes with the high bit cleared so the DER INTEGER stays positive
-/// (TS `randomSerial`). Returned as a big-endian byte vector.
-fn random_serial() -> Vec<u8> {
-    let mut bytes = [0_u8; 16];
-    if getrandom::getrandom(&mut bytes).is_err() {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let seed =
-            now.as_nanos().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u128::from(std::process::id());
-        bytes.copy_from_slice(&seed.to_be_bytes());
-    }
-    bytes[0] &= 0x7f;
-    bytes.to_vec()
 }
 
 #[cfg(test)]
@@ -434,6 +468,54 @@ mod tests {
         });
         assert!(has_ip, "SAN must be IP:1.2.3.4");
         dispose_mitm_ca(&ca);
+    }
+
+    #[test]
+    fn cache_is_bounded_and_preserves_busy_slots() {
+        let mut cache = HostCache::default();
+        let held = cache.slot("held").unwrap();
+        for i in 0..MAX_HOSTS * 2 {
+            drop(cache.slot(&format!("{i}.test")).unwrap());
+        }
+        assert_eq!(cache.entries.len(), MAX_HOSTS);
+        assert!(Arc::ptr_eq(&held, &cache.slot("held").unwrap()));
+    }
+    #[test]
+    fn concurrent_first_use_and_expiry_share_one_generation() {
+        let ca = create_mitm_ca(MitmCaOptions::default()).unwrap();
+        let host = "rotation.test";
+        let barrier = std::sync::Barrier::new(6);
+        let keys = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        certified_key_for(&ca, host).unwrap()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert!(keys.iter().all(|key| Arc::ptr_eq(&keys[0], key)));
+        let config = server_config_for(&ca, host).unwrap();
+        let leaf = mint_leaf_cert(&ca, host).unwrap();
+        with_identity(&ca, host, |entry| {
+            entry.expires = OffsetDateTime::now_utc();
+            Ok(())
+        })
+        .unwrap();
+        assert_ne!(leaf.cert_pem, mint_leaf_cert(&ca, host).unwrap().cert_pem);
+        assert!(!Arc::ptr_eq(
+            &config,
+            &server_config_for(&ca, host).unwrap()
+        ));
+        assert!(!Arc::ptr_eq(
+            &keys[0],
+            &certified_key_for(&ca, host).unwrap()
+        ));
     }
 
     /// Caching: a second mint for the same host returns the identical leaf.

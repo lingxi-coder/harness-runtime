@@ -227,6 +227,9 @@ impl BashTool {
                 ..Default::default()
             };
             let request = ClassifierOnlyReviewRequest {
+                tool_name: "Bash".to_owned(),
+                tool_input: input.clone(),
+                call_id: ctx.tool_use_id.clone(),
                 transcript: std::borrow::Cow::Borrowed(&ctx.messages),
                 action: format!("Bash({})", input.to_json_string().expect("Bash input")),
             };

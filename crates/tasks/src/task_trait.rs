@@ -284,6 +284,8 @@ pub enum TaskSpawnInput {
         /// `command` unwrapped. `command` stays the raw text so `/tasks` and
         /// the notifications keep showing what the model asked for.
         spawn_command: Option<String>,
+        /// Command lifetime and unwrapped shell preamble.
+        execution: lingxi_core::host::task_registry::MonitorExecution,
         /// Optional deadline; `None` is session-persistent.
         timeout: Option<std::time::Duration>,
         /// Working directory inherited from the tool invocation.

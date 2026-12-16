@@ -19,12 +19,11 @@
 //!
 //! The TS uses plain `Map`s for the leaf/secure-context caches. The Rust proxy
 //! shares one [`MitmCa`] across async tasks, so the caches are wrapped in
-//! [`Mutex`] (see [`MitmCa::leaf_certs`] / [`MitmCa::server_configs`]).
+//! per-host locks, scoped to this CA.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose,
@@ -62,6 +61,7 @@ pub struct MitmCaOptions {
 /// certificates, the CA's own PEMs, and the on-disk paths the trust env vars
 /// point at.
 pub struct MitmCa {
+    temporary_directory: Option<TemporaryDirectory>,
     /// On-disk path of the CA certificate PEM (`ca.crt` for ephemeral CAs).
     pub cert_path: PathBuf,
     /// On-disk path of the CA private key PEM (`ca.key` for ephemeral CAs).
@@ -82,17 +82,16 @@ pub struct MitmCa {
     pub(crate) ca_cert: Certificate,
     /// The rcgen signing key (wraps the RSA key with the SHA-256 algorithm).
     pub(crate) signing_key: KeyPair,
-    /// Per-host minted-leaf cache (TS `ca.leafCerts`). Keyed by hostname.
-    pub(crate) leaf_certs: Mutex<HashMap<String, Leaf>>,
-    /// Per-host `rustls::ServerConfig` cache (the Rust analogue of the TS
-    /// `ca.secureContexts` `SNICallback` cache). Keyed by hostname.
-    pub(crate) server_configs: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
-    /// Per-host `rustls::sign::CertifiedKey` cache, keyed by hostname. This is
-    /// the SNI-resolution cache for the P6b `MitmCertResolver` (the Rust
-    /// analogue of node `tls.createServer`'s `SNICallback` secure-context map):
-    /// one minted leaf chain + signing key per host, resolved live from the
-    /// `ClientHello` SNI.
-    pub(crate) cert_keys: Mutex<HashMap<String, Arc<rustls::sign::CertifiedKey>>>,
+    pub(crate) hosts: Mutex<crate::mitm_leaf::HostCache>,
+    pub(crate) upstream: crate::tls_terminate::ConnectorCache,
+}
+
+impl MitmCa {
+    /// Force a fresh native trust-store read on the next upstream request.
+    /// Otherwise the snapshot is refreshed after at most 60 seconds.
+    pub async fn invalidate_upstream_trust(&self) {
+        self.upstream.invalidate().await;
+    }
 }
 
 impl std::fmt::Debug for MitmCa {
@@ -159,13 +158,25 @@ pub fn create_mitm_ca(opts: MitmCaOptions) -> Result<MitmCa, MitmCaError> {
 /// Mirrors the TS `disposeMitmCA`: best-effort `rm -rf` of `dirname(certPath)`;
 /// failures are swallowed (logged at warn level in the TS).
 pub fn dispose_mitm_ca(ca: &MitmCa) {
-    if !ca.ephemeral {
-        return;
+    if let Some(dir) = &ca.temporary_directory {
+        dir.cleanup();
     }
-    if let Some(dir) = ca.cert_path.parent() {
-        if let Err(err) = std::fs::remove_dir_all(dir) {
-            tracing::warn!(target: "mitm_ca", "[mitm-ca] cleanup failed: {err}");
-        }
+}
+
+struct TemporaryDirectory(std::path::PathBuf, std::sync::Once);
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+impl TemporaryDirectory {
+    fn cleanup(&self) {
+        self.1.call_once(|| {
+            let dir = &self.0;
+            if let Err(err) = std::fs::remove_dir_all(dir) {
+                tracing::warn!(target: "mitm_ca", "[mitm-ca] cleanup failed: {err}");
+            }
+        });
     }
 }
 
@@ -236,11 +247,11 @@ fn load_ca(cert_path: &Path, key_path: &Path) -> Result<MitmCa, MitmCaError> {
         cert_pem,
         key_pem,
         ephemeral: false,
+        temporary_directory: None,
         ca_cert,
         signing_key,
-        leaf_certs: Mutex::new(HashMap::new()),
-        server_configs: Mutex::new(HashMap::new()),
-        cert_keys: Mutex::new(HashMap::new()),
+        hosts: Default::default(),
+        upstream: Default::default(),
     })
 }
 
@@ -252,7 +263,7 @@ fn generate_ephemeral_ca() -> Result<MitmCa, MitmCaError> {
 
     let now = OffsetDateTime::now_utc();
     let mut params = CertificateParams::default();
-    params.serial_number = Some(SerialNumber::from(random_serial()));
+    params.serial_number = Some(random_serial().map_err(MitmCaError::Generate)?);
     params.not_before = now - Duration::days(1);
     params.not_after = now + Duration::days(825);
     // Subject == issuer (self-signed).
@@ -278,7 +289,8 @@ fn generate_ephemeral_ca() -> Result<MitmCa, MitmCaError> {
 
     // Write to disk so trust env vars can point at a real path. The temp dir is
     // CSPRNG-named + 0700 (mkdtemp parity); ca.crt 0644, ca.key 0600.
-    let dir = make_secure_temp_dir()?;
+    let temporary_directory = TemporaryDirectory(make_secure_temp_dir()?, std::sync::Once::new());
+    let dir = &temporary_directory.0;
     let cert_path = dir.join("ca.crt");
     let key_path = dir.join("ca.key");
     write_with_mode(&cert_path, cert_pem.as_bytes(), 0o644)?;
@@ -292,32 +304,26 @@ fn generate_ephemeral_ca() -> Result<MitmCa, MitmCaError> {
         cert_pem,
         key_pem,
         ephemeral: true,
+        temporary_directory: Some(temporary_directory),
         ca_cert,
         signing_key,
-        leaf_certs: Mutex::new(HashMap::new()),
-        server_configs: Mutex::new(HashMap::new()),
-        cert_keys: Mutex::new(HashMap::new()),
+        hosts: Default::default(),
+        upstream: Default::default(),
     })
 }
 
 /// 16 CSPRNG bytes with the high bit cleared so the DER INTEGER stays positive
 /// (TS `randomSerial`). Returned as a big-endian byte vector for
 /// [`rcgen::SerialNumber`].
-fn random_serial() -> Vec<u8> {
+pub(crate) fn random_serial() -> Result<SerialNumber, String> {
     let mut bytes = [0_u8; 16];
-    // getrandom is the kernel CSPRNG; on the (extremely rare) failure fall back
-    // to a clock/pid mix so we never panic.
-    if getrandom::getrandom(&mut bytes).is_err() {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let seed =
-            now.as_nanos().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u128::from(std::process::id());
-        bytes.copy_from_slice(&seed.to_be_bytes());
-    }
+    getrandom::getrandom(&mut bytes)
+        .map_err(|err| format!("certificate serial generation failed: {err}"))?;
     bytes[0] &= 0x7f;
-    bytes.to_vec()
+    if bytes == [0; 16] {
+        bytes[15] = 1;
+    }
+    Ok(SerialNumber::from(bytes.to_vec()))
 }
 
 /// Create a CSPRNG-named `0700` directory under [`std::env::temp_dir`], the
@@ -394,6 +400,24 @@ mod tests {
 
     /// Ephemeral CA generates, writes both files with the right modes, the cert
     /// parses as a v3 CA with the right CN, and the temp dir is 0700.
+    #[test]
+    fn serial_numbers_are_positive_and_distinct() {
+        let first = random_serial().unwrap().to_bytes();
+        assert_eq!(first.len(), 16);
+        assert_eq!(first[0] & 0x80, 0);
+        assert!(first.iter().any(|byte| *byte != 0));
+        assert_ne!(first, random_serial().unwrap().to_bytes());
+    }
+
+    #[test]
+    fn sandbox_unpublished_ephemeral_ca_is_reclaimed() {
+        let ca = create_mitm_ca(MitmCaOptions::default()).unwrap();
+        let dir = ca.cert_path.parent().unwrap().to_owned();
+        assert!(dir.exists());
+        drop(ca);
+        assert!(!dir.exists());
+    }
+
     #[test]
     fn ephemeral_ca_generates_and_writes_files() {
         let ca = create_mitm_ca(MitmCaOptions::default()).expect("generate ephemeral CA");

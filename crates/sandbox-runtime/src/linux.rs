@@ -45,7 +45,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use crate::env::Platform;
-use crate::fs_args::{generate_filesystem_args, ReadConfig, WriteConfig};
+use crate::fs_args::{checked_filesystem_args, ReadConfig, WriteConfig};
 
 /// `isExecutable(p)` (`linux-sandbox-utils.js:285-296`): is `p` executable by
 /// the current process (`access(p, X_OK)`).
@@ -370,18 +370,13 @@ pub fn build_sandbox_command(
     ];
 
     // apply-seccomp runs after socat so socat can still create Unix sockets.
-    let inner_script = if let Some(prefix) = apply_seccomp_prefix {
-        let apply_seccomp_cmd = format!("{prefix}{}", shjoin([shell_path, "-c", user_command]));
-        let mut lines: Vec<String> = socat_commands.to_vec();
-        lines.push(apply_seccomp_cmd);
-        lines.join("\n")
-    } else {
-        let mut lines: Vec<String> = socat_commands.to_vec();
-        lines.push(format!("eval {}", shjoin([user_command])));
-        lines.join("\n")
-    };
-
-    format!("{shell_path} -c {}", shjoin([inner_script.as_str()]))
+    let mut lines = socat_commands.to_vec();
+    lines.push(format!(
+        "{}{}",
+        apply_seccomp_prefix.unwrap_or_default(),
+        shjoin([shell_path, "-c", user_command])
+    ));
+    format!("/bin/sh -c {}", shquote(&lines.join("\n")))
 }
 
 /// A live `socat` network-namespace bridge: two host-side `socat` children
@@ -402,6 +397,9 @@ pub struct LinuxBridge {
     pub socks_proxy_port: u16,
     http_child: Option<Child>,
     socks_child: Option<Child>,
+    // Keep private copies so changes to the public display paths cannot
+    // redirect cleanup. Take them once, after both children have exited.
+    owned_sockets: Option<[PathBuf; 2]>,
 }
 
 impl LinuxBridge {
@@ -416,6 +414,25 @@ impl LinuxBridge {
         }
         self.http_child = None;
         self.socks_child = None;
+        if let Some(paths) = self.owned_sockets.take() {
+            for path in paths {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    fn ready(&mut self) -> io::Result<bool> {
+        for child in [&mut self.http_child, &mut self.socks_child] {
+            if child
+                .as_mut()
+                .expect("bridge started")
+                .try_wait()?
+                .is_some()
+            {
+                return Err(io::Error::other("Linux bridge process died unexpectedly"));
+            }
+        }
+        Ok(self.http_socket_path.exists() && self.socks_socket_path.exists())
     }
 }
 
@@ -439,6 +456,50 @@ pub fn initialize_linux_network_bridge(
     socks_proxy_port: u16,
     socat_path: Option<&str>,
 ) -> io::Result<LinuxBridge> {
+    let mut bridge = start_bridge(http_proxy_port, socks_proxy_port, socat_path)?;
+    for delay in [0, 100, 200, 300] {
+        if bridge.ready()? {
+            return Ok(bridge);
+        }
+        std::thread::sleep(Duration::from_millis(delay));
+    }
+    finish_bridge(bridge)
+}
+
+#[cfg(feature = "proxy")]
+pub(crate) async fn initialize_bridge_async(
+    http: u16,
+    socks: u16,
+    path: Option<String>,
+) -> io::Result<LinuxBridge> {
+    let mut bridge =
+        tokio::task::spawn_blocking(move || start_bridge(http, socks, path.as_deref()))
+            .await
+            .map_err(io::Error::other)??;
+    for delay in [0, 100, 200, 300] {
+        if bridge.ready()? {
+            return Ok(bridge);
+        }
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    finish_bridge(bridge)
+}
+
+fn finish_bridge(mut bridge: LinuxBridge) -> io::Result<LinuxBridge> {
+    if bridge.ready()? {
+        Ok(bridge)
+    } else {
+        Err(io::Error::other(
+            "Failed to create bridge sockets after 5 attempts",
+        ))
+    }
+}
+
+fn start_bridge(
+    http_proxy_port: u16,
+    socks_proxy_port: u16,
+    socat_path: Option<&str>,
+) -> io::Result<LinuxBridge> {
     let socat = socat_path.unwrap_or("socat");
     let socket_id = random_hex_8();
     let tmp = std::env::temp_dir();
@@ -454,69 +515,33 @@ pub fn initialize_linux_network_bridge(
             .spawn()
     };
 
-    // Start HTTP bridge.
-    let http_args = host_socat_args(&http_socket_path.to_string_lossy(), http_proxy_port);
-    let mut http_child = spawn_socat(http_args).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("Failed to start HTTP bridge process: {e}"),
-        )
-    })?;
-
-    // Start SOCKS bridge; tear down HTTP on failure.
-    let socks_args = host_socat_args(&socks_socket_path.to_string_lossy(), socks_proxy_port);
-    let socks_child = match spawn_socat(socks_args) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = http_child.kill();
-            let _ = http_child.wait();
-            return Err(io::Error::new(
-                e.kind(),
-                format!("Failed to start SOCKS bridge process: {e}"),
-            ));
-        }
-    };
-    let mut socks_child = socks_child;
-
-    // Wait for both sockets to be ready (5 attempts, sleep i*100ms).
-    let max_attempts: u32 = 5;
-    let mut ready = false;
-    for i in 0..max_attempts {
-        // A died child means the bridge cannot work — bail and clean up.
-        let http_dead = matches!(http_child.try_wait(), Ok(Some(_)) | Err(_));
-        let socks_dead = matches!(socks_child.try_wait(), Ok(Some(_)) | Err(_));
-        if http_dead || socks_dead {
-            kill_both(&mut http_child, &mut socks_child);
-            return Err(io::Error::other("Linux bridge process died unexpectedly"));
-        }
-        if http_socket_path.exists() && socks_socket_path.exists() {
-            ready = true;
-            break;
-        }
-        if i == max_attempts - 1 {
-            kill_both(&mut http_child, &mut socks_child);
-            return Err(io::Error::other(format!(
-                "Failed to create bridge sockets after {max_attempts} attempts"
-            )));
-        }
-        std::thread::sleep(Duration::from_millis(u64::from(i) * 100));
-    }
-
-    if !ready {
-        kill_both(&mut http_child, &mut socks_child);
-        return Err(io::Error::other(format!(
-            "Failed to create bridge sockets after {max_attempts} attempts"
-        )));
-    }
-
-    Ok(LinuxBridge {
+    let mut bridge = LinuxBridge {
+        owned_sockets: Some([http_socket_path.clone(), socks_socket_path.clone()]),
         http_socket_path,
         socks_socket_path,
         http_proxy_port,
         socks_proxy_port,
-        http_child: Some(http_child),
-        socks_child: Some(socks_child),
-    })
+        http_child: None,
+        socks_child: None,
+    };
+    let http_args = host_socat_args(&bridge.http_socket_path.to_string_lossy(), http_proxy_port);
+    bridge.http_child = Some(spawn_socat(http_args).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Failed to start HTTP bridge process: {e}"),
+        )
+    })?);
+    let socks_args = host_socat_args(
+        &bridge.socks_socket_path.to_string_lossy(),
+        socks_proxy_port,
+    );
+    bridge.socks_child = Some(spawn_socat(socks_args).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Failed to start SOCKS bridge process: {e}"),
+        )
+    })?);
+    Ok(bridge)
 }
 
 /// Parameters for [`wrap_command_with_sandbox_linux`] — a 1:1 mirror of the TS
@@ -708,15 +733,19 @@ pub fn wrap_command_with_sandbox_linux(
         push_network_args(&mut bwrap_args, params)?;
     }
 
+    let shell_name = params.bin_shell.unwrap_or("bash");
+    let shell = which_sync(shell_name)
+        .ok_or_else(|| io::Error::other(format!("Shell '{shell_name}' not found in PATH")))?;
+    let shell = shell.to_string_lossy().into_owned();
     // ===== FILESYSTEM RESTRICTIONS =====
-    let (fs_args, mount_points) = generate_filesystem_args(
+    let (fs_args, mount_points) = checked_filesystem_args(
         params.read_config,
         params.write_config,
         params.ripgrep_cmd,
         params.mandatory_deny_search_depth,
         params.allow_git_config,
         params.cwd,
-    );
+    )?;
     bwrap_args.extend(fs_args);
 
     // Always bind /dev.
@@ -736,12 +765,8 @@ pub fn wrap_command_with_sandbox_linux(
     }
 
     // ===== COMMAND =====
-    let shell_name = params.bin_shell.unwrap_or("bash");
-    let shell = which_sync(shell_name)
-        .ok_or_else(|| io::Error::other(format!("Shell '{shell_name}' not found in PATH")))?;
-    let shell = shell.to_string_lossy().into_owned();
     bwrap_args.push("--".into());
-    bwrap_args.push(shell.clone());
+    bwrap_args.push("/bin/sh".into());
     bwrap_args.push("-c".into());
 
     let final_cmd = if params.needs_network_restriction
@@ -759,7 +784,7 @@ pub fn wrap_command_with_sandbox_linux(
     } else if let Some(prefix) = apply_seccomp_prefix.as_deref() {
         format!("{prefix}{}", shjoin([shell.as_str(), "-c", params.command]))
     } else {
-        params.command.to_string()
+        shjoin([shell.as_str(), "-c", params.command])
     };
     bwrap_args.push(final_cmd);
 
@@ -769,15 +794,6 @@ pub fn wrap_command_with_sandbox_linux(
     let wrapped = shjoin(full);
 
     Ok((wrapped, mount_points))
-}
-
-/// SIGTERM both children, ignoring errors (the TS `process.kill(pid, SIGTERM)`
-/// in `try {} catch {}`).
-fn kill_both(http: &mut Child, socks: &mut Child) {
-    let _ = http.kill();
-    let _ = http.wait();
-    let _ = socks.kill();
-    let _ = socks.wait();
 }
 
 /// 8 CSPRNG bytes as lowercase hex (`randomBytes(8).toString('hex')`). The
@@ -1016,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn build_sandbox_command_no_seccomp_eval_branch_byte_exact() {
+    fn build_sandbox_command_no_seccomp_explicit_shell_byte_exact() {
         let cmd = build_sandbox_command(
             "/tmp/claude-http-abc.sock",
             "/tmp/claude-socks-abc.sock",
@@ -1025,9 +1041,34 @@ mod tests {
             "/bin/bash",
             Some("/usr/bin/socat"),
         );
-        let expected_inner = "/usr/bin/socat TCP-LISTEN:3128,fork,reuseaddr UNIX-CONNECT:/tmp/claude-http-abc.sock >/dev/null 2>&1 &\n/usr/bin/socat TCP-LISTEN:1080,fork,reuseaddr UNIX-CONNECT:/tmp/claude-socks-abc.sock >/dev/null 2>&1 &\ntrap \"kill %1 %2 2>/dev/null; exit\" EXIT\neval 'echo hi'";
-        let expected = format!("/bin/bash -c {}", shjoin([expected_inner]));
+        let expected_inner = "/usr/bin/socat TCP-LISTEN:3128,fork,reuseaddr UNIX-CONNECT:/tmp/claude-http-abc.sock >/dev/null 2>&1 &\n/usr/bin/socat TCP-LISTEN:1080,fork,reuseaddr UNIX-CONNECT:/tmp/claude-socks-abc.sock >/dev/null 2>&1 &\ntrap \"kill %1 %2 2>/dev/null; exit\" EXIT\n/bin/bash -c 'echo hi'";
+        let expected = format!("/bin/sh -c {}", shjoin([expected_inner]));
         assert_eq!(cmd, expected);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn sandbox_bridge_preserves_inner_payload_as_one_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let shell = tmp.path().join("mock pwsh");
+        std::fs::write(&shell, "#!/bin/sh\nprintf '%s' \"$2\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let payload = "Write-Output 'a b'\nWrite-Output \"$env:TEST_MARKER\"";
+        let cmd = build_sandbox_command(
+            "/tmp/h",
+            "/tmp/s",
+            payload,
+            None,
+            shell.to_str().unwrap(),
+            Some("/usr/bin/true"),
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, payload.as_bytes());
     }
 
     #[test]
@@ -1052,7 +1093,7 @@ mod tests {
              /usr/bin/socat TCP-LISTEN:1080,fork,reuseaddr UNIX-CONNECT:/tmp/s.sock >/dev/null 2>&1 &\n\
              trap \"kill %1 %2 2>/dev/null; exit\" EXIT\n{wrapped}"
         );
-        let expected = format!("/bin/bash -c {}", shjoin([expected_inner.as_str()]));
+        let expected = format!("/bin/sh -c {}", shjoin([expected_inner.as_str()]));
         assert_eq!(cmd, expected);
         // It is the seccomp branch, NOT the eval branch.
         assert!(cmd.contains("/opt/apply-seccomp"), "cmd: {cmd}");
@@ -1069,7 +1110,7 @@ mod tests {
             "",   // empty shell -> bash
             None, // no socat -> "socat"
         );
-        assert!(cmd.starts_with("bash -c "));
+        assert!(cmd.starts_with("/bin/sh -c "));
         assert!(cmd.contains("socat TCP-LISTEN:3128,fork,reuseaddr UNIX-CONNECT:/tmp/h.sock"));
         assert!(cmd.contains("socat TCP-LISTEN:1080,fork,reuseaddr UNIX-CONNECT:/tmp/s.sock"));
     }
@@ -1105,6 +1146,55 @@ mod tests {
         assert!(bridge.http_socket_path.exists(), "http socket created");
         assert!(bridge.socks_socket_path.exists(), "socks socket created");
         drop(bridge); // teardown SIGTERMs both children (must not panic/hang)
+    }
+
+    #[cfg(all(unix, feature = "proxy"))]
+    #[tokio::test]
+    async fn cancelled_bridge_start_removes_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("mock-socat");
+        let log = helper.with_extension("path");
+        std::fs::write(
+            &helper,
+            r#"#!/bin/sh
+case "$1" in
+  *claude-http-*) path=$(printf '%s' "$1" | cut -d: -f2 | cut -d, -f1)
+    : > "$path"
+    printf '%s' "$path" > "$0.path" ;;
+esac
+exec /bin/sleep 10
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let task = tokio::spawn(initialize_bridge_async(
+            8080,
+            8081,
+            Some(helper.to_string_lossy().into()),
+        ));
+        let path = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(path) = fs::read_to_string(&log) {
+                    if !path.is_empty() {
+                        break PathBuf::from(path);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(path.exists());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

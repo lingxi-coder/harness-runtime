@@ -29,6 +29,11 @@ pub struct SandboxCommandViolations {
 /// via `Arc`.
 #[async_trait::async_trait]
 pub trait SandboxRunner: Send + Sync {
+    /// A command-scoped handle sharing the session proxies. Keep alive until exit.
+    fn execution(&self) -> Option<Arc<dyn SandboxRunner>> {
+        None
+    }
+
     /// Whether this backend can isolate a reviewed Bash network list.
     fn supports_command_domains(&self) -> bool {
         false
@@ -95,10 +100,20 @@ impl SandboxRunner for LegacyWrapRunner {
         command: &str,
         cfg: &SandboxRuntimeConfig,
         platform: Platform,
-        _bin_shell: Option<&str>,
+        bin_shell: Option<&str>,
         cwd: Option<&Path>,
     ) -> Result<String, SandboxWrapError> {
-        sandbox::wrap::wrap_with_sandbox_at(command, cfg, platform, cwd)
+        // This backend always starts /bin/sh inside the wrapper.
+        let unset = sandbox::credentials::unset_prefix(&cfg.credential_deny_env);
+        let command = if let Some(shell) =
+            bin_shell.filter(|_| sandbox::credentials::is_powershell(bin_shell))
+        {
+            let quote = |value: &str| format!("'{}'", value.replace('\'', "'\"'\"'"));
+            format!("{unset}exec {} -Command {}", quote(shell), quote(command))
+        } else {
+            format!("{unset}{command}")
+        };
+        sandbox::wrap::wrap_with_sandbox_at(&command, cfg, platform, cwd)
     }
 }
 

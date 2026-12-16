@@ -184,6 +184,31 @@ pub struct McpTaskRegistration {
     pub creator_agent_id: Option<crate::types::AgentId>,
 }
 
+/// Process-local resources retained until the monitor worker exits.
+#[derive(Clone, Default)]
+pub struct MonitorExecution {
+    /// Shell preamble for an unconfined process, independent of audit state.
+    pub preamble: String,
+    /// Keep the execution scope alive without coupling core to tool-api.
+    pub guard: Option<std::sync::Arc<dyn Send + Sync>>,
+}
+impl std::fmt::Debug for MonitorExecution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MonitorExecution")
+    }
+}
+impl PartialEq for MonitorExecution {
+    fn eq(&self, other: &Self) -> bool {
+        self.preamble == other.preamble
+            && match (&self.guard, &other.guard) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+}
+impl Eq for MonitorExecution {}
+
 /// Launch input for a background stdout event monitor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MonitorRegistration {
@@ -210,6 +235,9 @@ pub struct MonitorRegistration {
     /// `None` ⇒ spawn `command` unwrapped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_command: Option<String>,
+    /// Local execution context.
+    #[serde(skip)]
+    pub execution: MonitorExecution,
     /// Originating assistant tool-use id, when available.
     pub tool_use_id: Option<String>,
     /// Creator ownership used to defer a resting parent's notification.
@@ -233,6 +261,7 @@ impl Default for MonitorRegistration {
             persistent: false,
             cwd: None,
             spawn_command: None,
+            execution: Default::default(),
             tool_use_id: None,
             creator_teammate_name: None,
             creator_team_name: None,

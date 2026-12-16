@@ -831,15 +831,50 @@ fn prefix_matches(prefix: &str, candidate: &str) -> bool {
 /// Behavior is byte-identical to the two inline dispatches it replaces.
 #[must_use]
 pub fn matches_excluded_pattern(pattern: &str, candidate: &str) -> bool {
-    match parse_shell_rule(pattern) {
-        ShellRule::Prefix(p) => candidate == p || candidate.starts_with(&format!("{p} ")),
-        ShellRule::Exact(e) => candidate == e,
-        ShellRule::Wildcard(w) => {
-            // 2.1.211 excluded-commands check uses `cxt` (whitespace-normalized,
-            // case-sensitive): `case"wildcard":if(cxt(u.pattern,d))return!0`.
-            crate::shell_rule_matching::match_wildcard_pattern_ex(&w, candidate, false, true)
+    matches_excluded_rule(&parse_shell_rule(pattern), candidate)
+}
+
+fn matches_excluded_rule(rule: &ShellRule, candidate: &str) -> bool {
+    match rule {
+        ShellRule::Prefix(prefix) => candidate
+            .strip_prefix(prefix.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
+        ShellRule::Exact(exact) => candidate == exact,
+        ShellRule::Wildcard(pattern) => {
+            crate::shell_rule_matching::match_wildcard_pattern_ex(pattern, candidate, false, true)
         }
     }
+}
+
+/// Whether an excluded command occurs anywhere in a compound shell command.
+/// Execution and permission checks must agree on wrapper stripping and matching.
+#[must_use]
+pub fn contains_excluded_command(command: &str, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    // Parse lazily to keep first-match short circuiting. Every later candidate
+    // reuses the parsed rules from the first complete miss.
+    let mut rules = Vec::new();
+    for subcommand in split_command(command) {
+        for candidate in strip_env_and_wrappers_fixedpoint(&subcommand) {
+            if rules.is_empty() {
+                for pattern in excluded {
+                    let rule = parse_shell_rule(pattern);
+                    if matches_excluded_rule(&rule, &candidate) {
+                        return true;
+                    }
+                    rules.push(rule);
+                }
+            } else if rules
+                .iter()
+                .any(|rule| matches_excluded_rule(rule, &candidate))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// DENY/ASK aggregation: does `rule_content` match ANY subcommand of `command`

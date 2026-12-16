@@ -1311,16 +1311,30 @@ impl Tool for MonitorTool {
             // consumed.
             self.ctx.cwd(),
         );
+        let mut execution = lingxi_core::host::task_registry::MonitorExecution::default();
         let spawn_command = match decision {
-            sandbox::decision::SandboxDecision::NoSandbox => None,
+            sandbox::decision::SandboxDecision::NoSandbox => {
+                execution.preamble = sandbox::credentials::unset_prefix_for_shell(
+                    &sandbox_runtime.credential_deny_env,
+                    Some("bash"),
+                );
+                None
+            }
             sandbox::decision::SandboxDecision::Sandbox { .. } => {
                 let shell = lingxi_core::host::shell_support::resolve_shell_path().to_string();
-                match self
+                let runner = self
                     .ctx
                     .sandbox_runner
+                    .execution()
+                    .unwrap_or_else(|| self.ctx.sandbox_runner.clone());
+                execution.guard = Some(std::sync::Arc::new(runner.clone()));
+                let rooted = self
+                    .ctx
+                    .sandbox_runtime_at(&cwd, sandbox::root::SandboxRootScope::Session);
+                match runner
                     .wrap(
                         &command,
-                        &sandbox_runtime,
+                        &rooted,
                         self.ctx.platform,
                         Some(&shell),
                         Some(cwd.as_path()),
@@ -1346,6 +1360,7 @@ impl Tool for MonitorTool {
             .spawn_monitor(MonitorRegistration {
                 command: command_source,
                 spawn_command,
+                execution,
                 description,
                 timeout_ms: timeout_field,
                 persistent,
@@ -1772,6 +1787,7 @@ mod tests {
                 ctx.task_registry = Some(registry.clone());
                 ctx.sandbox_available = available;
                 ctx.sandbox_runtime.enabled = available;
+                ctx.sandbox_runtime.credential_deny_env = vec!["TEST_MARKER".into()];
                 let mut call_ctx = fresh_ctx();
                 call_ctx.cwd = Some(monitor_cwd);
                 MonitorTool::new(ctx)
@@ -1788,6 +1804,11 @@ mod tests {
                     .unwrap()
                     .clone()
                     .expect("the registration");
+                if available {
+                    assert!(reg.execution.guard.is_some());
+                } else {
+                    assert!(reg.execution.preamble.contains("unset TEST_MARKER"));
+                }
                 (reg.command, reg.spawn_command)
             }
         };

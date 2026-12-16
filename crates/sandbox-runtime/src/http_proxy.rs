@@ -44,7 +44,7 @@ use crate::parent_proxy::{
 };
 use crate::request_filter::{decide_and_respond, FilterOutcome, FilterRequestFn};
 use crate::tls_terminate::{peek_client_hello, terminate_and_forward, TlsTarget};
-use crate::violation_store::{SandboxViolationStore, Violation};
+use crate::violation_store::{record_network_violation, SandboxViolationStore};
 
 /// Options for the forward proxy server.
 ///
@@ -143,26 +143,36 @@ type ProxyBody = BoxBody<Bytes, hyper::Error>;
 /// raw stream. Errors are logged-and-dropped (a single bad connection never
 /// brings the loop down), matching the Node server's per-socket error handling.
 pub async fn serve(listener: TcpListener, options: Arc<ProxyOptions>) {
-    loop {
-        let Ok((client, _peer)) = listener.accept().await else {
-            continue;
-        };
-        let options = Arc::clone(&options);
-        tokio::spawn(async move {
-            let io = TokioIo::new(client);
-            let service = service_fn(move |req: Request<Incoming>| {
-                let options = Arc::clone(&options);
-                async move { Ok::<_, hyper::Error>(handle(req, options).await) }
-            });
-            if let Err(e) = http1::Builder::new()
-                .serve_connection(io, service)
-                .with_upgrades()
-                .await
-            {
-                tracing::debug!(error = %e, "proxy connection ended");
-            }
-        });
-    }
+    crate::manager::serve_group(async move {
+        let slots = Arc::new(tokio::sync::Semaphore::new(
+            crate::manager::MAX_PROXY_CLIENTS,
+        ));
+        loop {
+            let Ok((client, _peer)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            let options = Arc::clone(&options);
+            crate::manager::admit_client(&slots, async move {
+                let io = TokioIo::new(client);
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let options = Arc::clone(&options);
+                    async move { Ok::<_, hyper::Error>(handle(req, options).await) }
+                });
+                if let Err(e) = http1::Builder::new()
+                    .timer(hyper_util::rt::TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(30))
+                    .serve_connection(io, service)
+                    .with_upgrades()
+                    .await
+                {
+                    tracing::debug!(error = %e, "proxy connection ended");
+                }
+            })
+            .await;
+        }
+    })
+    .await
 }
 
 /// Dispatch a single request to the CONNECT or plain-HTTP handler.
@@ -206,14 +216,6 @@ fn full_body(s: &str) -> ProxyBody {
         .boxed()
 }
 
-fn format_host_port(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
 fn decode_authenticated_command(
     headers: &http::HeaderMap,
     proxy_auth_token: Option<&str>,
@@ -233,33 +235,6 @@ fn decode_authenticated_command(
         return None;
     }
     username.strip_prefix("srt.").map(ToString::to_string)
-}
-
-fn record_network_violation(
-    options: &ProxyOptions,
-    encoded_command: Option<String>,
-    host: &str,
-    port: u16,
-    reason: &str,
-) {
-    let Some(store) = options.violation_store.as_ref() else {
-        return;
-    };
-    let Some(encoded_command) = encoded_command else {
-        return;
-    };
-    let line = format!(
-        "deny network-outbound {} ({reason})",
-        format_host_port(host, port)
-    );
-    store.add_violation(Violation {
-        encoded_command,
-        line: Some(line),
-        host: Some(host.to_string()),
-        port: Some(port),
-        operation: Some("connect".into()),
-        ..Default::default()
-    });
 }
 
 // ─────────────────────────────── CONNECT ───────────────────────────────
@@ -294,7 +269,13 @@ async fn handle_connect(
     let decision =
         filter_network_request_with_ask_decision(port, &hostname, &net, options.ask.as_ref()).await;
     if let Some(reason) = decision.denied_reason() {
-        record_network_violation(options, encoded_command, &hostname, port, reason);
+        record_network_violation(
+            options.violation_store.as_deref(),
+            encoded_command,
+            &hostname,
+            port,
+            reason,
+        );
         tracing::debug!(%hostname, port, "CONNECT blocked by allowlist");
         return blocked_by_allowlist();
     }
@@ -315,7 +296,7 @@ async fn handle_connect(
     let options = Arc::clone(options);
     // Upgrade happens after we return the 200; spawn the tunnel task that awaits
     // the upgraded client stream and dials the upstream.
-    tokio::spawn(async move {
+    crate::manager::spawn_connection(async move {
         if let Err(e) = run_connect_tunnel(req, hostname, port, parent_url, options).await {
             tracing::debug!(error = %e, "CONNECT tunnel ended");
         }
@@ -446,7 +427,13 @@ async fn handle_plain(req: Request<Incoming>, options: &Arc<ProxyOptions>) -> Re
     let decision =
         filter_network_request_with_ask_decision(port, &hostname, &net, options.ask.as_ref()).await;
     if let Some(reason) = decision.denied_reason() {
-        record_network_violation(options, encoded_command, &hostname, port, reason);
+        record_network_violation(
+            options.violation_store.as_deref(),
+            encoded_command,
+            &hostname,
+            port,
+            reason,
+        );
         tracing::debug!(%hostname, port, "HTTP request blocked by allowlist");
         return blocked_by_allowlist();
     }
@@ -478,24 +465,17 @@ async fn handle_plain(req: Request<Incoming>, options: &Arc<ProxyOptions>) -> Re
     // Run the per-request filter (applies to plain HTTP too). On deny → 403;
     // on allow → the (buffered) body to forward.
     let (parts, body) = req.into_parts();
-    let body_to_forward: Full<Bytes> = if let Some(filter) = options.filter_request.as_ref() {
+    let body_to_forward: ProxyBody = if let Some(filter) = options.filter_request.as_ref() {
         match decide_and_respond(filter, &abs_url, &method, &parts.headers, body).await {
-            FilterOutcome::Allow(b) => b,
+            FilterOutcome::Allow(b) => b.map_err(|never| match never {}).boxed(),
             FilterOutcome::Deny(resp) => {
                 let (p, b) = resp.into_parts();
                 return Response::from_parts(p, b.map_err(|never| match never {}).boxed());
             }
         }
     } else {
-        // No filter: collect the body to forward verbatim. (A faithful
-        // streaming forward without buffering is possible but the parent/direct
-        // request builders below take a unified `Full<Bytes>` body; buffering
-        // here keeps the forward path uniform. Loopback-only exposure makes the
-        // buffer acceptable.)
-        match body.collect().await {
-            Ok(c) => Full::new(c.to_bytes()),
-            Err(_) => return status_only(StatusCode::BAD_GATEWAY),
-        }
+        // Let Hyper pull frames as the upstream socket becomes writable.
+        body.boxed()
     };
 
     // Route: parent-proxy (set + not bypassed) > direct.
@@ -529,7 +509,7 @@ async fn forward_direct(
     method: &Method,
     path_and_query: &str,
     fwd_headers: Vec<(String, String)>,
-    body: Full<Bytes>,
+    body: ProxyBody,
 ) -> Response<ProxyBody> {
     let Ok(stream) = dial_direct(hostname, port).await else {
         return bad_gateway();
@@ -545,7 +525,7 @@ async fn forward_via_parent(
     method: &Method,
     abs_url: &str,
     mut fwd_headers: Vec<(String, String)>,
-    body: Full<Bytes>,
+    body: ProxyBody,
 ) -> Response<ProxyBody> {
     let parent_host = crate::host::strip_brackets(parent_url.host_str().unwrap_or(""));
     let parent_port = parent_url
@@ -579,13 +559,13 @@ async fn send_upstream(
     method: &Method,
     request_target: &str,
     fwd_headers: Vec<(String, String)>,
-    body: Full<Bytes>,
+    body: ProxyBody,
 ) -> Response<ProxyBody> {
     let io = TokioIo::new(stream);
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake(io).await else {
         return bad_gateway();
     };
-    tokio::spawn(async move {
+    crate::manager::spawn_connection(async move {
         if let Err(e) = conn.with_upgrades().await {
             tracing::debug!(error = %e, "upstream connection ended");
         }
@@ -601,9 +581,7 @@ async fn send_upstream(
         return bad_gateway();
     };
 
-    let Ok(Ok(resp)) =
-        tokio::time::timeout(Duration::from_secs(30), sender.send_request(upstream_req)).await
-    else {
+    let Some(resp) = send_with_idle_timeout(&mut sender, upstream_req).await else {
         return bad_gateway();
     };
 
@@ -621,6 +599,47 @@ async fn send_upstream(
         out = out.header(k, v);
     }
     out.body(body.boxed()).unwrap_or_else(|_| bad_gateway())
+}
+
+// Streaming starts the upstream request before the client finishes uploading.
+// Only count a stall towards the response deadline, not the whole upload.
+pub(crate) async fn send_with_idle_timeout(
+    sender: &mut hyper::client::conn::http1::SendRequest<ProxyBody>,
+    req: Request<ProxyBody>,
+) -> Option<Response<Incoming>> {
+    use hyper::body::Body;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let idle = Duration::from_secs(30);
+    if req.body().is_end_stream() {
+        return tokio::time::timeout(idle, sender.send_request(req))
+            .await
+            .ok()?
+            .ok();
+    }
+    let start = tokio::time::Instant::now();
+    let progress = Arc::new(AtomicU64::new(0));
+    let marker = progress.clone();
+    let req = req.map(|body| {
+        body.map_frame(move |frame| {
+            if frame.data_ref().is_some_and(|data| !data.is_empty()) {
+                marker.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+            }
+            frame
+        })
+        .boxed()
+    });
+    let response = sender.send_request(req);
+    tokio::pin!(response);
+    loop {
+        let last = start + Duration::from_millis(progress.load(Ordering::Relaxed));
+        let deadline = last + idle;
+        if deadline <= tokio::time::Instant::now() {
+            return None;
+        }
+        if let Ok(result) = tokio::time::timeout_at(deadline, &mut response).await {
+            return result.ok();
+        }
+    }
 }
 
 /// `502 Bad Gateway` with the byte-exact body the TS reference sends
@@ -898,6 +917,47 @@ mod tests {
             buf.extend_from_slice(&chunk[..n]);
         }
         buf
+    }
+
+    #[tokio::test]
+    async fn plain_upload_reaches_origin_before_client_finishes() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = origin.local_addr().unwrap();
+        let proxy = start_proxy(opts(NetworkConfig {
+            allowed_domains: vec!["127.0.0.1".into()],
+            ..Default::default()
+        }))
+        .await;
+        let mut client = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
+        client
+            .write_all(
+                format!(
+                    "POST http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 6\r\n\r\nabc"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut upstream = tokio::time::timeout(Duration::from_secs(3), async {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let mut received = Vec::new();
+            while !received.ends_with(b"abc") {
+                let mut buf = [0; 512];
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                received.extend_from_slice(&buf[..n]);
+            }
+            stream
+        })
+        .await
+        .expect("first chunk must arrive before the rest of the upload");
+        client.write_all(b"def").await.unwrap();
+        let mut end = [0; 3];
+        tokio::time::timeout(Duration::from_secs(3), upstream.read_exact(&mut end))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&end, b"def");
     }
 
     #[tokio::test]

@@ -112,16 +112,43 @@ struct RunnerState {
     active_net: Option<(Vec<String>, Vec<String>)>,
     /// Structural key of the active config — a change forces reset + re-init.
     last_full_key: Option<u64>,
-    /// Mount points returned by the last `wrap_with_sandbox` (Linux bwrap
-    /// artifacts; always empty on macOS), cleaned by [`cleanup_after_command`].
-    mount_points: Vec<PathBuf>,
+}
+
+// Destination paths may overlap across sessions and command-domain managers.
+#[derive(Default)]
+struct Execution {
+    paths: Vec<PathBuf>,
+    identity: Option<String>,
+}
+static OWNERS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+impl Drop for Execution {
+    fn drop(&mut self) {
+        if self.paths.is_empty() {
+            return;
+        }
+        let mut counts = OWNERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for path in &self.paths {
+            if let Some(count) = counts.get_mut(path) {
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(path);
+                    cleanup_bwrap_mount_points(std::slice::from_ref(path));
+                }
+            }
+        }
+    }
 }
 
 /// The live [`tool_api::SandboxRunner`] backed by a per-session
 /// [`SandboxManager`]. Cheap to construct; the manager is brought up lazily on
 /// the first [`wrap`](SandboxRunner::wrap).
 pub struct SandboxRuntimeRunner {
-    state: Mutex<RunnerState>,
+    state: std::sync::Arc<Mutex<RunnerState>>,
+    resources: std::sync::Mutex<Execution>,
+    scoped: bool,
     ask_callback: Option<AskFn>,
     // This child has no interactive fallback and no reviewed exceptions.
     deny_unmatched: std::sync::Mutex<Option<std::sync::Arc<Self>>>,
@@ -143,8 +170,10 @@ impl SandboxRuntimeRunner {
                 manager: None,
                 active_net: None,
                 last_full_key: None,
-                mount_points: Vec::new(),
-            }),
+            })
+            .into(),
+            resources: Default::default(),
+            scoped: false,
             deny_unmatched: Default::default(),
             ask_callback: None,
         }
@@ -159,8 +188,10 @@ impl SandboxRuntimeRunner {
                 manager: None,
                 active_net: None,
                 last_full_key: None,
-                mount_points: Vec::new(),
-            }),
+            })
+            .into(),
+            resources: Default::default(),
+            scoped: false,
             deny_unmatched: Default::default(),
             ask_callback: Some(ask_callback),
         }
@@ -188,6 +219,15 @@ fn shell_startup_diagnostic(line: &str) -> bool {
 
 #[async_trait]
 impl tool_api::SandboxRunner for SandboxRuntimeRunner {
+    fn execution(&self) -> Option<std::sync::Arc<dyn tool_api::SandboxRunner>> {
+        Some(std::sync::Arc::new(Self {
+            state: self.state.clone(),
+            resources: Default::default(),
+            scoped: true,
+            ask_callback: self.ask_callback.clone(),
+            deny_unmatched: Default::default(),
+        }))
+    }
     fn supports_command_domains(&self) -> bool {
         true
     }
@@ -228,7 +268,7 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
 
         let mut state = self.state.lock().await;
 
-        if state.manager.is_none() {
+        if state.manager.is_none() || state.last_full_key != Some(key) {
             // ── Lazy first init ──
             let mut m = SandboxManager::new();
             m.initialize(
@@ -239,19 +279,6 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
             .await
             .map_err(map_err)?;
             state.manager = Some(m);
-            state.last_full_key = Some(key);
-            state.active_net = Some(net.clone());
-        } else if state.last_full_key != Some(key) {
-            // ── Structural change → reset + re-init ──
-            let m = state.manager.as_mut().expect("manager checked Some");
-            m.reset_and_wait().await;
-            m.initialize(
-                rt.clone(),
-                self.ask_callback.clone(),
-                self.ask_callback.is_some(),
-            )
-            .await
-            .map_err(map_err)?;
             state.last_full_key = Some(key);
             state.active_net = Some(net.clone());
         } else if state.active_net.as_ref() != Some(&net) {
@@ -276,22 +303,63 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         // shared with the PowerShell tool, which has no `unset`.
         let unset =
             sandbox::credentials::unset_prefix_for_shell(&cfg.credential_deny_env, bin_shell);
-        let command: std::borrow::Cow<'_, str> = if unset.is_empty() {
-            std::borrow::Cow::Borrowed(command)
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let actual = if self.scoped {
+            // The proxy encodes only the first 100 characters. Both POSIX and pwsh
+            // accept a comment line, including before a credential filter.
+            format!(
+                "# sandbox-{}\n{unset}{command}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )
         } else {
-            std::borrow::Cow::Owned(format!("{unset}{command}"))
+            format!("{unset}{command}")
         };
-        let (wrapped, mounts) = m
-            .wrap_with_sandbox(&command, bin_shell, Some(&rt), cwd_s)
+        let mut execution = self
+            .resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Only Linux builds host mount points. Cover the interval from
+        // inspecting existing destinations to acquiring references for them.
+        let mut owners = cfg!(target_os = "linux").then(|| {
+            OWNERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        let (wrapped, mut mounts) = m
+            .wrap_with_sandbox(&actual, bin_shell, Some(&rt), cwd_s)
             .map_err(map_err)?;
-        state.mount_points = mounts;
+        if let Some(counts) = owners.as_mut() {
+            // A preceding command can already have materialized the first
+            // missing component. In that case bwrap reuses it as an ancestor.
+            for path in counts.keys() {
+                if !mounts.contains(path)
+                    && (mounts.iter().any(|child| child.starts_with(path))
+                        || rt
+                            .filesystem
+                            .deny_write
+                            .iter()
+                            .any(|child| Path::new(child).starts_with(path)))
+                {
+                    mounts.push(path.clone());
+                }
+            }
+            for path in &mounts {
+                *counts.entry(path.clone()).or_default() += 1;
+            }
+        }
+        execution.paths.extend(mounts);
+        execution.identity = Some(actual);
         Ok(wrapped)
     }
 
     async fn cleanup_after_command(&self) {
-        let mut state = self.state.lock().await;
-        cleanup_bwrap_mount_points(&state.mount_points);
-        state.mount_points.clear();
+        // A background exit sink may still hold a scoped handle.
+        if !self.scoped {
+            *self
+                .resources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Execution::default();
+        }
     }
 
     async fn reset(&self) {
@@ -307,7 +375,6 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         state.manager = None;
         state.active_net = None;
         state.last_full_key = None;
-        state.mount_points.clear();
     }
 
     async fn command_violations(
@@ -315,10 +382,15 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         command: &str,
     ) -> tool_api::sandbox_runner::SandboxCommandViolations {
         let state = self.state.lock().await;
+        let execution = self
+            .resources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let identity = execution.identity.as_deref().unwrap_or(command);
         let mut lines = state
             .manager
             .as_ref()
-            .map(|manager| manager.violation_lines_for_command(command))
+            .map(|manager| manager.violation_lines_for_command(identity))
             .unwrap_or_default();
         if cfg!(target_os = "macos") && !command.contains("kern.iossupportversion") {
             lines.retain(|line| !shell_startup_diagnostic(line));
@@ -772,7 +844,96 @@ mod tests {
         runner.reset().await;
         let state = runner.state.lock().await;
         assert!(state.manager.is_none());
-        assert!(state.mount_points.is_empty());
+        assert!(runner.resources.lock().unwrap().paths.is_empty());
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "macos")]
+    async fn sandbox_failed_replacement_keeps_previous_proxy_and_separates_executions() {
+        let runner = SandboxRuntimeRunner::new();
+        let mut cfg = cfg_with_domains(&["example.org"]);
+        cfg.credential_deny_env = vec!["TEST_MARKER".into()];
+        let first = runner.execution().unwrap();
+        let second = runner.execution().unwrap();
+        let a = first
+            .wrap("echo hi", &cfg, Platform::Mac, Some("bash"), None)
+            .await
+            .unwrap();
+        let port = runner
+            .state
+            .lock()
+            .await
+            .manager
+            .as_ref()
+            .unwrap()
+            .http_proxy_port();
+        let mut invalid = cfg.clone();
+        invalid.network.allow_mach_lookup = vec!["bad.*.entry".into()];
+        assert!(runner
+            .wrap("echo hi", &invalid, Platform::Mac, Some("bash"), None)
+            .await
+            .is_err());
+        let b = second
+            .wrap("echo hi", &cfg, Platform::Mac, Some("bash"), None)
+            .await
+            .unwrap();
+        assert_ne!(a, b);
+        let body = decode_wrapped(&a);
+        let tag = body
+            .split("# sandbox-")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        let actual = format!(
+            "# sandbox-{tag}\n{}echo hi",
+            sandbox::credentials::unset_prefix(&cfg.credential_deny_env)
+        );
+        runner
+            .state
+            .lock()
+            .await
+            .manager
+            .as_ref()
+            .unwrap()
+            .violation_store()
+            .add_violation(sandbox_runtime::Violation {
+                encoded_command: sandbox_runtime::env::encode_sandboxed_command(&actual),
+                line: Some("fixture".into()),
+                ..Default::default()
+            });
+        assert_eq!(first.command_violations("echo hi").await.lines, ["fixture"]);
+        assert!(second.command_violations("echo hi").await.lines.is_empty());
+        assert_eq!(
+            runner
+                .state
+                .lock()
+                .await
+                .manager
+                .as_ref()
+                .unwrap()
+                .http_proxy_port(),
+            port
+        );
+        runner.reset().await;
+    }
+
+    #[test]
+    fn sandbox_shared_mount_survives_until_last_execution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("empty");
+        std::fs::create_dir(&path).unwrap();
+        OWNERS.lock().unwrap().insert(path.clone(), 2);
+        let scope = || Execution {
+            paths: vec![path.clone()],
+            identity: None,
+        };
+        let (a, b) = (scope(), scope());
+        drop(b);
+        assert!(path.exists());
+        drop(a);
+        assert!(!path.exists());
     }
 
     #[tokio::test]

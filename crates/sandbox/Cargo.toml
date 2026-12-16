@@ -13,7 +13,7 @@ permission = { path = "../permission" }
 # generator) instead of duplicating a minimal template here. `sandbox-runtime`
 # is a leaf crate (no path-dep on sandbox/permission/platform-api/protocol), so this
 # introduces no dependency cycle.
-sandbox-runtime = { path = "../sandbox-runtime" }
+sandbox-runtime = { path = "../sandbox-runtime", default-features = false }
 branding.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

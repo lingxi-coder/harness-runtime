@@ -518,6 +518,12 @@ pub enum ClassifierOnlyOnBlock {
 /// report's model-supplied JSON cannot select a transcript or invent approval.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassifierOnlyReviewRequest<'a> {
+    /// Dispatch identity supplied by the host.
+    pub tool_name: String,
+    /// Exact invocation being reviewed.
+    pub tool_input: crate::types::utf16_json::Utf16JsonProjection,
+    /// Identifies this invocation even when two commands have identical input.
+    pub call_id: Option<crate::types::ToolUseId>,
     /// The child's actual conversation, never the main session's history.
     pub transcript: std::borrow::Cow<'a, [ConversationMessage]>,
     /// The tool's native classifier action serialization.

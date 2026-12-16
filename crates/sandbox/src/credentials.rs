@@ -230,6 +230,7 @@ pub struct CredentialResolution {
 #[must_use]
 pub fn resolve(credentials: &SandboxCredentials) -> CredentialResolution {
     let mut out = CredentialResolution::default();
+    let mut seen_env = std::collections::HashSet::new();
 
     for file in credentials.files.iter().flatten() {
         if file.path.trim().is_empty() {
@@ -248,8 +249,8 @@ pub fn resolve(credentials: &SandboxCredentials) -> CredentialResolution {
         let Some(name) = accept_env_name(&var.name, &mut out.degraded) else {
             continue;
         };
-        if !out.deny_env_vars.iter().any(|existing| existing == &name) {
-            out.deny_env_vars.push(name.clone());
+        if seen_env.insert(name) {
+            out.deny_env_vars.push(name.to_owned());
         }
         if var.mode == CredentialMode::Mask {
             out.degraded.push(format!(
@@ -273,8 +274,8 @@ pub fn resolve(credentials: &SandboxCredentials) -> CredentialResolution {
             let Some(name) = accept_env_name(name, &mut out.degraded) else {
                 continue;
             };
-            if !out.deny_env_vars.iter().any(|existing| existing == &name) {
-                out.deny_env_vars.push(name.clone());
+            if seen_env.insert(name) {
+                out.deny_env_vars.push(name.to_owned());
                 out.degraded.push(format!(
                     "[sandbox] AWS credential pair names '{name}', which is not in credentials.envVars; it is UNSET inside the sandbox"
                 ));
@@ -298,7 +299,7 @@ pub fn resolve(credentials: &SandboxCredentials) -> CredentialResolution {
 /// command would get the real value. That is the exact "reduces to no protection
 /// without saying so" failure this whole module exists to prevent, so the
 /// rejection has to happen where there is a channel to report it.
-fn accept_env_name(raw: &str, degraded: &mut Vec<String>) -> Option<String> {
+fn accept_env_name<'a>(raw: &'a str, degraded: &mut Vec<String>) -> Option<&'a str> {
     let name = raw.trim();
     if name.is_empty() {
         return None;
@@ -309,7 +310,7 @@ fn accept_env_name(raw: &str, degraded: &mut Vec<String>) -> Option<String> {
         ));
         return None;
     }
-    Some(name.to_string())
+    Some(name)
 }
 
 /// Is `name` a POSIX environment-variable name?
@@ -386,7 +387,8 @@ fn safe_names(names: &[String]) -> Vec<&str> {
 
 /// Does `bin_shell` name a PowerShell binary? Matched on the file name so a full
 /// path, a `.exe` suffix and a bare `pwsh` all resolve the same way.
-fn is_powershell(bin_shell: Option<&str>) -> bool {
+#[must_use]
+pub fn is_powershell(bin_shell: Option<&str>) -> bool {
     let Some(shell) = bin_shell else { return false };
     let file = shell
         .rsplit(['/', '\\'])

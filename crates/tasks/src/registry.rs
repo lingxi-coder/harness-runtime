@@ -6559,7 +6559,7 @@ fn state_for_spawn(mut base: TaskStateBase, input: &TaskSpawnInput) -> TaskState
         TaskSpawnInput::Monitor {
             command,
             source_description,
-            spawn_command: _,
+            spawn_command: _, execution:_,
             timeout: _,
             cwd: _,
             tool_use_id,

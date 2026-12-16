@@ -294,6 +294,14 @@ fn layer_setting_bool(
     layer.projection.at_pointer(pointer)?.as_bool()
 }
 
+fn managed_sandbox_enabled(layers: &[lingxi_core::settings::SettingsRawLayer]) -> Option<bool> {
+    layers
+        .iter()
+        .rev()
+        .filter(|layer| layer.source == lingxi_core::settings::tracer::Source::Managed)
+        .find_map(|layer| layer_setting_bool(layer, "/sandbox/enabled"))
+}
+
 fn managed_layer_has_filesystem_or_denied_credentials(
     layer: &lingxi_core::settings::SettingsRawLayer,
 ) -> bool {
@@ -429,6 +437,22 @@ mod sandbox_prompt_policy_tests {
             source,
             path: None,
             projection: Utf16JsonProjection::parse(json).unwrap(),
+        }
+    }
+
+    #[test]
+    fn sandbox_switch_preserves_both_managed_values() {
+        for enabled in [true, false] {
+            let managed = layer(
+                Source::Managed,
+                &format!(r#"{{"sandbox":{{"enabled":{enabled}}}}}"#),
+            );
+            let user = layer(
+                Source::User,
+                &format!(r#"{{"sandbox":{{"enabled":{}}}}}"#, !enabled),
+            );
+            assert_eq!(managed_sandbox_enabled(std::slice::from_ref(&user)), None);
+            assert_eq!(managed_sandbox_enabled(&[managed, user]), Some(enabled));
         }
     }
 
@@ -3511,6 +3535,31 @@ pub async fn build_with_credential_stack(
         }
         let relaxed =
             native_filesystem_policy_relaxed(&raw_layers, Some(sandbox_platform.as_str()), scrub);
+        runtime.filesystem.disabled = relaxed;
+        use lingxi_core::settings::tracer::Source;
+        runtime.network.allow_mach_lookup = [Source::Managed, Source::Cli, Source::User]
+            .into_iter()
+            .find_map(|source| {
+                raw_layers
+                    .iter()
+                    .rev()
+                    .filter(|layer| layer.source == source)
+                    .find_map(|layer| {
+                        let path = "/sandbox/network/allowMachLookup";
+                        let count = layer.projection.at_pointer(path)?.array_len()?;
+                        Some(
+                            (0..count)
+                                .filter_map(|i| {
+                                    layer
+                                        .projection
+                                        .string_at(&format!("{path}/{i}"))
+                                        .map(str::to_owned)
+                                })
+                                .collect(),
+                        )
+                    })
+            })
+            .unwrap_or_default();
         let mut stores = Vec::new();
         if cfg.team_invocation.is_none() {
             super::sandbox_policy::protect_host_files(
@@ -3535,6 +3584,11 @@ pub async fn build_with_credential_stack(
     };
     // Team confinement is host authority, applied AFTER the settings/policy
     // fold. A managed override may not disable or widen this invocation.
+    let managed_enabled = managed_sandbox_enabled(&sandbox_settings_layers);
+    let mut sandbox_runtime_cfg = sandbox_runtime_cfg;
+    if let Some(enabled) = managed_enabled {
+        sandbox_runtime_cfg.enabled = enabled;
+    }
     let sandbox_runtime_cfg = cfg
         .team_invocation
         .as_ref()
@@ -3578,6 +3632,8 @@ pub async fn build_with_credential_stack(
         tracing::warn!(%reason, "Sandbox disabled: commands will run WITHOUT sandboxing");
     }
 
+    let sandbox_mutable =
+        sandbox_available && cfg.team_invocation.is_none() && managed_enabled.is_none();
     let sandbox_toggle = Arc::new(std::sync::atomic::AtomicBool::new(
         sandbox_runtime_cfg.enabled,
     ));
@@ -3674,11 +3730,15 @@ pub async fn build_with_credential_stack(
             lingxi_home: cfg.lingxi_home.clone(),
         };
         let sandbox_auto_allow = permission::SandboxAutoAllowConfig::new(
-            sandbox_runtime_cfg.enabled,
+            sandbox_available && sandbox_runtime_cfg.enabled,
             sandbox_runtime_cfg.auto_allow_bash_if_sandboxed,
             sandbox_runtime_cfg.excluded_commands.clone(),
-        )
-        .with_live_toggle(sandbox_available, sandbox_toggle.clone());
+        );
+        let sandbox_auto_allow = if sandbox_mutable {
+            sandbox_auto_allow.with_live_toggle(true, sandbox_toggle.clone())
+        } else {
+            sandbox_auto_allow
+        };
         // Main-thread agent frontmatter `permissionMode` sits below explicit
         // CLI overrides but above settings `defaultMode`. An explicit CLI
         // `default` still suppresses the agent mode, so we must key off the
@@ -5059,11 +5119,10 @@ pub async fn build_with_credential_stack(
     // dynamic `/sandbox` description renders (claude-code `t`/`r`/`o`) BEFORE the
     // config is moved into `tool_ctx` below. `deps_ok` = claude-code
     // `checkDependencies().errors.length === 0` (the same `sandbox_deps` computed
-    // above drives `sandbox_available`); `false` → the warning glyph. `managed`
-    // (policy-lock) is still not modeled (default off), a documented residual.
+    // above drives `sandbox_available`), including platform eligibility.
     let sandbox_desc_auto_allow = sandbox_runtime_cfg.auto_allow_bash_if_sandboxed;
     let sandbox_desc_fallback = sandbox_runtime_cfg.are_unsandboxed_commands_allowed();
-    let sandbox_desc_deps_ok = sandbox_deps.errors.is_empty();
+    let sandbox_desc_deps_ok = sandbox_available;
     // File-tool trusted dirs = cwd FIRST, then every additional working dir
     // (settings `additionalDirectories` + `--add-dir`), expanded and deduped.
     // claude-code allows file tools (Read/Edit/Write/Glob/Grep/NotebookEdit)
@@ -5224,7 +5283,7 @@ pub async fn build_with_credential_stack(
         clock: clock.clone(),
         sandbox_runtime: sandbox_runtime_cfg,
         // (/sandbox) Live-toggle cell shared with the TUI (see above).
-        sandbox_enabled_override: Some(sandbox_toggle.clone()),
+        sandbox_enabled_override: sandbox_mutable.then(|| sandbox_toggle.clone()),
         isolated_shell: cfg
             .team_invocation
             .as_ref()

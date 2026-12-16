@@ -129,22 +129,22 @@ pub async fn decide_and_respond(
 
 /// Collect an incoming body, denying (via `Err(reason)`) if it exceeds
 /// [`MAX_TEE_BODY`] or fails to read.
-async fn collect_bounded(body: Incoming) -> Result<Bytes, String> {
-    // `Limited` would error past the cap; we want a faithful deny *reason*, so
-    // we collect and check the length (the collected size is bounded by the
-    // upstream connection's own limits in practice; for a hostile unbounded
-    // body this still buffers up to the point of the length check on each
-    // frame — acceptable for the sandbox's loopback-only exposure).
-    let collected = match body.collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) => return Err(format!("malformed request body: {e}")),
-    };
-    if collected.len() > MAX_TEE_BODY {
-        return Err(format!(
-            "request body exceeds filter buffer cap ({MAX_TEE_BODY} bytes)"
-        ));
-    }
-    Ok(collected)
+async fn collect_bounded<B>(body: B) -> Result<Bytes, String>
+where
+    B: hyper::body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    http_body_util::Limited::new(body, MAX_TEE_BODY)
+        .collect()
+        .await
+        .map(|body| body.to_bytes())
+        .map_err(|error| {
+            if error.is::<http_body_util::LengthLimitError>() {
+                format!("request body exceeds filter buffer cap ({MAX_TEE_BODY} bytes)")
+            } else {
+                format!("malformed request body: {error}")
+            }
+        })
 }
 
 /// Build the byte-exact 403 deny response (request-filter.js:78-90): status 403,
@@ -215,6 +215,39 @@ mod tests {
                 }
             }) as Pin<Box<dyn Future<Output = Decision> + Send>>
         })
+    }
+
+    #[tokio::test]
+    async fn limit_is_enforced_before_end_of_stream() {
+        let bytes = Bytes::from(vec![0; MAX_TEE_BODY]);
+        assert_eq!(
+            collect_bounded(Full::new(bytes.clone()))
+                .await
+                .unwrap()
+                .len(),
+            MAX_TEE_BODY
+        );
+        struct Frames(std::array::IntoIter<Bytes, 2>);
+        impl hyper::body::Body for Frames {
+            type Data = Bytes;
+            type Error = std::convert::Infallible;
+            fn poll_frame(
+                mut self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>>
+            {
+                let data = self
+                    .0
+                    .next()
+                    .expect("reader polled after exceeding the cap");
+                std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(data))))
+            }
+        }
+        let body = Frames([bytes, Bytes::from_static(b"x")].into_iter());
+        assert_eq!(
+            collect_bounded(body).await.unwrap_err(),
+            format!("request body exceeds filter buffer cap ({MAX_TEE_BODY} bytes)")
+        );
     }
 
     async fn body_bytes(full: Full<Bytes>) -> Bytes {

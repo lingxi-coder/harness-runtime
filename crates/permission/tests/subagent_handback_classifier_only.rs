@@ -73,6 +73,9 @@ impl LoopPermissionClassifier for ScriptedQueries {
             .lock()
             .unwrap()
             .push(ClassifierOnlyReviewRequest {
+                tool_name: request.tool_name.clone(),
+                tool_input: request.tool_input.clone(),
+                call_id: request.call_id.clone(),
                 transcript: std::borrow::Cow::Owned(request.transcript.to_vec()),
                 action: request.action.clone(),
             });
@@ -129,6 +132,9 @@ fn rule(source: PermissionRuleSource, behavior: PermissionBehavior, name: &str) 
 
 fn request() -> ClassifierOnlyReviewRequest<'static> {
     ClassifierOnlyReviewRequest {
+        tool_name: "SubagentHandback".into(),
+        tool_input: lingxi_core::types::utf16_json::Utf16JsonProjection::parse("null").unwrap(),
+        call_id: None,
         transcript: vec![lingxi_core::types::ConversationMessage::user(
             lingxi_core::types::MessageId::new(),
             "child task instructions".into(),

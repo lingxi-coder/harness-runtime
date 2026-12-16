@@ -390,9 +390,21 @@ impl ShellRunner for PromptShellRunner {
             &self.sandbox_runtime,
             self.workspace.clone(),
         );
+        let wrapped = matches!(&decision, SandboxDecision::Sandbox { .. });
+        let runner = if wrapped {
+            self.sandbox_runner.execution()
+        } else {
+            None
+        };
+        let runner = runner.as_ref().unwrap_or(&self.sandbox_runner);
         let inner = match decision {
-            // No sandbox: run the (extglob-guarded) command unchanged.
-            SandboxDecision::NoSandbox => spawn_cmd,
+            SandboxDecision::NoSandbox => format!(
+                "{}{spawn_cmd}",
+                sandbox::credentials::unset_prefix_for_shell(
+                    &self.sandbox_runtime.credential_deny_env,
+                    Some(shell_path)
+                )
+            ),
             // Wrap the command string for the sandbox; on failure surface a
             // `ShellRunError` (the TS `errorMessage(e)` generic path) so the
             // command does NOT run. Bash splits this into two arms purely to emit
@@ -411,8 +423,7 @@ impl ShellRunner for PromptShellRunner {
                     &self.workspace,
                     sandbox::root::SandboxRootScope::Session,
                 );
-                match self
-                    .sandbox_runner
+                match runner
                     .wrap(
                         &spawn_cmd,
                         &rooted_runtime,
@@ -473,7 +484,9 @@ impl ShellRunner for PromptShellRunner {
                 .bypass_with_audit(pcmd, "prompt_shell_expansion")
         };
         if cancellation.is_cancelled() {
-            self.sandbox_runner.cleanup_after_command().await;
+            if wrapped {
+                runner.cleanup_after_command().await;
+            }
             return Err(ShellRunError {
                 stdout: String::new(),
                 stderr: String::new(),
@@ -495,7 +508,9 @@ impl ShellRunner for PromptShellRunner {
         .await;
         // The wrapped command has finished and been joined: tear down any
         // per-command sandbox state. No-op for the default `LegacyWrapRunner`.
-        self.sandbox_runner.cleanup_after_command().await;
+        if wrapped {
+            runner.cleanup_after_command().await;
+        }
         if let Err(error) = &run_result {
             if self.side_chat
                 && error
@@ -2631,6 +2646,31 @@ mod tests {
         assert_eq!(
             *sandbox.last_network.lock().unwrap(),
             Some(mobile_linux_api::NetworkPolicy::Disabled)
+        );
+    }
+
+    #[tokio::test]
+    async fn sandbox_disabled_skill_still_removes_denied_variables() {
+        let mut ctx = test_ctx();
+        let sandbox = Arc::new(RecordingSandbox::default());
+        ctx.sandbox = sandbox.clone();
+        ctx.process = Arc::new(RecordingProcessRunner);
+        ctx.sandbox_available = false;
+        ctx.sandbox_runtime.credential_deny_env = vec!["TEST_MARKER".into()];
+        let expansion = build_prompt_shell_provider(&ctx).build(&[], None);
+        expansion
+            .runner
+            .run(
+                &Utf16JsonProjection::from("echo ok"),
+                None,
+                lingxi_core::host::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let args = sandbox.last_process_args.lock().unwrap().clone().unwrap();
+        assert!(
+            args.last().unwrap().contains("unset TEST_MARKER"),
+            "{args:?}"
         );
     }
 

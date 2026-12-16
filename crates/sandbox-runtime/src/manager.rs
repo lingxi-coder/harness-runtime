@@ -41,7 +41,7 @@ use crate::env::{generate_proxy_auth_token, Platform};
 use crate::fs_args::{ReadConfig, WriteConfig};
 use crate::http_proxy::{serve, ProxyOptions};
 use crate::linux::{
-    check_linux_dependencies, cleanup_bwrap_mount_points, initialize_linux_network_bridge,
+    check_linux_dependencies, cleanup_bwrap_mount_points, initialize_bridge_async,
     wrap_command_with_sandbox_linux, LinuxBridge, LinuxDependencyCheck, LinuxDependencyOpts,
     WrapParams,
 };
@@ -200,11 +200,78 @@ pub struct SandboxManager {
 // Bind the listener lifetime to its owner even if initialization fails
 // between spawning the two accept loops and publishing RunningState.
 #[derive(Debug)]
-struct ProxyTask(JoinHandle<()>);
+struct ProxyTask(JoinHandle<()>, Connections);
+
+type Connections = Arc<std::sync::Mutex<Option<tokio::task::JoinSet<()>>>>;
+tokio::task_local! {
+    static CONNECTIONS: std::sync::Weak<std::sync::Mutex<Option<tokio::task::JoinSet<()>>>>;
+}
+
+// Bound accepted clients per listener. Children (including HTTP upgrades)
+// share their parent's slot so they cannot deadlock waiting for another one.
+pub(crate) const MAX_PROXY_CLIENTS: usize = 256;
+tokio::task_local! {
+    static CLIENT_SLOT: Arc<tokio::sync::OwnedSemaphorePermit>;
+}
+
+pub(crate) async fn admit_client(
+    slots: &Arc<tokio::sync::Semaphore>,
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    if let Ok(permit) = slots.clone().acquire_owned().await {
+        spawn_connection(CLIENT_SLOT.scope(Arc::new(permit), future));
+    }
+}
+
+// Nested CONNECT and upstream drivers inherit the listener's group. Weak
+// references prevent the group from owning itself through a stalled client.
+pub(crate) fn spawn_connection(future: impl std::future::Future<Output = ()> + Send + 'static) {
+    CONNECTIONS.with(|weak| {
+        if let Some(group) = weak.upgrade() {
+            let mut guard = group
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(set) = guard.as_mut() {
+                while set.try_join_next().is_some() {}
+                let task = CONNECTIONS.scope(weak.clone(), future);
+                if let Ok(slot) = CLIENT_SLOT.try_with(Arc::clone) {
+                    set.spawn(CLIENT_SLOT.scope(slot, task));
+                } else {
+                    set.spawn(task);
+                }
+            }
+        }
+    });
+}
+
+pub(crate) async fn serve_group<T>(future: impl std::future::Future<Output = T>) -> T {
+    if CONNECTIONS.try_with(|_| ()).is_ok() {
+        return future.await;
+    }
+    let group = Arc::new(std::sync::Mutex::new(Some(tokio::task::JoinSet::new())));
+    CONNECTIONS.scope(Arc::downgrade(&group), future).await
+}
+
+impl ProxyTask {
+    fn start(future: impl std::future::Future<Output = ()> + Send + 'static) -> Self {
+        let group = Arc::new(std::sync::Mutex::new(Some(tokio::task::JoinSet::new())));
+        Self(
+            tokio::spawn(CONNECTIONS.scope(Arc::downgrade(&group), future)),
+            group,
+        )
+    }
+    fn close(&self) -> Option<tokio::task::JoinSet<()>> {
+        self.0.abort();
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
 
 impl Drop for ProxyTask {
     fn drop(&mut self) {
-        self.0.abort();
+        drop(self.close());
     }
 }
 
@@ -477,8 +544,8 @@ impl SandboxManager {
                 proxy_auth_token: proxy_auth_token.clone(),
                 violation_store: Some(Arc::clone(&self.violation_store)),
             });
-            let task = tokio::spawn(async move { serve(listener, options).await });
-            (port, Some(ProxyTask(task)))
+            let task = ProxyTask::start(async move { serve(listener, options).await });
+            (port, Some(task))
         };
 
         // ── SOCKS proxy ──
@@ -499,20 +566,17 @@ impl SandboxManager {
                 proxy_auth_token: proxy_auth_token.clone(),
                 violation_store: Some(Arc::clone(&self.violation_store)),
             });
-            let task = tokio::spawn(async move {
+            let task = ProxyTask::start(async move {
                 let _ = serve_socks(listener, options).await;
             });
-            (port, Some(ProxyTask(task)))
+            (port, Some(task))
         };
 
         // ── Linux socat bridge ──
         let (bridge, http_socket_path, socks_socket_path) = if host_os() == HostOs::Linux {
-            let bridge = initialize_linux_network_bridge(
-                http_port,
-                socks_port,
-                config.socat_path.as_deref(),
-            )
-            .map_err(|e| ManagerError::Io(format!("Linux network bridge: {e}")))?;
+            let bridge = initialize_bridge_async(http_port, socks_port, config.socat_path.clone())
+                .await
+                .map_err(|e| ManagerError::Io(format!("Linux network bridge: {e}")))?;
             let http_sock = bridge.http_socket_path.to_string_lossy().into_owned();
             let socks_sock = bridge.socks_socket_path.to_string_lossy().into_owned();
             (Some(bridge), Some(http_sock), Some(socks_sock))
@@ -718,8 +782,8 @@ impl SandboxManager {
             http_proxy_port,
             socks_proxy_port,
             ca_cert_path: ca_cert_path.as_deref(),
-            read_config: Some(&read_config),
-            write_config: Some(&write_config),
+            read_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&read_config),
+            write_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&write_config),
             enable_weaker_nested_sandbox,
             allow_all_unix_sockets,
             seccomp_apply_path: seccomp.and_then(|s| s.apply_path.as_deref()),
@@ -806,8 +870,8 @@ impl SandboxManager {
             allow_all_unix_sockets,
             allow_local_binding,
             allow_mach_lookup,
-            read_config: Some(&read_config),
-            write_config: Some(&write_config),
+            read_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&read_config),
+            write_config: (!active.is_some_and(|c| c.filesystem.disabled)).then_some(&write_config),
             allow_pty,
             allow_git_config,
             enable_weaker_network_isolation,
@@ -866,12 +930,23 @@ impl SandboxManager {
             .map(|state| [state.http_task.take(), state.socks_task.take()])
             .unwrap_or_default();
         self.reset();
-        for task in tasks.iter().flatten() {
-            task.0.abort();
+        let mut groups = tasks
+            .iter()
+            .flatten()
+            .filter_map(ProxyTask::close)
+            .collect::<Vec<_>>();
+        for group in &mut groups {
+            group.abort_all();
         }
-        for mut task in tasks.into_iter().flatten() {
-            let _ = (&mut task.0).await;
-        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+            for mut task in tasks.into_iter().flatten() {
+                let _ = (&mut task.0).await;
+            }
+            for mut group in groups {
+                group.shutdown().await;
+            }
+        })
+        .await;
     }
 
     /// `SandboxManager.reset()` (`sandbox-manager.js:872-937`): tear everything
@@ -894,18 +969,8 @@ impl SandboxManager {
             drop(running.macos_log_monitor.take());
             drop(running.http_task.take());
             drop(running.socks_task.take());
-            // Drop the bridge (SIGTERMs socat children), then remove the socket
-            // files (the TS `fs.rmSync(..., { force: true })`).
+            // The bridge owns both children and socket paths during startup and shutdown.
             drop(running.bridge.take());
-            for sock in [
-                running.http_socket_path.take(),
-                running.socks_socket_path.take(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let _ = std::fs::remove_file(&sock);
-            }
             if let Some(ca) = running.mitm_ca.take() {
                 dispose_mitm_ca(&ca);
             }
@@ -1434,4 +1499,73 @@ async fn sandbox_last_owner_releases_both_proxy_listeners() {
     for port in ports {
         std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn sandbox_shutdown_drains_accepted_idle_clients() {
+    use tokio::io::AsyncReadExt;
+    let mut manager = SandboxManager::new();
+    manager
+        .initialize(Default::default(), None, false)
+        .await
+        .unwrap();
+    let mut clients = Vec::new();
+    for port in [
+        manager.http_proxy_port().unwrap(),
+        manager.socks_proxy_port().unwrap(),
+    ] {
+        let client = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        clients.push(client);
+    }
+    // Wait for both accept loops to own a client without sending protocol
+    // bytes. A malformed HTTP request would enqueue a 400 response before EOF.
+    let running = manager.running.as_ref().unwrap();
+    for task in [&running.http_task, &running.socks_task] {
+        let group = &task.as_ref().unwrap().1;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while group.lock().unwrap().as_ref().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    manager.reset_and_wait().await;
+    for mut client in clients {
+        let mut buf = [0; 1];
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), client.read(&mut buf))
+            .await
+            .unwrap();
+        assert!(matches!(result, Ok(0) | Err(_)));
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn proxy_upgrade_owns_slot_until_completion() {
+    serve_group(async {
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        admit_client(&slots, async move {
+            spawn_connection(async move {
+                started.send(()).unwrap();
+                let _ = wait.await;
+            });
+        })
+        .await;
+        ready.await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(slots.available_permits(), 0);
+        release.send(()).unwrap();
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(2), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(permit);
+    })
+    .await;
 }

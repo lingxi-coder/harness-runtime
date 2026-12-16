@@ -3541,8 +3541,11 @@ impl Tool for BashTool {
             cwd
         };
         let command_runner = if matches!(&decision, SandboxDecision::Sandbox { .. }) {
-            self.review_command_domains(&input, &ctx, &sandbox_runtime)
+            let runner = self
+                .review_command_domains(&input, &ctx, &sandbox_runtime)
                 .await?
+                .unwrap_or_else(|| self.ctx.sandbox_runner.clone());
+            Some(runner.execution().unwrap_or(runner))
         } else {
             None
         };
@@ -3692,7 +3695,9 @@ impl Tool for BashTool {
                 {
                     registry.discard_bash_output(task_id).await;
                 }
-                sandbox_runner.cleanup_after_command().await;
+                if command_runner.is_some() {
+                    sandbox_runner.cleanup_after_command().await;
+                }
                 return Err(ToolError::Internal(
                     "host background Bash requires a supervised process".into(),
                 ));
@@ -3745,7 +3750,9 @@ impl Tool for BashTool {
                 {
                     registry.discard_bash_output(task_id).await;
                 }
-                sandbox_runner.cleanup_after_command().await;
+                if command_runner.is_some() {
+                    sandbox_runner.cleanup_after_command().await;
+                }
                 return Err(ToolError::Aborted);
             }
             return match spawn_result.expect("uncancelled spawn was polled") {
@@ -3760,7 +3767,9 @@ impl Tool for BashTool {
                     {
                         self.cancel_host_background(&handle, bound.as_ref(), false)
                             .await?;
-                        sandbox_runner.cleanup_after_command().await;
+                        if command_runner.is_some() {
+                            sandbox_runner.cleanup_after_command().await;
+                        }
                         return Err(ToolError::Aborted);
                     }
                     let acknowledged = self
@@ -3779,7 +3788,9 @@ impl Tool for BashTool {
                     {
                         self.cancel_host_background(&handle, bound.as_ref(), true)
                             .await?;
-                        sandbox_runner.cleanup_after_command().await;
+                        if command_runner.is_some() {
+                            sandbox_runner.cleanup_after_command().await;
+                        }
                         return Err(ToolError::Aborted);
                     }
                     let out_path = match bound.as_ref() {
@@ -3952,7 +3963,9 @@ impl Tool for BashTool {
             {
                 registry.discard_bash_output(task_id).await;
             }
-            sandbox_runner.cleanup_after_command().await;
+            if command_runner.is_some() {
+                sandbox_runner.cleanup_after_command().await;
+            }
             return Err(ToolError::Internal(
                 "host foreground Bash requires a supervised process".into(),
             ));
@@ -4054,7 +4067,7 @@ impl Tool for BashTool {
                             } else {
                                 None
                             };
-                            sandbox_runner.cleanup_after_command().await;
+                            if command_runner.is_some(){sandbox_runner.cleanup_after_command().await;}
                             if let (Some(registry), Some((task_id, _))) =
                                 (self.ctx.task_registry.as_ref(), fg_bound.as_ref())
                             {
@@ -4102,7 +4115,7 @@ impl Tool for BashTool {
                                     }
                                 }
                             }
-                            sandbox_runner.cleanup_after_command().await;
+                            if command_runner.is_some(){sandbox_runner.cleanup_after_command().await;}
                             return Err(ToolError::Aborted);
                         }
                         // `turnAbortBackgrounds: !Dl()` applies even before the
@@ -4145,8 +4158,14 @@ impl Tool for BashTool {
         // The wrapped command has finished: tear down any per-command sandbox
         // state (e.g. bwrap mount points). No-op for the default
         // `LegacyWrapRunner`; only the live runner has anything to clean up.
-        sandbox_runner.cleanup_after_command().await;
-        let sandbox_violation_lines = sandbox_runner.command_violations(&spawn_cmd).await.lines;
+        if command_runner.is_some() {
+            sandbox_runner.cleanup_after_command().await;
+        }
+        let sandbox_violation_lines = if command_runner.is_some() {
+            sandbox_runner.command_violations(&spawn_cmd).await.lines
+        } else {
+            Vec::new()
+        };
         // claude-code surfaces a timed-out/interrupted command as a SUCCESSFUL
         // result with `interrupted: true` plus whatever partial output it
         // produced (`BashTool.tsx` ~602-605 / 720), NOT a hard error. Both

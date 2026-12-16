@@ -25,7 +25,7 @@ use regex::Regex;
 /// wraps: a later edit must be visible to the next allow-list expansion.
 #[derive(Default)]
 pub struct GlobListingCache {
-    listings: HashMap<String, Vec<String>>,
+    listings: HashMap<(String, bool), Vec<String>>,
 }
 
 /// Dangerous files that should be protected from writes.
@@ -518,15 +518,15 @@ fn filter_glob_matches(normalized_pattern: &str, entries: &[String]) -> Vec<Stri
 /// Recursively collect absolute paths of every entry under `base_dir`,
 /// matching Node's `fs.readdirSync(baseDir, { recursive: true })` enumeration
 /// (every file and directory below `base_dir`, joined onto its parent).
-fn read_dir_recursive(base_dir: &Path, out: &mut Vec<String>) {
+fn read_listing(base_dir: &Path, recursive: bool, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(base_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         out.push(path.to_string_lossy().into_owned());
-        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            read_dir_recursive(&path, out);
+        if recursive && entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            read_listing(&path, true, out);
         }
     }
 }
@@ -545,7 +545,7 @@ pub fn expand_glob_pattern(glob_path: &str) -> Vec<String> {
 
 impl GlobListingCache {
     /// Expand one glob. Listings for the same static directory prefix are
-    /// walked once per cache.
+    /// walked once per traversal mode per cache.
     pub fn expand(&mut self, glob_path: &str) -> Vec<String> {
         let normalized_pattern = normalize_path_for_sandbox(glob_path);
 
@@ -568,12 +568,22 @@ impl GlobListingCache {
             return Vec::new();
         }
 
-        if !self.listings.contains_key(&base_dir) {
-            let mut entries = Vec::new();
-            read_dir_recursive(Path::new(&base_dir), &mut entries);
-            self.listings.insert(base_dir.clone(), entries);
-        }
-        filter_glob_matches(&normalized_pattern, &self.listings[&base_dir])
+        // A single filename pattern cannot match descendants. Keep complex
+        // character classes and globstar expressions on the recursive path.
+        let remaining = &normalized_pattern[static_prefix.len()..];
+        let recursive = remaining.contains('/')
+            || remaining.contains("**")
+            || normalized_pattern.contains('[')
+            || normalized_pattern.contains("__GLOBSTAR");
+        let entries = self
+            .listings
+            .entry((base_dir, recursive))
+            .or_insert_with_key(|(base, deep)| {
+                let mut entries = Vec::new();
+                read_listing(Path::new(base), *deep, &mut entries);
+                entries
+            });
+        filter_glob_matches(&normalized_pattern, entries)
     }
 }
 
@@ -888,6 +898,30 @@ mod tests {
 
     // --- filter_glob_matches (pure core of expand_glob_pattern) ---
 
+    #[test]
+    fn shallow_globs_skip_descendants_and_do_not_truncate_recursive_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("child")).unwrap();
+        for path in ["a.txt", "child/b.txt"] {
+            std::fs::write(root.join(path), "").unwrap();
+        }
+        let base = root.to_str().unwrap();
+        for deep_first in [true, false] {
+            let mut cache = GlobListingCache::default();
+            for deep in [deep_first, !deep_first] {
+                let suffix = if deep { "**/*.txt" } else { "*.txt" };
+                let mut paths = cache.expand(&format!("{base}/{suffix}"));
+                paths.sort();
+                let mut expected = vec![format!("{base}/a.txt")];
+                if deep {
+                    expected.push(format!("{base}/child/b.txt"));
+                }
+                assert_eq!(paths, expected);
+            }
+            assert_eq!(cache.listings[&(base.into(), false)].len(), 2);
+        }
+    }
     #[test]
     fn filter_glob_matches_filters_by_regex() {
         let entries = vec![

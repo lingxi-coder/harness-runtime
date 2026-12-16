@@ -249,9 +249,12 @@ where
     let io = TokioIo::new(tls_stream);
     let service = service_fn(move |req: Request<Incoming>| {
         let target = Arc::clone(&target);
+        let ca = Arc::clone(&ca);
         let filter_request = filter_request.clone();
         async move {
-            Ok::<_, hyper::Error>(handle_request(req, &target, filter_request.as_deref()).await)
+            Ok::<_, hyper::Error>(
+                handle_request(req, &target, filter_request.as_deref(), &ca.upstream).await,
+            )
         }
     });
 
@@ -266,6 +269,7 @@ async fn handle_request(
     req: Request<Incoming>,
     target: &TlsTarget,
     filter_request: Option<&FilterRequestFn>,
+    cache: &ConnectorCache,
 ) -> Response<ProxyBody> {
     // The decrypted request is origin-form: the path-and-query is the URI.
     let path = req
@@ -306,22 +310,31 @@ async fn handle_request(
 
     // Run the per-request filter. On deny → byte-exact 403; on allow → the
     // (buffered) body to forward upstream.
-    let body_to_forward: Full<Bytes> = if let Some(filter) = filter_request {
+    let body_to_forward: ProxyBody = if let Some(filter) = filter_request {
         match decide_and_respond(filter, &abs_url, &method, &parts.headers, body).await {
-            FilterOutcome::Allow(b) => b,
+            FilterOutcome::Allow(b) => b.map_err(|never| match never {}).boxed(),
             FilterOutcome::Deny(resp) => {
                 let (p, b) = resp.into_parts();
                 return Response::from_parts(p, b.map_err(|never| match never {}).boxed());
             }
         }
     } else {
-        match body.collect().await {
-            Ok(c) => Full::new(c.to_bytes()),
-            Err(_) => return bad_gateway(),
-        }
+        // Let Hyper pull frames as the upstream socket becomes writable.
+        body.boxed()
     };
 
-    forward_upstream(target, &method, &path, fwd_headers, body_to_forward).await
+    let Ok(config) = cache.config(target.upstream_ca.clone()).await else {
+        return bad_gateway();
+    };
+    forward_upstream(
+        target,
+        &method,
+        &path,
+        fwd_headers,
+        body_to_forward,
+        TlsConnector::from(config),
+    )
+    .await
 }
 
 /// Re-issue a single decrypted request to the origin over a fresh real-TLS
@@ -331,15 +344,17 @@ async fn forward_upstream(
     method: &http::Method,
     path: &str,
     fwd_headers: Vec<(String, String)>,
-    body: Full<Bytes>,
+    body: ProxyBody,
+    connector: TlsConnector,
 ) -> Response<ProxyBody> {
-    let Ok(connector) = upstream_connector(target.upstream_ca.as_deref().map(Vec::as_slice)) else {
-        return bad_gateway();
-    };
-
     // Fresh TCP + TLS to the origin (no pool — a proxy's outbound leg must not
     // share a connection pool keyed on the proxy process).
-    let Ok(tcp) = tokio::net::TcpStream::connect((target.hostname.as_str(), target.port)).await
+    let deadline = std::time::Duration::from_secs(30);
+    let Ok(Ok(tcp)) = tokio::time::timeout(
+        deadline,
+        tokio::net::TcpStream::connect((target.hostname.as_str(), target.port)),
+    )
+    .await
     else {
         tracing::error!(
             target: "tls_terminate",
@@ -356,7 +371,8 @@ async fn forward_upstream(
         return bad_gateway();
     };
 
-    let Ok(tls) = connector.connect(server_name, tcp).await else {
+    let Ok(Ok(tls)) = tokio::time::timeout(deadline, connector.connect(server_name, tcp)).await
+    else {
         tracing::error!(
             target: "tls_terminate",
             "[tls-terminate] upstream {}:{} TLS handshake failed",
@@ -383,7 +399,8 @@ async fn forward_upstream(
         return bad_gateway();
     };
 
-    let Ok(resp) = sender.send_request(upstream_req).await else {
+    let Some(resp) = crate::http_proxy::send_with_idle_timeout(&mut sender, upstream_req).await
+    else {
         tracing::error!(
             target: "tls_terminate",
             "[tls-terminate] upstream {}:{} request failed",
@@ -421,6 +438,45 @@ fn server_name_for(hostname: &str) -> Result<ServerName<'static>, ()> {
     })
 }
 
+type ExtraRoots = Arc<Vec<rustls::pki_types::CertificateDer<'static>>>;
+const ROOT_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct TrustSnapshot {
+    loaded: std::time::Instant,
+    extra: Option<ExtraRoots>,
+    config: Arc<rustls::ClientConfig>,
+}
+
+#[derive(Default)]
+pub(crate) struct ConnectorCache(tokio::sync::Mutex<Option<TrustSnapshot>>);
+
+impl ConnectorCache {
+    async fn config(&self, extra: Option<ExtraRoots>) -> Result<Arc<rustls::ClientConfig>, ()> {
+        let mut state = self.0.lock().await;
+        if let Some(current) = state.as_ref() {
+            if current.loaded.elapsed() < ROOT_REFRESH && current.extra == extra {
+                return Ok(current.config.clone());
+            }
+        }
+        // The OS trust store may block. Serialize refreshes for this CA only.
+        let roots = extra.clone();
+        let config = tokio::task::spawn_blocking(move || {
+            upstream_config(roots.as_deref().map(Vec::as_slice))
+        })
+        .await
+        .map_err(|_| ())??;
+        *state = Some(TrustSnapshot {
+            loaded: std::time::Instant::now(),
+            extra,
+            config: config.clone(),
+        });
+        Ok(config)
+    }
+    pub(crate) async fn invalidate(&self) {
+        self.0.lock().await.take();
+    }
+}
+
 /// Build a `tokio-rustls` client connector trusting the system roots plus any
 /// `upstream_ca` certs. Verification is **never** disabled — the origin's real
 /// certificate is checked against this trust store. ALPN advertises `http/1.1`.
@@ -429,9 +485,9 @@ fn server_name_for(hostname: &str) -> Result<ServerName<'static>, ()> {
 ///
 /// Returns an error if no usable roots could be assembled (so the caller fails
 /// the request rather than proceeding with an empty trust store).
-fn upstream_connector(
+fn upstream_config(
     upstream_ca: Option<&[rustls::pki_types::CertificateDer<'static>]>,
-) -> Result<TlsConnector, ()> {
+) -> Result<Arc<rustls::ClientConfig>, ()> {
     let mut roots = rustls::RootCertStore::empty();
 
     // System roots (rustls-native-certs: the OS trust store + NODE_EXTRA_CA_CERTS
@@ -466,7 +522,8 @@ fn upstream_connector(
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(TlsConnector::from(Arc::new(config)))
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(Arc::new(config))
 }
 
 /// `502 Bad Gateway` with the byte-exact body the TS reference sends.
@@ -539,6 +596,29 @@ mod tests {
     use std::future::Future;
     use std::pin::Pin;
     use tokio::net::{TcpListener, TcpStream};
+
+    #[tokio::test]
+    async fn upstream_cache_is_scoped_to_roots_and_refreshes() {
+        let ca = create_mitm_ca(MitmCaOptions::default()).unwrap();
+        let (_, cert) = self_signed_origin("origin.test");
+        let roots = Some(Arc::new(vec![cert]));
+        let (a, b) = tokio::join!(
+            ca.upstream.config(roots.clone()),
+            ca.upstream.config(roots.clone())
+        );
+        let first = a.unwrap();
+        assert!(Arc::ptr_eq(&first, &b.unwrap()));
+        let second = ca.upstream.config(None).await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        ca.upstream.0.lock().await.as_mut().unwrap().loaded -= ROOT_REFRESH;
+        let fresh = ca.upstream.config(None).await.unwrap();
+        assert!(!Arc::ptr_eq(&second, &fresh));
+        ca.invalidate_upstream_trust().await;
+        assert!(!Arc::ptr_eq(
+            &fresh,
+            &ca.upstream.config(None).await.unwrap()
+        ));
+    }
 
     /// A stand-in HTTPS origin's `ServerConfig` for `host`, plus its CA DER (for
     /// `upstream_ca`).

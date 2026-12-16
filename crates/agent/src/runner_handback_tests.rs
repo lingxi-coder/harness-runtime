@@ -228,6 +228,9 @@ impl PermissionGate for ReportingGate {
             .lock()
             .unwrap()
             .push(ClassifierOnlyReviewRequest {
+                tool_name: request.tool_name.clone(),
+                tool_input: request.tool_input.clone(),
+                call_id: request.call_id.clone(),
                 transcript: std::borrow::Cow::Owned(request.transcript.to_vec()),
                 action: request.action.clone(),
             });

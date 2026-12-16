@@ -326,11 +326,8 @@ pub fn convert_settings_to_runtime_config(
                     .iter()
                     .map(|p| resolve_sandbox_filesystem_path(p, &settings_dir)),
             );
-            for name in resolved.deny_env_vars {
-                if !cfg.credential_deny_env.contains(&name) {
-                    cfg.credential_deny_env.push(name);
-                }
-            }
+            // The resolver already preserves first occurrence across all sources.
+            cfg.credential_deny_env = resolved.deny_env_vars;
             // ⚠️ A degraded `mask` changes what the user's commands can do, so
             // it must not be silent. This is the only channel this layer has —
             // the sandbox crate surfaces nothing user-facing today (its sibling
@@ -363,10 +360,8 @@ pub fn convert_settings_to_runtime_config(
     if let Some(domains) = &ctx.managed_allowed_domains {
         cfg.network.allowed_domains = domains.clone();
     }
-    if !cfg.filesystem.disabled {
-        if let Some(read_paths) = &ctx.managed_read_paths {
-            cfg.filesystem.allow_read = read_paths.clone();
-        }
+    if let Some(read_paths) = &ctx.managed_read_paths {
+        cfg.filesystem.allow_read = read_paths.clone();
     }
 
     // allowAppleEvents SOURCE RESTRICTION (applied LAST). claude-code honors
@@ -1087,7 +1082,7 @@ mod filesystem_disabled_tests {
     }
 
     #[test]
-    fn managed_read_override_is_ignored_when_filesystem_disabled() {
+    fn managed_read_override_is_preserved_when_filesystem_disabled() {
         let cfg = convert_settings_to_runtime_config(
             &settings_with_disabled_filesystem(),
             &SandboxConvertContext {
@@ -1096,14 +1091,7 @@ mod filesystem_disabled_tests {
             },
         );
         assert!(cfg.filesystem.disabled);
-        assert!(cfg
-            .filesystem
-            .allow_read
-            .contains(&"/proj/.lingxi/custom/read".to_string()));
-        assert!(!cfg
-            .filesystem
-            .allow_read
-            .contains(&"/managed/only".to_string()));
+        assert_eq!(cfg.filesystem.allow_read, ["/managed/only"]);
     }
 
     #[test]

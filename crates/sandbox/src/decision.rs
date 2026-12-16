@@ -17,9 +17,7 @@
 
 use crate::runtime_config::SandboxRuntimeConfig;
 use lingxi_core::host::SandboxPolicy;
-use permission::shell_command::{
-    matches_excluded_pattern, split_command, strip_env_and_wrappers_fixedpoint,
-};
+use permission::shell_command::contains_excluded_command;
 
 /// Outcome of [`should_use_sandbox`].
 #[derive(Debug, Clone)]
@@ -79,42 +77,6 @@ pub fn should_use_sandbox(
         policy: crate::policy::default_policy(workspace),
     }
 }
-
-/// Does `cmd` contain a subcommand matching any `excluded` pattern? — the shared
-/// core of [`should_use_sandbox`] and [`should_use_sandbox_for_command`], 1:1
-/// with claude-code `containsExcludedCommand`'s user-config branch.
-///
-/// For each subcommand (quote-aware split), then each env/wrapper-stripped
-/// candidate, then each pattern, ask the SHARED
-/// [`permission::shell_command::matches_excluded_pattern`] predicate
-/// (`Prefix` = `c == p || c.starts_with("{p} ")`; `Exact` = STRICT `c == e`;
-/// `Wildcard` = case-sensitive `match_wildcard_pattern`). Any hit ⇒ `true`.
-fn contains_excluded_command(cmd: &str, excluded: &[String]) -> bool {
-    if excluded.is_empty() {
-        return false;
-    }
-    for subcommand in split_command(cmd) {
-        for cand in strip_env_and_wrappers_fixedpoint(&subcommand) {
-            for pattern in excluded {
-                if matches_excluded_pattern(pattern, &cand) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-// =============================================================================
-// Compound-command splitting + env-var / safe-wrapper fixed-point stripping now
-// live ENTIRELY in the `permission` crate
-// (`permission::shell_command::{strip_env_and_wrappers_fixedpoint,
-// strip_all_leading_env_vars, strip_safe_wrappers, is_binary_hijack_var}`), the
-// single shared home for the `excludedCommands` core (ports
-// `claude-code/src/tools/BashTool/shouldUseSandbox.ts` + `bashPermissions.ts`).
-// `sandbox` and `permission::sandbox_auto_allow` both call those shared fns so
-// the two layers cannot drift.
-// =============================================================================
 
 /// claude-code `BINARY_HIJACK_VARS = /^(LD_|DYLD_|PATH$)/` — re-export of the
 /// shared predicate now hosted in `permission::shell_command`.

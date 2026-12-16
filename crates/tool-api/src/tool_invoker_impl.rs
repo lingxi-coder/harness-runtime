@@ -750,6 +750,9 @@ impl RegistryToolInvoker {
                         &check_ctx,
                         policy,
                         &lingxi_core::host::permission_gate::ClassifierOnlyReviewRequest {
+                            tool_name: name.to_owned(),
+                            tool_input: input.clone(),
+                            call_id: tool_use_ctx.tool_use_id.clone(),
                             transcript: std::borrow::Cow::Borrowed(&tool_use_ctx.messages),
                             action: tool.classifier_only_action(&input),
                         },

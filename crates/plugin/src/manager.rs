@@ -2478,6 +2478,7 @@ impl PluginManager {
                 // unlike the model-issued Monitor tool, whose command goes
                 // through `jS({command})`.
                 spawn_command: None,
+                execution: Default::default(),
                 description: monitor.description.clone().into(),
                 timeout_ms: 0,
                 persistent: true,

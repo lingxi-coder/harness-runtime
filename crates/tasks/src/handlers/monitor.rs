@@ -635,6 +635,7 @@ impl Task for MonitorHandler {
             command,
             source_description: _,
             spawn_command,
+            execution,
             timeout,
             cwd,
             tool_use_id: _,
@@ -672,7 +673,8 @@ impl Task for MonitorHandler {
         // Keep the source projection in task state/notifications and perform
         // this encoding only at the process-command boundary.
         let command_for_os = process_command_text(&command);
-        let to_spawn = spawn_command.unwrap_or(command_for_os);
+        let to_spawn =
+            spawn_command.unwrap_or_else(|| format!("{}{command_for_os}", execution.preamble));
         let sandboxed = self.sandbox.bypass_with_audit(
             ProcessCommand {
                 command: "bash".into(),
@@ -734,6 +736,7 @@ impl Task for MonitorHandler {
         let worker_runtime = ctx.runtime.clone();
         let worker_flush_handle = flush_handle.clone();
         let worker = Box::pin(async move {
+            let _execution_guard = execution.guard;
             // `TaskRegistry::spawn` can only insert the handler-generated id
             // after this method returns. Wait for that publication so an
             // `echo ready` monitor cannot finish before its event/status has a
@@ -1486,6 +1489,7 @@ mod tests {
             command: "echo hi".into(),
             source_description: "monitor".into(),
             spawn_command: None,
+            execution: Default::default(),
             timeout: None,
             cwd: None,
             tool_use_id: None,

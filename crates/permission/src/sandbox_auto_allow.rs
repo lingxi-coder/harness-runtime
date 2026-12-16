@@ -102,19 +102,7 @@ impl SandboxAutoAllowConfig {
         if !enabled || command.is_empty() {
             return false;
         }
-        if self.excluded_commands.is_empty() {
-            return true;
-        }
-        for subcommand in crate::shell_command::split_command(command) {
-            for cand in crate::shell_command::strip_env_and_wrappers_fixedpoint(&subcommand) {
-                for pattern in &self.excluded_commands {
-                    if crate::shell_command::matches_excluded_pattern(pattern, &cand) {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
+        !crate::shell_command::contains_excluded_command(command, &self.excluded_commands)
     }
 
     /// The full auto-allow predicate guard: sandboxing enabled AND

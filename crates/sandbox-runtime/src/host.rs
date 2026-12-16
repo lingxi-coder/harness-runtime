@@ -7,10 +7,13 @@ use std::net::IpAddr;
 /// Strip surrounding `[ ]` from a bracketed IPv6 literal.
 #[must_use]
 pub fn strip_brackets(h: &str) -> String {
+    unbracketed(h).to_owned()
+}
+
+pub(crate) fn unbracketed(h: &str) -> &str {
     h.strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(h)
-        .to_string()
 }
 
 /// True if `h` parses as an IP literal.
@@ -27,11 +30,11 @@ pub fn is_valid_host(h: &str) -> bool {
     if h.is_empty() || h.len() > 255 {
         return false;
     }
-    let bare = strip_brackets(h);
+    let bare = unbracketed(h);
     if bare.contains('%') {
         return false;
     }
-    if is_ip(&bare) {
+    if is_ip(bare) {
         return true;
     }
     bare.chars()
@@ -44,16 +47,16 @@ pub fn is_valid_host(h: &str) -> bool {
 /// brackets. `None` if the input is not a valid URL host.
 #[must_use]
 pub fn canonicalize_host(h: &str) -> Option<String> {
-    let bare = strip_brackets(h);
+    let bare = unbracketed(h);
     // WHATWG parses bare IPv6 only when bracketed.
-    let bracketed = if matches!(bare.parse::<IpAddr>(), Ok(IpAddr::V6(_))) {
-        format!("[{bare}]")
+    let raw = if matches!(bare.parse::<IpAddr>(), Ok(IpAddr::V6(_))) {
+        format!("http://[{bare}]/")
     } else {
-        bare.clone()
+        format!("http://{bare}/")
     };
-    let url = url::Url::parse(&format!("http://{bracketed}/")).ok()?;
+    let url = url::Url::parse(&raw).ok()?;
     let host = url.host_str()?;
-    Some(strip_brackets(host).trim_end_matches('.').to_string())
+    Some(unbracketed(host).trim_end_matches('.').to_string())
 }
 
 #[cfg(test)]

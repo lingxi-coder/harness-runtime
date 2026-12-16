@@ -41,10 +41,47 @@ pub struct Violation {
 /// A subscriber callback. Receives the full current tail on every notification.
 type Listener = Box<dyn Fn(&[Violation]) + Send>;
 
+#[cfg(feature = "proxy")]
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+#[cfg(feature = "proxy")]
+pub(crate) fn record_network_violation(
+    store: Option<&SandboxViolationStore>,
+    encoded_command: Option<String>,
+    host: &str,
+    port: u16,
+    reason: &str,
+) {
+    let Some(store) = store else {
+        return;
+    };
+    let Some(encoded_command) = encoded_command else {
+        return;
+    };
+    let line = format!(
+        "deny network-outbound {} ({reason})",
+        format_host_port(host, port)
+    );
+    store.add_violation(Violation {
+        encoded_command,
+        line: Some(line),
+        host: Some(host.to_string()),
+        port: Some(port),
+        operation: Some("connect".into()),
+        ..Default::default()
+    });
+}
+
 /// Mutable interior of the store (behind one `Mutex`).
 #[derive(Default)]
 struct Inner {
-    violations: Vec<Violation>,
+    violations: std::collections::VecDeque<Violation>,
     total_count: usize,
     /// Listeners keyed by a monotonic id so `unsubscribe` can remove the exact
     /// one (closures aren't comparable, so a `Set`-by-identity needs an id).
@@ -93,13 +130,15 @@ impl SandboxViolationStore {
     pub fn add_violation(&self, violation: Violation) {
         let snapshot = {
             let mut inner = self.lock();
-            inner.violations.push(violation);
-            inner.total_count += 1;
-            if inner.violations.len() > MAX_SIZE {
-                let start = inner.violations.len() - MAX_SIZE;
-                inner.violations.drain(..start);
+            if inner.violations.len() == MAX_SIZE {
+                inner.violations.pop_front();
             }
-            inner.violations.clone()
+            inner.violations.push_back(violation);
+            inner.total_count += 1;
+            if inner.listeners.is_empty() {
+                return;
+            }
+            inner.violations.iter().cloned().collect::<Vec<_>>()
         };
         self.notify(&snapshot);
     }
@@ -109,13 +148,11 @@ impl SandboxViolationStore {
     #[must_use]
     pub fn get_violations(&self, limit: Option<usize>) -> Vec<Violation> {
         let inner = self.lock();
-        match limit {
-            None => inner.violations.clone(),
-            Some(n) => {
-                let start = inner.violations.len().saturating_sub(n);
-                inner.violations[start..].to_vec()
-            }
-        }
+        let start = inner
+            .violations
+            .len()
+            .saturating_sub(limit.unwrap_or(MAX_SIZE));
+        inner.violations.range(start..).cloned().collect()
     }
 
     /// `getCount`: number of currently-retained violations (≤ `MAX_SIZE`).
@@ -147,9 +184,12 @@ impl SandboxViolationStore {
     /// User-facing violation lines for `command`, in stored order.
     #[must_use]
     pub fn get_violation_lines_for_command(&self, command: &str) -> Vec<String> {
-        self.get_violations_for_command(command)
-            .into_iter()
-            .filter_map(|violation| violation.line)
+        let encoded = encode_sandboxed_command(command);
+        self.lock()
+            .violations
+            .iter()
+            .filter(|v| v.encoded_command == encoded)
+            .filter_map(|violation| violation.line.clone())
             .collect()
     }
 
@@ -176,7 +216,7 @@ impl SandboxViolationStore {
             let id = inner.next_listener_id;
             inner.next_listener_id += 1;
             inner.listeners.push((id, Box::new(listener)));
-            (id, inner.violations.clone())
+            (id, inner.violations.iter().cloned().collect::<Vec<_>>())
         };
         // Fire immediately with the current violations (TS calls the listener
         // synchronously inside subscribe).
@@ -203,6 +243,27 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    #[cfg(feature = "proxy")]
+    #[test]
+    fn network_denials_share_ipv6_format_and_require_identity() {
+        let store = SandboxViolationStore::new();
+        record_network_violation(Some(&store), None, "::1", 443, "blocked");
+        assert_eq!(store.get_total_count(), 0);
+        for host in ["::1", "[::1]"] {
+            record_network_violation(
+                Some(&store),
+                Some(encode_sandboxed_command("test")),
+                host,
+                443,
+                "blocked",
+            );
+        }
+        assert_eq!(
+            store.get_violation_lines_for_command("test"),
+            ["deny network-outbound [::1]:443 (blocked)"; 2]
+        );
+    }
 
     fn v(cmd: &str) -> Violation {
         Violation {

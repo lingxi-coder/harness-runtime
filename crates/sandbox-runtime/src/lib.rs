@@ -7,24 +7,18 @@
 //! an optional TLS-MITM layer, bridged into the bwrap `--unshare-net` network
 //! namespace via `socat`.
 //!
-//! Built in phases (see the umbrella design spec under
-//! `docs/superpowers/specs/`). Landed so far: the pure core (domain pattern
-//! grammar plus host matcher in [`config`], [`host`], [`matcher`]), parent-proxy
-//! plus `NO_PROXY` resolution and the CONNECT tunnel dialers in [`parent_proxy`],
-//! CONNECT-target parsing plus the bounded direct dial in [`dial`], the
-//! per-request filter body hook in [`request_filter`], and the unified hyper
-//! forward proxy (plain-HTTP forwarding + `CONNECT` tunnelling + parent-proxy
-//! chaining) in [`http_proxy`]. Remaining: the `socat`/bwrap bridge, `SOCKS5`,
-//! TLS-MITM (P6), seccomp, the `sandbox-manager` orchestration, the
-//! macOS/Windows backends, and the CLI.
-
+//! The default `proxy` feature provides the manager, forward proxies, TLS
+//! termination and parent-proxy dialers. The `cli` feature enables it too.
+//! Disable default features for host validation, filesystem policy, platform
+//! profiles and configuration without the HTTP or TLS stack.
+//!
 //! # Public API (the `index.js` surface)
 //!
 //! The crate re-exports a flat public API mirroring the npm package's
 //! `index.js`, so consumers can `use sandbox_runtime::{SandboxManager, ...}`
 //! without reaching into the module tree:
 //!
-//! - [`SandboxManager`] — the orchestrator ([`manager`]).
+//! - `SandboxManager` — the orchestrator provided by the `proxy` feature.
 //! - [`SandboxViolationStore`] + [`Violation`] — the violation store
 //!   ([`violation_store`]).
 //! - The config types [`SandboxRuntimeConfig`], [`NetworkConfig`],
@@ -51,6 +45,7 @@ pub use crate::config::{
     FilesystemConfig, IgnoreViolationsConfig, NetworkConfig, RipgrepConfig, SandboxRuntimeConfig,
     Utf16IgnoreViolationsConfig, WindowsConfig,
 };
+#[cfg(feature = "proxy")]
 pub use crate::manager::SandboxManager;
 pub use crate::path_utils::get_default_write_paths;
 pub use crate::violation_store::{SandboxViolationStore, Violation};
@@ -62,21 +57,30 @@ pub use crate::windows::{
 };
 
 pub mod config;
+#[cfg(feature = "proxy")]
 pub mod dial;
 pub mod env;
 pub mod fs_args;
 pub mod host;
+#[cfg(feature = "proxy")]
 pub mod http_proxy;
 pub mod linux;
 pub mod macos;
+#[cfg(feature = "proxy")]
 pub mod manager;
 pub mod matcher;
+#[cfg(feature = "proxy")]
 pub mod mitm_ca;
+#[cfg(feature = "proxy")]
 pub mod mitm_leaf;
+#[cfg(feature = "proxy")]
 pub mod parent_proxy;
 pub mod path_utils;
+#[cfg(feature = "proxy")]
 pub mod request_filter;
+#[cfg(feature = "proxy")]
 pub mod socks_proxy;
+#[cfg(feature = "proxy")]
 pub mod tls_terminate;
 pub mod violation_store;
 pub mod windows;

@@ -25,7 +25,7 @@ use crate::parent_proxy::{
     connect_via_parent_proxy, select_parent_proxy_url, should_bypass_parent_proxy,
     ResolvedParentProxy,
 };
-use crate::violation_store::{SandboxViolationStore, Violation};
+use crate::violation_store::{record_network_violation, SandboxViolationStore};
 
 /// SOCKS5 protocol version byte (RFC 1928 §3).
 const SOCKS_VERSION: u8 = 0x05;
@@ -143,14 +143,6 @@ impl SocksOptions {
     }
 }
 
-fn format_host_port(host: &str, port: u16) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
 async fn read_credential_field(client: &mut TcpStream) -> std::io::Result<String> {
     let mut len = [0u8; 1];
     client.read_exact(&mut len).await?;
@@ -172,33 +164,6 @@ fn decode_socks_username_and_password(
     decoded_user.strip_prefix("srt.").map(ToString::to_string)
 }
 
-fn record_network_violation(
-    opts: &SocksOptions,
-    encoded_command: Option<String>,
-    host: &str,
-    port: u16,
-    reason: &str,
-) {
-    let Some(store) = opts.violation_store.as_ref() else {
-        return;
-    };
-    let Some(encoded_command) = encoded_command else {
-        return;
-    };
-    let line = format!(
-        "deny network-outbound {} ({reason})",
-        format_host_port(host, port)
-    );
-    store.add_violation(Violation {
-        encoded_command,
-        line: Some(line),
-        host: Some(host.to_string()),
-        port: Some(port),
-        operation: Some("connect".into()),
-        ..Default::default()
-    });
-}
-
 /// Build a SOCKS5 reply frame: `VER REP RSV ATYP=IPv4 BND.ADDR=0.0.0.0 BND.PORT=0`.
 /// A zeroed bind address is standard and accepted by clients (RFC 1928 §6).
 fn reply_frame(rep: u8) -> [u8; 10] {
@@ -211,25 +176,32 @@ fn reply_frame(rep: u8) -> [u8; 10] {
 /// # Errors
 /// Returns the first `accept()` error (e.g. the listener was closed).
 pub async fn serve_socks(listener: TcpListener, options: Arc<SocksOptions>) -> std::io::Result<()> {
-    loop {
-        let (client, _peer) = listener.accept().await?;
-        let opts = Arc::clone(&options);
-        tokio::spawn(async move {
-            // Errors per connection are non-fatal (the TS logs + drops the socket).
-            let _ = handle_connection(client, &opts).await;
-        });
-    }
+    crate::manager::serve_group(async move {
+        let slots = Arc::new(tokio::sync::Semaphore::new(
+            crate::manager::MAX_PROXY_CLIENTS,
+        ));
+        loop {
+            let (client, _peer) = listener.accept().await?;
+            let opts = Arc::clone(&options);
+            crate::manager::admit_client(&slots, async move {
+                // Errors per connection are non-fatal (the TS logs + drops the socket).
+                let _ = handle_connection(client, &opts).await;
+            })
+            .await;
+        }
+    })
+    .await
 }
 
-/// Handle one accepted SOCKS5 client: greeting, request parse, the pre-connect
-/// allowlist gate (`is_valid_host` THEN `filter_network_request`, BOTH before any
-/// dial — the security boundary), then dial + opaque tunnel.
-async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::io::Result<()> {
+async fn handshake(
+    client: &mut TcpStream,
+    opts: &SocksOptions,
+) -> std::io::Result<Option<(Option<String>, String, u16)>> {
     // --- Greeting: VER NMETHODS METHODS[] (RFC 1928 §3) ---
     let mut head = [0u8; 2];
     client.read_exact(&mut head).await?;
     if head[0] != SOCKS_VERSION {
-        return Ok(()); // not SOCKS5 — close silently.
+        return Ok(None); // not SOCKS5 — close silently.
     }
     let nmethods = head[1] as usize;
     let mut methods = vec![0u8; nmethods];
@@ -243,10 +215,10 @@ async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::i
             client.read_exact(&mut version).await?;
             if version[0] != 0x01 {
                 let _ = client.write_all(&[0x01, 0x01]).await;
-                return Ok(());
+                return Ok(None);
             }
-            let username = read_credential_field(&mut client).await?;
-            let password = read_credential_field(&mut client).await?;
+            let username = read_credential_field(client).await?;
+            let password = read_credential_field(client).await?;
             let encoded = decode_socks_username_and_password(
                 &username,
                 &password,
@@ -255,7 +227,7 @@ async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::i
             let status = if encoded.is_some() { 0x00 } else { 0x01 };
             client.write_all(&[0x01, status]).await?;
             if status != 0x00 {
-                return Ok(());
+                return Ok(None);
             }
             encoded
         } else if methods.contains(&0x00) {
@@ -263,17 +235,33 @@ async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::i
             None
         } else {
             client.write_all(&[SOCKS_VERSION, 0xFF]).await?;
-            return Ok(());
+            return Ok(None);
         };
 
     // --- Request: VER CMD RSV ATYP DST.ADDR DST.PORT (RFC 1928 §4) ---
-    let Some(req) = read_request(&mut client).await? else {
+    let Some(req) = read_request(client).await? else {
         // Unparseable / oversized frame → general failure.
         let _ = client.write_all(&reply_frame(REP_GENERAL_FAILURE)).await;
-        return Ok(());
+        return Ok(None);
     };
     let Some((host, port)) = parse_request_target(&req) else {
         let _ = client.write_all(&reply_frame(REP_GENERAL_FAILURE)).await;
+        return Ok(None);
+    };
+
+    Ok(Some((encoded_command, host, port)))
+}
+
+/// Handle one accepted SOCKS5 client: greeting, request parse, the pre-connect
+/// allowlist gate (`is_valid_host` THEN `filter_network_request`, BOTH before any
+/// dial — the security boundary), then dial + opaque tunnel.
+async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::io::Result<()> {
+    let Some((encoded_command, host, port)) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        handshake(&mut client, opts),
+    )
+    .await??
+    else {
         return Ok(());
     };
 
@@ -288,7 +276,13 @@ async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::i
     let decision =
         filter_network_request_with_ask_decision(port, &host, &net, opts.ask.as_ref()).await;
     if let Some(reason) = decision.denied_reason() {
-        record_network_violation(opts, encoded_command, &host, port, reason);
+        record_network_violation(
+            opts.violation_store.as_deref(),
+            encoded_command,
+            &host,
+            port,
+            reason,
+        );
         let _ = client.write_all(&reply_frame(REP_NOT_ALLOWED)).await;
         return Ok(());
     }

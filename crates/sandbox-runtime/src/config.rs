@@ -23,17 +23,32 @@ use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::parent_proxy::ParentProxyConfig;
+/// Explicit config overrides (mirrors the TS `cfg` arg / `ParentProxyConfigSchema`,
+/// `sandbox-config.js:73-89`). `None` fields fall back to env. Serializes
+/// camelCase (`noProxy`) so it can be a field of the umbrella config.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParentProxyConfig {
+    /// Override for `HTTP_PROXY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<String>,
+    /// Override for `HTTPS_PROXY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https: Option<String>,
+    /// Override for `NO_PROXY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_proxy: Option<String>,
+}
 
 /// A live, swappable [`NetworkConfig`] handle shared between the
-/// [`crate::manager::SandboxManager`] and the running proxies.
+/// `SandboxManager` and the running proxies.
 ///
 /// The TS keeps the network config in a module-level `let config` that the
 /// running http/socks proxies read **per request** (via `filterNetworkRequest`),
 /// so `updateConfig` is a **live swap**: changing the allow/deny lists takes
 /// effect on the next connection with no proxy rebind. To reproduce that the
 /// Rust proxies hold this shared handle and read the CURRENT inner
-/// `Arc<NetworkConfig>` on every request; [`crate::manager::SandboxManager::update_config`]
+/// `Arc<NetworkConfig>` on every request; `SandboxManager::update_config`
 /// writes the new network into it so already-running proxies see it immediately.
 ///
 /// The outer [`RwLock`] is a **`std::sync::RwLock`**, deliberately. Each request
@@ -235,6 +250,9 @@ impl TlsTerminateConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesystemConfig {
+    /// Trusted host decision to omit filesystem restrictions.
+    #[serde(default)]
+    pub disabled: bool,
     /// Paths denied for reading.
     #[serde(default)]
     pub deny_read: Vec<String>,

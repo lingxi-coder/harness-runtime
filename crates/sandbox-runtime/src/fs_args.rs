@@ -266,12 +266,13 @@ fn partial_realpath(path: &str) -> Option<String> {
                 // Reached the root without resolving anything → fail closed.
                 return None;
             }
-            tail.insert(0, posix_basename(&n));
+            tail.push(posix_basename(&n));
             n = parent;
             if let Ok(rp) = std::fs::canonicalize(&n) {
                 break rp.to_string_lossy().into_owned();
             }
         };
+        tail.reverse();
         // `s` = the first missing component under the resolved ancestor.
         let s = posix_join(&resolved_ancestor, &tail[0]);
         match std::fs::read_link(&s) {
@@ -309,6 +310,21 @@ pub fn linux_get_mandatory_deny_paths(
     allow_git_config: bool,
     cwd: &str,
 ) -> Vec<String> {
+    // Preserve the infallible preview API. Command execution uses the checked
+    // path below and never launches with a partial mandatory scan.
+    let (paths, scan) = mandatory_paths(ripgrep_cmd, max_depth, allow_git_config, cwd);
+    if let Err(error) = scan {
+        tracing::warn!(%error,"incomplete sandbox path preview");
+    }
+    paths
+}
+
+fn mandatory_paths(
+    ripgrep_cmd: &str,
+    max_depth: usize,
+    allow_git_config: bool,
+    cwd: &str,
+) -> (Vec<String>, std::io::Result<()>) {
     let dangerous_directories = get_dangerous_directories();
 
     // Seed: dangerous files + dangerous dirs resolved against cwd.
@@ -351,7 +367,10 @@ pub fn linux_get_mandatory_deny_paths(
     }
 
     // Single ripgrep call. (linux-sandbox-utils.js:153-167)
-    let matches: Vec<String> = run_ripgrep(ripgrep_cmd, max_depth, &iglob_args, cwd);
+    let matches = match run_ripgrep(ripgrep_cmd, max_depth, &iglob_args, cwd) {
+        Ok(paths) => paths,
+        Err(error) => return (deny_paths, Err(error)),
+    };
 
     // Process matches. (linux-sandbox-utils.js:169-199)
     // dangerousDirectories ++ ['.git'] for the dir-membership scan.
@@ -391,12 +410,11 @@ pub fn linux_get_mandatory_deny_paths(
     // Dedup preserving order ([...new Set(denyPaths)]).
     let mut seen = HashSet::new();
     deny_paths.retain(|p| seen.insert(p.clone()));
-    deny_paths
+    (deny_paths, Ok(()))
 }
 
 /// Run `rg --files --hidden --max-depth N <iglobs> -g !**/node_modules/** ` over
-/// `cwd`, returning matched paths (one per line). Errors / a missing `rg` yield
-/// an empty Vec, matching the TS `catch` that logs and continues.
+/// `cwd`, returning matched paths (one per line). A failed scan is distinct from zero matches.
 ///
 /// (linux-sandbox-utils.js:153-167; the `ripGrep` util shells the same args.)
 fn run_ripgrep(
@@ -404,7 +422,7 @@ fn run_ripgrep(
     max_depth: usize,
     iglob_args: &[String],
     cwd: &str,
-) -> Vec<String> {
+) -> std::io::Result<Vec<String>> {
     let mut command = Command::new(ripgrep_cmd);
     command
         .arg("--files")
@@ -417,17 +435,29 @@ fn run_ripgrep(
     command.arg("-g").arg("!**/node_modules/**");
     command.current_dir(cwd);
 
-    let Ok(output) = command.output() else {
-        // rg not found / failed to spawn -> seed-only (TS logs + continues).
-        return Vec::new();
-    };
-    // rg exits 1 when no files match; that is not an error for our purposes.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
+    let output = command.output().map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("mandatory sandbox path scan failed: {error}"),
+        )
+    })?;
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) if output.stdout.is_empty() => return Ok(Vec::new()),
+        _ => {
+            return Err(std::io::Error::other(format!(
+                "mandatory sandbox path scan failed ({})",
+                output.status
+            )))
+        }
+    }
+    let stdout = std::str::from_utf8(&output.stdout)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok(stdout
         .lines()
         .filter(|l| !l.is_empty())
-        .map(ToString::to_string)
-        .collect()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Generate filesystem bind-mount arguments for bwrap.
@@ -442,11 +472,8 @@ fn run_ripgrep(
 /// [`linux_get_mandatory_deny_paths`].
 ///
 /// Ported from `linux-sandbox-utils.js:527-772` (`generateFilesystemArgs`).
-// This is a faithful 1:1 port of one ~245-line TS function. Splitting it into
-// sub-functions would obscure the branch-for-branch parity with the reference
-// (and the shared mutable state — args, allowed_write_paths, deny_write_args,
-// masked_files, mount_points — threads through every branch). Kept whole.
-#[allow(clippy::too_many_lines)]
+/// This infallible preview returns the seed rules when scanning fails.
+/// Use the Linux command wrapper for execution so scan errors stop the launch.
 #[must_use]
 pub fn generate_filesystem_args(
     read_config: Option<&ReadConfig>,
@@ -454,6 +481,38 @@ pub fn generate_filesystem_args(
     ripgrep_cmd: &str,
     max_depth: usize,
     allow_git_config: bool,
+    cwd: &str,
+) -> (Vec<String>, Vec<PathBuf>) {
+    let mandatory = write_config
+        .map(|_| linux_get_mandatory_deny_paths(ripgrep_cmd, max_depth, allow_git_config, cwd))
+        .unwrap_or_default();
+    build_args(read_config, write_config, mandatory, cwd)
+}
+
+/// Construct a live bwrap policy only after a successful mandatory scan.
+pub(crate) fn checked_filesystem_args(
+    read_config: Option<&ReadConfig>,
+    write_config: Option<&WriteConfig>,
+    ripgrep_cmd: &str,
+    max_depth: usize,
+    allow_git_config: bool,
+    cwd: &str,
+) -> std::io::Result<(Vec<String>, Vec<PathBuf>)> {
+    let mandatory = if write_config.is_some() {
+        let (paths, status) = mandatory_paths(ripgrep_cmd, max_depth, allow_git_config, cwd);
+        status?;
+        paths
+    } else {
+        Vec::new()
+    };
+    Ok(build_args(read_config, write_config, mandatory, cwd))
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_args(
+    read_config: Option<&ReadConfig>,
+    write_config: Option<&WriteConfig>,
+    mandatory: Vec<String>,
     cwd: &str,
 ) -> (Vec<String>, Vec<PathBuf>) {
     let mut args: Vec<String> = Vec::new();
@@ -509,22 +568,13 @@ pub fn generate_filesystem_args(
 
         // Deny writes within allowed paths (user-specified + mandatory). (:577-580)
         let mut deny_paths: Vec<String> = write_config.deny_within_allow.clone();
-        deny_paths.extend(linux_get_mandatory_deny_paths(
-            ripgrep_cmd,
-            max_depth,
-            allow_git_config,
-            cwd,
-        ));
+        deny_paths.extend(mandatory);
 
         // Deny loop (2.1.211-hardened): resolve each deny path through symlinks
         // and fail closed if resolution can't make progress, so a symlinked deny
         // path can't dodge the ro-bind. Dedup is on the RESOLVED path (and on
-        // any mount point emitted). `seen_deny_write` is the 2.1.211 `w` set;
-        // `mount_original` is the `d` map (mount point -> original deny path),
-        // kept for the mount bookkeeping.
+        // any mount point emitted).
         let mut seen_deny_write: HashSet<String> = HashSet::new();
-        let mut mount_original: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
         for path_pattern in &deny_paths {
             let i_path = normalize_path_for_sandbox_in(path_pattern, Some(cwd));
             // Skip /dev/* BEFORE resolution. (:for x of b … I.startsWith("/dev/"))
@@ -539,8 +589,7 @@ pub fn generate_filesystem_args(
                     if seen_deny_write.insert(symlink_in_path.clone()) {
                         deny_write_args.push("--ro-bind".to_string());
                         deny_write_args.push("/dev/null".to_string());
-                        deny_write_args.push(symlink_in_path.clone());
-                        mount_original.insert(symlink_in_path, i_path.clone());
+                        deny_write_args.push(symlink_in_path);
                     }
                 }
                 // "[Sandbox Linux] Deny path could not be resolved through
@@ -564,8 +613,7 @@ pub fn generate_filesystem_args(
                 if seen_deny_write.insert(symlink_in_path.clone()) {
                     deny_write_args.push("--ro-bind".to_string());
                     deny_write_args.push("/dev/null".to_string());
-                    deny_write_args.push(symlink_in_path.clone());
-                    mount_original.insert(symlink_in_path, i_path.clone());
+                    deny_write_args.push(symlink_in_path);
                 }
                 continue;
             }
@@ -595,15 +643,16 @@ pub fn generate_filesystem_args(
                         deny_write_args.push("--ro-bind".to_string());
                         deny_write_args.push("/dev/null".to_string());
                         deny_write_args.push(first_non_existent.clone());
-                        mount_original.insert(first_non_existent.clone(), i_path.clone());
                         mount_points.push(PathBuf::from(first_non_existent));
                     } else {
                         // Fix 2: intermediate component -> empty dir mount. (:637-643)
                         let empty_dir = make_empty_dir();
+                        if empty_dir != "/dev/null" {
+                            mount_points.push(PathBuf::from(&empty_dir));
+                        }
                         deny_write_args.push("--ro-bind".to_string());
                         deny_write_args.push(empty_dir);
                         deny_write_args.push(first_non_existent.clone());
-                        mount_original.insert(first_non_existent.clone(), i_path.clone());
                         mount_points.push(PathBuf::from(first_non_existent));
                     }
                 }
@@ -617,16 +666,10 @@ pub fn generate_filesystem_args(
             if is_within_allowed_path {
                 deny_write_args.push("--ro-bind".to_string());
                 deny_write_args.push(h_path.clone());
-                deny_write_args.push(h_path.clone());
-                mount_original.insert(h_path.clone(), i_path.clone());
+                deny_write_args.push(h_path);
             }
             // else: outside allowed -> already read-only, skip.
         }
-        // `mount_original` (2.1.211 `d`) currently backs the mount bookkeeping;
-        // the 2.1.211 denyWrite flush additionally consults it for the
-        // denyRead-tmpfs re-exposure check (`S(x)`/`E`), which is a separate,
-        // not-yet-ported parity item — see the flush below.
-        let _ = &mount_original;
     } else {
         // No write restrictions: allow all writes. (:668-671)
         args.push("--bind".to_string());
@@ -1060,6 +1103,36 @@ mod tests {
     }
 
     #[test]
+    fn live_policy_requires_a_complete_scan_only_for_restricted_writes() {
+        let dir = TempDir::new().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let missing = "definitely-not-a-real-rg-binary";
+        let write = WriteConfig {
+            allow_only: vec![cwd.into()],
+            deny_within_allow: vec![],
+        };
+        assert!(checked_filesystem_args(None, Some(&write), missing, 3, false, cwd).is_err());
+        assert!(checked_filesystem_args(None, None, missing, 3, false, cwd).is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn scan_distinguishes_empty_from_partial_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let exe = dir.path().join("scan");
+        for (script, ok) in [
+            ("exit 1", true),
+            ("echo partial; exit 2", false),
+            ("exit 2", false),
+        ] {
+            std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(run_ripgrep(exe.to_str().unwrap(), 3, &[], cwd).is_ok(), ok);
+        }
+    }
+
+    #[test]
     fn mandatory_deny_missing_rg_is_seed_only() {
         let dir = TempDir::new().unwrap();
         let cwd = dir.path().to_string_lossy().into_owned();
@@ -1196,6 +1269,10 @@ mod tests {
             "intermediate -> --ro-bind <emptydir> <component>; args={args:?}"
         );
         assert!(mp.contains(&PathBuf::from(&first_non_existent)));
+        let source = PathBuf::from(&args[idx.unwrap() + 1]);
+        assert!(source.is_dir() && mp.contains(&source));
+        crate::linux::cleanup_bwrap_mount_points(&mp);
+        assert!(!source.exists());
     }
 
     #[test]

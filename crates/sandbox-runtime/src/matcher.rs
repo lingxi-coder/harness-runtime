@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::config::NetworkConfig;
-use crate::host::{canonicalize_host, is_valid_host, strip_brackets};
+use crate::host::{canonicalize_host, is_valid_host, unbracketed};
 
 /// Denial reason for an invalid/malformed host byte sequence.
 pub const NETWORK_REASON_MALFORMED_HOST: &str = "malformed host";
@@ -89,15 +89,16 @@ pub type AskFn = Arc<
 /// exact equality.
 #[must_use]
 pub fn matches_domain_pattern(hostname: &str, pattern: &str) -> bool {
-    let h = hostname.to_ascii_lowercase();
-    if let Some(base) = pattern.strip_prefix("*.") {
-        if strip_brackets(&h).parse::<std::net::IpAddr>().is_ok() {
-            return false;
-        }
-        let base = base.to_ascii_lowercase();
-        return h.ends_with(&format!(".{base}"));
-    }
-    h == pattern.to_ascii_lowercase()
+    let Some(suffix) = pattern.strip_prefix('*').filter(|s| s.starts_with('.')) else {
+        return hostname.eq_ignore_ascii_case(pattern);
+    };
+    hostname
+        .len()
+        .checked_sub(suffix.len())
+        .is_some_and(|start| {
+            hostname.as_bytes()[start..].eq_ignore_ascii_case(suffix.as_bytes())
+                && unbracketed(hostname).parse::<std::net::IpAddr>().is_err()
+        })
 }
 
 /// `filterNetworkRequest` (`sandbox-manager.js:62-119`) without the async

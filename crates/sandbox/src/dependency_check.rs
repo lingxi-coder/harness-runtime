@@ -45,11 +45,9 @@ impl MissingDeps {
         if self.bwrap {
             errors.push("bwrap not found".to_string());
         }
-        // socat is NOT a blocking error: the conservative network posture does
-        // not shell to socat (a non-full-allow policy maps to --unshare-net, no
-        // proxy). A missing socat must NEVER disable the sandbox (finding 1) —
-        // it only limits the (deferred) domain-filter companion. Surfaced as a
-        // warning by `check_dependencies` instead.
+        if self.socat {
+            errors.push("socat not found".to_owned());
+        }
         errors
     }
 }
@@ -82,13 +80,7 @@ pub fn check_dependencies(
         }
     }
 
-    let mut warnings = Vec::new();
-    if missing.socat {
-        warnings.push(
-            "socat not found (domain-filtered networking unavailable; sandbox still enforced)"
-                .to_string(),
-        );
-    }
+    let warnings = Vec::new();
     SandboxDependencyCheck {
         errors: missing.into_errors(),
         warnings,
@@ -201,7 +193,7 @@ mod tests {
     use super::MissingDeps;
 
     #[test]
-    fn missing_socat_is_a_warning_not_a_blocking_error() {
+    fn missing_socat_blocks_live_network_setup() {
         // `MissingDeps` is the real struct (plan referenced `MissingTools`);
         // same three pub fields.
         let missing = MissingDeps {
@@ -209,9 +201,6 @@ mod tests {
             bwrap: false,
             socat: true,
         };
-        assert!(
-            missing.into_errors().is_empty(),
-            "socat must not block the sandbox"
-        );
+        assert_eq!(missing.into_errors(), ["socat not found"]);
     }
 }
