@@ -764,11 +764,26 @@ impl ConversationOrchestrator {
             )]);
         };
         let mut servers = Vec::new();
-        for (name, state) in
-            Self::sdk_mcp_rows(registry, |name, state| (name.to_owned(), state.clone())).await
+        for (name, config, status, live, error) in Self::sdk_mcp_rows(registry, |name, state| {
+            let live = matches!(
+                state,
+                mcp::McpConnectionState::Connected { .. } | mcp::McpConnectionState::Cached { .. }
+            );
+            let error = match state {
+                mcp::McpConnectionState::Failed { error, .. } => Some(error.clone()),
+                _ => None,
+            };
+            (
+                name.to_owned(),
+                state.config().clone(),
+                Self::sdk_mcp_status_label(state),
+                live,
+                error,
+            )
+        })
+        .await
         {
-            let config = state.config();
-            let status = Self::sdk_mcp_status_label(&state);
+            let config = &config;
             let mut server = source_object(vec![
                 (
                     "name".into(),
@@ -776,10 +791,7 @@ impl ConversationOrchestrator {
                 ),
                 ("status".into(), source_text(status)),
             ])?;
-            if matches!(
-                state,
-                mcp::McpConnectionState::Connected { .. } | mcp::McpConnectionState::Cached { .. }
-            ) {
+            if live {
                 if let Some(info) = registry
                     .server_metadata(&name)
                     .await
@@ -788,7 +800,7 @@ impl ConversationOrchestrator {
                     server.set_field("serverInfo", info).map_err(source_error)?;
                 }
             }
-            if let mcp::McpConnectionState::Failed { error, .. } = &state {
+            if let Some(error) = &error {
                 server
                     .set_field("error", source_text(error))
                     .map_err(source_error)?;
@@ -827,15 +839,11 @@ impl ConversationOrchestrator {
                     source_text(&mcp::McpServerProvenance::from_config(config).source),
                 )
                 .map_err(source_error)?;
-            if matches!(
-                state,
-                mcp::McpConnectionState::Connected { .. } | mcp::McpConnectionState::Cached { .. }
-            ) {
+            if live {
                 let definitions = registry
-                    .control_status_tools(config)
+                    .project_control_tools(config, mcp_tool_status_definition)
                     .await
-                    .iter()
-                    .map(mcp_tool_status_definition)
+                    .into_iter()
                     .collect::<Result<Vec<_>, _>>()?;
                 server
                     .set_field(

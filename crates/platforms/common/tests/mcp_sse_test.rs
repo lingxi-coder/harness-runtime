@@ -24,6 +24,7 @@ use tokio::sync::Mutex;
 
 #[derive(Default, Clone)]
 struct MockState {
+    posted: Arc<tokio::sync::Notify>,
     captured_get_headers: Arc<Mutex<HeaderMap>>,
     captured_post_headers: Arc<Mutex<HeaderMap>>,
     captured_post_body: Arc<Mutex<Vec<Value>>>,
@@ -37,13 +38,8 @@ async fn sse_handler(
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
     *state.captured_get_headers.lock().await = headers;
     let evt = state.next_sse_event.lock().await.clone();
-    // Delay emission slightly so the client has a chance to call() and
-    // register the pending oneshot for id=0 before the response arrives.
-    // (Otherwise the client may receive the response *before* it has
-    // registered the pending oneshot, and the response is dropped on the
-    // floor — the router would then time out.)
     let initial = stream::once(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        state.posted.notified().await;
         Ok(Event::default().data(evt.unwrap_or_else(|| json!(null)).to_string()))
     });
     let stream = initial.chain(stream::pending());
@@ -57,6 +53,7 @@ async fn post_handler(
 ) -> &'static str {
     *state.captured_post_headers.lock().await = headers;
     state.captured_post_body.lock().await.push(body);
+    state.posted.notify_one();
     "" // No body — response will come back via the SSE channel.
 }
 
@@ -134,7 +131,7 @@ async fn connect_sse_passes_auth_header_when_token_supplied() {
     let pre_baked_reply = json!({
         "jsonrpc": "2.0",
         "id": 0,
-        "result": null
+        "result": {}
     });
     let (url, state) = spawn_mock(pre_baked_reply).await;
 
@@ -147,7 +144,11 @@ async fn connect_sse_passes_auth_header_when_token_supplied() {
     .await
     .expect("connect_sse should succeed");
 
-    let _: Result<Value, _> = conn.call("ping", json!({})).await;
+    let reply: Value = tokio::time::timeout(Duration::from_secs(2), conn.call("ping", json!({})))
+        .await
+        .expect("ping deadline")
+        .expect("ping reply");
+    assert_eq!(reply, json!({}));
 
     let get_headers = state.captured_get_headers.lock().await.clone();
     let auth = get_headers

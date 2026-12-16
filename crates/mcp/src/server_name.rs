@@ -157,20 +157,23 @@ pub fn finalize_mcp_server_names_against(
             name.is_scalar().then(|| name.as_str().to_owned())
         })
         .collect();
-    occupied.extend(existing.iter().map(|config| config.name.clone()));
+    let mut previous_names = std::collections::HashMap::new();
+    let mut handles = HashSet::new();
+    for previous in existing {
+        previous_names
+            .entry(previous.authored_name_units())
+            .or_insert(previous);
+        handles.insert(previous.name.as_str());
+        occupied.insert(previous.name.clone());
+    }
     for config in configs {
         let name = config.authored_name();
-        if let Some(previous) = existing
-            .iter()
-            .find(|previous| previous.name_matches_utf16(name.utf16_units()))
-        {
+        if let Some(previous) = previous_names.get(name.utf16_units()) {
             config.name.clone_from(&previous.name);
             config.metadata.authored_name = previous.metadata.authored_name.clone();
             continue;
         }
-        let conflicts_with_live_handle = existing.iter().any(|previous| {
-            previous.name == name.as_str() && !previous.name_matches_utf16(name.utf16_units())
-        });
+        let conflicts_with_live_handle = handles.contains(name.as_str());
         if name.is_scalar() && !conflicts_with_live_handle {
             config.name = name.as_str().to_owned();
             continue;

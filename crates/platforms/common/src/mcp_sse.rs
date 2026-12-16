@@ -366,6 +366,7 @@ where
                     },
                 );
                 let mut bytes = response.bytes_stream();
+                let mut warnings = crate::mcp_http::FrameWarnings::default();
                 let mut decoder = crate::mcp_http::sse_codec::Decoder::default();
                 loop {
                     let item = tokio::select! { biased; _=reader_inbound_tx.closed()=>break 'reader, _=reader_stopped.cancelled()=>break 'reader, item=bytes.next()=>item };
@@ -466,7 +467,9 @@ where
                                         &event.data,
                                     )
                                     .is_err();
-                                tracing::warn!(%error,syntax,"mcp sse: invalid message");
+                                if syntax || warnings.report("SSE") {
+                                    tracing::warn!(%error,syntax,"mcp sse: invalid message");
+                                }
                                 if syntax {
                                     for (request, _) in reader_active
                                         .lock()

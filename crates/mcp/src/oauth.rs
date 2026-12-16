@@ -2759,13 +2759,17 @@ pub(crate) fn invalidate_flow_discovery(
     storage: &Arc<dyn lingxi_core::host::SecureStorage>,
     key: &str,
 ) {
-    if let Some(entries) = flow_discovery_cache().lock().unwrap().get_mut(key) {
+    let mut cache = flow_discovery_cache().lock().unwrap();
+    if let Some(entries) = cache.get_mut(key) {
         entries.retain(|entry| {
             entry
                 .owner
                 .upgrade()
                 .is_some_and(|owner| !Arc::ptr_eq(&owner, storage))
         });
+        if entries.is_empty() {
+            cache.remove(key);
+        }
     }
 }
 
@@ -2812,14 +2816,41 @@ async fn discover_with_session(
         if let Some((storage, key, now, strict)) = cache {
             let now = date_now_millis(now);
             let mut cache = flow_discovery_cache().lock().unwrap();
-            let entries = cache.entry(key.to_owned()).or_default();
-            entries.retain(|entry| {
-                entry
-                    .owner
-                    .upgrade()
-                    .is_some_and(|owner| !Arc::ptr_eq(&owner, storage))
-                    && now - entry.at_millis < 600_000.0
+            // Bound retained discovery documents across abandoned server names.
+            // Sweep only on insertion, never on a cache hit.
+            let mut count = 0;
+            cache.retain(|name, bucket| {
+                bucket.retain(|entry| {
+                    now - entry.at_millis < 600_000.0
+                        && entry
+                            .owner
+                            .upgrade()
+                            .is_some_and(|owner| name != key || !Arc::ptr_eq(&owner, storage))
+                });
+                count += bucket.len();
+                !bucket.is_empty()
             });
+            if count >= 256 {
+                let oldest = cache
+                    .iter()
+                    .flat_map(|(name, bucket)| {
+                        bucket
+                            .iter()
+                            .enumerate()
+                            .map(move |(i, e)| (name, i, e.at_millis))
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .map(|(name, i, _)| (name.clone(), i));
+                if let Some((name, i)) = oldest {
+                    if let Some(entries) = cache.get_mut(&name) {
+                        entries.swap_remove(i);
+                        if entries.is_empty() {
+                            cache.remove(&name);
+                        }
+                    }
+                }
+            }
+            let entries = cache.entry(key.to_owned()).or_default();
             entries.push(FlowDiscoveryCacheEntry {
                 owner: Arc::downgrade(storage),
                 server_url: server_url.into(),

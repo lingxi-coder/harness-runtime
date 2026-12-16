@@ -5,26 +5,28 @@ impl McpRegistry {
     /// Allocate an SDK's independent routing slot only when its authored name
     /// is already owned by an ordinary client. Public identity stays exact.
     pub async fn finalize_control_server_names(&self, configs: &mut [McpServerConfig]) {
-        let existing = self
+        let mut existing = self
             .connections
             .read()
             .await
             .values()
             .map(|state| state.config().clone())
             .collect::<Vec<_>>();
-        let ordinary = existing
-            .iter()
-            .filter(|config| !config.metadata.sdk_control_owned)
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut routing_existing = ordinary.clone();
-        routing_existing.extend(
-            existing
-                .iter()
-                .filter(|config| config.metadata.sdk_control_owned)
-                .cloned(),
-        );
-        crate::finalize_mcp_server_names_against(configs, &routing_existing);
+        existing.sort_by_key(|c| c.metadata.sdk_control_owned);
+        crate::finalize_mcp_server_names_against(configs, &existing);
+        let mut ordinary_names = HashSet::new();
+        let mut ordinary_handles = HashSet::new();
+        let mut registered = HashMap::new();
+        for previous in &existing {
+            if previous.metadata.sdk_control_owned {
+                registered
+                    .entry(previous.authored_name_units())
+                    .or_insert(previous);
+            } else {
+                ordinary_names.insert(previous.authored_name_units());
+                ordinary_handles.insert(previous.name.as_str());
+            }
+        }
         let mut used = existing
             .iter()
             .map(|config| config.name.clone())
@@ -35,15 +37,15 @@ impl McpRegistry {
             .filter(|config| config.metadata.sdk_control_owned)
         {
             let authored = config.authored_name();
-            if let Some(previous) = existing.iter().find(|previous| {
-                previous.metadata.sdk_control_owned
-                    && previous.name_matches_utf16(authored.utf16_units())
-            }) {
-                config.name = previous.name.clone();
-                config.metadata.authored_name = previous.metadata.authored_name.clone();
-            } else if ordinary.iter().any(|previous| {
-                previous.name_matches_utf16(authored.utf16_units()) || previous.name == config.name
-            }) {
+            if let Some(previous) = registered.get(authored.utf16_units()) {
+                config.name.clone_from(&previous.name);
+                config
+                    .metadata
+                    .authored_name
+                    .clone_from(&previous.metadata.authored_name);
+            } else if ordinary_names.contains(authored.utf16_units())
+                || ordinary_handles.contains(config.name.as_str())
+            {
                 let key = loop {
                     let key = format!(
                         "__lingxi_sdk_control_{}",
@@ -174,6 +176,14 @@ impl McpRegistry {
         &self,
         config: &McpServerConfig,
     ) -> Vec<lingxi_core::host::McpToolDto> {
+        self.project_control_tools(config, Clone::clone).await
+    }
+
+    pub async fn project_control_tools<T>(
+        &self,
+        config: &McpServerConfig,
+        project: impl Fn(&lingxi_core::host::McpToolDto) -> T,
+    ) -> Vec<T> {
         let connections = self.connections.read().await;
         let owners = self
             .sdk_control_catalog_owners
@@ -188,7 +198,7 @@ impl McpRegistry {
             Some(
                 McpConnectionState::Connected { tools, .. }
                 | McpConnectionState::Cached { tools, .. },
-            ) => tools.clone(),
+            ) => tools.iter().map(project).collect(),
             _ => Vec::new(),
         }
     }

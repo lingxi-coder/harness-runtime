@@ -3681,6 +3681,36 @@ async fn slow_disconnect_does_not_block_registry_snapshots() {
 }
 
 #[tokio::test]
+async fn reconnect_backoff_does_not_block_another_endpoint() {
+    let mock = Arc::new(BridgeMock::new(&["read"]));
+    let registry = Arc::new(McpRegistry::with_raw_conn(mock.clone(), mock.clone()));
+    let batch = vec![
+        http_cfg("one", "https://one.example/mcp"),
+        http_cfg("two", "https://two.example/mcp"),
+    ];
+    for config in &batch {
+        registry.connections.write().await.insert(
+            config.name.clone(),
+            McpConnectionState::Disconnected {
+                config: config.clone(),
+                last_error: Some("lost".into()),
+            },
+        );
+    }
+    mock.connect_failures_remaining.store(1, Ordering::SeqCst);
+    let mut pending = Box::pin(registry.reconnect_batch(batch));
+    assert!(futures_util::poll!(pending.as_mut()).is_pending());
+    assert_eq!(mock.connect_calls.load(Ordering::SeqCst), 2);
+    drop(pending);
+    let held = registry.lifecycle_lock("held");
+    for i in 0..512 {
+        drop(registry.lifecycle_lock(&format!("agent-{i}")));
+    }
+    assert!(Arc::ptr_eq(&held, &registry.lifecycle_lock("held")));
+    assert!(registry.lifecycle_locks.lock().unwrap().len() < 256);
+}
+
+#[tokio::test]
 async fn retry_ignores_replaced_endpoint_and_stops_at_auth_required() {
     let mock = Arc::new(BridgeMock::new(&["read"]));
     let registry = Arc::new(McpRegistry::with_raw_conn(mock.clone(), mock.clone()));

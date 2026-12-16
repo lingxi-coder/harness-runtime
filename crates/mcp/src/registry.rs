@@ -824,7 +824,7 @@ pub struct McpRegistry {
     /// Serializes connect/disconnect/reconnect for each logical server without
     /// holding the public connection-state lock across transport or OAuth I/O.
     /// Different servers still progress independently.
-    lifecycle_locks: Arc<StdMutex<HashMap<String, Arc<Mutex<()>>>>>,
+    lifecycle_locks: Arc<StdMutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     /// Keep permission snapshots and their gate publication in the same order
     /// across startup, catalog refresh and SDK initialize tasks.
     pub(crate) permission_policy_publish_lock: Arc<Mutex<()>>,
@@ -1410,11 +1410,16 @@ impl McpRegistry {
             .lifecycle_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Arc::clone(
-            locks
-                .entry(name.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
+        if let Some(owner) = locks.get(name).and_then(std::sync::Weak::upgrade) {
+            return owner;
+        }
+        // Only sweep on growth. A waiter always holds a strong reference.
+        if locks.len() >= 64 && locks.len() >= locks.capacity() {
+            locks.retain(|_, lock| lock.strong_count() != 0);
+        }
+        let owner = Arc::new(Mutex::new(()));
+        locks.insert(name.to_owned(), Arc::downgrade(&owner));
+        owner
     }
 
     fn remember_server_order(&self, name: &str) {
@@ -5856,7 +5861,7 @@ impl McpRegistry {
     /// loop periodically scans `connections` for servers eligible to retry —
     /// `Disconnected { last_error: Some(_) }` (a failed connect) or
     /// `Reconnecting { .. }` (a retry already in flight) — and drives each
-    /// through [`Self::reconnect_one`].
+    /// through [`Self::retry_server`].
     ///
     /// Per claude-code, stdio servers are NOT auto-reconnected (a dead local
     /// process won't recover on its own); only remote transports are enrolled.
@@ -5906,12 +5911,25 @@ impl McpRegistry {
                     .collect()
             };
 
-            for config in candidates {
-                Arc::clone(&self).reconnect_one(config).await;
-            }
+            self.reconnect_batch(candidates).await;
 
             tokio::time::sleep(self.health_check_interval).await;
         }
+    }
+
+    async fn reconnect_batch(self: &Arc<Self>, candidates: Vec<McpServerConfig>) {
+        use futures_util::StreamExt;
+        // Sleeping retries don't consume a dial slot. Dropping the owner
+        // cancels the entire batch without detached tasks.
+        let slots = tokio::sync::Semaphore::new(4);
+        futures_util::stream::iter(candidates)
+            .for_each_concurrent(None, |config| self.clone().retry_server(config, &slots))
+            .await;
+    }
+
+    #[cfg(test)]
+    async fn reconnect_one(self: Arc<Self>, config: McpServerConfig) {
+        self.reconnect_batch(vec![config]).await;
     }
 
     /// Drive a single server through the reconnect/backoff schedule.
@@ -5930,7 +5948,11 @@ impl McpRegistry {
     /// Aborts without marking `Failed` if the server is concurrently `Stopped`
     /// or its config is flipped to `disabled` (claude-code disabled-mid-wait
     /// guard).
-    async fn reconnect_one(self: Arc<Self>, config: McpServerConfig) {
+    async fn retry_server(
+        self: Arc<Self>,
+        config: McpServerConfig,
+        slots: &tokio::sync::Semaphore,
+    ) {
         let name = config.name.clone();
         let max = self.max_retry_count.max(1);
 
@@ -5945,6 +5967,9 @@ impl McpRegistry {
             // won by a concurrent connect, stranding that id (unreachable for
             // teardown = a leaked remote connection). `true` ⇒ back off + retry.
             let retry = {
+                let Ok(_slot) = slots.acquire().await else {
+                    return;
+                };
                 let lifecycle = self.lifecycle_lock(&name);
                 let _guard = lifecycle.lock().await;
 
@@ -6920,65 +6945,56 @@ impl McpRegistry {
             .iter()
             .map(|(name, entry)| (name.clone(), Arc::clone(&entry.client)))
             .collect();
-        // §11 Stage 2: `cache_only` names a `Cached` server that has NO
-        // registered client yet (`clients` is a separate map — see
-        // `McpConnectionState::Cached`'s doc) — it must still contribute its
-        // tools here, or `AgentTool`'s required-MCP gate would wrongly refuse
-        // a subagent spawn naming a server the model's own tool list already
-        // shows as available. `cached` (both `Connected` and `Cached`) is
-        // reused as the fast-path source for a server that DOES have a
-        // client, same as before this change.
-        let (cached, cache_only): (
-            HashMap<String, Vec<lingxi_core::host::McpToolDto>>,
-            Vec<String>,
-        ) = {
-            let conns = self.connections.read().await;
-            let mut cached = HashMap::new();
-            let mut cache_only = Vec::new();
-            for (name, state) in conns.iter() {
-                match state {
-                    McpConnectionState::Connected { tools, .. } => {
-                        cached.insert(name.clone(), tools.clone());
-                    }
-                    McpConnectionState::Cached { tools, .. } => {
-                        cached.insert(name.clone(), tools.clone());
-                        cache_only.push(name.clone());
-                    }
-                    _ => {}
-                }
-            }
-            (cached, cache_only)
-        };
-        let mut out: Vec<String> = Vec::new();
-        let push_tools = |tools: Vec<lingxi_core::host::McpToolDto>, out: &mut Vec<String>| {
+        fn collect_names(
+            tools: &[lingxi_core::host::McpToolDto],
+            out: &mut indexmap::IndexSet<String>,
+        ) {
             for tool in tools {
-                // `full_name` is `mcp__<server>__<tool>` (rewrite site in
-                // `connect`); the server segment is index 1.
-                let parts: Vec<&str> = tool.full_name.split("__").collect();
-                if let Some(server) = parts.get(1) {
-                    if !server.is_empty() && !out.iter().any(|s| s == server) {
-                        out.push((*server).to_string());
+                if let Some(name) = tool.full_name.split("__").nth(1).filter(|s| !s.is_empty()) {
+                    if !out.contains(name) {
+                        out.insert(name.to_owned());
                     }
                 }
             }
-        };
-        for (name, client) in clients {
-            let tools = if let Some(tools) = cached.get(&name) {
-                tools.clone()
-            } else {
-                match client.list_tools().await {
-                    Ok(tools) => tools,
-                    Err(_) => continue,
-                }
-            };
-            push_tools(tools, &mut out);
         }
-        for name in cache_only {
-            if let Some(tools) = cached.get(&name) {
-                push_tools(tools.clone(), &mut out);
+        // Snapshot only the distinct server segments, preserving client order
+        // and the in-place list_tools fallback for missing catalog slices.
+        let mut groups = Vec::with_capacity(clients.len());
+        let mut cache_only = indexmap::IndexSet::new();
+        {
+            let states = self.connections.read().await;
+            for (name, client) in clients {
+                match states.get(&name) {
+                    Some(
+                        McpConnectionState::Connected { tools, .. }
+                        | McpConnectionState::Cached { tools, .. },
+                    ) => {
+                        let mut names = indexmap::IndexSet::new();
+                        collect_names(tools, &mut names);
+                        groups.push(Ok(names));
+                    }
+                    _ => groups.push(Err(client)),
+                }
+            }
+            for state in states.values() {
+                if let McpConnectionState::Cached { tools, .. } = state {
+                    collect_names(tools, &mut cache_only);
+                }
             }
         }
-        out
+        let mut out = indexmap::IndexSet::new();
+        for group in groups {
+            match group {
+                Ok(names) => out.extend(names),
+                Err(client) => {
+                    if let Ok(tools) = client.list_tools().await {
+                        collect_names(&tools, &mut out);
+                    }
+                }
+            }
+        }
+        out.extend(cache_only);
+        out.into_iter().collect()
     }
 
     /// Every prompt advertised by a SHARED CONNECTED server, as

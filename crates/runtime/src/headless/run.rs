@@ -1344,7 +1344,7 @@ async fn run_stream_json_input_loop_inner(
 
     // Collect tool names, MCP servers, slash commands, agents, etc. — same as
     // run_stream_json_print's init-frame population.
-    let tool_names = runtime.orchestrator.advertised_tool_names().await;
+    // Streaming init refreshes tools and MCP membership immediately before emission.
 
     let (slash_commands, terminal_slash_commands, skills) =
         match init_command_projections(runtime).await {
@@ -1390,7 +1390,7 @@ async fn run_stream_json_input_loop_inner(
 
     let mut init_params = build_init_params(
         &session_id_str,
-        tool_names,
+        Vec::new(),
         Vec::new(),
         &model_str,
         &credential_source,
@@ -1405,7 +1405,6 @@ async fn run_stream_json_input_loop_inner(
         fast_mode_disabled_reason,
         init_host_metadata(runtime),
     );
-    init_params.mcp_servers = runtime.orchestrator.sdk_mcp_init_servers().await;
     init_params.terminal_slash_commands = terminal_slash_commands;
     init_params.output_style = init_output_style(&runtime.orchestrator).await;
     init_params.model_source = runtime

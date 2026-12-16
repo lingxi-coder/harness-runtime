@@ -117,17 +117,23 @@ pub async fn connect_ws_optional(
     // Adapt: WebSocket text frame -> JsonRpcMessage. Decode errors and
     // unexpected binary frames are logged and dropped — the broker only
     // accepts `Message` items so we cannot surface a per-frame parse error.
-    let inbound = ws_stream.filter_map(|item| async move {
-        match item {
+    let mut malformed = crate::mcp_http::FrameWarnings::default();
+    let mut binary = crate::mcp_http::FrameWarnings::default();
+    let inbound = ws_stream.filter_map(move |item| {
+        futures::future::ready(match item {
             Ok(Message::Text(s)) => match mcp::decode_native_mcp_frame(s.as_bytes()) {
                 Ok(msg) => Some(msg),
                 Err(e) => {
-                    tracing::warn!(error = %e, "mcp ws: malformed JSON in text frame");
+                    if malformed.report("WS text") {
+                        tracing::warn!(error = %e, "mcp ws: malformed JSON in text frame");
+                    }
                     None
                 }
             },
             Ok(Message::Binary(_)) => {
-                tracing::warn!("mcp ws: binary frame received (unsupported); dropping");
+                if binary.report("WS binary") {
+                    tracing::warn!("mcp ws: binary frame received (unsupported); dropping");
+                }
                 None
             }
             // Close terminates the inbound stream; Ping/Pong/Frame are
@@ -137,7 +143,7 @@ pub async fn connect_ws_optional(
                 tracing::warn!(error = %e, "mcp ws: transport error on inbound frame");
                 None
             }
-        }
+        })
     });
 
     // Adapt: JsonRpcMessage -> WebSocket text frame.

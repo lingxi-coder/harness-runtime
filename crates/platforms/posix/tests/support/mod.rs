@@ -8,6 +8,10 @@ use std::process::Command;
 /// binary here so each integration test is hermetic and does not depend on a
 /// manually executed prerequisite command.
 pub fn mock_stdio_mcp_bin() -> PathBuf {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(build_mock_stdio_mcp).clone()
+}
+fn build_mock_stdio_mcp() -> PathBuf {
     let mut workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     workspace.pop();
     workspace.pop();
@@ -36,10 +40,6 @@ pub fn mock_stdio_mcp_bin() -> PathBuf {
     let binary = fixture_target
         .join(profile)
         .join(format!("mock_stdio_mcp{}", std::env::consts::EXE_SUFFIX));
-    if binary.is_file() {
-        return binary;
-    }
-
     let mut command = Command::new(env!("CARGO"));
     command
         .current_dir(&workspace)

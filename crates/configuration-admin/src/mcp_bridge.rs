@@ -127,41 +127,56 @@ pub fn edit_server(
     edit: ServerEdit,
     revision: Option<&str>,
 ) -> Result<bool, String> {
+    edit_servers(paths, scope, vec![(name, edit)], revision).map(|values| values[0])
+}
+
+/// Apply edits in order against one locked document. Duplicates and missing
+/// removals return false in the corresponding position.
+pub fn edit_servers(
+    paths: &McpPaths,
+    scope: WritableScopeDto,
+    edits: Vec<(&str, ServerEdit)>,
+    revision: Option<&str>,
+) -> Result<Vec<bool>, String> {
     use WritableScopeDto::{Local, Project, User};
+    let Some(&(name, _)) = edits.first() else {
+        return Ok(Vec::new());
+    };
     let label = match scope {
         Local => "local",
         User => "user",
         Project => "project",
     };
-    let mutate = |map: &mut Map<String, Value>| -> Result<bool, String> {
+    let mutate = |map: &mut Map<String, Value>| -> Result<Vec<bool>, String> {
         if let Some(expected) = revision {
             crate::mcp_admin::ensure_scope_revision(paths, label, expected)?;
         }
         ensure_servers_key_is_object_or_absent(map).map_err(|e| format!("{name}: {e}"))?;
-        let present = map
-            .get("mcpServers")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key(name));
-        match edit {
-            ServerEdit::Add(_) if present => Ok(false),
-            ServerEdit::Remove if !present => Ok(false),
-            operation => {
+        Ok(edits
+            .into_iter()
+            .map(|(name, edit)| {
+                if matches!(edit, ServerEdit::Remove) {
+                    return map
+                        .get_mut("mcpServers")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|servers| servers.remove(name))
+                        .is_some();
+                }
                 let servers = map
                     .entry("mcpServers")
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
-                    .ok_or_else(|| format!("invalid mcpServers for {name}"))?;
-                match operation {
-                    ServerEdit::Remove => {
-                        servers.remove(name);
-                    }
-                    ServerEdit::Add(value) | ServerEdit::Save(value) => {
+                    .expect("validated mcpServers");
+                match edit {
+                    ServerEdit::Add(_) if servers.contains_key(name) => false,
+                    ServerEdit::Save(value) | ServerEdit::Add(value) => {
                         servers.insert(name.to_owned(), value);
+                        true
                     }
+                    ServerEdit::Remove => unreachable!(),
                 }
-                Ok(true)
-            }
-        }
+            })
+            .collect())
     };
     if matches!(scope, Project) {
         return edit_project_document(&project_mcp_path(&paths.project_dir), |path| {
@@ -177,7 +192,7 @@ pub fn edit_server(
             Ok((changed, text))
         });
     }
-    let mut outcome = Ok(false);
+    let mut outcome = Ok(Vec::new());
     let key = project_path_for_config(&paths.project_dir);
     let apply = |mut map: Map<String, Value>| {
         outcome = mutate(&mut map);
@@ -279,6 +294,28 @@ mod tests {
             project_dir: dir.to_path_buf(),
             global_config_path: dir.join(".lingxi.json"),
         }
+    }
+
+    #[test]
+    fn batch_edits_preserve_order_and_never_replace_duplicates() {
+        let dir = tempdir().unwrap();
+        let paths = paths(dir.path());
+        let add = |cmd| ServerEdit::Add(json!({"command":cmd}));
+        let results = edit_servers(
+            &paths,
+            WritableScopeDto::Project,
+            vec![
+                ("a", add("first")),
+                ("a", add("duplicate")),
+                ("b", add("second")),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(results, [true, false, true]);
+        let doc = read_json_object(&project_mcp_path(dir.path())).unwrap();
+        assert_eq!(doc["mcpServers"]["a"]["command"], "first");
+        assert_eq!(doc["mcpServers"]["b"]["command"], "second");
     }
 
     #[test]

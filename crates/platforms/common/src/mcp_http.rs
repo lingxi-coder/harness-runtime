@@ -207,6 +207,7 @@ async fn read_http_sse(
     is_get: bool,
 ) -> HttpStreamEnd {
     let mut state = HttpStreamEnd::default();
+    let mut warnings = FrameWarnings::default();
     let mut decoder = sse_codec::Decoder::default();
     let streaming = response
         .headers()
@@ -289,7 +290,9 @@ async fn read_http_sse(
                     // HTTP/SSE SyntaxError closes the whole native transport;
                     // schema errors are reported but a subsequent event can be valid.
                     let syntax = Utf16JsonProjection::parse(&event.data).is_err();
-                    tracing::warn!(%error, syntax, "mcp http: invalid SSE message");
+                    if syntax || warnings.report("HTTP SSE") {
+                        tracing::warn!(%error, syntax, "mcp http: invalid SSE message");
+                    }
                     if syntax {
                         context.syntax_failure(&frame_diagnostic(&error));
                         state.fatal = true;
@@ -1558,5 +1561,34 @@ mod input_required_cancel_tests {
         assert!(cancellation.pending.lock().unwrap().is_empty());
         let frame = JsonRpcMessage::Request(jsonrpc::Request::new("tools/call", None, second));
         assert!(cancellation.take(&frame).is_cancelled());
+    }
+}
+
+/// Emit one recoverable diagnostic per stream and class per window.
+#[derive(Default)]
+pub(crate) struct FrameWarnings {
+    last: Option<std::time::Instant>,
+    suppressed: u64,
+}
+impl FrameWarnings {
+    pub(crate) fn report(&mut self, class: &'static str) -> bool {
+        let now = std::time::Instant::now();
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last).as_secs() < 30)
+        {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return false;
+        }
+        if self.suppressed != 0 {
+            tracing::warn!(
+                class,
+                suppressed = self.suppressed,
+                "MCP repeated frame warnings suppressed"
+            );
+            self.suppressed = 0;
+        }
+        self.last = Some(now);
+        true
     }
 }
