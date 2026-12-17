@@ -3265,6 +3265,9 @@ mod tests {
             (json!("china_mainland"), json!("international")),
             (json!("low"), json!("medium")),
             (json!("5m"), json!("1h")),
+            // Keep the whole-schema check able to reach the Skills keys after
+            // encountering nonzero numeric maps such as compactTokenLimits.
+            (json!({"lower": 100000}), json!({"upper": 200000})),
             // `skillOverrides` is a record whose values are a string enum.
             (json!({"lower": "on"}), json!({"upper": "off"})),
         ];
