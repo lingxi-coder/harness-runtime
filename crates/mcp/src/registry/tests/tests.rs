@@ -2984,6 +2984,8 @@ async fn failed_atomic_config_replacement_preserves_connected_generation() {
     let mut replacement = original.clone();
     replacement.timeout_ms = Some(42_000);
 
+    assert!(registry.replace_config_atomically(replacement.clone()).await.is_err());
+    mock.list_tools_fails.store(true, Ordering::SeqCst);
     assert!(registry
         .replace_config_atomically(replacement)
         .await

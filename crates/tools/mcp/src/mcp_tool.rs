@@ -1647,67 +1647,78 @@ async fn process_mcp_call_result(
             // prefix + image block, resource_link), mirroring
             // `transformResultContent` (`client.ts:2478-2697`). Only ARRAY
             // `content` is walked — a bare value is forwarded verbatim (MCP-5e).
-            let persist_ctx = crate::transform_result::PersistContext {
-                output_dir: &output_dir,
-                seed_factory: &persist_id_seed,
-            };
-            let (model_content, large_result_type) = match &dto.structured_content {
-                Some(sc) => {
-                    let sc_json = sc
-                        .to_json_string()
-                        .expect("MCP structuredContent serializes to JSON");
-                    // jqd (binary @198966347): non-text blocks survive alongside
-                    // structured JSON; source projections retain their original
-                    // UTF-16 strings and keys through transform/persistence.
-                    let non_text = (0..dto.content.array_len("").unwrap_or(0))
-                        .filter_map(|index| {
-                            let index = u32::try_from(index).ok()?;
-                            let pointer = format!("/{index}");
-                            let block = dto.content.subprojection(&pointer).ok()?;
-                            let kind = block.string_at("/type");
-                            (kind != Some("text")).then_some(block)
-                        })
-                        .collect::<Vec<_>>();
-                    if non_text.is_empty() {
-                        (
-                            UJP::from(sc_json),
-                            crate::large_output::McpLargeResultType::StructuredContent,
-                        )
-                    } else {
-                        let transformed = crate::transform_result::transform_result_content_source(
-                            &source_array(non_text),
-                            &server,
-                            persist_ctx,
-                        );
-                        let mut values = (0..transformed.array_len("").unwrap_or(0))
-                            .filter_map(|index| {
-                                let index = u32::try_from(index).ok()?;
-                                transformed.subprojection(&format!("/{index}")).ok()
-                            })
-                            .collect::<Vec<_>>();
-                        values.push(source_object(vec![
-                            ("type".into(), "text".into()),
-                            ("text".into(), sc_json.into()),
-                        ]));
-                        (
-                            source_array(values),
-                            crate::large_output::McpLargeResultType::ContentArray,
-                        )
-                    }
-                }
-                None => {
-                    let transformed = crate::transform_result::transform_result_content_source(
-                        &dto.content,
-                        &server,
-                        persist_ctx,
-                    );
-                    let result_type = if transformed.array_len("").is_some() {
-                        crate::large_output::McpLargeResultType::ContentArray
-                    } else {
-                        crate::large_output::McpLargeResultType::ToolResult
+            let (model_content, large_result_type, dto) = {
+                let output_dir = output_dir.clone();
+                let server = server.clone();
+                tokio::task::spawn_blocking(move || {
+                    let persist_ctx = crate::transform_result::PersistContext {
+                        output_dir: &output_dir,
+                        seed_factory: &persist_id_seed,
                     };
-                    (transformed, result_type)
-                }
+                    let (model_content, large_result_type) = match &dto.structured_content {
+                        Some(sc) => {
+                            let sc_json = sc
+                                .to_json_string()
+                                .expect("MCP structuredContent serializes to JSON");
+                            // jqd (binary @198966347): non-text blocks survive alongside
+                            // structured JSON; source projections retain their original
+                            // UTF-16 strings and keys through transform/persistence.
+                            let non_text = (0..dto.content.array_len("").unwrap_or(0))
+                                .filter_map(|index| {
+                                    let index = u32::try_from(index).ok()?;
+                                    let pointer = format!("/{index}");
+                                    let block = dto.content.subprojection(&pointer).ok()?;
+                                    let kind = block.string_at("/type");
+                                    (kind != Some("text")).then_some(block)
+                                })
+                                .collect::<Vec<_>>();
+                            if non_text.is_empty() {
+                                (
+                                    UJP::from(sc_json),
+                                    crate::large_output::McpLargeResultType::StructuredContent,
+                                )
+                            } else {
+                                let transformed =
+                                    crate::transform_result::transform_result_content_source(
+                                        &source_array(non_text),
+                                        &server,
+                                        persist_ctx,
+                                    );
+                                let mut values = (0..transformed.array_len("").unwrap_or(0))
+                                    .filter_map(|index| {
+                                        let index = u32::try_from(index).ok()?;
+                                        transformed.subprojection(&format!("/{index}")).ok()
+                                    })
+                                    .collect::<Vec<_>>();
+                                values.push(source_object(vec![
+                                    ("type".into(), "text".into()),
+                                    ("text".into(), sc_json.into()),
+                                ]));
+                                (
+                                    source_array(values),
+                                    crate::large_output::McpLargeResultType::ContentArray,
+                                )
+                            }
+                        }
+                        None => {
+                            let transformed =
+                                crate::transform_result::transform_result_content_source(
+                                    &dto.content,
+                                    &server,
+                                    persist_ctx,
+                                );
+                            let result_type = if transformed.array_len("").is_some() {
+                                crate::large_output::McpLargeResultType::ContentArray
+                            } else {
+                                crate::large_output::McpLargeResultType::ToolResult
+                            };
+                            (transformed, result_type)
+                        }
+                    };
+                    (model_content, large_result_type, dto)
+                })
+                .await
+                .map_err(|err| ToolError::Internal(err.to_string().into()))?
             };
             // MCP large-output guard (claude-code `processMCPResult`): over-
             // threshold non-image content is persisted to disk and replaced
@@ -1749,15 +1760,23 @@ async fn process_mcp_call_result(
                 } else {
                     crate::large_output::ExactCountOutcome::Unsupported
                 };
-            let processed = crate::large_output::process_mcp_result_detailed_source(
-                &model_content,
-                &server,
-                &tool,
-                &output_dir,
-                now_millis,
-                exact_token_count,
-                large_result_type,
-            );
+            let processed = {
+                let server = server.clone();
+                let tool = tool.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::large_output::process_mcp_result_detailed_source(
+                        &model_content,
+                        &server,
+                        &tool,
+                        &output_dir,
+                        now_millis,
+                        exact_token_count,
+                        large_result_type,
+                    )
+                })
+                .await
+                .map_err(|err| ToolError::Internal(err.to_string().into()))?
+            };
             if let Some(handled) = processed.telemetry {
                 emit_mcp_large_result_handled(
                     &bus,
@@ -2682,10 +2701,12 @@ impl MCPTool {
                         // re-emits). `settle_mcp_task` reports that via `Ok(true)`.
                         let raw = task_raw_content.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
                         let receipt = if !failed {
-                            raw.map(|raw| {
-                                let (now, random) = persist_id_seed();
-                                crate::task_result::prepare(&raw, &output_dir, &format!("{now}-{random}"))
-                            })
+                            if let Some(raw) = raw {
+                                tokio::task::spawn_blocking(move || {
+                                    let (now, random) = persist_id_seed();
+                                    crate::task_result::prepare(&raw, &output_dir, &format!("{now}-{random}"))
+                                }).await.ok()
+                            } else { None }
                         } else { None };
                         let (text, hint) = receipt.map_or((text, None), |receipt| (receipt.text, receipt.saved_hint));
                         if let Ok(true) =
@@ -6203,6 +6224,17 @@ mod auto_background_race_tests {
         /// The cancel token handed to the most recent `register_mcp_task` — a
         /// test fires it to simulate a `TaskStop` (F3-2 regression).
         captured_cancel: StdMutex<Option<tokio_util::sync::CancellationToken>>,
+        settlement: tokio::sync::Notify,
+    }
+
+    impl RecordingRegistry {
+        async fn wait_for_settlement(&self) {
+            // The mock clock has already triggered backgrounding. Wait for
+            // the real disk worker instead of counting scheduler yields.
+            tokio::time::resume();
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.settlement.notified())
+                .await.expect("background result must settle");
+        }
     }
 
     #[async_trait]
@@ -6268,6 +6300,7 @@ mod auto_background_race_tests {
                 .lock()
                 .unwrap()
                 .push((id.to_string(), result_text.clone(), failed));
+            self.settlement.notify_one();
             // The mock always "wins" the terminal transition (it has no prior
             // state), so the caller emits the `mcp_auto_background` outcome — the
             // real registry returns `Ok(false)` for an already-terminal task.
@@ -6855,9 +6888,7 @@ mod auto_background_race_tests {
             json!({ "result": { "content": [{ "type": "text", "text": "done" }], "isError": false } }),
         )
         .await;
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
+        recorder.wait_for_settlement().await;
 
         assert_eq!(
             recorder.settled.lock().unwrap().len(),
@@ -6904,12 +6935,7 @@ mod auto_background_race_tests {
             json!({"result":{"content":[{"type":"text","text":raw}],"isError":false}}),
         )
         .await;
-        for _ in 0..200 {
-            if !recorder.settled.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        recorder.wait_for_settlement().await;
         let hints = recorder.saved_hints.lock().unwrap();
         assert_eq!(hints.len(), 1);
         assert!(hints[0]
@@ -6977,9 +7003,7 @@ mod auto_background_race_tests {
             json!({ "result": { "content": [{ "type": "text", "text": "boom" }], "isError": true } }),
         )
         .await;
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
+        recorder.wait_for_settlement().await;
 
         let settled = recorder.settled.lock().unwrap();
         assert_eq!(settled.len(), 1, "errored call settled the mcp_task");

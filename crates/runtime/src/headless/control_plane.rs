@@ -129,6 +129,7 @@ impl PendingRequestBroker {
         let pending = self.pending.lock().await;
         let mut snapshots: Vec<_> = pending
             .values()
+            .filter(|entry| !entry.responder.is_closed())
             .filter(|entry| entry.envelope.string_at("/request/subtype") == Some(subtype))
             .map(|entry| (entry.sequence, entry.envelope.clone()))
             .collect();
@@ -748,6 +749,21 @@ pub struct StdioControlPermissionGate {
     prompt_notifier: std::sync::OnceLock<Arc<dyn PermissionPromptNotifier>>,
 }
 
+struct PendingPermissionGuard(Arc<StdioControlPlane>, Option<String>);
+
+impl Drop for PendingPermissionGuard {
+    fn drop(&mut self) {
+        if let (Some(id), Ok(runtime)) = (self.1.take(), tokio::runtime::Handle::try_current()) {
+            let plane = self.0.clone();
+            runtime.spawn(async move {
+                plane
+                    .cancel_request(&Utf16JsonProjection::from(id.as_str()))
+                    .await;
+            });
+        }
+    }
+}
+
 impl StdioControlPermissionGate {
     /// Build the decider over the shared control plane.
     #[must_use]
@@ -957,6 +973,7 @@ impl StdioControlPermissionGate {
         let request = Utf16JsonProjection::object(fields)
             .expect("permission request has unique source members");
         let (request_id, rx) = self.plane.send_request(request, Some(tool_use_id)).await;
+        let mut guard = PendingPermissionGuard(self.plane.clone(), Some(request_id.clone()));
 
         // There is NO timeout on the can_use_tool request (§3.1): block until a
         // control_response arrives, the channel drops, or the turn is aborted.
@@ -967,9 +984,8 @@ impl StdioControlPermissionGate {
                 tokio::select! {
                     r = rx => r,
                     () = token.cancelled() => {
-                        self.plane
-                            .cancel_request(&Utf16JsonProjection::from(request_id.as_str()))
-                            .await;
+                        self.plane.cancel_request(&Utf16JsonProjection::from(request_id.as_str())).await;
+                        guard.1 = None;
                         // claude-code rejects a turn-aborted request with
                         // `new AbortError()`, so `String(error)` → "AbortError".
                         return PermissionOutcome::Deny {
@@ -980,6 +996,7 @@ impl StdioControlPermissionGate {
             }
             None => rx.await,
         };
+        guard.1 = None;
         match result {
             Ok(Ok(payload)) => {
                 let mut outcome = self.map_payload(payload).await;
@@ -1732,18 +1749,34 @@ mod tests {
     async fn mcp_default_host_question_uses_only_returned_answers() {
         use tool_ui::ask_user_question::{AskUserQuestionResolver, HostQuestionResolver, Question};
         let (plane, mut rx) = plane_with_channel();
-        let resolver = HostQuestionResolver(Arc::new(StdioControlPermissionGate::new(plane.clone())));
-        let input = source(json!({"questions":[{"question":"Pick","header":"Choice","options":[{"label":"A","description":"first"},{"label":"B","description":"second"}]}],"answers":{"Pick":"A"}}));
-        let questions = [Question { question:"Pick".into(), header:"Choice".into(), options:vec![],multi_select:false }];
+        let resolver =
+            HostQuestionResolver(Arc::new(StdioControlPermissionGate::new(plane.clone())));
+        let input = source(
+            json!({"questions":[{"question":"Pick","header":"Choice","options":[{"label":"A","description":"first"},{"label":"B","description":"second"}]}],"answers":{"Pick":"A"}}),
+        );
+        let questions = [Question {
+            question: "Pick".into(),
+            header: "Choice".into(),
+            options: vec![],
+            multi_select: false,
+        }];
         let host = async {
-            let frame: Value = serde_json::from_str(&outbound_line(rx.recv().await.unwrap())).unwrap();
-            assert_eq!(frame["request"]["tool_use_id"],"question-id");
+            let frame: Value =
+                serde_json::from_str(&outbound_line(rx.recv().await.unwrap())).unwrap();
+            assert_eq!(frame["request"]["tool_use_id"], "question-id");
             assert!(frame["request"]["input"].get("answers").is_none());
-            plane.resolve_response(&success_response(frame["request_id"].as_str().unwrap(),
-                json!({"behavior":"allow","updatedInput":{"answers":{"Pick":"B"}}}))).await;
+            plane
+                .resolve_response(&success_response(
+                    frame["request_id"].as_str().unwrap(),
+                    json!({"behavior":"allow","updatedInput":{"answers":{"Pick":"B"}}}),
+                ))
+                .await;
         };
-        let (result,()) = tokio::join!(resolver.resolve_call(&questions,true,&input,Some("question-id")),host);
-        assert_eq!(result.unwrap()[0].1.string_at(""),Some("B"));
+        let (result, ()) = tokio::join!(
+            resolver.resolve_call(&questions, true, &input, Some("question-id")),
+            host
+        );
+        assert_eq!(result.unwrap()[0].1.string_at(""), Some("B"));
     }
 
     #[tokio::test]
@@ -1797,6 +1830,26 @@ mod tests {
         });
         plane.resolve_response(&source(resp.clone())).await;
         assert_eq!(value(&fut.await.unwrap().unwrap()), json!({}));
+    }
+
+    #[tokio::test]
+    async fn mcp_dropped_host_question_is_not_replayed() {
+        let (plane, mut rx) = plane_with_channel();
+        let gate = StdioControlPermissionGate::new(plane.clone());
+        let input = source(json!({}));
+        let check = tokio::spawn(async move { gate.check("AskUserQuestion", &input).await });
+        let line = outbound_line(rx.recv().await.unwrap());
+        let prompt: Value = serde_json::from_str(&line).unwrap();
+        check.abort();
+        let _ = check.await;
+        assert!(plane.pending_permission_requests().await.is_empty());
+        let cancel = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let cancel: Value = serde_json::from_str(&outbound_line(cancel)).unwrap();
+        assert_eq!(cancel["type"], "control_cancel_request");
+        assert_eq!(cancel["request_id"], prompt["request_id"]);
     }
 
     #[tokio::test]

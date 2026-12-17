@@ -117,6 +117,17 @@ impl McpTransport for MobileMcpTransport {
         self.remote.handle_elicitation(conn, request).await
     }
 
+    fn server_metadata(
+        &self,
+        id: McpConnectionId,
+    ) -> Option<mcp_wire::transport::McpServerMetadataDto> {
+        self.remote.server_metadata(id)
+    }
+
+    async fn retire_connection(&self, id: McpConnectionId) -> Result<bool, McpError> {
+        self.remote.retire_connection(id).await
+    }
+
     async fn disconnect(&self, conn_id: McpConnectionId) -> Result<(), McpError> {
         self.remote.disconnect(conn_id).await
     }

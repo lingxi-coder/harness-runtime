@@ -116,27 +116,16 @@ impl ConversationOrchestrator {
         full_name: &Utf16JsonProjection,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<McpControlTarget, Utf16JsonProjection> {
-        let mut parsed = parse_control_mcp_tool_name(full_name)
-            .filter(|name| name.tool_name.as_ref().is_some_and(|name| !name.is_empty()))
-            .ok_or_else(|| {
-                format!(
-                    "Not a fully-qualified MCP tool name: {}",
-                    mcp::normalization::sanitize_control_name_units(
-                        &full_name.string_units("").unwrap_or_default()
-                    )
-                )
-            })?;
-        let registry = self
-            .mcp_registry
-            .as_ref()
-            .ok_or_else(|| format!("MCP server not connected: {}", parsed.server_name))?;
-        // Server and tool tokens can both contain "__". Resolve registered
-        // names first, keeping authored UTF-16 names for the control lookup.
+        let fallback = parse_control_mcp_tool_name(full_name);
+        let registry = self.mcp_registry.as_ref().ok_or_else(|| {
+            format!(
+                "MCP server not connected: {}",
+                fallback.as_ref().map_or("", |p| p.server_name.as_str())
+            )
+        })?;
         let mut owner = None;
-        if let Some(full) = full_name
-            .string_at("")
-            .filter(|name| name.matches("__").count() > 2)
-        {
+        let mut resolved = None;
+        if let Some(full) = full_name.string_at("") {
             let connections = registry.connections.read().await;
             for (key, state) in connections.iter() {
                 let config = state.config();
@@ -156,14 +145,29 @@ impl ConversationOrchestrator {
                         return Err("Ambiguous MCP tool name".into());
                     }
                     owner = Some(key.clone());
-                    parsed.server_name_units = config.authored_name().utf16_units().to_vec();
-                    parsed.server_name =
-                        mcp::normalization::sanitize_control_name_units(&parsed.server_name_units);
-                    parsed.tool_name = Some(tool.tool_name.clone());
-                    parsed.tool_name_source = Some(tool.wire_tool_name_source());
+                    let server_name_units = config.authored_name().utf16_units().to_vec();
+                    resolved = Some(ParsedControlMcpTool {
+                        server_name: mcp::normalization::sanitize_control_name_units(
+                            &server_name_units,
+                        ),
+                        server_name_units,
+                        tool_name: Some(tool.tool_name.clone()),
+                        tool_name_source: Some(tool.wire_tool_name_source()),
+                    });
                 }
             }
         }
+        let parsed = resolved
+            .or(fallback)
+            .filter(|name| name.tool_name.as_ref().is_some_and(|name| !name.is_empty()))
+            .ok_or_else(|| {
+                format!(
+                    "Not a fully-qualified MCP tool name: {}",
+                    mcp::normalization::sanitize_control_name_units(
+                        &full_name.string_units("").unwrap_or_default()
+                    )
+                )
+            })?;
         let mut candidates = registry
             .control_candidates(&parsed.server_name_units, true)
             .await;

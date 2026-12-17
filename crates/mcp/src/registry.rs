@@ -3281,7 +3281,7 @@ impl McpRegistry {
 
         if config.disabled {
             if let Some(connection_id) = retired_connection_id.filter(|_| retired_is_live) {
-                self.transport.disconnect(connection_id).await?;
+                self.retire_live_transport(connection_id).await?;
             }
             self.connections.write().await.insert(
                 key.clone(),
@@ -3510,7 +3510,7 @@ impl McpRegistry {
             }
         };
         if let Some(connection_id) = connection_id {
-            self.transport.disconnect(connection_id).await?;
+            self.retire_live_transport(connection_id).await?;
         }
         self.connections.write().await.remove(table_key);
         self.server_order
@@ -4093,6 +4093,20 @@ impl McpRegistry {
         operation_guard: Option<&McpOperationGuard>,
         expected_grant: Option<&GrantProvenance>,
     ) -> Result<(), McpError> {
+        // A partial replacement must not install another endpoint's schemas.
+        let failures = &discovery.catalog_failures;
+        if (failures.tools || failures.resources || failures.prompts)
+            && self
+                .connections
+                .read()
+                .await
+                .get(key)
+                .is_some_and(|state| !Self::same_config_snapshot(state.config(), config))
+        {
+            return Err(McpError::Connection(
+                "Replacement catalog discovery failed".into(),
+            ));
+        }
         // The caller owns this server's lifecycle lock. Select the final tools
         // before preparing the new client: a failed list keeps the old catalog.
         // Never hold the global connections lock across worker compilation.
@@ -5363,6 +5377,17 @@ impl McpRegistry {
         })?
     }
 
+    /// Once detached, a pending close receipt belongs to the registry even
+    /// if the caller cancels. Only failures before retirement block publication.
+    async fn retire_live_transport(&self, id: McpConnectionId) -> Result<(), McpError> {
+        if self.transport.retire_connection(id).await? {
+            let owner = self.clone_for_background();
+            tokio::spawn(async move { owner.disconnect_or_schedule_cleanup(id).await });
+        }
+        self.clear_dropped_tool_snapshot(id).await;
+        Ok(())
+    }
+
     async fn disconnect_or_schedule_cleanup(&self, connection_id: McpConnectionId) {
         if self.disconnect_for_cleanup(connection_id).await.is_err() {
             self.schedule_transport_cleanup_retry(connection_id).await;
@@ -6105,6 +6130,46 @@ impl McpRegistry {
         self.teardown_locked(name, false, true, false).await
     }
 
+    async fn purge_families(&self, names: std::collections::HashSet<String>) {
+        if names.is_empty() {
+            return;
+        }
+        if let Some(store) = self.discovery_cache_store.clone() {
+            match tokio::task::spawn_blocking(move || store.purge_server_families(&names)).await {
+                Ok(Ok(())) => {}
+                result => tracing::warn!(?result, "Discovery cache lifecycle purge skipped"),
+            }
+        }
+    }
+
+    /// Remove a settings snapshot and invalidate all affected disk partitions in one pass.
+    pub async fn retire_settings_batch(
+        &self,
+        removed: Vec<(String, McpServerConfig)>,
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        let mut families = std::collections::HashSet::new();
+        for (name, expected) in removed {
+            let lifecycle = self.lifecycle_lock(&name);
+            let _guard = lifecycle.lock().await;
+            if !self
+                .connections
+                .read()
+                .await
+                .get(&name)
+                .is_some_and(|state| Self::same_config_snapshot(state.config(), &expected))
+            {
+                continue;
+            }
+            families.insert(expected.storage_name().to_owned());
+            if let Err(err) = self.teardown_locked(&name, false, true, false).await {
+                failures.push(format!("failed to retire MCP server `{name}`: {err}"));
+            }
+        }
+        self.purge_families(families).await;
+        failures
+    }
+
     async fn teardown_locked(
         &self,
         name: &str,
@@ -6286,14 +6351,11 @@ impl McpRegistry {
         // A lifecycle removal must not let the same config/grant immediately
         // resurrect a retired catalog. Plugin unload uses the same purge while
         // deliberately retaining its OAuth row (`revoke_oauth == false`).
-        if let Some(store) = self.discovery_cache_store.as_ref().filter(|_| purge) {
-            if let Err(error) = store.purge_server_family(config.storage_name()) {
-                tracing::warn!(
-                    server = %config.name,
-                    %error,
-                    "Discovery cache lifecycle purge skipped"
-                );
-            }
+        if purge {
+            self.purge_families(std::collections::HashSet::from([config
+                .storage_name()
+                .to_owned()]))
+                .await;
         }
 
         // Token revocation (RFC 7009) is best-effort and intentionally runs
@@ -6469,7 +6531,7 @@ impl McpRegistry {
             // Keep the live state/client until the transport confirms teardown.
             // This makes a failed disable visible and safely retryable.
             if let Some((connection_id, true)) = current_connection {
-                self.transport.disconnect(connection_id).await?;
+                self.retire_live_transport(connection_id).await?;
             }
             config.disabled = true;
             let retired_config = config.clone();

@@ -1546,10 +1546,17 @@ impl DiscoveryCacheStore {
     }
 
     pub(crate) fn purge_server_family(&self, server_name: &str) -> std::io::Result<()> {
+        self.purge_server_families(&std::collections::HashSet::from([server_name.to_owned()]))
+    }
+
+    pub(crate) fn purge_server_families(
+        &self,
+        names: &std::collections::HashSet<String>,
+    ) -> std::io::Result<()> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Ok(());
         };
-        let prefix = format!("{server_name}-");
+
         for entry in entries {
             let entry = entry?;
             let file_type = entry.file_type()?;
@@ -1561,9 +1568,11 @@ impl DiscoveryCacheStore {
             };
             let matches = cache_entry
                 .cache_key
-                .strip_prefix(&prefix)
-                .is_some_and(|suffix| {
-                    suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+                .rsplit_once('-')
+                .is_some_and(|(name, suffix)| {
+                    names.contains(name)
+                        && suffix.len() == 16
+                        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
                 });
             if matches {
                 std::fs::remove_file(entry.path())?;

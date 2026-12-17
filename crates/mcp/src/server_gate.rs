@@ -101,6 +101,10 @@ impl McpPolicyContext {
         let key = migrations::global_config::project_path_for_config(cwd);
         let project_cfg = migrations::global_config::get_project_config(global_config_path, &key)
             .unwrap_or_default();
+        Self::from_project_config(project_cfg, cwd)
+    }
+
+    pub fn from_project_config(project_cfg: Map<String, Value>, cwd: &Path) -> Self {
         // Desktop settings migrated project trust decisions into the Local
         // settings layer. Keep the legacy global-project record as a fallback
         // and union list values so an older approval does not disappear during
@@ -336,7 +340,7 @@ fn normalize_mcp_name(name: &str) -> String {
 /// `gCr(e,t)`: whether two MCP server names refer to the same server. Names with
 /// a `plugin:` prefix compare EXACTLY; all others compare after [`normalize_mcp_name`].
 #[must_use]
-fn mcp_names_match(a: &str, b: &str) -> bool {
+pub fn mcp_names_match(a: &str, b: &str) -> bool {
     if a.starts_with("plugin:") || b.starts_with("plugin:") {
         a == b
     } else {

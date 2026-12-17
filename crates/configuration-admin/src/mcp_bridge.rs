@@ -213,6 +213,12 @@ pub fn upsert_server(
     name: &str,
     config: Value,
 ) -> Result<(), String> {
+    let label = match scope {
+        WritableScopeDto::User => "user",
+        WritableScopeDto::Local => "local",
+        WritableScopeDto::Project => "project",
+    };
+    crate::mcp_admin::validate_single_server(label, name, &config)?;
     edit_server(paths, scope, name, ServerEdit::Save(config), None).map(|_| ())
 }
 
@@ -255,6 +261,7 @@ pub async fn reconcile_writable_servers(
             failures.push(format!("{}: {error}", config.name));
         }
     }
+    let mut removed = Vec::new();
     for name in registry.server_names().await {
         let Some(current) = registry.get_config(&name).await else {
             continue;
@@ -266,14 +273,10 @@ pub async fn reconcile_writable_servers(
                 | ConfigScope::Settings(lingxi_core::types::SettingsScope::Project)
         ) && !desired_names.contains(&name)
         {
-            if let Err(error) = registry
-                .remove_without_revoking_auth_if_config(&name, &current)
-                .await
-            {
-                failures.push(format!("failed to retire MCP server `{name}`: {error}"));
-            }
+            removed.push((name, current));
         }
     }
+    failures.extend(registry.retire_settings_batch(removed).await);
 
     if failures.is_empty() {
         Ok(())
@@ -355,6 +358,26 @@ mod tests {
         assert!(results
             .iter()
             .any(|r| matches!(r,Err(e) if e.contains("revision conflict"))));
+    }
+
+    #[test]
+    fn mcp_invalid_upsert_and_duplicate_creation_preserve_working_entry() {
+        let dir = tempdir().unwrap();
+        let p = paths(dir.path());
+        let file = project_mcp_path(dir.path());
+        upsert_server(
+            &p,
+            WritableScopeDto::Project,
+            "one",
+            json!({"command":"first"}),
+        )
+        .unwrap();
+        let before = std::fs::read(&file).unwrap();
+        assert!(upsert_server(&p, WritableScopeDto::Project, "one", json!({})).is_err());
+        let revision = plugin::plugin_source_sha256(&before);
+        let change = json!({"scope":"project","name":"one","config":{"command":"second"},"create_only":true});
+        assert!(crate::mcp_admin::save_server_entry(&p, &revision, &change.to_string()).is_err());
+        assert_eq!(std::fs::read(file).unwrap(), before);
     }
 
     /// Brief's canonical Project-scope round-trip: write lands in

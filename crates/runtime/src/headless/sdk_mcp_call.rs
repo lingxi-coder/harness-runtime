@@ -57,6 +57,8 @@ impl McpStagedFileError {
 /// under the virtual `/working` lane, never model-selected filesystem roots.
 #[async_trait]
 pub trait McpStagedFileStore: Send + Sync {
+    /// Remote stores are case-sensitive unless their backend says otherwise.
+    async fn case_sensitive(&self) -> Result<bool, McpStagedFileError> { Ok(true) }
     async fn read(&self, relative: &str) -> Result<Option<McpStagedFile>, McpStagedFileError>;
     async fn compare_and_write(
         &self,
@@ -109,6 +111,19 @@ fn read_local(root: &Path, relative: &str) -> Result<Option<McpStagedFile>, McpS
 
 #[async_trait]
 impl McpStagedFileStore for LocalMcpStagedFileStore {
+    async fn case_sensitive(&self) -> Result<bool, McpStagedFileError> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let name = format!(".mcp-case-{}", uuid::Uuid::new_v4().simple());
+            let probe = root.join(&name);
+            std::fs::create_dir(&probe)?;
+            let alias = root.join(name.to_uppercase()).try_exists();
+            std::fs::remove_dir(probe)?;
+            alias.map(|exists| !exists)
+        }).await.map_err(|err| McpStagedFileError::failure(err.to_string()))?
+          .map_err(|err| McpStagedFileError::failure(err.to_string()))
+    }
+
     async fn read(&self, relative: &str) -> Result<Option<McpStagedFile>, McpStagedFileError> {
         let root = self.root.clone();
         let relative = relative.to_owned();
@@ -130,7 +145,9 @@ impl McpStagedFileStore for LocalMcpStagedFileStore {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             leases.retain(|_, lease| lease.strong_count() != 0);
-            let key = (self.root.clone(), relative.to_owned());
+            // Case variants share a lease, even on volumes where this only
+            // adds serialization. Keep the original path for the actual write.
+            let key = (self.root.clone(), relative.to_lowercase());
             let lease = leases.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
                 let lease = Arc::new(tokio::sync::Mutex::new(()));
                 leases.insert(key, Arc::downgrade(&lease));
@@ -603,6 +620,16 @@ pub(super) async fn execute(
     let directory = guard.0.clone();
     cleanup = Some(guard);
     let store = environment.file_store;
+    if let Some(backend) = store.as_ref() {
+        let mut keys = HashSet::new();
+        if outputs.iter().any(|file| !keys.insert(file.relative.to_lowercase())) {
+            match backend.case_sensitive().await {
+                Ok(true) => {}
+                Ok(false) => return Ok(error("tool_error", "duplicate output lane_path on case-insensitive volume", Some(false))),
+                Err(err) => return Ok(error("tool_error", err.message, err.retryable)),
+            }
+        }
+    }
     if let Some(file) = inputs.first().filter(|_| environment.essential_traffic_only) {
         return Ok(error("tool_error", format!("input fetch failed for {}: get gated: essential-traffic-only", file.lane), Some(false)));
     }

@@ -2936,6 +2936,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         tokio::spawn(async move {
             let mut recovery = std::collections::VecDeque::new();
             loop {
+                let from_recovery = !recovery.is_empty();
                 let change = if let Some(change) = recovery.pop_front() {
                     change
                 } else {
@@ -2966,13 +2967,17 @@ pub(super) async fn build_mobile_inner_with_ask(
                     break;
                 };
 
-                if change.retired_connection_id.is_some() {
+                let publication = !from_recovery && change.telemetry_cause.is_none();
+                if publication || change.retired_connection_id.is_some() {
                     let refreshed = tool_mcp::build_registered_mcp_tools(
                         registry.as_ref(),
                         live_mcp_tool_ctx.clone(),
                     )
                     .await;
                     live_tools.replace_mcp_tools(refreshed);
+                    if publication {
+                        continue;
+                    }
                 }
 
                 tracing::debug!(

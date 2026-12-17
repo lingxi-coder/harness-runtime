@@ -826,6 +826,7 @@ impl McpRegistry {
         self.clients.write().await.shift_remove(server_name);
         self.set_output_parser_client(server_name, None).await;
         self.clear_prompt_predecessors_for_key(server_name).await;
+        self.clear_dropped_tool_snapshot(connection_id).await;
         self.disconnect_or_schedule_cleanup(connection_id).await;
         self.emit_retire_event_if_shared(&config, server_name, connection_id)
             .await;
@@ -847,6 +848,16 @@ impl McpRegistry {
                 McpCatalogKind::Prompts => capabilities.prompts,
                 McpCatalogKind::Resources => capabilities.resources,
             };
+            if !supported && kind == McpCatalogKind::Tools && retired_connection_id.is_some() {
+                self.publish_catalog_change(McpCatalogChanged {
+                    server_name: server_name.to_owned(),
+                    connection_id,
+                    retired_connection_id,
+                    kind,
+                    telemetry_cause: None,
+                })
+                .await;
+            }
             if !supported {
                 continue;
             }

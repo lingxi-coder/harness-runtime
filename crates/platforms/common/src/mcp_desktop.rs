@@ -1281,13 +1281,18 @@ impl McpTransport for DesktopMcpTransport {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        Ok(mcp::map_resource_contents(
-            contents,
-            "",
-            output_dir,
-            now_millis,
-            if cfg!(windows) { "windows" } else { "posix" },
-        ))
+        let directory = output_dir.to_owned();
+        tokio::task::spawn_blocking(move || {
+            mcp::map_resource_contents(
+                contents,
+                "",
+                &directory,
+                now_millis,
+                if cfg!(windows) { "windows" } else { "posix" },
+            )
+        })
+        .await
+        .map_err(|err| McpError::Internal(err.to_string().into()))
     }
 
     async fn ping(&self, conn_id: McpConnectionId) -> Result<(), McpError> {

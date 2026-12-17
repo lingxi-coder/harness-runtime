@@ -12,6 +12,10 @@ async fn runtime(root: &Path) -> crate::desktop::DesktopRuntime {
 async fn runtime_with_plane(
     root: &Path,
 ) -> (crate::desktop::DesktopRuntime, Arc<StdioControlPlane>) {
+    runtime_with_server(root, "ordinary").await
+}
+
+async fn runtime_with_server(root: &Path, name: &str) -> (crate::desktop::DesktopRuntime, Arc<StdioControlPlane>) {
     let cwd = root.join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     let peer = root.join("peer.py");
@@ -54,7 +58,7 @@ for l in sys.stdin:
     config.isolated_credential_storage = true;
     config.use_noop_permission_gate = true;
     config.composition = Some(DesktopSessionComposition::HeadlessCli);
-    let raw = serde_json::json!({"ordinary":{"command":"/usr/bin/python3","args":[peer,root.join("peer.stdin.jsonl")]}});
+    let raw = serde_json::json!({(name):{"command":"/usr/bin/python3","args":[peer,root.join("peer.stdin.jsonl")]}});
     config.cli_mcp_servers =
         ::mcp::json_config::parse_mcp_json_string(&raw.to_string(), ::mcp::ConfigScope::Dynamic)
             .unwrap();
@@ -544,5 +548,18 @@ async fn native_322_sdk_toggle_reconnect_rejection_and_operator_protection_are_r
         lingxi_core::host::McpTransportSpec::Stdio { .. }
     ));
     runtime.mcp_registry.disconnect("ordinary").await.unwrap();
+    runtime.mcp_registry.disconnect("fixture").await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_mcp_uses_catalog_for_overlapping_separator() {
+    let root = tempfile::tempdir().unwrap();
+    let (runtime, _plane) = runtime_with_server(root.path(), "ordinary_").await;
+    let reply = runtime.orchestrator.call_mcp_control_tool(
+        "mcp__ordinary___echo", Json::parse("{}").unwrap(), false, true, CancellationToken::new(),
+    ).await.unwrap();
+    assert_eq!(reply.structured_content.unwrap().string_at("/kind"), Some("echo"));
+    runtime.mcp_registry.disconnect("ordinary_").await.unwrap();
     runtime.mcp_registry.disconnect("fixture").await.unwrap();
 }

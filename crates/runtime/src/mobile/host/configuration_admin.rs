@@ -462,7 +462,7 @@ impl MobileEngineHandle {
                         {
                             return Err("MCP approval is locked by managed policy.".into());
                         }
-                        mcp_admin::set_project_approval(settings, revision, payload)
+                        mcp_admin::set_project_approval(settings, &paths, revision, payload)
                     }),
             }
             .map(|()| None)

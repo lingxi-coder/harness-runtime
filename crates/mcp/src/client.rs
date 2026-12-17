@@ -2856,13 +2856,15 @@ impl McpClient {
             })
             .collect();
         let (now_millis, rand_tag) = persist_id_seed();
-        Ok(crate::mcp_output_storage::map_resource_contents(
-            raw,
-            &self.server_name,
-            output_dir,
-            now_millis,
-            &rand_tag,
-        ))
+        let server = self.server_name.clone();
+        let directory = output_dir.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::mcp_output_storage::map_resource_contents(
+                raw, &server, &directory, now_millis, &rand_tag,
+            )
+        })
+        .await
+        .map_err(|err| McpClientError::Rpc(err.to_string().into()))
     }
 
     /// The RAW `capabilities` object captured during `initialize`, or `None`

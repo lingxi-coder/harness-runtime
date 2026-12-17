@@ -18,7 +18,7 @@
 
 use lingxi_core::host::McpResourceContentsRich;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// One element of a `resources/read` `contents[]` array as decoded off the
 /// wire, before blob persistence. `text` and `blob` are mutually exclusive in
@@ -292,17 +292,39 @@ pub fn persist_binary_content(
         };
     }
     let ext = extension_for_mime_type(mime_type);
-    let mut filepath: PathBuf = output_dir.to_path_buf();
-    filepath.push(format!("{persist_id}.{ext}"));
-    match std::fs::write(&filepath, bytes) {
-        Ok(()) => PersistBinaryResult::Ok {
-            filepath: filepath.to_string_lossy().into_owned(),
-            size: bytes.len() as u64,
-            ext,
-        },
-        Err(e) => PersistBinaryResult::Err {
-            error: e.to_string(),
-        },
+    use std::io::Write;
+    for attempt in 0..=1024 {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let filepath = output_dir.join(format!("{persist_id}{suffix}.{ext}"));
+        match std::fs::File::create_new(&filepath) {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(bytes) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&filepath);
+                    return PersistBinaryResult::Err {
+                        error: err.to_string(),
+                    };
+                }
+                return PersistBinaryResult::Ok {
+                    filepath: filepath.to_string_lossy().into_owned(),
+                    size: bytes.len() as u64,
+                    ext,
+                };
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return PersistBinaryResult::Err {
+                    error: err.to_string(),
+                }
+            }
+        }
+    }
+    PersistBinaryResult::Err {
+        error: "MCP result filename collision limit reached".into(),
     }
 }
 
@@ -411,6 +433,20 @@ impl std::error::Error for Base64Error {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_same_timestamp_preserves_both_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let save =
+            |bytes: &[u8]| match super::persist_binary_content(bytes, None, "same", dir.path()) {
+                super::PersistBinaryResult::Ok { filepath, .. } => filepath,
+                _ => panic!("could not persist result"),
+            };
+        let a = save(b"first");
+        let b = save(b"second");
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(a).unwrap(), b"first");
+        assert_eq!(std::fs::read(b).unwrap(), b"second");
+    }
     use super::*;
 
     fn source(input: &str) -> Utf16JsonProjection {

@@ -213,11 +213,31 @@ pub(crate) struct PrintAuxTaskGroup {
 }
 
 impl PrintAuxTaskGroup {
+    fn report(result: Result<(), tokio::task::JoinError>) {
+        if let Err(err) = result {
+            if !err.is_cancelled() {
+                tracing::warn!(%err, "Auxiliary print task failed");
+            }
+        }
+    }
     pub(crate) fn push(&self, task: tokio::task::JoinHandle<()>) {
-        self.tasks
+        let mut tasks = self
+            .tasks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(task);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks.retain_mut(|handle| {
+            if !handle.is_finished() {
+                return true;
+            }
+            match futures::FutureExt::now_or_never(handle) {
+                Some(result) => {
+                    Self::report(result);
+                    false
+                }
+                None => true,
+            }
+        });
+        tasks.push(task);
     }
 
     pub(crate) async fn abort_and_join(&self) {
@@ -235,7 +255,7 @@ impl PrintAuxTaskGroup {
                 task.abort();
             }
             for task in tasks {
-                let _ = task.await;
+                Self::report(task.await);
             }
             // An admitted task can register an owned child while this batch
             // is being joined. Drain that batch before releasing the group.
@@ -254,7 +274,7 @@ impl PrintAuxTaskGroup {
                 break;
             }
             for task in tasks {
-                let _ = task.await;
+                Self::report(task.await);
             }
         }
     }
