@@ -1120,11 +1120,6 @@ pub struct SettingsJson {
     #[schemars(with = "Option<serde_json::Value>")]
     pub policy_helpers: Option<Utf16JsonProjection>,
 
-    /// Scalar field (later source wins). Whether Claude.ai skill sync is
-    /// enabled. Schema-only until the marketplace sync consumer lands.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync_claude_ai_skills: Option<bool>,
-
     /// Per-skill description cap in the model-facing skill listing. Native
     /// 2.1.295 accepts a finite positive integer JavaScript Number and uses
     /// 1536 only when this field is absent.
@@ -3806,7 +3801,6 @@ mod tests {
                 "default": { "model": "opus" },
                 "macos": { "path": "/opt/policy-helper" }
             },
-            "syncClaudeAiSkills": true,
             "additionalMarketplaces": {
                 "corp": { "source": { "source": "directory", "path": "/tmp/corp" } }
             },
@@ -3823,7 +3817,6 @@ mod tests {
             "crossSessionInbound": "hold"
         }"#;
         let parsed: SettingsJson = serde_json::from_str(json).expect("parse");
-        assert_eq!(parsed.sync_claude_ai_skills, Some(true));
         assert_eq!(
             parsed
                 .additional_marketplaces
@@ -3853,7 +3846,6 @@ mod tests {
         let back = serde_json::to_string(&parsed).expect("serialize");
         for key in [
             "policyHelpers",
-            "syncClaudeAiSkills",
             "additionalMarketplaces",
             "allowedMarketplaces",
             "disableCommandPluginSources",
@@ -3871,7 +3863,6 @@ mod tests {
         }
         let ordered_keys = [
             "policyHelpers",
-            "syncClaudeAiSkills",
             "additionalMarketplaces",
             "allowedMarketplaces",
             "disableCommandPluginSources",
@@ -3900,7 +3891,6 @@ mod tests {
             Some(MergeStrategy::DeepMerge)
         );
         for key in [
-            "syncClaudeAiSkills",
             "allowedMarketplaces",
             "disableCommandPluginSources",
             "modelProposedGoals",

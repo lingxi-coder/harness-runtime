@@ -17,6 +17,7 @@
 #[cfg(feature = "builtin-handlers")]
 pub mod builtins;
 
+mod account_skills;
 pub mod argument_substitution;
 pub mod builtin_support;
 pub mod cd;

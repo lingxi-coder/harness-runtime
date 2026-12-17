@@ -22,7 +22,6 @@ pub struct SkillsAdminContext {
 pub struct SkillCatalogEnvelope {
     pub entries: Vec<SkillCatalogEntry>,
     pub trash: Vec<SkillCatalogEntry>,
-    pub sync_claude_ai_note: &'static str,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -253,7 +252,6 @@ pub fn catalog_json(ctx: &SkillsAdminContext) -> Result<String, String> {
     serde_json::to_string(&SkillCatalogEnvelope {
         entries: catalog_entries(ctx)?,
         trash: trash_entries(ctx)?,
-        sync_claude_ai_note: "Stored only. Claude.ai cloud sync is not wired on desktop.",
     })
     .map_err(|error| format!("failed to serialize skill catalog: {error}"))
 }

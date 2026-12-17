@@ -175,7 +175,7 @@ fn native_description(command: &SlashCommand) -> Utf16JsonProjection {
     }
 
     if command.loaded_from.as_deref() == Some("syncedSkills") {
-        return append_text(&description_units, " (claude.ai sync)");
+        return command.description.clone();
     }
 
     match command.source {

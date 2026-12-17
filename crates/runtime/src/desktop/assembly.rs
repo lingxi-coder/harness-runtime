@@ -7413,6 +7413,16 @@ pub async fn build_with_credential_stack(
         tools.clone(),
     )
     .await?;
+    if !cfg.restricted
+        && cfg.setting_source_scope.0
+        && !cfg.customization_gates.safe_mode
+        && !cfg.customization_gates.bare
+        && !strict_plugin_only_skills
+        && cfg.team_invocation.is_none()
+        && cfg.app_invocation.is_none()
+    {
+        reg.allow_account_skills();
+    }
     let insights_availability = command_api::builtins::InsightsCommandAvailability {
         workspace_available: Some(cfg.cwd.is_dir() && workspace_trusted),
         allow_insights: native_insights_policy_gate,

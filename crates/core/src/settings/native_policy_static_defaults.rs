@@ -1182,7 +1182,6 @@ const NATIVE_NULL_REMOVAL_FIELDS: &[&str] = &[
     "disableDeepLinkRegistration",
     "enableArtifact",
     "enableWorkflows",
-    "syncClaudeAiSkills",
     "syncClaudeAiPlugins",
     "useAutoModeDuringPlan",
     "skipDangerousModePermissionPrompt",

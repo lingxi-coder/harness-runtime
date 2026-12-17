@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 #[derive(Clone)]
 pub struct CommandRegistry {
     commands: HashMap<Vec<u16>, SlashCommand>,
+    // Account prompts are a lower-priority, replaceable in-memory source. None
+    // means that the host has not authorized this source for this session.
+    pub(crate) account_skills: Option<Vec<SlashCommand>>,
     /// Snapshot of workflow commands supplied by the shared Workflow catalog.
     /// These are not ordinary registrations: their Native source position is
     /// after disk settings commands and before plugin/bundled commands, and a
@@ -72,6 +75,7 @@ impl CommandRegistry {
     pub fn new() -> Self {
         Self {
             commands: HashMap::new(),
+            account_skills: None,
             dynamic_workflow_commands: HashMap::new(),
             dynamic_workflow_order: Vec::new(),
             registration_order: Vec::new(),
@@ -365,6 +369,15 @@ impl CommandRegistry {
     /// Resolve an exact source name (possibly an alias) to a registered command.
     #[must_use]
     pub fn resolve(&self, name: &Utf16JsonProjection) -> Option<&SlashCommand> {
+        self.resolve_local(name).or_else(|| {
+            self.account_skills.as_ref()?.iter().find(|skill| {
+                (&skill.name == name || skill.unqualified_name.as_ref() == Some(name))
+                    && self.resolve_local(&skill.name).is_none()
+            })
+        })
+    }
+
+    pub(crate) fn resolve_local(&self, name: &Utf16JsonProjection) -> Option<&SlashCommand> {
         let name_units = name.string_units("")?;
         if let Some(command) = self.resolve_units(&name_units) {
             return Some(command);
@@ -666,6 +679,13 @@ impl CommandRegistry {
                 .get(name)
                 .filter(|dynamic| std::ptr::eq(*dynamic, selected))
         }));
+        if let Some(account) = &self.account_skills {
+            commands.extend(
+                account
+                    .iter()
+                    .filter(|skill| self.resolve_local(&skill.name).is_none()),
+            );
+        }
         commands
     }
 

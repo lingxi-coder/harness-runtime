@@ -219,6 +219,7 @@ fn register_skill_files(
     let mut occupied: HashSet<Vec<u16>> = reg
         .registration_ordered_commands()
         .into_iter()
+        .filter(|command| command.loaded_from.as_deref() != Some("syncedSkills"))
         .flat_map(|command| {
             std::iter::once(command.name.string_units("").unwrap_or_default()).chain(
                 command
@@ -237,7 +238,7 @@ fn register_skill_files(
             continue;
         }
         let was_conflicting =
-            occupied.contains(&name_units) || reg.resolve(&command.name).is_some();
+            occupied.contains(&name_units) || reg.resolve_local(&command.name).is_some();
         let duplicated = duplicate_counts
             .get(&name_units)
             .copied()
@@ -355,12 +356,7 @@ fn scope_can_be_native_namespace(scope: &str, original_name: &[u16]) -> bool {
         return true;
     };
     let namespaced = format!("{scope}:{original_name}");
-    // Native qCe defaults on and rejects a scoped spelling that would enter
-    // the account-synced `anthropic-skills:` namespace. Keep the exact ASCII
-    // reserved prefix here; Native's additional Unicode-confusable matcher is
-    // outside this local filesystem-name projection.
-    !telemetry::flag_bool("tengu_plaid_harbor", true)
-        || !namespaced.starts_with("anthropic-skills:")
+    !namespaced.starts_with("lingxi-skills:")
 }
 
 fn append_unscoped_root_description(command: &mut SlashCommand, scope: &str) {

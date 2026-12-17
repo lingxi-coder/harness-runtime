@@ -11,7 +11,7 @@
 //! `6fbf3e921382e88e71bd834f2034ee24a15cada553c00e95181e44fa033d22aa`.
 //! `Aa` starts at local byte 207690, `Hdt` at 180737, `un.forDocument` at
 //! 181641, `Due` at 277657, and `fTr` at 371765. The ordered index below is
-//! the 183 direct properties in `Aa`'s returned object followed by the seven
+//! the 182 direct properties in `Aa`'s returned object followed by the seven
 //! properties spread from `Vi(Hdt())`. The conditional `xaaIdp` is inside a
 //! nested spread and is absent from `Due`'s `Aa(Hdt())` registry because
 //! `Hdt()` returns feature names, not `CLAUDE_CODE_ENABLE_XAA`.
@@ -26,7 +26,7 @@ use super::native_policy_regex::{
 };
 use crate::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 
-/// Full current `Due` property order from the pinned build: 183 static keys
+/// Full current `Due` property order from the pinned build: 182 static keys
 /// and seven active dynamic keys. `un.forDocument` filters this list by key
 /// presence, so validation order is schema order rather than JSON input order.
 const NATIVE_THEME_NAMES: &[&str] = &[
@@ -70,7 +70,6 @@ pub(super) const NATIVE_DUE_FIELD_ORDER: &[&str] = &[
     "quietHours",
     "cleanupPeriodDays",
     "desktopSessionCleanupPeriodDays",
-    "syncClaudeAiSkills",
     "syncClaudeAiPlugins",
     "skillListingMaxDescChars",
     "skillListingBudgetFraction",
@@ -1009,7 +1008,6 @@ fn value_rule(key: &str) -> Option<(ValueRule, InvalidBehavior)> {
         | "terminalTitleFromRename"
         | "forceRemoteSettingsRefresh"
         | "respectGitignore"
-        | "syncClaudeAiSkills"
         | "syncClaudeAiPlugins"
         | "wslInheritsWindowsSettings"
         | "includeCoAuthoredBy"
@@ -3114,16 +3112,16 @@ mod tests {
     }
 
     #[test]
-    fn source_index_has_190_unique_due_fields_in_native_order() {
+    fn source_index_has_189_unique_due_fields_in_native_order() {
         let unique = NATIVE_DUE_FIELD_ORDER
             .iter()
             .copied()
             .collect::<HashSet<_>>();
-        assert_eq!(NATIVE_DUE_FIELD_ORDER.len(), 190);
-        assert_eq!(unique.len(), 190);
+        assert_eq!(NATIVE_DUE_FIELD_ORDER.len(), 189);
+        assert_eq!(unique.len(), 189);
         assert_eq!(NATIVE_DUE_FIELD_ORDER[0], "$schema");
-        assert_eq!(NATIVE_DUE_FIELD_ORDER[183], "skipAutoPermissionPrompt");
-        assert_eq!(NATIVE_DUE_FIELD_ORDER[189], "axScreenReader");
+        assert_eq!(NATIVE_DUE_FIELD_ORDER[182], "skipAutoPermissionPrompt");
+        assert_eq!(NATIVE_DUE_FIELD_ORDER[188], "axScreenReader");
     }
 
     #[test]

@@ -104,7 +104,6 @@ pub fn merge(
             prev.policy_helpers,
             next.policy_helpers,
         )?,
-        sync_claude_ai_skills: next.sync_claude_ai_skills.or(prev.sync_claude_ai_skills),
         skill_listing_max_desc_chars: next
             .skill_listing_max_desc_chars
             .or(prev.skill_listing_max_desc_chars),
@@ -2556,7 +2555,6 @@ mod tests {
             SettingsJson {
                 policy_helpers: Some(prev_policy_helpers),
                 policy_helper: Some(prev_policy_helper),
-                sync_claude_ai_skills: Some(false),
                 additional_marketplaces: Some(prev_additional_marketplaces),
                 allowed_marketplaces: Some(vec![json!("corp"), json!("stable")]),
                 disable_command_plugin_sources: Some(false),
@@ -2569,7 +2567,6 @@ mod tests {
             SettingsJson {
                 policy_helpers: Some(next_policy_helpers.clone()),
                 policy_helper: Some(next_policy_helper.clone()),
-                sync_claude_ai_skills: Some(true),
                 additional_marketplaces: Some(next_additional_marketplaces),
                 allowed_marketplaces: None,
                 disable_command_plugin_sources: Some(true),
@@ -2596,7 +2593,6 @@ mod tests {
         assert_eq!(spellcheck.get("enabled"), Some(&json!(true)));
         assert_eq!(spellcheck.get("checkFilenames"), Some(&json!(false)));
 
-        assert_eq!(merged.sync_claude_ai_skills, Some(true));
         let additional_marketplaces = merged
             .additional_marketplaces
             .expect("additional marketplaces");
