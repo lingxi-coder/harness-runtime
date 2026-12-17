@@ -4860,6 +4860,21 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
     }
 
     #[test]
+    fn agent_without_fusion_services_advertises_no_panel_options() {
+        let tool = AgentTool::new(wired_ctx(
+            arc_mock_spawner(),
+            arc_mock_task_registry(),
+            arc_mock_mailbox(),
+            arc_mock_budget(u64::MAX),
+        ));
+        let schema = projection_value(tool.input_schema());
+        let props = schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("prompt"));
+        assert!(!schema.to_string().to_lowercase().contains("fusion"));
+        assert!(!tool.fusion_surface().enabled);
+    }
+
+    #[test]
     fn agent_schema_requires_description_and_prompt() {
         let required = AGENT_INPUT_SCHEMA["required"]
             .as_array()

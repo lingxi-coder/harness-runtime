@@ -27,6 +27,10 @@ use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+/// Product availability, independent of stored strategy settings. An explicit
+/// slash invocation can otherwise run even when `fusion.enabled` is false.
+pub const FUSION_AVAILABLE: bool = false;
+
 /// Wire / persistence schema version for Fusion DTOs.
 pub const FUSION_SCHEMA_VERSION: u16 = 4;
 

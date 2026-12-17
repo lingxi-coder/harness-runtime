@@ -2682,6 +2682,12 @@ async fn run_slash_command_with_budget(
     no_stream: bool,
     sink: &dyn OutputSink,
 ) -> i32 {
+    // Unknown headless commands normally fall back to a model turn. A stale
+    // invocation of a disabled feature must never submit the user's prompt.
+    if !lingxi_core::host::fusion::FUSION_AVAILABLE && fusion::dispatches_to_fusion_command(input) {
+        sink.error("command", "This command is unavailable.").await;
+        return exit_codes::RUNTIME_ERROR;
+    }
     match run_slash_dispatch_future(input, runtime).await {
         SlashDispatchResult::Failed { diagnostic } => {
             let message = diagnostic

@@ -4479,6 +4479,23 @@ impl Tool for AgentTool {
                 &*AGENT_INPUT_SCHEMA_MODEL_NO_BACKGROUND
             };
             let mut schema = project_agent_input_schema(base, is_coordinator);
+            // A host without a Fusion executor must not advertise panel options.
+            if self.fusion_services.is_none() {
+                if let Some(properties) = schema["properties"].as_object_mut() {
+                    for key in [
+                        "preset",
+                        "models",
+                        "dimensions",
+                        "max_panel",
+                        "partial_ok",
+                        "cross_provider",
+                        "strategy",
+                        "fusion_mode",
+                    ] {
+                        properties.remove(key);
+                    }
+                }
+            }
             project_agent_effort_schema(
                 &mut schema,
                 lingxi_core::host::fork_subagent::is_fork_subagent_enabled(

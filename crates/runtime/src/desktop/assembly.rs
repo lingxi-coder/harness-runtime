@@ -9,6 +9,7 @@ use client::adapter::{AdapterPermissionGate, PermissionRequestSink};
 use command_api::model::BuiltinCommandHandler;
 use command_api::{CommandRegistry, RegistrySlashDispatcher};
 use cost::CostHydrator;
+use lingxi_core::host::fusion::FUSION_AVAILABLE;
 use lingxi_core::host::{McpTransport, OrchestratorHandle, OutputStream};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use orchestrator::model::user_agent::UserAgentEnv;
@@ -2756,13 +2757,15 @@ pub async fn build_with_credential_stack(
         &shared_budget_enforcer,
         &fusion_recorder_factory_impl,
     );
-    let fusion_attempts = desktop_fusion_attempts(
-        api_service.clone(),
-        shared_budget_enforcer.clone(),
-        cost_tracker.clone(),
-        pricing.clone(),
-        workflow_output_scopes.clone(),
-    );
+    let fusion_attempts = FUSION_AVAILABLE.then(|| {
+        desktop_fusion_attempts(
+            api_service.clone(),
+            shared_budget_enforcer.clone(),
+            cost_tracker.clone(),
+            pricing.clone(),
+            workflow_output_scopes.clone(),
+        )
+    });
     let budget_enforcer: Arc<dyn lingxi_core::host::budget::BudgetEnforcerHandle> =
         shared_budget_enforcer;
 
@@ -4889,23 +4892,25 @@ pub async fn build_with_credential_stack(
         registry: local_workflow_status_sink.clone(),
         tx: workflow_event_tx,
     });
-    let fusion_implement_host = Arc::new(super::fusion_implement::DesktopFusionImplementHost::new(
-        worktree_manager.clone(),
-        cwd.clone(),
-    ));
-    let fusion_implement_ctx = fusion_implement_host.context_cell();
-    let fusion_executor: Arc<dyn lingxi_core::host::FusionExecutor> = desktop_fusion_executor(
-        subagent_spawner.clone(),
-        Arc::new(sidequery::ProviderSideQueryClient::from_service(
-            api_service.clone(),
-        )),
-        &cfg,
-        fusion_attempts.clone(),
-        fusion_catalog_source.clone(),
-        analytics_bus.clone(),
-        pricing.clone(),
-        Some(fusion_implement_host.clone() as Arc<dyn lingxi_core::host::FusionImplementHost>),
-    );
+    let fusion_services = fusion_attempts.map(|attempts| {
+        let host = Arc::new(super::fusion_implement::DesktopFusionImplementHost::new(
+            worktree_manager.clone(),
+            cwd.clone(),
+        ));
+        let executor = desktop_fusion_executor(
+            subagent_spawner.clone(),
+            Arc::new(sidequery::ProviderSideQueryClient::from_service(
+                api_service.clone(),
+            )),
+            &cfg,
+            attempts,
+            fusion_catalog_source.clone(),
+            analytics_bus.clone(),
+            pricing.clone(),
+            Some(host.clone()),
+        );
+        (executor, host)
+    });
     let local_workflow_handler = tasks::handlers::LocalWorkflowHandler::new(
         subagent_spawner.clone(),
         local_workflow_invoker.clone() as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
@@ -4937,14 +4942,16 @@ pub async fn build_with_credential_stack(
     // explicit per-run and works even when `fusion.enabled` is false.
     let fusion_invoker = Arc::new(DeferredToolInvoker::new());
     let fusion_status_sink = Arc::new(tasks::registry_status_sink::RegistryStatusSink::new());
-    tasks::registry::register_fusion_handler_with_recorder_factory(
-        &mut task_registry_inner,
-        fusion_executor.clone(),
-        fusion_invoker.clone() as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
-        budget_enforcer.clone(),
-        fusion_status_sink.clone() as Arc<dyn tasks::handlers::TaskStatusSink>,
-        fusion_recorder_factory.clone(),
-    );
+    if let Some((executor, _)) = &fusion_services {
+        tasks::registry::register_fusion_handler_with_recorder_factory(
+            &mut task_registry_inner,
+            executor.clone(),
+            fusion_invoker.clone() as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
+            budget_enforcer.clone(),
+            fusion_status_sink.clone() as Arc<dyn tasks::handlers::TaskStatusSink>,
+            fusion_recorder_factory.clone(),
+        );
+    }
 
     task_registry_inner.set_team_member_activity_handle(Arc::new(
         coordinator::team_file::TeamFileMemberActivity::new(cfg.lingxi_home.clone()),
@@ -4974,7 +4981,9 @@ pub async fn build_with_credential_stack(
     // `set_status(Completed/Failed)` now reaches `task_registry`, so `/workflows`
     // flips it off `Running` instead of showing it stuck forever.
     local_workflow_status_sink.bind(task_registry.clone());
-    fusion_status_sink.bind(task_registry.clone());
+    if fusion_services.is_some() {
+        fusion_status_sink.bind(task_registry.clone());
+    }
 
     // (5.48) Cron: construct, load the single persisted tasks file, and start the
     //        live cron scheduler so jobs created by CronCreate actually fire —
@@ -5731,7 +5740,9 @@ pub async fn build_with_credential_stack(
     // tool registry consumes `tool_ctx`. The handler itself is registered only
     // in the desktop command registry below, leaving the locked upstream
     // command-api builtin table untouched.
-    let _ = fusion_implement_ctx.set(Arc::new(tool_ctx.clone()));
+    if let Some((_, host)) = &fusion_services {
+        let _ = host.context_cell().set(Arc::new(tool_ctx.clone()));
+    }
     let worktree_command_handler: Arc<dyn BuiltinCommandHandler> = Arc::new(
         DesktopWorktreeCommandHandler::new(tool_ctx.clone(), worktree_state_persister.clone()),
     );
@@ -5944,10 +5955,9 @@ pub async fn build_with_credential_stack(
         // the single writer of the live cwd Read/Glob/Grep + LSP read.
         Some(current_cwd_cell.clone()),
         worktree_state_persister,
-        Some(tool_agent::AgentFusionServices::new(
-            fusion_executor.clone(),
-            fusion_recorder_factory.clone(),
-        )),
+        fusion_services.as_ref().map(|(executor, _)| {
+            tool_agent::AgentFusionServices::new(executor.clone(), fusion_recorder_factory.clone())
+        }),
     );
     if let Some(service) = cfg.decision_service.clone() {
         tools_inner.register_builtin(Arc::new(tool_meta::DecisionTool::new(service)));
@@ -6481,11 +6491,13 @@ pub async fn build_with_credential_stack(
     // `call_fusion`) never touches this cell either — it builds its own
     // fresh `RegistryToolInvoker` per call. So marking this instance
     // background-owned cannot mislabel a foreground direct tool call.
-    fusion_invoker.set(Arc::new(
-        tool_api::tool_invoker_impl::RegistryToolInvoker::new(tools.clone())
-            .with_gate(perms.clone())
-            .with_background_owned(true),
-    ));
+    if fusion_services.is_some() {
+        fusion_invoker.set(Arc::new(
+            tool_api::tool_invoker_impl::RegistryToolInvoker::new(tools.clone())
+                .with_gate(perms.clone())
+                .with_background_owned(true),
+        ));
+    }
 
     // Break the subagent construction cycle now that `tools` + `agent_catalog`
     // exist: fill the spawner's set-once cells (filled before `build()` returns,
@@ -7261,10 +7273,14 @@ pub async fn build_with_credential_stack(
 
     // (6) Command registry through the desktop composition root.
     let handle: Arc<dyn OrchestratorHandle> = orch.clone();
-    fusion_transcript_target.attach_orchestrator(&orch);
-    let fusion_recovery_task = Some(tokio::spawn(async move {
-        let _ = fusion_recovery_recorder.retry_pending().await;
-    }));
+    // Keep durable records readable, but leave queued publications untouched
+    // until the feature is restored.
+    let fusion_recovery_task = FUSION_AVAILABLE.then(|| {
+        fusion_transcript_target.attach_orchestrator(&orch);
+        tokio::spawn(async move {
+            let _ = fusion_recovery_recorder.retry_pending().await;
+        })
+    });
     // Production terminal publication is owned by the durable Fusion recorder.
     // Keep the compatibility sink deliberately unbound here: binding it to an
     // orchestrator that owns this task registry would create
@@ -7550,22 +7566,22 @@ pub async fn build_with_credential_stack(
         // permission loop and invoke the same validated cron tools directly.
         reg.register_builtin_handler(cron_command_handler);
     }
-    reg.register_builtin_handler(Arc::new(
-        fusion_command::DesktopFusionCommandHandler::new(
-            task_registry.clone(),
-            fusion_executor.clone(),
-            handle.clone(),
-            model_providers
-                .iter()
-                .map(|(model, (profile, _))| (model.clone(), profile.clone()))
-                .collect(),
-        )
-        .with_durable_publication_available(cfg.session_persistence)
-        .with_publication_retrier(Some(fusion_recorder_factory_impl.clone()))
-        .with_implement_host(Some(
-            fusion_implement_host.clone() as Arc<dyn lingxi_core::host::FusionImplementHost>
-        )),
-    ));
+    if let Some((executor, host)) = &fusion_services {
+        reg.register_builtin_handler(Arc::new(
+            fusion_command::DesktopFusionCommandHandler::new(
+                task_registry.clone(),
+                executor.clone(),
+                handle.clone(),
+                model_providers
+                    .iter()
+                    .map(|(model, (profile, _))| (model.clone(), profile.clone()))
+                    .collect(),
+            )
+            .with_durable_publication_available(cfg.session_persistence)
+            .with_publication_retrier(Some(fusion_recorder_factory_impl.clone()))
+            .with_implement_host(Some(host.clone())),
+        ));
+    }
 
     // WIZARD-06: re-register `/auto-mode-setup` WITH its runners attached.
     // `register_all_builtin_commands` wires the handle-free shape (grammar,
@@ -8480,7 +8496,7 @@ pub async fn build_with_credential_stack(
         command_registry: shared_command_registry.clone(),
         subagent_spawner: lifecycle_subagent_spawner,
         fusion_api_service: api_service.clone(),
-        fusion_implement_host,
+        fusion_implement_host: fusion_services.map(|(_, host)| host),
         cost_tracker,
         session_state_manager,
         fusion_recorder_factory: fusion_recorder_factory_impl.clone(),

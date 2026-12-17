@@ -600,6 +600,7 @@ pub(super) async fn resolve_llm_stack_with_credentials(
         .client_config
         .providers
         .iter()
+        .filter(|_| lingxi_core::host::fusion::FUSION_AVAILABLE)
         .filter(|provider| !provider.connection.hidden)
         .flat_map(|provider| {
             // Keep absent mode distinct from an explicit Unknown override;
@@ -914,7 +915,9 @@ pub(super) async fn resolve_llm_stack_with_credentials(
     // `/connect` key view, which writes straight through
     // `secret::CredentialManager`) can still reach it — see
     // `FusionCatalogRegistry`.
-    register_fusion_catalog_refresher(&catalog_registry, fusion_catalog_refresher.clone());
+    if lingxi_core::host::fusion::FUSION_AVAILABLE {
+        register_fusion_catalog_refresher(&catalog_registry, fusion_catalog_refresher.clone());
+    }
 
     let fusion_catalog = filter_fusion_catalog(
         fusion_catalog,

@@ -5616,6 +5616,71 @@ async fn safe_mode_and_bare_skip_settings_hooks_at_boot() {
     }
 }
 
+#[tokio::test]
+async fn fusion_availability_overrides_saved_preferences_without_changing_them() {
+    let (_tmp, cfg) = test_config(true);
+    let settings = cfg.lingxi_home.join("settings.json");
+    std::fs::create_dir_all(&cfg.lingxi_home).unwrap();
+    let saved = r#"{"fusion":{"enabled":true,"defaultStrategyId":"keep","strategies":[{"id":"keep","name":"Keep","config":{}}]}}"#;
+    std::fs::write(&settings, saved).unwrap();
+    let rt = build(
+        cfg,
+        Arc::new(orchestrator::test_support::MockOutputStream::new()),
+        Arc::new(RecordingPermissionSink::default()),
+    )
+    .await
+    .unwrap();
+    let available = lingxi_core::host::fusion::FUSION_AVAILABLE;
+    {
+        let registry = rt.shared_command_registry.read().await;
+        assert_eq!(registry.resolve(&"fusion".into()).is_some(), available);
+        assert!(registry.resolve(&"worktree".into()).is_some());
+    }
+    assert_eq!(
+        rt.session_lifecycle.fusion_implement_host.is_some(),
+        available
+    );
+    assert_eq!(
+        rt.session_lifecycle
+            .fusion_recovery_task
+            .lock()
+            .await
+            .is_some(),
+        available
+    );
+    if !available {
+        for raw in [
+            "/fusion setup",
+            "/fusion clean",
+            "/fusion --strategy user:keep review",
+        ] {
+            let result = lingxi_core::host::SlashCommandDispatcher::dispatch(
+                &rt.dispatcher,
+                raw.into(),
+                lingxi_core::host::CancellationToken::new(),
+            )
+            .await;
+            assert!(
+                matches!(
+                    result,
+                    lingxi_core::host::SlashDispatchResult::Unknown { .. }
+                ),
+                "{result:?}"
+            );
+        }
+        assert!(!rt
+            .task_registry
+            .list()
+            .await
+            .iter()
+            .any(|state| { state.base().task_type == tasks::TaskType::LocalFusion }));
+    }
+    let report = rt.session_lifecycle.shutdown_and_drain().await;
+    assert!(report.complete, "{:?}", report.errors);
+    assert!(report.publications.is_empty());
+    assert_eq!(std::fs::read_to_string(settings).unwrap(), saved);
+}
+
 /// (M3 cc2.1.198) `--no-session-persistence` ⟶ `session_persistence:
 /// false` leaves the orchestrator's `JsonlWriter` slot `None` (nothing is
 /// saved under `projects/`, so the session can't be resumed); the default
@@ -5636,7 +5701,7 @@ async fn session_persistence_flag_gates_jsonl_writer() {
             "session_persistence={persist} must {}wire the JsonlWriter",
             if want_writer { "" } else { "NOT " }
         );
-        if !persist {
+        if !persist && lingxi_core::host::fusion::FUSION_AVAILABLE {
             let before = rt
                 .task_registry
                 .list()

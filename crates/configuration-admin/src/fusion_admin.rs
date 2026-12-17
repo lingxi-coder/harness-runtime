@@ -422,6 +422,10 @@ pub async fn handle_command(
     command: FusionAdminCommandDto,
     sink: &dyn ClientEventSink,
 ) {
+    if !lingxi_core::host::fusion::FUSION_AVAILABLE {
+        emit_error(sink, "This configuration action is unavailable.").await;
+        return;
+    }
     if command.action == "get_catalog" {
         emit_catalog(context, sink).await;
         return;

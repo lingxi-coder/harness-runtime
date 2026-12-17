@@ -81,7 +81,12 @@ fn register_slice(reg: &mut SkillRegistry, slice: &[BundledSkill]) {
 /// Parse a compiled-in skill template with bundled provenance.
 fn parse_builtin(entry: &BundledSkill) -> Skill {
     let rendered = if entry.name == "lingxi-api" {
-        branding::render_namespace_template(entry.raw)
+        let guide = branding::render_namespace_template(entry.raw);
+        if lingxi_core::host::fusion::FUSION_AVAILABLE {
+            guide
+        } else {
+            guide.replace(" and Fusion |", " |")
+        }
     } else {
         entry.raw.to_owned()
     };

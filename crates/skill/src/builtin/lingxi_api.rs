@@ -117,6 +117,24 @@ struct Topic {
     content: &'static str,
 }
 
+impl Topic {
+    fn rendered(&self) -> String {
+        let mut text = branding::render_namespace_template(self.content);
+        if self.id == "agents" && !lingxi_core::host::fusion::FUSION_AVAILABLE {
+            // Keep the bundled source intact for builds that support Fusion.
+            // Remove only its section, preserving any subsequent guide topics.
+            text = text.replacen(" and Fusion\n", "\n", 1);
+            if let Some(start) = text.find("\n## Fusion\n") {
+                let end = text[start + 1..]
+                    .find("\n## ")
+                    .map_or(text.len(), |n| start + 1 + n);
+                text.replace_range(start..end, "");
+            }
+        }
+        text
+    }
+}
+
 macro_rules! topic {
     ($id:literal) => {
         Topic {
@@ -161,7 +179,7 @@ pub(super) fn guide_context() -> Utf16JsonProjection {
             format!(
                 "\n\n---\n\n## Bundled resource: `{}`\n\n{}",
                 topic.path,
-                branding::render_namespace_template(topic.content)
+                topic.rendered()
             )
             .encode_utf16(),
         );
@@ -219,7 +237,7 @@ pub(super) fn render(body: Utf16JsonProjection, args: &Utf16JsonProjection) -> U
             format!(
                 "\n\n---\n\n## Bundled resource: `{}`\n\n{}",
                 topic.path,
-                branding::render_namespace_template(topic.content)
+                topic.rendered()
             )
             .encode_utf16(),
         );
@@ -360,7 +378,7 @@ mod tests {
             let prompt = render(root.clone(), &topic.id.into());
             let text = prompt.string_at("").unwrap();
             assert!(
-                text.contains(&branding::render_namespace_template(topic.content)),
+                text.contains(&topic.rendered()),
                 "{} loads offline",
                 topic.id
             );
@@ -387,12 +405,24 @@ mod tests {
         let text = context.string_at("").unwrap();
         assert_eq!(text.matches("## Bundled resource:").count(), TOPICS.len());
         for topic in TOPICS {
-            assert!(text.contains(&branding::render_namespace_template(topic.content)));
+            assert!(text.contains(&topic.rendered()));
         }
         // The public handbook facts live in these same topics. Keep the
         // isolated guide under one bounded prompt (about 20k tokens).
         let chars = text.chars().count();
         assert!(chars < 76_000, "guide context grew to {chars} characters");
+    }
+
+    #[test]
+    fn fusion_guidance_tracks_product_availability() {
+        for prompt in [body(), render(body(), &"agents".into()), guide_context()] {
+            let text = prompt.string_at("").unwrap();
+            assert_eq!(
+                text.contains("Fusion"),
+                lingxi_core::host::fusion::FUSION_AVAILABLE
+            );
+            assert!(text.contains("/subtask"));
+        }
     }
 
     #[test]
