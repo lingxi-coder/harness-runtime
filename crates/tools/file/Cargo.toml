@@ -28,7 +28,7 @@ grep-regex = "=0.1.13"
 grep-searcher = "=0.1.14"
 grep-matcher = "=0.1.7"
 thiserror.workspace = true
-dirs = "5"
+dirs = "6"
 unicode-normalization = "=0.1.25"
 icu_collator = { path = "../../../third_party/icu_collator", version = "=2.3.1", default-features = false, features = ["compiled_data"] }
 icu_locale = "=2.3.1"

@@ -29,7 +29,6 @@ ignore = "0.4"
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
-eventsource-stream = "0.2"
 futures = "0.3"
 futures-util = "0.3"
 serde = { workspace = true }

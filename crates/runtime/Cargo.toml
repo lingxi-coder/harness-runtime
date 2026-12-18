@@ -217,7 +217,7 @@ coordinator = { path = "../coordinator", optional = true }
 core = { path = "../core", optional = true }
 cost = { path = "../cost", optional = true }
 cron = { path = "../cron", optional = true }
-dirs = { version = "5", optional = true }
+dirs = { version = "6", optional = true }
 fusion = { path = "../fusion", optional = true }
 futures = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }

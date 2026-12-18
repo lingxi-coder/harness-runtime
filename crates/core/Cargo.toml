@@ -45,9 +45,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 ryu-js = "1.0.3"
 thiserror.workspace = true
 tracing.workspace = true
-# M3-01 settings module: schemas + source-loader pattern reference.
+# M3-01 settings module: schemas.
 schemars = "0.8"
-figment = { version = "0.10", features = ["env", "json", "toml"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

@@ -19,7 +19,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "0.26"
 pkcs8 = { version = "0.10", features = ["encryption"] }
 pem = "3"
-eventsource-stream = "0.2"
 bytes = { workspace = true }
 futures = "0.3"
 futures-core = { workspace = true }

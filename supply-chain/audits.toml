@@ -7,6 +7,12 @@ criteria = "safe-to-deploy"
 version = "1.1.5"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc. AI-assisted full package source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a-continuation.md (SHA-256 957c4eade00b63db081f53cac4ffa7c3639f5fd84b17dae862b2afd00cb1264f); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a-continuation-cross.md (SHA-256 597e868245e601e4f79a743f1e63c215570dd4fcc46412fd86defc8df2109189). Exact crates.io package source and documented API use; dependencies and cross-package conformance reviewed separately. Explicit limits and corrected IDNA consumer summary are recorded."
 
+[[audits.asn1-rs-impl]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.0"
+notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 daec5ea52ce2e8a57320c97dd36696273f28e4e4d97aed9b01f2530d2339eb08). See package-specific limits in the report."
+
 [[audits.borrow-or-share]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -150,6 +156,12 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.4.72"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 9473dbd2991ae90b6291c3c32c30c6187ac49aa32f9905d1cce280ec1e110b0f. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round6/wasm-bindgen-futures/review.md (SHA-256 9dc0ce4c3e96388c45bf50bdb3e93b8041da6290afdb73b9f6119ac80035fb37); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round6/wasm-bindgen-futures/root-cross-review.md (SHA-256 4e51b9cadda7ae9ae95bba7273c7e386061703de0abcb1a28838e7023c5c003c). Scope is this exact re-export package; js-sys, wasm-bindgen, their macros and consumers require separate audits."
+
+[[audits.wasm-bindgen-macro]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.122"
+notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 daec5ea52ce2e8a57320c97dd36696273f28e4e4d97aed9b01f2530d2339eb08). See package-specific limits in the report."
 
 [[audits.windows-link]]
 who = "Codex (AI)"
