@@ -10,16 +10,13 @@ branding.workspace = true
 core = { path = "../core" }
 jsonrpc = { path = "../jsonrpc" }
 lsp-types = "0.95"
-url = "2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
 tokio = { version = "1", features = ["sync", "fs", "io-util", "macros", "rt-multi-thread", "time"] }
 tokio-util = { workspace = true }
-futures = { workspace = true }
 tracing.workspace = true
-once_cell = "1"
 
 [dev-dependencies]
 tempfile = "3.13"

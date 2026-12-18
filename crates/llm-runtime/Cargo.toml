@@ -23,7 +23,6 @@ uuid = { version = "1.10", features = ["v4", "v5"] }
 thiserror.workspace = true
 url = "2"
 base64 = "0.22"
-httpdate = "1"
 sha2 = "0.10"
 # "process" — `aws_auth::ShellAwsAuthProcess` runs the awsAuthRefresh /
 # awsCredentialExport scripts (2.1.198 ZBd/gIn/t2d port).

@@ -18,3 +18,5 @@ not a runtime or workspace dependency.
 `highlight-oracle.json` records every upstream syntax's spans for an identical
 multiline corpus and the complete theme data. The client regression compares
 the migrated cache against this upstream-generated oracle.
+
+The regex-fancy backend uses fancy-regex 0.18 with the same version as the runtime. Run the client syntax_cache_regression_test with the presentation feature to check syntax spans and themes.

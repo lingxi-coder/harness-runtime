@@ -21,7 +21,6 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["fs", "rt", "time"] }
 tokio-util.workspace = true
 once_cell = "1"
-walkdir = "2.5"
 globset = "=0.4.15"
 ignore = "=0.4.23"
 grep-regex = "=0.1.13"

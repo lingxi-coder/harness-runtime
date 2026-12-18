@@ -36,7 +36,6 @@ sha2 = "0.10"
 hex = "0.4"
 nix = { version = "0.27", default-features = false, features = ["signal", "process"] }
 libc = "0.2"
-unicode-normalization = "0.1"
 bytes = "1"
 base64 = "0.22"
 

@@ -121,6 +121,18 @@ criteria = "safe-to-deploy"
 version = "1.70.2"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/lane-b/once_cell_polyfill/review.md (SHA-256 16eb43801527b79a908ea5d16dbf136d73005f7507ba400570125db518bbed9a); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/lane-b/once_cell_polyfill/root-cross-review.md (SHA-256 e7e2032724158de08d689db166a6e9473990a7b04cd47f78f3853e16185979f9). Scope is this exact package; consumer Windows FFI, compiler, standard library and other dependencies remain separate."
 
+[[audits.secrecy]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.10.3"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
+
+[[audits.serde_spanned]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.6.9"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/borrow-and-span.md (SHA-256 56b9f6924967e9c90ed1365271b32b4d0b1e7288736c0c85fa1f008cfebd094a). Package scope only. Dependency code excluded."
+
 [[audits.stable_deref_trait]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -163,6 +175,12 @@ criteria = "safe-to-deploy"
 version = "0.2.122"
 notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 daec5ea52ce2e8a57320c97dd36696273f28e4e4d97aed9b01f2530d2339eb08). See package-specific limits in the report."
 
+[[audits.webpki-roots]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.26.11"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
+
 [[audits.windows-link]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -174,3 +192,9 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.53.5"
 notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows.md (SHA-256 3544959a284970910e9421b0d93f49186dd4f480ecb741999e8d0d707c2b5eca). Link declaration macro only. Consumers must supply correct native signatures and trusted libraries. No binary import libraries reviewed."
+
+[[audits.zerofrom]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.8"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/borrow-and-span.md (SHA-256 56b9f6924967e9c90ed1365271b32b4d0b1e7288736c0c85fa1f008cfebd094a). Package scope only. Dependency code excluded."

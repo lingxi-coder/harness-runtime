@@ -1075,7 +1075,7 @@ dependencies = [
  "async-trait",
  "branding",
  "device-api",
- "fancy-regex 0.18.0",
+ "fancy-regex",
  "fs2",
  "futures-core",
  "futures-util",
@@ -1532,17 +1532,6 @@ name = "error-code"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea2df4cf52843e0452895c455a1a2cfbb842a1e7329671acf418fdc53ed4c59"
-
-[[package]]
-name = "fancy-regex"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
-dependencies = [
- "bit-set",
- "regex-automata",
- "regex-syntax",
-]
 
 [[package]]
 name = "fancy-regex"
@@ -2305,7 +2294,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]
@@ -2845,7 +2834,7 @@ dependencies = [
  "bytecount",
  "data-encoding",
  "email_address",
- "fancy-regex 0.18.0",
+ "fancy-regex",
  "fraction",
  "getrandom 0.3.4",
  "idna",
@@ -3136,7 +3125,6 @@ dependencies = [
  "core",
  "futures",
  "futures-util",
- "httpdate",
  "jiff",
  "lingxi-llm-client",
  "llm-runtime",
@@ -3249,10 +3237,8 @@ dependencies = [
  "async-trait",
  "branding",
  "core",
- "futures",
  "jsonrpc",
  "lsp-types",
- "once_cell",
  "platform-posix",
  "serde",
  "serde_json",
@@ -3262,7 +3248,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -3342,7 +3327,7 @@ dependencies = [
  "branding",
  "bytes",
  "core",
- "fancy-regex 0.18.0",
+ "fancy-regex",
  "futures-util",
  "indexmap",
  "jsonrpc",
@@ -3455,7 +3440,6 @@ dependencies = [
  "tool-api",
  "tracing",
  "unicode-normalization",
- "walkdir",
  "yaml_serde",
 ]
 
@@ -4652,7 +4636,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "unicode-normalization",
  "url",
  "which",
 ]
@@ -4768,7 +4751,6 @@ dependencies = [
  "tool-api",
  "tool-mcp",
  "tracing",
- "tracing-subscriber",
  "url",
  "workflow",
  "yaml_serde",
@@ -5674,7 +5656,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
+ "webpki-roots 1.0.11",
  "which",
  "x509-parser",
 ]
@@ -6244,7 +6226,7 @@ name = "syntect"
 version = "5.3.0-harness.1"
 dependencies = [
  "ciborium",
- "fancy-regex 0.16.2",
+ "fancy-regex",
  "flate2",
  "fnv",
  "once_cell",
@@ -6386,7 +6368,6 @@ dependencies = [
  "core",
  "cost",
  "cron",
- "filetime",
  "futures",
  "futures-core",
  "hooks",
@@ -6939,7 +6920,6 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "uuid",
- "walkdir",
 ]
 
 [[package]]
@@ -6969,7 +6949,6 @@ dependencies = [
  "core",
  "jsonrpc",
  "lsp",
- "lsp-types",
  "once_cell",
  "permission",
  "serde",

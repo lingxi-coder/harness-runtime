@@ -71,7 +71,6 @@ telemetry = { path = "../telemetry" }
 # against fixed reference fixtures. Dev-only.
 branding = { path = "../branding" }
 memory = { path = "../memory" }
-filetime = "0.2"
 # Used by the M3-04 Phase 10 parity driver (oauth_pkce_refresh) to exercise
 # `ClaudeAiOAuthConfig::default_with_port` + `OAuthError` Display strings +
 # `proactive_lead` formula against locked wire identifiers. Dev-only.

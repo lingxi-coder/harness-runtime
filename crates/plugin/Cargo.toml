@@ -60,7 +60,6 @@ git2 = { path = "../../third_party/git2-rs/git2", default-features = false, feat
 zip = { version = "9.1.2", default-features = false, features = ["deflate"] }
 
 futures-util.workspace = true
-tracing-subscriber = { version = "0.3", features = ["registry"] }
 
 [lints]
 workspace = true
