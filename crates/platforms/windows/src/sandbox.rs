@@ -1,14 +1,5 @@
-//! `Sandbox` trait impl — Windows is Unsupported.
-//!
-//! claude-code refuses sandbox on Windows (its `@anthropic-ai/sandbox-runtime`
-//! has no Windows backend). M2 Plan 04 mirrors that: [`Sandbox::is_available`]
-//! returns `false`, [`Sandbox::prepare`] returns [`SandboxError::Unsupported`],
-//! and `probe_capability().reason` carries the exact claude-code error string.
-//!
-//! Cross-ref: `docs/superpowers/plans/2026-05-23-m2-04-sandbox-runtime.md` —
-//! the parity story for sandbox lives in M2-04; this file is unchanged by
-//! M2-04 itself but documents that constraint. No follow-up plan turns this
-//! on — `AppContainer` / Job Objects work is not part of claude-code parity.
+//! The Windows Bridge registers the isolated PowerShell entry point before
+//! accepting requests. Hosts without that entry point stay unavailable.
 
 use async_trait::async_trait;
 use lingxi_core::host::{
@@ -17,7 +8,21 @@ use lingxi_core::host::{
 };
 use mobile_linux_api::SandboxBackend;
 
-/// Windows-side [`Sandbox`] — always reports unsupported.
+static BRIDGE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Called only by the Bridge binary that implements the matching child mode.
+#[cfg(windows)]
+pub fn register_bridge() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    if !exe.is_absolute() {
+        return Err(std::io::Error::other("invalid Bridge path"));
+    }
+    BRIDGE
+        .set(exe)
+        .map_err(|_| std::io::Error::other("Bridge already registered"))
+}
+
+/// Isolated, network-free PowerShell. Commands cannot inherit host directory grants.
 #[derive(Default)]
 pub struct WindowsSandbox;
 
@@ -32,19 +37,57 @@ impl WindowsSandbox {
 #[async_trait]
 impl Sandbox for WindowsSandbox {
     fn is_available(&self) -> bool {
-        false
+        BRIDGE.get().is_some()
     }
 
     fn backend(&self) -> SandboxBackend {
-        SandboxBackend::None
+        if self.is_available() {
+            SandboxBackend::WindowsJobObject
+        } else {
+            SandboxBackend::None
+        }
     }
 
     fn prepare(
         &self,
-        _cmd: ProcessCommand,
-        _policy: &SandboxPolicy,
+        cmd: ProcessCommand,
+        policy: &SandboxPolicy,
     ) -> Result<SandboxedCommand, SandboxError> {
-        Err(SandboxError::Unsupported)
+        let exe = BRIDGE.get().ok_or(SandboxError::Unsupported)?;
+        let [flag, script] = cmd.args.as_slice() else {
+            return Err(SandboxError::Unsupported);
+        };
+        if cmd.command != "powershell.exe"
+            || flag != "-Command"
+            || script.contains('\0')
+            || !cmd.env.is_empty()
+            || cmd.stdin.is_some()
+            || !policy.writable_paths.is_empty()
+            || !policy.denied_paths.is_empty()
+            || policy.allow_subprocess
+            || !matches!(policy.network, mobile_linux_api::NetworkPolicy::Disabled)
+            || policy.limits.max_cpu_seconds.is_some()
+            || policy.limits.max_memory_mb.is_some()
+            || policy.limits.max_open_files.is_some()
+            || policy.limits.max_processes.is_some()
+        {
+            return Err(SandboxError::Unsupported);
+        }
+        let wrapped = ProcessCommand {
+            command: exe.to_str().ok_or(SandboxError::Unsupported)?.to_owned(),
+            args: vec!["--windows-bot-shell".into(), script.clone()],
+            cwd: exe.parent().map(std::path::Path::to_owned),
+            timeout: cmd.timeout,
+            stdin: None,
+            env: std::collections::HashMap::new(),
+        };
+        Ok(SandboxedCommand::__new_sandboxed(
+            wrapped,
+            SandboxedTag::Wrapped {
+                backend: self.backend(),
+            },
+        )
+        .with_clear_environment(true))
     }
 
     fn bypass_with_audit(&self, cmd: ProcessCommand, reason: &str) -> SandboxedCommand {
@@ -58,9 +101,14 @@ impl Sandbox for WindowsSandbox {
 
     async fn probe_capability(&self) -> SandboxCapability {
         SandboxCapability {
-            available: false,
-            reason: Some("claude-code does not support sandbox on Windows".into()),
-            features: SandboxFeatures::default(),
+            available: self.is_available(),
+            reason: (!self.is_available())
+                .then(|| "Windows isolated shell is not registered".into()),
+            features: SandboxFeatures {
+                network_isolation: self.is_available(),
+                process_limit: self.is_available(),
+                ..Default::default()
+            },
         }
     }
 }
@@ -121,12 +169,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_capability_reports_claude_code_string() {
+    async fn unregistered_host_is_unavailable() {
         let cap = WindowsSandbox::new().probe_capability().await;
         assert!(!cap.available);
         assert_eq!(
             cap.reason.as_deref(),
-            Some("claude-code does not support sandbox on Windows"),
+            Some("Windows isolated shell is not registered"),
         );
     }
 }

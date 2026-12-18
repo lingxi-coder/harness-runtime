@@ -204,50 +204,7 @@ pub(super) fn validate_private_directory(path: &Path) -> std::io::Result<()> {
             "opened supervisor directory is a reparse point",
         ));
     }
-    let mut owner = std::ptr::null_mut();
-    let mut descriptor = std::ptr::null_mut();
-    // SAFETY: file is held while querying owner and DACL; returned pointers live in descriptor.
-    let status = unsafe {
-        GetSecurityInfo(
-            file.as_raw_handle(),
-            1,
-            1 | 4,
-            &mut owner,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if status != 0 {
-        return Err(std::io::Error::from_raw_os_error(status as i32));
-    }
-    let descriptor = Local(descriptor);
-    let user = current_user_sid()?;
-    if unsafe { EqualSid(owner, user[0] as Handle) } == 0 {
-        return Err(std::io::Error::other(
-            "supervisor directory owner differs from current user",
-        ));
-    }
-    let mut text = std::ptr::null_mut();
-    let mut len = 0;
-    if unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor.0,
-            1,
-            4,
-            &mut text,
-            &mut len,
-        )
-    } == 0
-    {
-        return Err(last_error());
-    }
-    let allocation = Local(text.cast());
-    let dacl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len as usize) })
-        .trim_end_matches('\0')
-        .to_string();
-    drop(allocation);
+    let dacl = private_dacl(&file)?;
     // The filesystem maps GENERIC_ALL to FILE_ALL_ACCESS when creating the
     // directory; both serialize the same access rights for these two ACEs.
     if dacl.replace(";;FA;;;", ";;GA;;;") != PRIVATE_DACL {
@@ -410,5 +367,154 @@ pub(super) fn process_is_alive(pid: u32) -> Option<bool> {
         0 => Some(false),
         258 => Some(true),
         _ => None,
+    }
+}
+
+fn private_dacl(file: &std::fs::File) -> std::io::Result<String> {
+    let mut owner = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: file is held while querying owner and DACL; returned pointers live in descriptor.
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            1,
+            1 | 4,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::from_raw_os_error(status as i32));
+    }
+    let descriptor = Local(descriptor);
+    let user = current_user_sid()?;
+    if unsafe { EqualSid(owner, user[0] as Handle) } == 0 {
+        return Err(std::io::Error::other(
+            "supervisor directory owner differs from current user",
+        ));
+    }
+    let mut text = std::ptr::null_mut();
+    let mut len = 0;
+    if unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor.0,
+            1,
+            4,
+            &mut text,
+            &mut len,
+        )
+    } == 0
+    {
+        return Err(last_error());
+    }
+    let allocation = Local(text.cast());
+    let dacl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len as usize) })
+        .trim_end_matches('\0')
+        .to_string();
+    drop(allocation);
+
+    Ok(dacl)
+}
+
+/// Create with a protected inheritable DACL, never repair an existing object.
+/// Inspection is on a no-follow handle and rejects junctions as well as links.
+pub fn bot_storage(path: &Path, create: bool, directory: bool) -> std::io::Result<(u32, u64)> {
+    use std::os::windows::fs::MetadataExt;
+    use std::path::{Component, Prefix};
+    if !path.is_absolute()
+        || !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+        || path.as_os_str().encode_wide().any(|u| u == 0)
+    {
+        return Err(std::io::Error::other("unsafe Bot storage path"));
+    }
+    let user = current_user_sid()?;
+    let sid = sid_string(user[0] as Handle)?;
+    let private = format!("D:P(A;OICI;FA;;;{sid})");
+    if create {
+        let descriptor = descriptor_from_sddl(&format!("O:{sid}{private}"))?;
+        let attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: descriptor.0,
+            inherit: 0,
+        };
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: descriptor and terminated path stay live through creation.
+        if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
+            let e = last_error();
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if meta.is_dir() != directory || meta.file_attributes() & 0x400 != 0 {
+        return Err(std::io::Error::other("invalid Bot storage kind"));
+    }
+    let dacl = private_dacl(&file)?;
+    let inherited = if directory { "OICIID" } else { "ID" };
+    if (directory && dacl == private)
+        || dacl == format!("D:AI(A;{inherited};FA;;;{sid})")
+        || dacl == format!("D:(A;{inherited};FA;;;{sid})")
+    {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file is still open and info has exactly the requested layout.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(last_error());
+        }
+        if !directory && info.nNumberOfLinks != 1 {
+            return Err(std::io::Error::other("linked Bot file"));
+        }
+        return Ok((
+            info.dwVolumeSerialNumber,
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ));
+    }
+    Err(std::io::Error::other(
+        "Bot storage permissions are not private",
+    ))
+}
+
+#[cfg(test)]
+mod private_bot_tests {
+    use super::*;
+    #[test]
+    fn private_storage_is_inherited_without_repairing_shared_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("private");
+        let id = bot_storage(&path, true, true).unwrap();
+        assert_eq!(id, bot_storage(&path, false, true).unwrap());
+        let file = path.join("state");
+        std::fs::write(&file, b"private").unwrap();
+        bot_storage(&file, false, false).unwrap();
+        assert!(bot_storage(&file, false, true).is_err());
+        std::fs::hard_link(&file, path.join("other")).unwrap();
+        assert!(bot_storage(&file, false, false).is_err());
+        let shared = root.path().join("shared");
+        create_test_directory_with_sddl_for_bot(&shared);
+        assert!(bot_storage(&shared, true, true).is_err());
+    }
+    fn create_test_directory_with_sddl_for_bot(path: &Path) {
+        let descriptor = descriptor_from_sddl("D:P(A;;GA;;;WD)").unwrap();
+        let attrs = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: descriptor.0,
+            inherit: 0,
+        };
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: both buffers are valid for this call.
+        assert_ne!(unsafe { CreateDirectoryW(name.as_ptr(), &attrs) }, 0);
     }
 }

@@ -3669,6 +3669,14 @@ pub async fn build_with_credential_stack(
     let sandbox_available =
         current_platform.is_some() && in_enabled_list && sandbox_deps.errors.is_empty();
 
+    #[cfg(windows)]
+    let native_windows_shell =
+        lingxi_core::host::Sandbox::is_available(&platform_windows::WindowsSandbox::new())
+            && sandbox_runtime_cfg.enabled_platforms.is_none();
+    #[cfg(not(windows))]
+    let native_windows_shell = false;
+    let sandbox_available = sandbox_available || native_windows_shell;
+
     // Startup reject/degrade, faithful to claude-code `isSandboxRequired()`
     // (sandbox-adapter.ts:479) + `getSandboxUnavailableReason()` (:562). When the
     // user explicitly enabled the sandbox but it cannot run here:
@@ -3678,17 +3686,20 @@ pub async fn build_with_credential_stack(
     //   - otherwise ⇒ degrade to no-sandbox execution but WARN, so the operator
     //     knows commands run unsandboxed.
     let sandbox_required = sandbox_runtime_cfg.enabled && sandbox_runtime_cfg.fail_if_unavailable;
-    if let Some(reason) =
-        PosixSandbox::unavailable_reason_for(sandbox_runtime_cfg.enabled, in_enabled_list)
-    {
+    if let Some(reason) = PosixSandbox::unavailable_reason_for(
+        sandbox_runtime_cfg.enabled && !native_windows_shell,
+        in_enabled_list,
+    ) {
         if sandbox_required {
             return Err(BuildError::SandboxUnavailable(reason));
         }
         tracing::warn!(%reason, "Sandbox disabled: commands will run WITHOUT sandboxing");
     }
 
-    let sandbox_mutable =
-        sandbox_available && cfg.team_invocation.is_none() && managed_enabled.is_none();
+    let sandbox_mutable = sandbox_available
+        && !native_windows_shell
+        && cfg.team_invocation.is_none()
+        && managed_enabled.is_none();
     let sandbox_toggle = Arc::new(std::sync::atomic::AtomicBool::new(
         sandbox_runtime_cfg.enabled,
     ));
@@ -5346,7 +5357,10 @@ pub async fn build_with_credential_stack(
         // `trusted_dirs` set); `BuiltinToolContext` no longer has a standalone
         // `trusted_dirs` field — tools read `ctx.trusted_dirs()` off `session_cwd`.
         process: Arc::new(process),
+        #[cfg(not(windows))]
         sandbox: Arc::new(PosixSandbox::new()),
+        #[cfg(windows)]
+        sandbox: Arc::new(platform_windows::WindowsSandbox::new()),
         clock: clock.clone(),
         sandbox_runtime: sandbox_runtime_cfg,
         // (/sandbox) Live-toggle cell shared with the TUI (see above).

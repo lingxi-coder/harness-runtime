@@ -19,3 +19,9 @@ mod supervisor_native;
 
 #[cfg(windows)]
 mod supervisor_gate;
+
+#[cfg(windows)]
+pub mod app_container;
+
+#[cfg(windows)]
+pub use supervisor_native::bot_storage;

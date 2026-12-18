@@ -56,6 +56,9 @@ impl WindowsProcess {
     pub(super) fn build_command(cmd: &SandboxedCommand) -> Command {
         let inner = cmd.inner();
         let mut tcmd = Command::new(&inner.command);
+        if cmd.clear_environment() {
+            tcmd.env_clear().kill_on_drop(true);
+        }
         tcmd.args(&inner.args);
         if let Some(cwd) = &inner.cwd {
             tcmd.current_dir(cwd);

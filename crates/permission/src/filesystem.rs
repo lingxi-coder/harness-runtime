@@ -235,6 +235,14 @@ pub(crate) fn pattern_with_root(
     roots: &FsRoots,
 ) -> (String, Option<PathBuf>) {
     if let Some(after_first) = pattern.strip_prefix("//") {
+        #[cfg(windows)]
+        if let Some((drive, relative)) = after_first.split_once('/') {
+            if drive.len() == 2 && drive.as_bytes()[0].is_ascii_alphabetic() && drive.ends_with(':')
+            {
+                let root = PathBuf::from(format!("{}/", drive.to_ascii_uppercase()));
+                return (format!("/{relative}"), Some(root));
+            }
+        }
         // `//etc/**` → relativePattern `/etc/**`, root `/` (pattern.slice(1)).
         (format!("/{after_first}"), Some(PathBuf::from("/")))
     } else if let Some(rest) = pattern.strip_prefix("~/") {
@@ -702,11 +710,36 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
+#[cfg(windows)]
+fn local_drive_path(path: &Path) -> PathBuf {
+    use std::path::Prefix;
+    let mut parts = path.components();
+    if let Some(Component::Prefix(prefix)) = parts.next() {
+        if let Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) = prefix.kind() {
+            if parts.next() == Some(Component::RootDir) {
+                let mut normalized =
+                    PathBuf::from(format!("{}:/", char::from(letter.to_ascii_uppercase())));
+                for part in parts {
+                    normalized.push(part.as_os_str());
+                }
+                return normalized;
+            }
+        }
+    }
+    path.to_owned()
+}
+
 /// POSIX-style lexical relative path from `base` to `target` (both absolute,
 /// already normalized) — mirrors `posix.relative`. Returns the `/`-joined
 /// relative string; `""` when equal; a `..`-leading string when `target` is
 /// outside `base`.
 fn posix_relative(base: &Path, target: &Path) -> String {
+    // Canonical Windows paths may use the verbatim drive prefix. Match
+    // drive identity without treating a UNC share as a local volume.
+    #[cfg(windows)]
+    let (base_buf, target_buf) = (local_drive_path(base), local_drive_path(target));
+    #[cfg(windows)]
+    let (base, target) = (base_buf.as_path(), target_buf.as_path());
     let b: Vec<Component> = base.components().collect();
     let t: Vec<Component> = target.components().collect();
     let mut i = 0;
@@ -1137,12 +1170,23 @@ pub(crate) fn physical_permission_pattern(root: &Path, pattern: &str) -> Option<
             prefix.join(unescape_permission_glob(segment))
         });
     let resolved = resolve_deepest_existing_ancestor(&prefix)?;
+    #[cfg(windows)]
+    let resolved = local_drive_path(&resolved);
     if resolved == prefix
         || resolved.parent() == Some(resolved.as_path())
         || resolved == Path::new("/")
     {
         return None;
     }
+    #[cfg(windows)]
+    let mut twin = {
+        let text = resolved.to_str()?.replace('\\', "/");
+        if text.as_bytes().get(1) != Some(&b':') {
+            return None;
+        }
+        format!("/{}", escape_permission_glob(&text, true))
+    };
+    #[cfg(not(windows))]
     let mut twin = escape_permission_glob(resolved.to_str()?, true);
     if count < segments.len() {
         twin.push('/');
@@ -4254,5 +4298,42 @@ mod tests {
                 "bare {pattern:?} must not cover anything"
             );
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_bot_paths {
+    use super::*;
+    #[test]
+    fn bot_rules_stay_on_the_selected_drive() {
+        let roots = FsRoots {
+            cwd: "C:/session".into(),
+            home: None,
+            lingxi_home: "C:/bot".into(),
+        };
+        let denied = |path: &str| {
+            path_matches_rule_pattern(
+                path,
+                "//D:/Bots/private/**",
+                PermissionRuleSource::Session,
+                crate::rule::PermissionBehavior::Deny,
+                &roots,
+            )
+        };
+        assert!(denied(r"D:\Bots\private\file"));
+        assert!(denied(r"\\?\D:\Bots\private\file"));
+        assert!(!denied(r"C:\Bots\private\file"));
+        assert!(!denied(r"D:\Bots\private-other\file"));
+    }
+    #[test]
+    fn local_volume_roots_are_not_interchangeable() {
+        assert_eq!(
+            posix_relative(Path::new("D:/"), Path::new(r"\\?\d:\Bots\private")),
+            "Bots/private"
+        );
+        assert!(posix_relative(Path::new("D:/"), Path::new(r"C:\Bots\private")).starts_with("../"));
+        assert!(
+            posix_relative(Path::new("D:/"), Path::new(r"\\host\share\Bots")).starts_with("../")
+        );
     }
 }

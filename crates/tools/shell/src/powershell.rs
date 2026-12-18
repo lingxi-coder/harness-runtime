@@ -1,6 +1,6 @@
 //! `PowerShellTool` — runs a PowerShell command.
 //!
-//! Windows: spawns `powershell.exe -Command <cmd>` directly (no sandbox available).
+//! Windows: sandboxed commands require the native Bridge AppContainer runner.
 //! Other:   resolves `pwsh` via PATH; sandbox dispatch is identical to BashTool.
 //!
 //! See spec §7 wire identifiers (PowerShell row).
@@ -241,6 +241,8 @@ impl Tool for PowerShellTool {
         // (/sandbox) Use the effective config so a live toggle is respected.
         let sandbox_runtime = self.ctx.effective_sandbox_runtime();
         if cfg!(target_os = "windows")
+            && !(self.ctx.sandbox_available
+                && self.ctx.sandbox.backend() == mobile_linux_api::SandboxBackend::WindowsJobObject)
             && windows_sandbox_policy_refuses(
                 sandbox_runtime.enabled,
                 sandbox_runtime.are_unsandboxed_commands_allowed(),
@@ -280,6 +282,8 @@ impl Tool for PowerShellTool {
         // cannot be sandbox-wrapped on Windows, so a sandbox-required policy means
         // the command must not run.
         if cfg!(target_os = "windows")
+            && !(self.ctx.sandbox_available
+                && self.ctx.sandbox.backend() == mobile_linux_api::SandboxBackend::WindowsJobObject)
             && windows_sandbox_policy_refuses(
                 sandbox_runtime.enabled,
                 sandbox_runtime.are_unsandboxed_commands_allowed(),
@@ -353,6 +357,9 @@ impl Tool for PowerShellTool {
             // HP-6: `sandbox.credentials` holds on the unsandboxed path too —
             // see the same arm in `bash.rs` for why `excludedCommands` and
             // `allowUnsandboxedCommands` must not double as credential consent.
+            SandboxDecision::NoSandbox if cfg!(windows) && sandbox_runtime.enabled => {
+                cmd_str.clone()
+            }
             SandboxDecision::NoSandbox => format!(
                 "{}{}",
                 sandbox::credentials::unset_prefix_for_shell(
@@ -398,10 +405,34 @@ impl Tool for PowerShellTool {
             timeout: Some(Duration::from_millis(timeout_ms)),
             stdin: None,
         };
-        let sandboxed = self
-            .ctx
-            .sandbox
-            .bypass_with_audit(pcmd, "powershell_tool_call");
+        let sandboxed = if cfg!(windows) && sandbox_runtime.enabled {
+            // The POSIX wrapping path is inapplicable. Never retry a failed
+            // Windows preparation as an ordinary host process.
+            if !self.ctx.sandbox_available
+                || self.ctx.sandbox.backend() != mobile_linux_api::SandboxBackend::WindowsJobObject
+            {
+                return Err(ToolError::PermissionDenied(
+                    WINDOWS_SANDBOX_POLICY_REFUSAL.into(),
+                ));
+            }
+            self.ctx
+                .sandbox
+                .prepare(
+                    pcmd,
+                    &lingxi_core::host::SandboxPolicy {
+                        network: mobile_linux_api::NetworkPolicy::Disabled,
+                        writable_paths: Vec::new(),
+                        denied_paths: Vec::new(),
+                        allow_subprocess: false,
+                        limits: Default::default(),
+                    },
+                )
+                .map_err(|e| ToolError::PermissionDenied(e.to_string().into()))?
+        } else {
+            self.ctx
+                .sandbox
+                .bypass_with_audit(pcmd, "powershell_tool_call")
+        };
 
         let run_result = self.ctx.process.run(&sandboxed).await;
         // The wrapped command has finished: tear down any per-command sandbox
@@ -585,16 +616,23 @@ mod tests {
     /// Drive one PowerShell completion through the real `call()` and return the
     /// rendered Prometheus registry.
     async fn powershell_completion_metrics(command: &str, out: ProcessOutput) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let tool = PowerShellTool::new(shell_test_ctx(out));
-
-        let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("pwsh");
-        std::fs::write(&fake, "#!/bin/sh\necho stub\n").unwrap();
-        let mut p = std::fs::metadata(&fake).unwrap().permissions();
-        p.set_mode(0o755);
-        std::fs::set_permissions(&fake, p).unwrap();
-        let _path = PathOverride::set(dir.path());
+        #[cfg(unix)]
+        let (_dir, _path) = {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let fake = dir.path().join("pwsh");
+            std::fs::write(
+                &fake,
+                "#!/bin/sh
+echo stub
+",
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = PathOverride::set(dir.path());
+            (dir, path)
+        };
 
         tool.call(source_json!({"command": command}), fresh_ctx(), fresh_tx())
             .await
