@@ -318,6 +318,16 @@ async fn append_materialization_preserves_compressed_rollout_permissions() -> an
 }
 
 #[test]
+fn persist_temp_file_noclobber_rejects_empty_source() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let destination = home.path().join("rollout.jsonl");
+    let err = persist_temp_file_noclobber(std::path::Path::new(""), &destination).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
 fn persist_temp_file_noclobber_installs_completed_temp() -> anyhow::Result<()> {
     let home = TempDir::new()?;
     let temp_path = home.path().join("rollout.jsonl.tmp");

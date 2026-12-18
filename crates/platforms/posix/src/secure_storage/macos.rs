@@ -590,9 +590,8 @@ mod tests {
         )
     }
 
-    fn write_script(script: &str) -> PathBuf {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = temp.into_path().join("lingxi-credential-client");
+    fn write_script(temp: &tempfile::TempDir, script: &str) -> PathBuf {
+        let path = temp.path().join("lingxi-credential-client");
         fs::write(&path, script).expect("write script");
         let mut permissions = fs::metadata(&path).expect("metadata").permissions();
         permissions.set_mode(0o700);
@@ -948,11 +947,14 @@ json.dump(reply, sys.stdout)
     async fn store_retrieve_contains_delete_and_list_roundtrip() {
         let payload = base64::engine::general_purpose::STANDARD
             .encode(serde_json::to_vec(&sample_data(b"secret")).expect("serialize payload"));
+        let scripts = tempfile::tempdir().expect("tempdir");
         let storage = MacOsKeychainStorage::with_broker_for_test(
             PathBuf::from("/Users/x/.lingxi"),
             PathBuf::from("/Users/x/.lingxi"),
-            write_script(&format!(
-                r#"#!/bin/sh
+            write_script(
+                &scripts,
+                &format!(
+                    r#"#!/bin/sh
 set -eu
 payload=$(cat)
 case "$payload" in
@@ -964,7 +966,8 @@ case "$payload" in
   *) printf '{{"ok":false,"protocol_version":1,"error_kind":"invalid_request","error":"bad request"}}' ;;
 esac
 "#,
-            )),
+                ),
+            ),
         );
         storage
             .store(
@@ -1051,10 +1054,12 @@ printf '{{"ok":true,"protocol_version":1,"payload":"{payload}"}}'
 
     #[tokio::test]
     async fn failed_retrieve_clears_inflight_state_for_the_next_attempt() {
+        let scripts = tempfile::tempdir().expect("tempdir");
         let storage = MacOsKeychainStorage::with_broker_for_test(
             PathBuf::from("/Users/x/.lingxi"),
             PathBuf::from("/Users/x/.lingxi"),
             write_script(
+                &scripts,
                 r#"#!/bin/sh
 set -eu
 cat >/dev/null

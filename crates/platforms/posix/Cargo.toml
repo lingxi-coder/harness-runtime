@@ -40,7 +40,7 @@ base64 = "0.22"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-tempfile = "3.13"
+tempfile = "3.27"
 # Axum + tokio TcpListener for the MCP WebSocket roundtrip integration test
 # (`tests/mcp_ws_test.rs`). `ws` enables the WebSocketUpgrade extractor.
 axum = { version = "0.7", features = ["ws"] }

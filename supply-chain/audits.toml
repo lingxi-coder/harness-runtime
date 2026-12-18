@@ -226,6 +226,12 @@ notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows.md (SH
 [[audits.windows-targets]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
+version = "0.52.6"
+notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows-targets-052.md (SHA-256 095252a614fc9c9475a683698a4ba20046bc6971d1d2fc36303447c428764f6f). Declaration macro only. Native import archives excluded. Non-x86 raw-dylib assumes C ABI."
+
+[[audits.windows-targets]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
 version = "0.53.5"
 notes = "Single AI source review, supply-chain/reviews/2026-12-18/windows.md (SHA-256 3544959a284970910e9421b0d93f49186dd4f480ecb741999e8d0d707c2b5eca). Link declaration macro only. Consumers must supply correct native signatures and trusted libraries. No binary import libraries reviewed."
 

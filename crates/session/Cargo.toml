@@ -31,7 +31,7 @@ sys-locale = "=0.3.2"
 jiff = { workspace = true }
 # Rollout compression worker / transparent .jsonl.zst reads (codex parity).
 zstd = "0.14.3"
-tempfile = "3.13"
+tempfile = "3.27"
 
 [dev-dependencies]
 pretty_assertions = "1"

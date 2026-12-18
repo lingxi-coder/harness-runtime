@@ -132,9 +132,7 @@ pub(crate) fn materialize_rollout_for_append_blocking(path: &Path) -> io::Result
 }
 
 fn persist_temp_file_noclobber(temp_path: &Path, destination: &Path) -> io::Result<()> {
-    // tempfile 3.13's `TempPath::from_path` is infallible (newer codex used the
-    // fallible `try_from_path`); behavior is otherwise identical.
-    let temp_path = tempfile::TempPath::from_path(temp_path);
+    let temp_path = tempfile::TempPath::try_from_path(temp_path)?;
     match temp_path.persist_noclobber(destination) {
         Ok(()) => Ok(()),
         Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
