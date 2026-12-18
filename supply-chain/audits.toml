@@ -1,4 +1,152 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.anstyle-query]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.1.5"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc. AI-assisted full package source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a-continuation.md (SHA-256 957c4eade00b63db081f53cac4ffa7c3639f5fd84b17dae862b2afd00cb1264f); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a-continuation-cross.md (SHA-256 597e868245e601e4f79a743f1e63c215570dd4fcc46412fd86defc8df2109189). Exact crates.io package source and documented API use; dependencies and cross-package conformance reviewed separately. Explicit limits and corrected IDNA consumer summary are recorded."
+
+[[audits.borrow-or-share]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.2.4"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c. AI-assisted full source review and independent root cross-review; evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
+
+[[audits.cfg-if]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.0.4"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round4/lane-a/review.md (SHA-256 df4dcf530c75a39faab7c3fd636c3afcbfcf97f08c2514d1cccfbcce9df76c08); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round4/lane-b/cross-cfg-if.md (SHA-256 30e4fc6f8ff1881bdd164f06e3f1e9a754152968fd3b9d12cda954cb987089c9). Package-local documented semantics and explicit caller/dependency limitations are recorded; no consumer or toolchain certification."
+
+[[audits.cfg_aliases]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/cfg_aliases-0.1.1.md (SHA-256 0b59ea24f0d7c7e413d250b08b9d5094c326c67b4165096383b2d177592ff3c6); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-2.md (SHA-256 e04bf0397878fbc8f34ae4dc36755604dd62f4d270f4c82524e7fb2616455713). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
+
+[[audits.ciborium-io]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.2.2"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757. AI-assisted full source review and independent root cross-review; evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
+
+[[audits.colorchoice]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.0.5"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/colorchoice/review.md (SHA-256 015d08561055117ad139ec707c26679193096e75e2561464d7259421e87d468b); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/colorchoice/root-cross-review.md (SHA-256 0e7379df52b8ea81764d61ef81ec5283def107431ab40e9a8acd788260e8553d). Shared atomic state and consumer, compiler, atomic implementation and platform boundaries are recorded."
+
+[[audits.crypto-common]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.1.7"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a. AI-assisted full source review and independent root cross-review; evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
+
+[[audits.diff]]
+who = "Codex AI-assisted"
+criteria = "safe-to-run"
+version = "0.1.13"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-0.1.13.md (SHA-256 4266434dd83b15fe427c892214b3bd9a2ee7cf1a1145967552354eeb7a1ef4c9); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Caller-controlled input can require O(m*n) memory/time; packaged tests may write their fixtures on read failure. No safe-to-deploy claim."
+
+[[audits.futures-core]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.3.32"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 7e3450815272ef58cec6d564423f6e755e25379b217b0bc688e295ba24df6b1d. AI-assisted full exact-version source review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round8/futures-core/review.md (SHA-256 11ff1b8cf4680fcd48621d845259842319ff1f620e4ecf22552f67bd4fa59176); independent cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round8/futures-core/root-cross-review.md (SHA-256 35e0f33f7033f1dc2a82183c17839e4d9262d95269c470879474bee6b604a68a). A legitimate safe Arc<Wake> destructor panic during registration can leave the cell permanently unable to deliver notifications after unwind; no post-panic recovery is guaranteed. This is a real availability limitation, but no memory unsafety or trigger from untrusted App input was demonstrated; reviewers exercised discretion that it is not a known serious untrusted-input security vulnerability. Consumer implementations, optional portable-atomic, compiler, other versions and target behavior remain separate."
+
+[[audits.futures-io]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.3.32"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 cecba35d7ad927e23624b22ad55235f2239cfa44fd10428eecbeba6d6a717718. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round8/futures-io/review.md (SHA-256 e29733f295672197de8f3c9e302afc37c6f363c1cd0f8982ced18e9e0a01d4e4); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round8/futures-io/root-cross-review.md (SHA-256 d1ad9aacc03a885427612ff37944873096081afdea154f20a71807e8575f97f9). Scope is this exact package; consumer trait implementations, standard library, compiler and other versions remain separate."
+
+[[audits.futures-sink]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.3.32"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 c39754e157331b013978ec91992bde1ac089843443c49cbc7f46150b0fad0893. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round8/futures-sink/review.md (SHA-256 a6a751389387d5d22d4c1d3ea4a08e6ee5b71caf1281ce59179d180b99428d40); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round8/futures-sink/root-cross-review.md (SHA-256 c462695a09c229deef47a4a1bab0b2b88518df84cc61f5861cd8b0a749bc672a). Unsafe collection pinning rationale and unbounded allocation limits are recorded; consumer implementations, standard library, compiler and other versions remain separate."
+
+[[audits.gethostname]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.1.0"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/gethostname-1.1.0.md (SHA-256 74956558b70b797324841f51472a10c2e2e0a94890ce96d5b559fde91b4f70f1); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Windows API errors or a hostname-change race can panic. Caller owns hostname privacy and semantics; rustix/windows-link are separate dependency audits."
+
+[[audits.idna_adapter]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.1.0"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 279259b0ac81c89d11c290495fdcfa96ea3643b7df311c138b6fe8ca5237f0f8. AI-assisted full package source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a-continuation.md (SHA-256 957c4eade00b63db081f53cac4ffa7c3639f5fd84b17dae862b2afd00cb1264f); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a-continuation-cross.md (SHA-256 597e868245e601e4f79a743f1e63c215570dd4fcc46412fd86defc8df2109189). Exact crates.io package source and documented API use; dependencies and cross-package conformance reviewed separately. Explicit limits and corrected IDNA consumer summary are recorded."
+
+[[audits.is_terminal_polyfill]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.70.2"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/is-terminal/review.md (SHA-256 09697afd79089e272cd7ee80b1eeec0539996dfa246a12117ccd2311e39d3ecf); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/is-terminal/root-cross-review.md (SHA-256 0ca09f989a1bde1869c99daef1cd80be9f48bc8faf29cec56114f0070960e71d). Seven standard-library delegations reviewed; compiler, standard library, operating systems and consumers are separate subjects."
+
+[[audits.jiff-tzdb-platform]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.0"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
+[[audits.mac]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/mac-0.1.1.md (SHA-256 1c084d1e19844bfbe41f93befdd9c1305cda832f53d294653652d11f7c28b797); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-1.md (SHA-256 c8d5660bcde576172e6069013ba2997f6394473e6b00224421a9b18d7db15036). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
+
+[[audits.new_debug_unreachable]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.6"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
+[[audits.num]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.3"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
+[[audits.once_cell_polyfill]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.70.2"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/lane-b/once_cell_polyfill/review.md (SHA-256 16eb43801527b79a908ea5d16dbf136d73005f7507ba400570125db518bbed9a); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/lane-b/once_cell_polyfill/root-cross-review.md (SHA-256 e7e2032724158de08d689db166a6e9473990a7b04cd47f78f3853e16185979f9). Scope is this exact package; consumer Windows FFI, compiler, standard library and other dependencies remain separate."
+
+[[audits.stable_deref_trait]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "1.2.1"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596. AI-assisted full exact package source review and independent cross-review. Primary: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-b/review.md (SHA-256 81f9752102d7bc822e3783ae770bb3c1d045426062e108685cfb8fcb20783867); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-a/cross-lane-b.md (SHA-256 223935f928dc70f0bfafb659e8eafb783596db8c4e390f1f0ffcf20cdbea7d90). All 23 shipped unsafe marker implementations and feature gates reviewed under documented aliasing, lifetime and mutation contracts; downstream unsafe implementations and consumers require separate review."
+
+[[audits.tower-service]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.3.3"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/tower-service-0.3.3.md (SHA-256 032c52780b33dd4dd8c9f75898cd9b311bd19964bfd95a008ca2f0db8dac0d6e); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-1.md (SHA-256 c8d5660bcde576172e6069013ba2997f6394473e6b00224421a9b18d7db15036). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
+
+[[audits.urlencoding]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "2.1.3"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/urlencoding-2.1.3.md (SHA-256 4a489b4761ce759c56ee5f9d3a1404f2832963269615abf125e2fc116d8fe8a6); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-2.md (SHA-256 e04bf0397878fbc8f34ae4dc36755604dd62f4d270f4c82524e7fb2616455713). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
+
+[[audits.version_check]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.9.5"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a. AI-assisted full exact package source review and independent cross-review. Primary: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-a/review.md (SHA-256 d77a65649ed69b6e72a9d852398fb5c65eaeb3f2b04ca44a4ac3ea922aa9c309); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-b/cross-lane-a/review.md (SHA-256 a82135ef07f1e8a0c288923b315864b252076ef54076c0044f0a72e01c24667b). Trust RUSTC/PATH and compiler output; fixed direct version subprocess has no shell. Nonzero-exit and permissive date/channel parsing limits recorded. Dependencies and downstream build decisions reviewed separately."
+
+[[audits.visibility]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.1"
+notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
+[[audits.wasm-bindgen-futures]]
+who = "Codex AI-assisted"
+criteria = "safe-to-deploy"
+version = "0.4.72"
+notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 9473dbd2991ae90b6291c3c32c30c6187ac49aa32f9905d1cce280ec1e110b0f. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round6/wasm-bindgen-futures/review.md (SHA-256 9dc0ce4c3e96388c45bf50bdb3e93b8041da6290afdb73b9f6119ac80035fb37); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round6/wasm-bindgen-futures/root-cross-review.md (SHA-256 4e51b9cadda7ae9ae95bba7273c7e386061703de0abcb1a28838e7023c5c003c). Scope is this exact re-export package; js-sys, wasm-bindgen, their macros and consumers require separate audits."
