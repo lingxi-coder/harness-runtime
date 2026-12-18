@@ -370,7 +370,7 @@ pub(super) fn process_is_alive(pid: u32) -> Option<bool> {
     }
 }
 
-fn private_dacl(file: &std::fs::File) -> std::io::Result<String> {
+fn owner_descriptor(file: &std::fs::File) -> std::io::Result<Local> {
     let mut owner = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
     // SAFETY: file is held while querying owner and DACL; returned pointers live in descriptor.
@@ -396,6 +396,11 @@ fn private_dacl(file: &std::fs::File) -> std::io::Result<String> {
             "supervisor directory owner differs from current user",
         ));
     }
+    Ok(descriptor)
+}
+
+fn private_dacl(file: &std::fs::File) -> std::io::Result<String> {
+    let descriptor = owner_descriptor(file)?;
     let mut text = std::ptr::null_mut();
     let mut len = 0;
     if unsafe {
@@ -417,6 +422,48 @@ fn private_dacl(file: &std::fs::File) -> std::io::Result<String> {
     drop(allocation);
 
     Ok(dacl)
+}
+
+/// Access is decided by the binary ACE, independent of any SDDL spelling
+/// Windows chooses for the account, control flags or access mask.
+fn owner_only_acl(descriptor: &Local, user: Handle, directory: bool) -> std::io::Result<bool> {
+    use windows_sys::Win32::Security::{
+        GetAce, GetSecurityDescriptorDacl, IsValidAcl, ACCESS_ALLOWED_ACE, CONTAINER_INHERIT_ACE,
+        INHERITED_ACE, OBJECT_INHERIT_ACE,
+    };
+    let (mut present, mut defaulted) = (0, 0);
+    let mut acl = std::ptr::null_mut();
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: descriptor was returned for the open handle by GetSecurityInfo.
+    // The ACL and ACE are borrowed from it until all comparisons finish.
+    unsafe {
+        if GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted) == 0 {
+            return Err(last_error());
+        }
+        if present == 0 || acl.is_null() || IsValidAcl(acl) == 0 || (*acl).AceCount != 1 {
+            return Ok(false);
+        }
+        if GetAce(acl, 0, &mut entry) == 0 {
+            return Err(last_error());
+        }
+        let header = &*entry.cast::<windows_sys::Win32::Security::ACE_HEADER>();
+        if header.AceType != 0
+            || usize::from(header.AceSize) < std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+        {
+            return Ok(false);
+        }
+        let ace = &*entry.cast::<ACCESS_ALLOWED_ACE>();
+        let required_flags = if directory {
+            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+        } else {
+            0
+        };
+        if u32::from(header.AceFlags) & !INHERITED_ACE != required_flags || ace.Mask != 0x001f_01ff
+        {
+            return Ok(false);
+        }
+        Ok(EqualSid((&raw const ace.SidStart).cast_mut().cast(), user) != 0)
+    }
 }
 
 /// Create with a protected inheritable DACL, never repair an existing object.
@@ -460,12 +507,8 @@ pub fn bot_storage(path: &Path, create: bool, directory: bool) -> std::io::Resul
     if meta.is_dir() != directory || meta.file_attributes() & 0x400 != 0 {
         return Err(std::io::Error::other("invalid Bot storage kind"));
     }
-    let dacl = private_dacl(&file)?;
-    let inherited = if directory { "OICIID" } else { "ID" };
-    if (directory && dacl == private)
-        || dacl == format!("D:AI(A;{inherited};FA;;;{sid})")
-        || dacl == format!("D:(A;{inherited};FA;;;{sid})")
-    {
+    let descriptor = owner_descriptor(&file)?;
+    if owner_only_acl(&descriptor, user[0] as Handle, directory)? {
         use windows_sys::Win32::Storage::FileSystem::{
             GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
         };
