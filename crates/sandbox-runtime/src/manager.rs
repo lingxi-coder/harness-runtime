@@ -1394,8 +1394,15 @@ mod tests {
             .expect("CA loaded for tlsTerminate");
 
         // ── wrap: assert the bwrap string shape ──
+        // A strict scan must not traverse other users' temporary directories.
+        let workspace = tempfile::tempdir().unwrap();
         let (wrapped, _mounts) = mgr
-            .wrap_with_sandbox("echo hi", Some("bash"), None, "/tmp")
+            .wrap_with_sandbox(
+                "echo hi",
+                Some("bash"),
+                None,
+                workspace.path().to_str().unwrap(),
+            )
             .expect("wrap should succeed on Linux with deps");
         assert!(wrapped.contains("--unshare-net"), "wrapped: {wrapped}");
         assert!(wrapped.contains("--bind"), "socket binds: {wrapped}");
@@ -1488,12 +1495,14 @@ mod tests {
             .await
             .expect("initialize should succeed with deps present");
 
+        // A strict scan must not traverse other users' temporary directories.
+        let workspace = tempfile::tempdir().unwrap();
         let (wrapped, _mounts) = mgr
             .wrap_with_sandbox(
                 "git ls-remote git@github.com:anthropics/claude-code.git",
                 Some("bash"),
                 None,
-                "/tmp",
+                workspace.path().to_str().unwrap(),
             )
             .expect("wrap should succeed on Linux with deps");
         assert!(

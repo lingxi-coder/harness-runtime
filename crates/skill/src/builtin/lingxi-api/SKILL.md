@@ -1,6 +1,6 @@
 ---
 name: lingxi-api
-description: Use LingXi APIs for teams, messages, Datasets, Bot Decision replies, Local Apps and device pairing. For a new personal Bot use create-bot.
+description: Use LingXi (灵犀) APIs for teams, messages, Datasets, Bot Decision replies, Local Apps and device pairing. For a new personal Bot use create-bot.
 ---
 
 # LingXi API guide

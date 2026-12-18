@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 /// by env (`is1mContextDisabled`, context.ts:31-33), on Pro, off first-party,
 /// or tier unknown (fail closed, model.ts:322-330).
 fn is_opus1m_merge_enabled(env: &MigrationEnv) -> bool {
-    if env_var_truthy("CLAUDE_CODE_DISABLE_1M_CONTEXT") {
+    if env_var_truthy(branding::DISABLE_1M_CONTEXT_ENV) {
         return false;
     }
     match env.ctx.subscription_type {
@@ -117,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn tier_none_fails_closed() {
         let _g = env_lock();
-        std::env::remove_var("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+        std::env::remove_var(branding::DISABLE_1M_CONTEXT_ENV);
         let t = temp_config();
         let sp = settings_path(WritableScope::User, &t.home, &t.project);
         std::fs::create_dir_all(sp.parent().unwrap()).unwrap();
@@ -134,7 +134,7 @@ mod tests {
     #[tokio::test]
     async fn max_tier_deletes_pinned_opus_when_default_matches() {
         let _g = env_lock();
-        std::env::remove_var("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+        std::env::remove_var(branding::DISABLE_1M_CONTEXT_ENV);
         let t = temp_config();
         let sp = settings_path(WritableScope::User, &t.home, &t.project);
         std::fs::create_dir_all(sp.parent().unwrap()).unwrap();
@@ -152,7 +152,7 @@ mod tests {
     #[tokio::test]
     async fn enterprise_tier_writes_opus1m() {
         let _g = env_lock();
-        std::env::remove_var("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+        std::env::remove_var(branding::DISABLE_1M_CONTEXT_ENV);
         let t = temp_config();
         let sp = settings_path(WritableScope::User, &t.home, &t.project);
         std::fs::create_dir_all(sp.parent().unwrap()).unwrap();
@@ -173,7 +173,7 @@ mod tests {
     #[tokio::test]
     async fn not_first_party_max_tier_noop() {
         let _g = env_lock();
-        std::env::remove_var("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+        std::env::remove_var(branding::DISABLE_1M_CONTEXT_ENV);
         let t = temp_config();
         let sp = settings_path(WritableScope::User, &t.home, &t.project);
         std::fs::create_dir_all(sp.parent().unwrap()).unwrap();
@@ -199,7 +199,7 @@ mod tests {
         std::fs::write(&sp, r#"{"model": "opus"}"#).unwrap();
 
         // 1M context disabled by env
-        std::env::set_var("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+        std::env::set_var(branding::DISABLE_1M_CONTEXT_ENV, "1");
         let mut env = test_env(&t);
         env.ctx.subscription_type = Some(SubscriptionType::Max);
         run(&env).await;
@@ -207,7 +207,7 @@ mod tests {
             read_settings_map(&sp).unwrap()["model"],
             serde_json::json!("opus")
         );
-        std::env::remove_var("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+        std::env::remove_var(branding::DISABLE_1M_CONTEXT_ENV);
 
         // Pro subscribers keep separate Opus / Opus 1M options
         let mut env = test_env(&t);

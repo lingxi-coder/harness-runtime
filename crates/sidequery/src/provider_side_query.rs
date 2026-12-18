@@ -693,7 +693,10 @@ impl ProviderSideQueryClient {
                     apply_exact_model_source(&mut canonical, model_source.as_ref())?;
                     canonical.execution.enable_prompt_caching = Some(request.enable_prompt_caching);
                     canonical.execution.model_attempt = request.model_attempt;
-                    canonical.execution.side_query_max_retries = Some(request.max_retries);
+                    // Insights has no per-call override. Its retry budget comes from
+                    // the service, while other callers may explicitly forbid retries.
+                    canonical.execution.side_query_max_retries =
+                        (query_source != "insights").then_some(request.max_retries);
                     canonical.execution.api_attempts_left = request.api_attempts_left;
                     canonical.execution.request_usage_observer =
                         options.usage_observer.clone().map(|observer| {

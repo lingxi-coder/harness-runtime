@@ -393,13 +393,13 @@ pub fn resolve_auto_compact_env_window(raw: &str) -> Option<u64> {
     lingxi_core::host::auto_compact::resolve_env_window(raw)
 }
 
-/// `Gpe()` — `CLAUDE_CODE_DISABLE_1M_CONTEXT`.
+/// `Gpe()` — [`branding::DISABLE_1M_CONTEXT_ENV`].
 ///
 /// Read here rather than borrowed from `llm_runtime::model::context_window`
 /// because that crate's `is_1m_context_disabled` is private; the spelling is
 /// the un-rebranded one the port already honours there, so the two agree.
 fn is_1m_context_disabled() -> bool {
-    env_truthy("CLAUDE_CODE_DISABLE_1M_CONTEXT")
+    env_truthy(branding::DISABLE_1M_CONTEXT_ENV)
 }
 
 /// `oc(e)` (@283762505) — `vf(e).replace(".0","")`, where `vf` is
@@ -823,7 +823,7 @@ mod tests {
         "LINGXI_BLOCKING_LIMIT_OVERRIDE",
         "LINGXI_MAX_CONTEXT_TOKENS",
         "LINGXI_MAX_OUTPUT_TOKENS",
-        "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+        branding::DISABLE_1M_CONTEXT_ENV,
         "USER_TYPE",
         "DISABLE_COMPACT",
         "DISABLE_AUTO_COMPACT",
@@ -1051,7 +1051,7 @@ mod tests {
 
             // `Gpe()` drops the `[1m]` remedy, leaving one item — and therefore
             // NO `, or ` separator.
-            std::env::set_var("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+            std::env::set_var(branding::DISABLE_1M_CONTEXT_ENV, "1");
             let one = unknown_model_window_notice(UNKNOWN, &[], None, true).expect("notice");
             assert!(
                 one.contains(
@@ -1061,7 +1061,7 @@ mod tests {
                 "{one}"
             );
             assert!(!one.contains("append [1m]"));
-            std::env::remove_var("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+            std::env::remove_var(branding::DISABLE_1M_CONTEXT_ENV);
 
             // A model the build DOES recognize never gets a notice.
             assert_eq!(unknown_model_window_notice(MODEL, &[], None, true), None);
@@ -1217,7 +1217,7 @@ mod tests {
     #[test]
     fn oracle_261_disable_1m_restores_200k_model_default_even_when_auto_disabled() {
         with_clean_env(|| {
-            std::env::set_var("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+            std::env::set_var(branding::DISABLE_1M_CONTEXT_ENV, "1");
             for model in [
                 "claude-opus-4-8",
                 "claude-opus-5",
@@ -1277,7 +1277,7 @@ mod tests {
                     "{model}"
                 );
             }
-            std::env::set_var("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+            std::env::set_var(branding::DISABLE_1M_CONTEXT_ENV, "1");
             for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
                 let resolved = resolve_auto_compact_window(model, &[], None, true);
                 assert_eq!(resolved.window, 200_000, "{model}");

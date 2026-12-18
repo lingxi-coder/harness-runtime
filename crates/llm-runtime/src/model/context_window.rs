@@ -42,7 +42,7 @@ const MAX_OUTPUT_TOKENS_UPPER_LIMIT: u64 = 128_000;
 /// 1M-context beta header. Mirrors `CONTEXT_1M_BETA_HEADER` in `constants/betas.ts`.
 pub const CONTEXT_1M_BETA_HEADER: &str = "context-1m-2025-08-07";
 
-/// `true` if 1M context is disabled via `CLAUDE_CODE_DISABLE_1M_CONTEXT`.
+/// `true` if 1M context is disabled via [`branding::DISABLE_1M_CONTEXT_ENV`].
 /// Mirrors `is1mContextDisabled`.
 fn is_1m_context_disabled() -> bool {
     is_env_truthy(
@@ -93,7 +93,7 @@ fn model_supports_1m(model: &str) -> bool {
 /// `true` if the model's registry entry marks it natively 1M (2.1.198 binary
 /// `Hx` @208698511: `KL(canonical)?.context?.native_1m` on the first-party
 /// path — no beta header and no `[1m]` suffix required).
-/// Honors the same `CLAUDE_CODE_DISABLE_1M_CONTEXT` kill switch (`Aye()` guard
+/// Honors the same [`branding::DISABLE_1M_CONTEXT_ENV`] kill switch (`Aye()` guard
 /// inside `Hx`).
 pub fn model_native_1m(model: &str) -> bool {
     if is_1m_context_disabled() {

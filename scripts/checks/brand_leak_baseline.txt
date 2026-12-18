@@ -897,7 +897,6 @@ G1	scripts/tests/tool_prompts_319_check.py	LingXi
 G1	scripts/tests/tool_prompts_319_check.py	\.claude(?![A-Za-z0-9_.\-])
 G1	scripts/tests/tool_prompts_319_oracle.mjs	LingXi
 G1	scripts/tests/workspace_session_307_oracle.mjs	\.claude(?![A-Za-z0-9_.\-])
-G2	crates/compaction/src/thresholds.rs	CLAUDE_CODE_DISABLE_1M_CONTEXT
 G2	crates/core/src/host/model_capabilities.rs	CLAUDE_CODE_FORCE_MID_CONVERSATION_SYSTEM
 G2	crates/core/src/host/model_capabilities.rs	CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT
 G2	crates/core/src/host/traffic_mode.rs	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
@@ -916,7 +915,6 @@ G2	crates/llm-runtime/src/model/stream_watchdog.rs	CLAUDE_ENABLE_STREAM_WATCHDOG
 G2	crates/llm-runtime/src/model/stream_watchdog.rs	CLAUDE_STREAM_IDLE_TIMEOUT_MS
 G2	crates/mcp/src/client.rs	CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT
 G2	crates/mcp/src/headers_helper.rs	CLAUDE_PLUGIN_ROOT
-G2	crates/migrations/src/migrate_opus_to_opus1m.rs	CLAUDE_CODE_DISABLE_1M_CONTEXT
 G2	crates/orchestrator/src/api_error_copy.rs	CLAUDE_CODE_USE_ANTHROPIC_AWS
 G2	crates/orchestrator/src/api_error_copy.rs	CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD
 G2	crates/orchestrator/src/api_error_copy.rs	CLAUDE_CODE_USE_GATEWAY

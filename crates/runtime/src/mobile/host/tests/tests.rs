@@ -2303,12 +2303,9 @@ async fn mobile_runtime_binds_adapter_sinks() {
             .await
     });
 
-    for _ in 0..2000 {
-        if sink.count.load(std::sync::atomic::Ordering::SeqCst) == 1 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), sink.received.notified())
+        .await
+        .expect("adapter gate must deliver the permission request");
     assert_eq!(
         sink.count.load(std::sync::atomic::Ordering::SeqCst),
         1,

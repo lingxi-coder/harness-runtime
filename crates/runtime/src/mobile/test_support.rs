@@ -372,6 +372,8 @@ impl ClientEventListener for FakeListener {
 /// can prove `check()` reached the adapter gate (not an always-allow no-op).
 #[derive(Default)]
 pub struct CollectingPermissionSink {
+    /// Emitted after the count changes, even if the waiter is not yet scheduled.
+    pub received: tokio::sync::Notify,
     /// Number of permission requests the gate emitted.
     pub count: AtomicUsize,
 }
@@ -388,6 +390,7 @@ impl CollectingPermissionSink {
 impl PermissionRequestSink for CollectingPermissionSink {
     async fn emit_request(&self, _request: PermissionRequestDto) {
         self.count.fetch_add(1, Ordering::SeqCst);
+        self.received.notify_one();
     }
 }
 
