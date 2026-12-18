@@ -127,6 +127,30 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/openssl-probe.md (SHA-256 31ee06c48992946c77b16552a068770e9e5937bc43effe3fd3f16c31e2f8d394). Package scope only. Dependency code excluded."
 
+[[audits.phf]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
+[[audits.phf_codegen]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
+[[audits.phf_generator]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
+[[audits.phf_shared]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.3"
+notes = "Single AI source review with offline consumer tests, supply-chain/reviews/2026-12-18/phf.md (SHA-256 70323558fad6ebb0b5af084a5ef39dd64fcc6fc0662c2fa5145dc7bd89af45f3). See package-specific constraints on trusted expressions, unique static inputs and table bounds."
+
 [[audits.rand_xorshift]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"

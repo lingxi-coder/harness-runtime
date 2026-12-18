@@ -175,6 +175,7 @@ repository = "https://github.com/lingxi-coder/harness-runtime"
 
 [workspace.dependencies]
 rustix = "1.1.6"
+which = "8.0.7"
 opentelemetry-otlp = { version = "=0.31.1", default-features = false, features = ["trace", "metrics", "logs", "http-proto", "http-json", "reqwest-blocking-client", "grpc-tonic", "gzip-tonic", "tls-webpki-roots"] }
 opentelemetry-prometheus = "=0.31.0"
 prometheus = "=0.14.0"

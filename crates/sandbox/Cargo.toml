@@ -20,7 +20,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
-which = "6"
+which.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
