@@ -825,13 +825,11 @@ mod tests {
                 let actual = schema
                     .subprojection(&format!("/properties/{name}"))
                     .unwrap();
-                for key in ["type"] {
-                    assert_eq!(
-                        actual.string_units(&format!("/{key}")),
-                        field.string_units(&format!("/{key}")),
-                        "{name}.{key}"
-                    );
-                }
+                assert_eq!(
+                    actual.string_units("/type"),
+                    field.string_units("/type"),
+                    "{name}.type"
+                );
                 for key in ["minLength", "maxLength"] {
                     assert_eq!(
                         actual.get_property(key).and_then(|value| value.as_number()),

@@ -12,7 +12,6 @@ use serde_json::{json, Map, Value};
 
 use crate::mcp_bridge::{edit_server, McpPaths, ServerEdit};
 use crate::settings_bridge::SettingsContext;
-use client::protocol::commands::WritableScopeDto;
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonBuilder, Utf16JsonProjection};
 
 #[derive(Debug, Serialize)]

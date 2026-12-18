@@ -1550,7 +1550,7 @@ fn load_scopes(
         if strict
             && map
                 .object_entries()
-                .is_none_or(|entries| entries.into_iter().count() != configs.len())
+                .is_none_or(|entries| entries.len() != configs.len())
         {
             return Err(format!("Incomplete {scope:?} MCP server configuration"));
         }

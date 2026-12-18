@@ -22,9 +22,6 @@ pub(in crate::service) fn apply_anthropic_tool_result_reminder_suffixes(
     }
 }
 
-/// Convert a Host `customSystemPrompt` string at its Native input boundary.
-/// Native `MDo` applies `hwe` only to this string field; `overrideSystemPrompt`
-
 fn native_prompt_cache_1h_allowlist() -> Vec<String> {
     static LATCH: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
     let latch = LATCH.get_or_init(|| Mutex::new(None));
