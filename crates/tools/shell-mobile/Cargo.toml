@@ -16,7 +16,6 @@ core = { path = "../../core" }
 tool-api = { path = "../../tool-api" }
 permission = { path = "../../permission" }
 async-trait.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 once_cell = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

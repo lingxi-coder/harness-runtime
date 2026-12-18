@@ -3664,12 +3664,7 @@ mod imp {
         }
     }
 
-    /// `rustix`'s `Mode` is built from the platform's raw `mode_t`, which is
-    /// `u16` on Apple and `u32` on Linux/Android — and `rustix` 0.38 does not
-    /// re-export the `RawMode` alias, so the target type cannot be named here.
-    /// Inferring it from `from_bits_retain` is what keeps this compiling for
-    /// both; hard-coding `u16` built only on Apple and broke the whole Android
-    /// target, which no macOS gate can see.
+    /// Infer the platform mode type (u16 on Apple, u32 on Linux and Android).
     fn mode(bits: u32, path: &Path) -> Result<Mode, FsError> {
         let raw = bits
             .try_into()
@@ -4898,8 +4893,6 @@ mod imp {
         requested: &Path,
         approved: &Path,
     ) -> Result<RootedFileMetadata, RootedFsError> {
-        use rustix::fs::StatExt;
-
         verify_resolution(requested, approved)?;
         let (parent, file_name) =
             open_parent(root, relative, false, PRIVATE_DIR_MODE).map_err(RootedFsError::Fs)?;
@@ -4910,14 +4903,13 @@ mod imp {
         }
         verify_resolution(requested, approved)?;
         #[cfg(any(target_os = "aix", target_os = "hurd", target_os = "nto"))]
-        let nanos = stat.st_mtim.tv_nsec;
+        let (seconds, nanos) = (stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec);
         #[cfg(not(any(target_os = "aix", target_os = "hurd", target_os = "nto")))]
-        let nanos = stat.st_mtime_nsec;
+        let (seconds, nanos) = (stat.st_mtime, stat.st_mtime_nsec);
         let modified = u32::try_from(nanos)
             .ok()
             .filter(|nanos| *nanos < 1_000_000_000)
             .and_then(|nanos| {
-                let seconds = stat.mtime();
                 if seconds >= 0 {
                     SystemTime::UNIX_EPOCH
                         .checked_add(std::time::Duration::new(seconds.unsigned_abs(), nanos))

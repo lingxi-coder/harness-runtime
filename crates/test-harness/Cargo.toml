@@ -34,7 +34,6 @@ async-trait.workspace = true
 futures-core.workspace = true
 futures = "0.3"
 tokio = { workspace = true, features = ["net"] }
-tracing.workspace = true
 # Hyper-based in-process echo server used by the `contracts::http` suite.
 # The test-harness is dev-only (consumers depend on it via `dev-dependencies`)
 # so this does not bleed into production builds.

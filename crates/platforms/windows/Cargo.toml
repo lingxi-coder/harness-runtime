@@ -17,14 +17,12 @@ platform-common = { path = "../common", features = ["desktop"] }
 http-client = { path = "../../http-client" }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
-tokio-util = { workspace = true }
 futures = "0.3"
 futures-core = { workspace = true }
 futures-util = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-thiserror = { workspace = true }
 fs2 = "0.4"
 hex = "0.4"
 sha2 = "0.10"

@@ -781,7 +781,7 @@ fn handle_client(mut stream: std::os::unix::net::UnixStream, state: &Arc<InboxSt
 fn peer_identity(stream: &std::os::unix::net::UnixStream) -> Option<(u32, u32)> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let cred = rustix::net::sockopt::get_socket_peercred(stream).ok()?;
+        let cred = rustix::net::sockopt::socket_peercred(stream).ok()?;
         let pid = cred.pid.as_raw_nonzero().get() as u32;
         let uid = cred.uid.as_raw();
         Some((pid, uid))

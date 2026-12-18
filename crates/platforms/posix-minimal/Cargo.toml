@@ -19,10 +19,7 @@ async-trait.workspace = true
 tokio = { workspace = true, features = ["full"] }
 futures-core = { workspace = true }
 futures-util = "0.3"
-serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
-thiserror.workspace = true
 fs2 = "0.4"
 
 # `libc::O_NOFOLLOW` + `OpenOptionsExt::custom_flags` harden the task-output

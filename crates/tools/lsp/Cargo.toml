@@ -12,12 +12,9 @@ permission = { path = "../../permission" }
 telemetry = { path = "../../telemetry" }
 lsp = { path = "../../lsp" }
 async-trait.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 once_cell = "1"
-thiserror.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 tool-api = { path = "../../tool-api", features = ["test-support"] }

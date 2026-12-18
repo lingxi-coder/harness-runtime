@@ -24,7 +24,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 once_cell = "1"
 url = "2"
-thiserror.workspace = true
 # Current month/year for the WebSearch description's runtime date slot
 # (claude-code computes it at render time; format "<Month> <Year>").
 jiff = { workspace = true }

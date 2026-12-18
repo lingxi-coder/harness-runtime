@@ -22,7 +22,6 @@ sha2 = "0.10"
 tokio = { workspace = true, features = ["sync", "time"] }
 tokio-util.workspace = true
 once_cell = "1"
-thiserror.workspace = true
 # `[web-fetch agent] isolation:… ignored` notice (claude 2.1.238 @292890415 `T(...)`).
 tracing = { workspace = true }
 

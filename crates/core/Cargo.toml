@@ -52,7 +52,7 @@ schemars = "0.8"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "0.38", features = ["fs", "net", "process"] }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
 libc = "0.2"
 
 [lints]

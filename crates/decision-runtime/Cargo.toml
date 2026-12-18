@@ -9,7 +9,6 @@ uuid = { version = "1.10", features = ["v4"] }
 async-trait.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-thiserror.workspace = true
 tokio-util.workspace = true
 decision-api = { path = "../decision-api" }
 lingxi-llm-client.workspace = true

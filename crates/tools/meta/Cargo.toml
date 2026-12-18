@@ -14,11 +14,9 @@ permission = { path = "../../permission" }
 telemetry = { path = "../../telemetry" }
 core = { path = "../../core" }
 async-trait.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 once_cell = "1"
-thiserror.workspace = true
 
 [dev-dependencies]
 tokio-util.workspace = true

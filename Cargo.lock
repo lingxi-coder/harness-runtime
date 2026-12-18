@@ -1087,7 +1087,7 @@ dependencies = [
  "media-api",
  "mobile-linux-api",
  "rooted-fs",
- "rustix 0.38.44",
+ "rustix 1.1.6",
  "ryu-js",
  "schemars",
  "secrecy",
@@ -1306,7 +1306,6 @@ dependencies = [
  "lingxi-llm-client",
  "serde",
  "serde_json",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "uuid",
@@ -1351,7 +1350,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.18",
- "tokio",
 ]
 
 [[package]]
@@ -1723,11 +1721,9 @@ dependencies = [
  "sidequery",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -2018,7 +2014,6 @@ dependencies = [
  "agent",
  "async-trait",
  "base64 0.22.1",
- "boon",
  "branding",
  "bridge",
  "bytes",
@@ -2284,14 +2279,10 @@ dependencies = [
  "rustls-native-certs",
  "schannel",
  "security-framework",
- "serde",
- "serde_json",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "tokio-util",
  "tracing",
  "url",
  "webpki-roots 1.0.11",
@@ -3161,7 +3152,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
- "tokio",
  "tracing",
  "unicode-normalization",
  "uuid",
@@ -3540,7 +3530,6 @@ dependencies = [
 name = "mock_stdio_mcp"
 version = "0.12.0"
 dependencies = [
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -4322,10 +4311,8 @@ dependencies = [
 name = "outputstyles"
 version = "0.12.0"
 dependencies = [
- "async-trait",
  "core",
  "serde",
- "serde_json",
  "thiserror 2.0.18",
  "tokio",
  "yaml_serde",
@@ -4632,7 +4619,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tracing",
@@ -4654,12 +4640,9 @@ dependencies = [
  "libc",
  "mcp",
  "mobile-linux-api",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -4700,9 +4683,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
- "tokio-util",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -5403,7 +5384,7 @@ version = "0.12.0"
 dependencies = [
  "fs2",
  "libc",
- "rustix 0.38.44",
+ "rustix 1.1.6",
  "serde",
  "sha2 0.10.9",
  "tempfile",
@@ -5612,7 +5593,6 @@ dependencies = [
 name = "sandbox"
 version = "0.12.0"
 dependencies = [
- "async-trait",
  "branding",
  "core",
  "mobile-linux-api",
@@ -5747,7 +5727,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -6021,7 +6000,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tool-api",
- "tracing",
  "url",
 ]
 
@@ -6316,7 +6294,6 @@ dependencies = [
 name = "telemetry-macros"
 version = "0.12.0"
 dependencies = [
- "proc-macro2",
  "quote",
  "syn 2.0.117",
  "trybuild",
@@ -6413,7 +6390,6 @@ dependencies = [
  "tool-ui",
  "tool-web",
  "tool-worktree",
- "tracing",
  "uuid",
 ]
 
@@ -6759,7 +6735,6 @@ dependencies = [
  "sha2 0.10.9",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tool-api",
@@ -6774,9 +6749,7 @@ dependencies = [
  "core",
  "once_cell",
  "permission",
- "serde",
  "serde_json",
- "tokio",
  "tool-api",
 ]
 
@@ -6858,11 +6831,9 @@ dependencies = [
  "once_cell",
  "permission",
  "rand 0.9.4",
- "serde",
  "serde_json",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
  "tracing",
@@ -6906,14 +6877,13 @@ dependencies = [
  "lopdf",
  "once_cell",
  "permission",
- "rustix 0.38.44",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "similar",
  "sys-locale",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tool-api",
@@ -6951,14 +6921,11 @@ dependencies = [
  "lsp",
  "once_cell",
  "permission",
- "serde",
  "serde_json",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
- "tracing",
 ]
 
 [[package]]
@@ -6979,7 +6946,6 @@ dependencies = [
  "serde_json",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tool-api",
@@ -6995,7 +6961,6 @@ dependencies = [
  "image 0.24.9",
  "media-api",
  "mobile-linux-api",
- "once_cell",
  "permission",
  "serde_json",
  "tokio",
@@ -7014,11 +6979,9 @@ dependencies = [
  "mobile-linux-api",
  "once_cell",
  "permission",
- "serde",
  "serde_json",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tool-api",
@@ -7049,13 +7012,10 @@ dependencies = [
  "core",
  "once_cell",
  "permission",
- "serde",
  "serde_json",
  "telemetry",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
- "tracing",
 ]
 
 [[package]]
@@ -7076,7 +7036,6 @@ dependencies = [
  "sha2 0.10.9",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tool-api",
@@ -7093,7 +7052,6 @@ dependencies = [
  "mobile-linux-api",
  "once_cell",
  "permission",
- "serde",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -7113,12 +7071,10 @@ dependencies = [
  "once_cell",
  "permission",
  "sandbox",
- "serde",
  "serde_json",
  "session",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
  "winapi-util",
@@ -7138,11 +7094,9 @@ dependencies = [
  "rand 0.9.4",
  "regex",
  "sandbox",
- "serde",
  "serde_json",
  "task-store",
  "telemetry",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
 ]
@@ -7159,12 +7113,9 @@ dependencies = [
  "once_cell",
  "permission",
  "private-page",
- "rand 0.9.4",
- "serde",
  "serde_json",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
  "uuid",
@@ -7188,7 +7139,6 @@ dependencies = [
  "telemetry",
  "tempfile",
  "test-harness",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
  "url",
@@ -7225,7 +7175,6 @@ dependencies = [
  "serde_json",
  "telemetry",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tool-api",
  "tracing",

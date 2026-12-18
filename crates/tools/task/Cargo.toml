@@ -16,10 +16,8 @@ cron = { path = "../../cron" }
 sandbox = { path = "../../sandbox" }
 task-store = { path = "../../task-store" }
 async-trait.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
-thiserror.workspace = true
 rand = "0.9"
 once_cell = "1"
 core = { path = "../../core" }

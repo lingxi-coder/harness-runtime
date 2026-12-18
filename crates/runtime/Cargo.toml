@@ -312,8 +312,6 @@ platform-posix = { path = "../platforms/posix", features = ["test-support"] }
 provider-config = { path = "../provider-config", features = ["test-support"] }
 bytes.workspace = true
 permission = { path = "../permission", features = ["test-support"] }
-# the role-schema tests compile the plugin's JSON schemas the way the agent runner does
-boon = "0.6"
 llm-runtime = { path = "../llm-runtime", features = ["test-support"] }
 toml = "0.8"
 async-trait = { workspace = true }

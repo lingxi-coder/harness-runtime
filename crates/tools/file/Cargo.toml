@@ -26,7 +26,6 @@ ignore = "=0.4.23"
 grep-regex = "=0.1.13"
 grep-searcher = "=0.1.14"
 grep-matcher = "=0.1.7"
-thiserror.workspace = true
 dirs = "6"
 unicode-normalization = "=0.1.25"
 icu_collator = { path = "../../../third_party/icu_collator", version = "=2.3.1", default-features = false, features = ["compiled_data"] }
@@ -66,7 +65,7 @@ pdf-render = ["pdf-read", "image-read", "tokio/process", "tokio/time"]
 # Owned system-rg process groups are a desktop opt-out; embedded search stays
 # independent of desktop transports on mobile. WNOWAIT keeps PID ownership, and
 # the group is stopped with killpg here: a tool may not depend on a platform.
-rustix = { version = "0.38", features = ["process"] }
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 tool-api = { path = "../../tool-api", features = ["test-support"] }

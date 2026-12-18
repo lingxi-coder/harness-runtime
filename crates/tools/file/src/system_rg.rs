@@ -28,7 +28,7 @@ struct OwnedChild(Option<Child>);
 
 impl OwnedChild {
     fn exited(&self) -> std::io::Result<bool> {
-        use rustix::process::{waitid, Pid, WaitId, WaitidOptions};
+        use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
         let child = self.0.as_ref().expect("owned child is unreaped");
         let raw =
             i32::try_from(child.id()).map_err(|_| std::io::Error::other("child PID overflow"))?;
@@ -36,7 +36,7 @@ impl OwnedChild {
         loop {
             match waitid(
                 WaitId::Pid(pid),
-                WaitidOptions::EXITED | WaitidOptions::NOHANG | WaitidOptions::NOWAIT,
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
             ) {
                 Ok(status) => return Ok(status.is_some()),
                 Err(rustix::io::Errno::INTR) => continue,
@@ -55,7 +55,7 @@ impl OwnedChild {
         let raw =
             i32::try_from(child.id()).map_err(|_| std::io::Error::other("child PID overflow"))?;
         let pgid = Pid::from_raw(raw).ok_or_else(|| std::io::Error::other("invalid child PID"))?;
-        match kill_process_group(pgid, Signal::Kill) {
+        match kill_process_group(pgid, Signal::KILL) {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
             Err(rustix::io::Errno::PERM) if cfg!(target_os = "macos") && self.exited()? => Ok(()),
             Err(error) => Err(error.into()),

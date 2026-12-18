@@ -26,7 +26,6 @@ ryu-js = "1"
 [dev-dependencies]
 core = { path = "../core" }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

@@ -121,6 +121,18 @@ criteria = "safe-to-deploy"
 version = "1.70.2"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe. AI-assisted full exact-version source review and independent root cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/lane-b/once_cell_polyfill/review.md (SHA-256 16eb43801527b79a908ea5d16dbf136d73005f7507ba400570125db518bbed9a); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/lane-b/once_cell_polyfill/root-cross-review.md (SHA-256 e7e2032724158de08d689db166a6e9473990a7b04cd47f78f3853e16185979f9). Scope is this exact package; consumer Windows FFI, compiler, standard library and other dependencies remain separate."
 
+[[audits.openssl-probe]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.1"
+notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/openssl-probe.md (SHA-256 31ee06c48992946c77b16552a068770e9e5937bc43effe3fd3f16c31e2f8d394). Package scope only. Dependency code excluded."
+
+[[audits.rand_xorshift]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.0"
+notes = "Single AI source review with four upstream tests. Noncryptographic generator only. supply-chain/reviews/2026-12-18/rand-xorshift.md (SHA-256 2bbff241a24f3ad030cd554656e6e293277cf3f3d9c0d353f03ecf1a1adb42f2)."
+
 [[audits.secrecy]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"

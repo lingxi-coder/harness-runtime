@@ -10,7 +10,6 @@ description = "Compile-time audit macros for the telemetry tengu event tree"
 proc-macro = true
 
 [dependencies]
-proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full", "extra-traits"] }
 
