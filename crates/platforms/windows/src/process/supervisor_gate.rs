@@ -393,6 +393,14 @@ mod tests {
         }
     }
 
+    // The parent treats file existence as the signal to read the PID.
+    // Publish only after the entire value has been written and closed.
+    fn publish_pid(path: PathBuf, pid: u32) {
+        let pending = path.with_extension("pending");
+        std::fs::write(&pending, pid.to_string()).unwrap();
+        std::fs::rename(pending, path).unwrap();
+    }
+
     #[tokio::test]
     async fn windows_job_gate_helper() {
         let Some(directory) = std::env::var_os("LINGXI_GATE_TEST_DIR") else {
@@ -412,7 +420,7 @@ mod tests {
         let mut child = command.spawn().unwrap();
         let pid = child.id().unwrap();
         let thread = suspended_thread(&child).unwrap();
-        std::fs::write(directory.join("child.pid"), pid.to_string()).unwrap();
+        publish_pid(directory.join("child.pid"), pid);
         // This is exactly the native interval occupied by on_spawn's remote ACK.
         tokio::time::timeout(Duration::from_secs(30), async {
             while !directory.join("accepted").exists() {
@@ -432,7 +440,7 @@ mod tests {
         let output = child.wait_with_output().await.unwrap();
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("original stdin payload"));
-        std::fs::write(directory.join("finished"), pid.to_string()).unwrap();
+        publish_pid(directory.join("finished"), pid);
     }
 
     async fn start_helper(directory: &std::path::Path) -> tokio::process::Child {
