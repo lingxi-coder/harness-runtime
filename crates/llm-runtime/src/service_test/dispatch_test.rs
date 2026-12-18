@@ -609,8 +609,36 @@ async fn dispatch_287_does_not_add_recovery_to_other_provider_routes() {
     }
 }
 
+fn ran_dispatch_in_child() -> bool {
+    // Other tests mutate process-wide retry, credentials and dispatch settings.
+    // Run only this case in a clean process and verify libtest actually ran it.
+    const CHILD: &str = "ISOLATED_DISPATCH_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let thread = std::thread::current();
+        let case = thread.name().expect("libtest case name");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--test-threads=1"])
+            .env(CHILD, "1")
+            .env_remove(branding::MAX_RETRIES_ENV)
+            .env_remove("CLAUDE_CODE_EXTRA_BODY")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return true;
+    }
+    false
+}
+
 #[tokio::test]
 async fn physical_stream_and_owned_main_dispatch_follow_native_query_source() {
+    if ran_dispatch_in_child() {
+        return;
+    }
     let _lock = cedar_lattice_write();
     let _cedar = CedarLatticeOn::set();
     for dreamy in [false, true] {
@@ -1260,6 +1288,9 @@ async fn authenticator_user_agent_is_not_duplicated() {
 /// Plan test: budget terminates after DEFAULT_MAX_RETRIES + 1 executions.
 #[tokio::test]
 async fn retry_terminal_after_budget() {
+    if ran_dispatch_in_child() {
+        return;
+    }
     // The drive loop's attempt budget is only stable while the dispatch
     // opt-in stays OFF: a leaked `tengu_cedar_lattice` adds one extra,
     // budget-free "strip and retry" attempt on the first 5xx.

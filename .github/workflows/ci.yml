@@ -172,7 +172,7 @@ jobs:
         with:
           bun-version: '1.4.3'
       - name: Install runtime integration test dependencies
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep
       - name: cargo test
         # `--no-fail-fast` is load-bearing, not tidiness. Without it cargo stops
         # at the first failing test BINARY and never runs the rest, so one red
@@ -195,7 +195,7 @@ jobs:
         with:
           bun-version: '1.4.3'
       - name: Install runtime integration test dependencies
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap socat ripgrep
       - name: Run the exact cold resume test with one test thread
         env:
           COLD_RESUME_TEST_LOG: ${{ runner.temp }}/mobile-skill-cold-resume.log

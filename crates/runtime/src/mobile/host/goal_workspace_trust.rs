@@ -50,24 +50,25 @@ impl MobileGoalWorkspaceTrust {
         tokio::task::spawn_blocking(move || {
             let logical = cwd.cwd();
             let translated = filesystem
-            .translate_model_path(logical.to_str()?, false)
-            .ok()?;
-        let host = std::fs::canonicalize(translated.map_or_else(|| logical.clone(), PathBuf::from))
-            .ok()?;
-        let metadata = host.metadata().ok()?;
-        if !metadata.is_dir() {
-            return None;
-        }
-        let mut key = Sha256::new();
-        // Bind approval to this brand, exact path, and directory identity.
-        for path in [&config_home, &host] {
-            let bytes = path.as_os_str().as_bytes();
-            key.update(bytes.len().to_le_bytes());
-            key.update(bytes);
-        }
-        key.update(metadata.dev().to_le_bytes());
-        key.update(metadata.ino().to_le_bytes());
-        Some((logical, format!("{:x}", key.finalize())))
+                .translate_model_path(logical.to_str()?, false)
+                .ok()?;
+            let host =
+                std::fs::canonicalize(translated.map_or_else(|| logical.clone(), PathBuf::from))
+                    .ok()?;
+            let metadata = host.metadata().ok()?;
+            if !metadata.is_dir() {
+                return None;
+            }
+            let mut key = Sha256::new();
+            // Bind approval to this brand, exact path, and directory identity.
+            for path in [&config_home, &host] {
+                let bytes = path.as_os_str().as_bytes();
+                key.update(bytes.len().to_le_bytes());
+                key.update(bytes);
+            }
+            key.update(metadata.dev().to_le_bytes());
+            key.update(metadata.ino().to_le_bytes());
+            Some((logical, format!("{:x}", key.finalize())))
         })
         .await
         .ok()
@@ -98,7 +99,10 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
                 .is_ok_and(|grant| {
                     grant.is_some_and(|grant| grant.expose_secret_bytes() == b"approved")
                 })
-            && self.workspace().await.is_some_and(|(_, current)| current == key);
+            && self
+                .workspace()
+                .await
+                .is_some_and(|(_, current)| current == key);
         if approved {
             self.approved_here
                 .lock()
@@ -146,7 +150,10 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
         });
         if !approved
             || cancel.is_cancelled()
-            || self.workspace().await.is_none_or(|(_, current)| current != key)
+            || self
+                .workspace()
+                .await
+                .is_none_or(|(_, current)| current != key)
         {
             return false;
         }
@@ -163,7 +170,12 @@ impl GoalWorkspaceTrust for MobileGoalWorkspaceTrust {
                 tracing::warn!(%error, "could not retain Goal workspace trust across launches");
             }
         }
-        if cancel.is_cancelled() || self.workspace().await.is_none_or(|(_, current)| current != key) {
+        if cancel.is_cancelled()
+            || self
+                .workspace()
+                .await
+                .is_none_or(|(_, current)| current != key)
+        {
             return false;
         }
         self.approved_here

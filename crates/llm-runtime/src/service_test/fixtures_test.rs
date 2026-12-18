@@ -1690,8 +1690,8 @@ fn reasoning_route_fixture() -> ApiService {
 static THINKING_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn clear_thinking_env() {
-    std::env::remove_var("LINGXI_DISABLE_THINKING");
-    std::env::remove_var("LINGXI_DISABLE_ADAPTIVE_THINKING");
+    std::env::remove_var(branding::DISABLE_THINKING_ENV);
+    std::env::remove_var(branding::DISABLE_ADAPTIVE_THINKING_ENV);
 }
 
 // ── CLAUDE_CODE_EXTRA_BODY merge (claude-code B0t; parity 2.1.207) ────────

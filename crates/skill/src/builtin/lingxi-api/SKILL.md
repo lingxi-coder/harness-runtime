@@ -1,6 +1,6 @@
 ---
 name: lingxi-api
-description: LingXi (灵犀) product help. Create teams, chats or DMs, add friends (好友), send messages, manage or share Datasets (数据集), configure Bot Decision replies without @ (Bot 自主回复), publish or share Local Apps (共享 Local App), pair devices, or use the CLI and host APIs. For a new personal Bot use create-bot.
+description: Use LingXi APIs for teams, messages, Datasets, Bot Decision replies, Local Apps and device pairing. For a new personal Bot use create-bot.
 ---
 
 # LingXi API guide
@@ -34,7 +34,7 @@ topics load offline through `Skill`, without probing private folders or a CLI.
 | [mobile-linux](references/mobile-linux.md) | Mobile Shell/Git, guest paths, rootfs |
 | [sessions](references/sessions.md) | Resume, instruction files, config home, history, memory |
 | [automation](references/automation.md) | Schedules, wakeups, Workflow, background tasks |
-| [agents](references/agents.md) | Subagents, agent view, /fork, /subtask, Fusion |
+| [agents](references/agents.md) | Subagents, agent view, /fork, /subtask and Fusion |
 | [models](references/models.md) | Model choice, provider profiles, credentials |
 | [integrations](references/integrations.md) | Rust SDKs, native hosts, Bridge, protocol ownership |
 | [troubleshooting](references/troubleshooting.md) | Version, logs, failed tools, unavailable features |

@@ -758,9 +758,7 @@ pub(super) fn is_goal_prompt(text: &str) -> bool {
 
 fn goal_content_pointer(input: &Utf16JsonProjection) -> Option<&'static str> {
     const GOAL: &[u16] = &[47, 103, 111, 97, 108];
-    let pointer = if input.array_len("") == Some(1)
-        && input.string_at("/0/type") == Some("text")
-    {
+    let pointer = if input.array_len("") == Some(1) && input.string_at("/0/type") == Some("text") {
         "/0/text"
     } else {
         ""
@@ -773,12 +771,12 @@ fn goal_content_pointer(input: &Utf16JsonProjection) -> Option<&'static str> {
     };
     let start = units.iter().position(|unit| !is_space(*unit))?;
     let tail = units[start..].strip_prefix(GOAL)?;
-    tail.first().is_none_or(|unit| is_space(*unit)).then_some(pointer)
+    tail.first()
+        .is_none_or(|unit| is_space(*unit))
+        .then_some(pointer)
 }
 
-fn parse_goal_command(
-    input: &Utf16JsonProjection,
-) -> Option<command_api::ParsedSlashCommand> {
+fn parse_goal_command(input: &Utf16JsonProjection) -> Option<command_api::ParsedSlashCommand> {
     command_api::parse_slash_command(input)
         .filter(|parsed| parsed.name.string_at("") == Some("goal"))
 }
@@ -874,7 +872,11 @@ fn run_stream_goal_kickoff(
     '_,
     Result<orchestrator::TurnOutcome, orchestrator::OrchestratorError>,
 > {
-    let StreamGoalKickoff { inputs, args, display } = kickoff;
+    let StreamGoalKickoff {
+        inputs,
+        args,
+        display,
+    } = kickoff;
     let kickoff_cancel = cancel.clone();
     let notification = async move {
         if !kickoff_cancel.is_cancelled() {
@@ -1026,7 +1028,8 @@ async fn run_stream_json_print_inner(
     stream.begin_query_timing();
     let _ = stream.begin_request_markers(None, Vec::new(), false);
 
-    let goal_command = may_be_goal_prompt(&prompt).then(|| Utf16JsonProjection::from(prompt.as_str()))
+    let goal_command = may_be_goal_prompt(&prompt)
+        .then(|| Utf16JsonProjection::from(prompt.as_str()))
         .and_then(|source| parse_goal_command(&source).map(|goal| (source, goal.raw_args)));
     if prompt.starts_with('/')
         && compact_command_instructions(&prompt).is_none()
@@ -1169,9 +1172,7 @@ async fn run_stream_json_print_inner(
     let turn_result = if let Some((goal_source, goal_args)) = goal_command {
         let started = std::time::Instant::now();
         let cancel = runtime.turn_cancel();
-        match dispatch_stream_goal(runtime, &stream, goal_source, goal_args, cancel.clone())
-            .await
-        {
+        match dispatch_stream_goal(runtime, &stream, goal_source, goal_args, cancel.clone()).await {
             Ok(StreamGoalDispatch::Local { display, available }) => {
                 stream
                     .emit_goal_command_result(
@@ -1185,7 +1186,8 @@ async fn run_stream_json_print_inner(
                 return exit_codes::SUCCESS;
             }
             Ok(StreamGoalDispatch::Kickoff(kickoff)) => {
-                run_stream_goal_kickoff(runtime, stream.clone(), kickoff, cancel, argv.no_stream).await
+                run_stream_goal_kickoff(runtime, stream.clone(), kickoff, cancel, argv.no_stream)
+                    .await
             }
             Err(error) => Err(error),
         }
@@ -2064,7 +2066,8 @@ async fn run_stream_json_input_loop_inner(
             if let Some(goal) = goal_dispatch {
                 match goal {
                     Ok(StreamGoalDispatch::Kickoff(kickoff)) => {
-                        run_stream_goal_kickoff(runtime, stream.clone(), kickoff, cancel, false).await
+                        run_stream_goal_kickoff(runtime, stream.clone(), kickoff, cancel, false)
+                            .await
                     }
                     Err(error) => Err(error),
                     Ok(StreamGoalDispatch::Local { .. }) => {

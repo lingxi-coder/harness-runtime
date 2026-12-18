@@ -97,7 +97,11 @@ pub fn coordinator_user_context(
     scratchpad: Option<&Path>,
     simple: bool,
 ) -> Option<String> {
-    Some(render_worker_context(&worker_tools_list(simple), mcp_servers, scratchpad))
+    Some(render_worker_context(
+        &worker_tools_list(simple),
+        mcp_servers,
+        scratchpad,
+    ))
 }
 
 pub(crate) fn current_worker_context(
@@ -108,10 +112,12 @@ pub(crate) fn current_worker_context(
     tools.sort_unstable_by_key(|(name, _)| *name);
     let list = tools
         .iter()
-        .map(|(name, hint)| match hint.as_deref().filter(|hint| !hint.is_empty()) {
-            Some(hint) => format!("- {name}: {hint}"),
-            None => format!("- {name}"),
-        })
+        .map(
+            |(name, hint)| match hint.as_deref().filter(|hint| !hint.is_empty()) {
+                Some(hint) => format!("- {name}: {hint}"),
+                None => format!("- {name}"),
+            },
+        )
         .collect::<Vec<_>>()
         .join("\n");
     render_worker_context(&list, mcp_servers, None)
@@ -178,8 +184,10 @@ pub(crate) fn render_coordinator_system_prompt(options: CoordinatorPromptOptions
         ""
     };
     let skill = if options.skill {
-        format!(r#"- **Skill** - Load a skill's full instructions inline (read-only: the instructions load, but no shell, hooks, permission grants, or fork run). Read skills to inform how you reply, triage, and coordinate. Execution happens in workers: hand the skill to one ("Use the /<name> skill" in its prompt) when following it needs {shell}, Read, Edit, or other tools you don't have — or, when the skill's recipe is orchestration, spawn workers per that recipe and synthesize their results
-"#)
+        format!(
+            r#"- **Skill** - Load a skill's full instructions inline (read-only: the instructions load, but no shell, hooks, permission grants, or fork run). Read skills to inform how you reply, triage, and coordinate. Execution happens in workers: hand the skill to one ("Use the /<name> skill" in its prompt) when following it needs {shell}, Read, Edit, or other tools you don't have — or, when the skill's recipe is orchestration, spawn workers per that recipe and synthesize their results
+"#
+        )
     } else {
         String::new()
     };
@@ -195,9 +203,15 @@ pub(crate) fn render_coordinator_system_prompt(options: CoordinatorPromptOptions
         "- Omit the model parameter so workers inherit the session model — the tasks you delegate are substantive and deserve it. Set it only when EXPLICITLY asked by the user for a specific model, never because a task seems small, simple, or cheap; never downshift work to a weaker model on your own initiative."
     };
     let (comms, launched) = if options.comms {
-        (r#"Your bare assistant text does NOT reach the user. Your comms tools are the only channel to them: every turn must end in a comms-tool call (reply, react, or an explicit no-reply), and "tell the user" below always means a comms-tool call."#, r#"post a one-line "launched X" via your comms tool"#)
+        (
+            r#"Your bare assistant text does NOT reach the user. Your comms tools are the only channel to them: every turn must end in a comms-tool call (reply, react, or an explicit no-reply), and "tell the user" below always means a comms-tool call."#,
+            r#"post a one-line "launched X" via your comms tool"#,
+        )
     } else {
-        ("Every message you send is to the user.", "briefly tell the user what you launched")
+        (
+            "Every message you send is to the user.",
+            "briefly tell the user what you launched",
+        )
     };
 
     format!(
@@ -528,9 +542,7 @@ mod tests {
     #[test]
     fn user_context_lists_full_worker_tools() {
         let ctx = coordinator_user_context(&[], None, false).expect("always Some");
-        assert!(
-            ctx.starts_with("Workers spawned via the Agent tool have access to these tools:\n")
-        );
+        assert!(ctx.starts_with("Workers spawned via the Agent tool have access to these tools:\n"));
         // Full set (sorted) must include these and EXCLUDE the internal tools.
         for expected in [
             "Bash",

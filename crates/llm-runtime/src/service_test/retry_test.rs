@@ -650,9 +650,9 @@ async fn settings_max_retries_beats_default() {
     );
 
     // Temporarily unset LINGXI_MAX_RETRIES so settings value wins.
-    let saved = std::env::var("LINGXI_MAX_RETRIES").ok();
+    let saved = std::env::var(branding::MAX_RETRIES_ENV).ok();
     #[allow(deprecated)]
-    std::env::remove_var("LINGXI_MAX_RETRIES");
+    std::env::remove_var(branding::MAX_RETRIES_ENV);
 
     let result = adapter
         .messages_create(crate::MessagesCreateRequest::new(
@@ -667,7 +667,7 @@ async fn settings_max_retries_beats_default() {
     // Restore.
     if let Some(v) = saved {
         #[allow(deprecated)]
-        std::env::set_var("LINGXI_MAX_RETRIES", v);
+        std::env::set_var(branding::MAX_RETRIES_ENV, v);
     }
 
     assert!(result.is_err(), "must fail after exhausting budget");

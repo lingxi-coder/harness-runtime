@@ -3146,8 +3146,8 @@ async fn native_295_tty_main_request_projections_match_prepared_host_calls() {
         serde_json::json!([265, 267])
     );
 
-    const CHILD_ENV: &str = "LINGXI_NATIVE_295_TTY_ROW_CHILD";
-    const ROW_ENV: &str = "LINGXI_NATIVE_295_TTY_MATRIX_ROW";
+    const CHILD_ENV: &str = "NATIVE_295_TTY_TEST_ROW_CHILD";
+    const ROW_ENV: &str = "NATIVE_295_TTY_TEST_MATRIX_ROW";
     if std::env::var_os(CHILD_ENV).is_none() {
         // Each Native capture came from a fresh CLI process. Reusing one
         // process here shares model beta latches and the display-probe

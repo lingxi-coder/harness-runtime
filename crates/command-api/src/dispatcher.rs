@@ -954,7 +954,10 @@ impl RegistrySlashDispatcher {
 
         if command.is_prompt()
             && self.expansion_owner.is_none()
-            && self.coordinator_mode.as_ref().is_some_and(|mode| mode.is_enabled())
+            && self
+                .coordinator_mode
+                .as_ref()
+                .is_some_and(|mode| mode.is_enabled())
         {
             let is_mcp_prompt = matches!(command.kind, SlashCommandKind::Mcp { .. });
             let name = &command.name;
@@ -977,11 +980,21 @@ impl RegistrySlashDispatcher {
                     PromptPart::Text("\" is available for workers."),
                 ];
                 if command.loaded_from.as_deref() != Some("mcp") {
-                    if command.description.string_at("").is_some_and(|text| !text.is_empty()) {
-                        parts.extend([PromptPart::Text("\nDescription: "), PromptPart::Source(&command.description)]);
+                    if command
+                        .description
+                        .string_at("")
+                        .is_some_and(|text| !text.is_empty())
+                    {
+                        parts.extend([
+                            PromptPart::Text("\nDescription: "),
+                            PromptPart::Source(&command.description),
+                        ]);
                     }
                     if let Some(when) = &command.when_to_use {
-                        parts.extend([PromptPart::Text("\nWhen to use: "), PromptPart::Source(when)]);
+                        parts.extend([
+                            PromptPart::Text("\nWhen to use: "),
+                            PromptPart::Source(when),
+                        ]);
                     }
                 }
                 parts.extend([
@@ -2473,10 +2486,24 @@ mod tests {
         registry.register_command(headless_test_prompt("verify", false));
         let dispatcher = RegistrySlashDispatcher::new(Arc::new(RwLock::new(registry)))
             .with_coordinator_mode(Arc::new(Coordinator));
-        match dispatcher.dispatch("/verify auth tests".into(), CancellationToken::new()).await {
-            SlashDispatchResult::RunSkillAsTurn { command, body, hook_messages, skill } => {
-                assert!(command.string_at("").unwrap().contains("<command-args>auth tests</command-args>"));
-                assert!(body.string_at("").unwrap().contains(r#"including "Use the /verify skill""#));
+        match dispatcher
+            .dispatch("/verify auth tests".into(), CancellationToken::new())
+            .await
+        {
+            SlashDispatchResult::RunSkillAsTurn {
+                command,
+                body,
+                hook_messages,
+                skill,
+            } => {
+                assert!(command
+                    .string_at("")
+                    .unwrap()
+                    .contains("<command-args>auth tests</command-args>"));
+                assert!(body
+                    .string_at("")
+                    .unwrap()
+                    .contains(r#"including "Use the /verify skill""#));
                 assert!(hook_messages.is_empty());
                 assert!(skill.is_none());
             }

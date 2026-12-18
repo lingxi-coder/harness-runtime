@@ -77,7 +77,7 @@ impl ApiService {
         profile: Option<&str>,
         usage: &crate::ExecutionUsage,
     ) -> Result<Option<u32>, LlmError> {
-        if std::env::var("LINGXI_MAX_OUTPUT_TOKENS")
+        if std::env::var(branding::MAX_OUTPUT_TOKENS_ENV)
             .ok()
             .is_some_and(|raw| {
                 let n = lingxi_core::host::env::parse_int_env(&raw);

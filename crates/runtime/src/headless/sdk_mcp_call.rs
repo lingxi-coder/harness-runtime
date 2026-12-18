@@ -58,7 +58,9 @@ impl McpStagedFileError {
 #[async_trait]
 pub trait McpStagedFileStore: Send + Sync {
     /// Remote stores are case-sensitive unless their backend says otherwise.
-    async fn case_sensitive(&self) -> Result<bool, McpStagedFileError> { Ok(true) }
+    async fn case_sensitive(&self) -> Result<bool, McpStagedFileError> {
+        Ok(true)
+    }
     async fn read(&self, relative: &str) -> Result<Option<McpStagedFile>, McpStagedFileError>;
     async fn compare_and_write(
         &self,
@@ -120,8 +122,10 @@ impl McpStagedFileStore for LocalMcpStagedFileStore {
             let alias = root.join(name.to_uppercase()).try_exists();
             std::fs::remove_dir(probe)?;
             alias.map(|exists| !exists)
-        }).await.map_err(|err| McpStagedFileError::failure(err.to_string()))?
-          .map_err(|err| McpStagedFileError::failure(err.to_string()))
+        })
+        .await
+        .map_err(|err| McpStagedFileError::failure(err.to_string()))?
+        .map_err(|err| McpStagedFileError::failure(err.to_string()))
     }
 
     async fn read(&self, relative: &str) -> Result<Option<McpStagedFile>, McpStagedFileError> {
@@ -891,7 +895,9 @@ pub(super) async fn execute(
     ))
     }.await;
     if let Some(guard) = cleanup {
-        tokio::task::spawn_blocking(move || drop(guard)).await.map_err(|err| err.to_string())?;
+        tokio::task::spawn_blocking(move || drop(guard))
+            .await
+            .map_err(|err| err.to_string())?;
     }
     Ok(staged_result.unwrap_or_else(|detail: String| {
         error("tool_error", format!("unexpected failure: {detail}"), None)
@@ -941,7 +947,10 @@ mod tests {
     async fn staged_mcp_size_limit_is_not_a_revision_conflict() {
         let root = tempfile::tempdir().unwrap();
         let store = LocalMcpStagedFileStore::new(root.path().to_owned());
-        let err = store.compare_and_write("result",vec![0;FILE_CAP as usize + 1],None).await.unwrap_err();
+        let err = store
+            .compare_and_write("result", vec![0; FILE_CAP as usize + 1], None)
+            .await
+            .unwrap_err();
         assert!(err.too_large && !err.conflict);
         assert!(!root.path().join("result").exists());
     }

@@ -756,6 +756,9 @@ async fn completed_foreground_cwd_readback_cannot_rehome_a_replacement_session()
         .session_cwd
         .swap(workspace.clone(), context.trusted_dirs());
     context.process = runner.clone();
+    // Only sandboxed commands own a runner and invoke its cleanup hook.
+    context.sandbox_available = true;
+    context.sandbox_runtime.enabled = true;
     context.sandbox_runner = Arc::new(StalledCompletedCleanup {
         entered: cleanup_entered.clone(),
         release: cleanup_release.clone(),

@@ -2386,7 +2386,10 @@ impl AgentTool {
     }
 
     fn is_coordinator_mode(&self) -> bool {
-        self.ctx.coordinator_mode.as_ref().is_some_and(|mode| mode.is_enabled())
+        self.ctx
+            .coordinator_mode
+            .as_ref()
+            .is_some_and(|mode| mode.is_enabled())
     }
 
     fn advertise_run_in_background(&self, is_coordinator: bool) -> bool {

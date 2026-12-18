@@ -2984,7 +2984,10 @@ async fn failed_atomic_config_replacement_preserves_connected_generation() {
     let mut replacement = original.clone();
     replacement.timeout_ms = Some(42_000);
 
-    assert!(registry.replace_config_atomically(replacement.clone()).await.is_err());
+    assert!(registry
+        .replace_config_atomically(replacement.clone())
+        .await
+        .is_err());
     mock.list_tools_fails.store(true, Ordering::SeqCst);
     assert!(registry
         .replace_config_atomically(replacement)
@@ -8550,8 +8553,13 @@ async fn catalog_refresh_snapshot_recovers_missed_cached_retirement_after_lazy_d
         .await
         .expect("snapshot recovery");
     responder.await.expect("tools/list responder");
-    assert!(!matches!(load_test_entry(&store, &cache_key),
-        crate::discovery_cache::EntryLookup::Found(_)), "refresh must invalidate the persisted snapshot");
+    assert!(
+        !matches!(
+            load_test_entry(&store, &cache_key),
+            crate::discovery_cache::EntryLookup::Found(_)
+        ),
+        "refresh must invalidate the persisted snapshot"
+    );
 
     assert_eq!(active, std::collections::HashSet::from([live_id]));
     assert!(!active.contains(&cached_id));

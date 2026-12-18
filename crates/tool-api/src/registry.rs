@@ -401,16 +401,19 @@ impl ToolRegistry {
 
     /// Dynamic tools retain their producer's metadata even on a name collision.
     pub fn is_registered_builtin(&self, tool: &Arc<dyn Tool>) -> bool {
-        self.builtin.iter().any(|builtin| Arc::ptr_eq(builtin, tool))
+        self.builtin
+            .iter()
+            .any(|builtin| Arc::ptr_eq(builtin, tool))
     }
 
     fn builtin_allowed(&self, name: &str) -> bool {
         self.session_allows(name)
             && (self.required_builtins.contains(name)
                 || (self.native_catalog_allows(name)
-                    && self.builtin_catalog
-                    .as_ref()
-                    .is_none_or(|catalog| catalog.contains(name))
+                    && self
+                        .builtin_catalog
+                        .as_ref()
+                        .is_none_or(|catalog| catalog.contains(name))
                     && self
                         .builtin_filter
                         .as_ref()
@@ -1137,14 +1140,19 @@ mod tests {
         let mut registry = ToolRegistry::new();
         registry.register_builtin(Arc::new(NamedTool("RemoteTrigger")));
         registry.register_builtin(Arc::new(NamedTool("Read")));
-        registry.register_mcp_tools(McpConnectionId::new(), vec![Arc::new(NamedTool("mcp__s__Read"))]);
+        registry.register_mcp_tools(
+            McpConnectionId::new(),
+            vec![Arc::new(NamedTool("mcp__s__Read"))],
+        );
         assert!(registry.find_by_name("RemoteTrigger").is_some());
         registry.set_native_headless_defaults();
         assert!(registry.find_by_name("RemoteTrigger").is_none());
         assert!(registry.is_registered_builtin(&registry.find_by_name("Read").unwrap()));
         assert!(!registry.is_registered_builtin(&registry.find_by_name("mcp__s__Read").unwrap()));
         registry.set_session_tool_allowlist(&[]);
-        assert!(registry.available_tools(&ToolStaticContext::default()).is_empty());
+        assert!(registry
+            .available_tools(&ToolStaticContext::default())
+            .is_empty());
     }
 
     #[test]

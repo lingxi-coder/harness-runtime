@@ -82,7 +82,8 @@ pub fn run(script: &str) -> io::Result<u32> {
         return Err(io::Error::other("invalid command"));
     }
     let name = wide(&format!(
-        "LingXi.Bot.{}",
+        "{}.Bot.{}",
+        branding::PRODUCT_NAME,
         super::supervisor_native::random_nonce()?
     ));
     let mut sid = null_mut();

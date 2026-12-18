@@ -4029,10 +4029,9 @@ mod user_config_tests {
                 "type": kind, "ideName": "editor",
                 "url": "http://localhost/${CLAUDE_PLUGIN_ROOT}/${CLAUDE_PLUGIN_DATA}"
             }});
-            let mut servers = mcp::parse_plugin_mcp_json_string(
-                &raw.to_string(),
-                mcp::ConfigScope::Dynamic,
-            ).unwrap();
+            let mut servers =
+                mcp::parse_plugin_mcp_json_string(&raw.to_string(), mcp::ConfigScope::Dynamic)
+                    .unwrap();
             let server = &mut servers[0];
             assert!(mcp_config_references_plugin_data(server));
             substitute_mcp_config(

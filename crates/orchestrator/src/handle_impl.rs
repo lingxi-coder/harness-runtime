@@ -2244,23 +2244,27 @@ impl ConversationOrchestrator {
         // (`src_160454523.js`). Queued proposals retain their trusted origin.
         if let Some(bus) = self.model_runtime.analytics_bus.as_ref() {
             bus.log_event_lazy("tengu_stop_hook_added", || {
-            let mut metadata = telemetry::LogEventMetadata::new();
-            metadata.insert(
-                "promptLength".into(),
-                telemetry::AnalyticsValue::Int(
-                    condition.at_pointer("").and_then(|value| value.code_units().map(<[u16]>::len)).unwrap_or(0) as i64,
-                ),
-            );
-            metadata.insert(
-                "via".into(),
-                telemetry::AnalyticsValue::String("goal".to_string()),
-            );
-            metadata.insert(
-                "origin".into(),
-                telemetry::AnalyticsValue::String(origin.as_str().to_owned()),
-            );
-            metadata
-            }).await;
+                let mut metadata = telemetry::LogEventMetadata::new();
+                metadata.insert(
+                    "promptLength".into(),
+                    telemetry::AnalyticsValue::Int(
+                        condition
+                            .at_pointer("")
+                            .and_then(|value| value.code_units().map(<[u16]>::len))
+                            .unwrap_or(0) as i64,
+                    ),
+                );
+                metadata.insert(
+                    "via".into(),
+                    telemetry::AnalyticsValue::String("goal".to_string()),
+                );
+                metadata.insert(
+                    "origin".into(),
+                    telemetry::AnalyticsValue::String(origin.as_str().to_owned()),
+                );
+                metadata
+            })
+            .await;
         }
         Ok(Some(set_at))
     }

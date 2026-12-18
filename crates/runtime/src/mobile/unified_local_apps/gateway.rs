@@ -1539,10 +1539,18 @@ fn security_headers(route: &Route) -> String {
     } else {
         "()"
     };
-    let bridge_origin = route.host.as_ref().and_then(|host|
-        host.dataset_bridge_origin.lock().ok().and_then(|origin| origin.clone()));
+    let bridge_origin = route.host.as_ref().and_then(|host| {
+        host.dataset_bridge_origin
+            .lock()
+            .ok()
+            .and_then(|origin| origin.clone())
+    });
     let frame_ancestors = bridge_origin.as_deref().unwrap_or("'none'");
-    let frame_options = if bridge_origin.is_none() { "X-Frame-Options: DENY\r\n" } else { "" };
+    let frame_options = if bridge_origin.is_none() {
+        "X-Frame-Options: DENY\r\n"
+    } else {
+        ""
+    };
     format!(
         "Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-downloads allow-same-origin allow-top-navigation-to-custom-protocols; default-src 'self' data: blob:{remote_scripts}; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:{remote_scripts}; style-src 'self' 'unsafe-inline'{remote_scripts}; connect-src 'self' ws://127.0.0.1:{}{remote_sources}; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; frame-ancestors {frame_ancestors}\r\nPermissions-Policy: camera={camera}, microphone={microphone}, geolocation=()\r\nReferrer-Policy: same-origin\r\n{frame_options}",
         route.port

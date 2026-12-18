@@ -136,9 +136,11 @@ impl TeamOperationRequest {
                 let valid_identity = if read {
                     step.is_none()
                 } else {
-                    step.as_deref().is_some_and(|step| valid_step(task_id, step))
+                    step.as_deref()
+                        .is_some_and(|step| valid_step(task_id, step))
                 };
-                self.approval_ref.is_none() && valid_identity
+                self.approval_ref.is_none()
+                    && valid_identity
                     && super::schedule_tool::validate_arguments(&self.arguments).is_ok()
             }
             (TeamOperationTool::Delegate, Some(step)) => {

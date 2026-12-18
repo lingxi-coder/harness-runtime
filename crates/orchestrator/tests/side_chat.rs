@@ -227,14 +227,8 @@ fn side_payloads_do_not_enter_enabled_otel_or_tracing_exports() {
     // The outbound OTEL allowlist removes prompt, response and tool payloads even when
     // legacy content opt-ins are enabled. Check the records themselves so
     // absence of the private markers cannot pass with telemetry disabled.
-    assert!(
-        exported.contains("EventName: \"user_prompt\""),
-        "{exported}"
-    );
-    assert!(
-        exported.contains("EventName: \"tool_decision\""),
-        "{exported}"
-    );
+    assert!(exported.contains(" user_prompt scope="), "{exported}");
+    assert!(exported.contains(" tool_decision scope="), "{exported}");
     assert!(
         !exported.contains("MAIN_PROMPT_EXPORT_MARKER"),
         "{exported}"
@@ -242,7 +236,7 @@ fn side_payloads_do_not_enter_enabled_otel_or_tracing_exports() {
     // The allowlist (1adab2af) keeps only dimensions and measurements, so
     // the assistant_response record is exported without its body.
     assert!(
-        exported.contains("EventName: \"assistant_response\""),
+        exported.contains(" assistant_response scope="),
         "{exported}"
     );
     assert!(

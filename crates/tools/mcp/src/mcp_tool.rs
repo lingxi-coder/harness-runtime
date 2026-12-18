@@ -6232,8 +6232,12 @@ mod auto_background_race_tests {
             // The mock clock has already triggered backgrounding. Wait for
             // the real disk worker instead of counting scheduler yields.
             tokio::time::resume();
-            tokio::time::timeout(std::time::Duration::from_secs(5), self.settlement.notified())
-                .await.expect("background result must settle");
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.settlement.notified(),
+            )
+            .await
+            .expect("background result must settle");
         }
     }
 

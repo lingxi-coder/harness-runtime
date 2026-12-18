@@ -40,13 +40,21 @@ fn scoped_team_media_reaches_only_the_authorized_source_in_the_main_request() {
             vec![],
         );
         request.opts.query_source = query_source.map(str::to_owned);
-        let request = service.build_main_message_request(request, false).unwrap().0;
+        let request = service
+            .build_main_message_request(request, false)
+            .unwrap()
+            .0;
         let count = request
             .input
             .messages
             .iter()
             .flat_map(|message| &message.content)
-            .filter(|block| matches!(block, ContentBlock::Audio { .. } | ContentBlock::Video { .. }))
+            .filter(|block| {
+                matches!(
+                    block,
+                    ContentBlock::Audio { .. } | ContentBlock::Video { .. }
+                )
+            })
             .count();
         assert_eq!(count, expected);
     }
@@ -921,7 +929,10 @@ fn output_recovery_grows_explicit_budget_without_crossing_route_limit() {
             .unwrap(),
         None
     );
-    for (profile, wire_model) in [("another-route", model.as_str()), ("deepseek", "another-model")] {
+    for (profile, wire_model) in [
+        ("another-route", model.as_str()),
+        ("deepseek", "another-model"),
+    ] {
         usage.provider_metadata = provider_payload(serde_json::json!({"llm_client": {
             "output_budget":{"source":"explicit", "value":8000, "profile":profile, "model":wire_model}
         }}));

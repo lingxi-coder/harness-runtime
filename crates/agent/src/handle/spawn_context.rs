@@ -996,7 +996,9 @@ impl PoolSubagentSpawner {
         }
     }
     fn is_coordinator_mode(&self) -> bool {
-        self.coordinator_mode.get().is_some_and(|mode| mode.is_enabled())
+        self.coordinator_mode
+            .get()
+            .is_some_and(|mode| mode.is_enabled())
     }
 
     pub(super) async fn active_agent_definitions(&self) -> Vec<AgentDefinition> {

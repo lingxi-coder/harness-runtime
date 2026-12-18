@@ -25,8 +25,6 @@ impl PlanClassifierFallback {
     }
 }
 
-
-
 /// A context-beta refusal belongs to one physical provider connection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Context1mRouteKey {
@@ -411,7 +409,11 @@ impl ThinkingRecoveryScope {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .plan_classifier_fallbacks
-            .entry(PlanClassifierCredential { credential, account, epoch })
+            .entry(PlanClassifierCredential {
+                credential,
+                account,
+                epoch,
+            })
             .or_default()
             .clone()
     }

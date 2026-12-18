@@ -518,10 +518,19 @@ impl HostedPlanClassifierResponse {
         *self = match (records.next(), records.next()) {
             (None, _) => Self::Missing,
             (Some(record), None) => match record.string_at("/status/type").as_deref() {
-                Some("available") if record.payload_at("/status/tool_uses")
-                    .is_some_and(|tools| tools.is_root_object()) => Self::Available,
+                Some("available")
+                    if record
+                        .payload_at("/status/tool_uses")
+                        .is_some_and(|tools| tools.is_root_object()) =>
+                {
+                    Self::Available
+                }
                 Some("unsupported") => Self::Declined,
-                Some("unavailable") if record.string_at("/status/reason").as_deref() == Some("disabled") => Self::Declined,
+                Some("unavailable")
+                    if record.string_at("/status/reason").as_deref() == Some("disabled") =>
+                {
+                    Self::Declined
+                }
                 _ => Self::Unrecognized,
             },
             _ => Self::Unrecognized,
@@ -535,12 +544,14 @@ fn hosted_plan_response_retains_partial_evaluation_before_terminal_decline() {
     let mut response = HostedPlanClassifierResponse::default();
     let unsupported = wire::JsonPayload::parse(
         r#"[{"type":"dangerous_tool_use","status":{"type":"unsupported"}}]"#,
-    ).unwrap();
+    )
+    .unwrap();
     response.observe(&unsupported);
     assert!(matches!(response, HostedPlanClassifierResponse::Declined));
     let evaluated = wire::JsonPayload::parse(
         r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{}}}]"#,
-    ).unwrap();
+    )
+    .unwrap();
     response.observe(&evaluated);
     response.observe(&unsupported);
     assert!(matches!(response, HostedPlanClassifierResponse::Available));
@@ -1248,9 +1259,11 @@ impl HistoryProjector {
                     inference,
                 } => {
                     if !self.done {
-                        if matches!(self.plan_classifier_response,
-                            HostedPlanClassifierResponse::Missing | HostedPlanClassifierResponse::Declined)
-                        {
+                        if matches!(
+                            self.plan_classifier_response,
+                            HostedPlanClassifierResponse::Missing
+                                | HostedPlanClassifierResponse::Declined
+                        ) {
                             if let Some(fallback) = &self.plan_classifier_fallback {
                                 fallback.activate();
                             }

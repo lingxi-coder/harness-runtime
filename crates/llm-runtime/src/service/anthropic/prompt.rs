@@ -585,7 +585,7 @@ impl ApiService {
             }
             _ => false,
         };
-        let context_1m_disabled = std::env::var_os("CLAUDE_CODE_DISABLE_1M_CONTEXT")
+        let context_1m_disabled = std::env::var_os(branding::DISABLE_1M_CONTEXT_ENV)
             .is_some_and(|value| !value.is_empty());
         let context_1m_beta = self
             .anthropic

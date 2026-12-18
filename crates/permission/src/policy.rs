@@ -22,6 +22,41 @@ use crate::working_dirs::AdditionalWorkingDirs;
 #[cfg(test)]
 use lingxi_core::types::utf16_json::JsonValueView;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
+
+tokio::task_local! {
+    static SCOPED_EDITOR: (String, Utf16JsonProjection);
+}
+
+/// Recheck host authority before relaxing only the Plan mutation prompt.
+/// No serialized permission layer can issue this grant.
+pub async fn check_scoped_editor<F: std::future::Future>(
+    agent: Option<&lingxi_core::types::AgentId>,
+    name: &str,
+    input: &Utf16JsonProjection,
+    memory_source: Option<&Utf16JsonProjection>,
+    check: F,
+) -> F::Output {
+    let owned = matches!(name, "Write" | "Edit")
+        && input.string_at("/file_path").is_some_and(|path| {
+            lingxi_core::host::teammate_plan::own_plan_file_root(agent, std::path::Path::new(path))
+                .is_some()
+        });
+    let memory = memory_source.is_some_and(|source| {
+        matches!(name, "Write" | "Edit")
+            && source.string_units("/file_path").is_some()
+            && source.string_units("/file_path") == input.string_units("/file_path")
+            && lingxi_core::host::memory_tool_scope::memory_tool_scope_directory(name, source)
+                .is_some()
+    });
+    if owned || memory {
+        SCOPED_EDITOR
+            .scope((name.to_owned(), input.clone()), check)
+            .await
+    } else {
+        check.await
+    }
+}
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -2829,7 +2864,12 @@ impl PermissionPolicy {
         }
         // Plan permits its own plan file above. Other editor calls require a
         // fresh approval, even when an existing allow rule matches the path.
-        if mode == PermissionMode::Plan && file_tool_kind(tool_name) == FileToolKind::Editor {
+        if mode == PermissionMode::Plan
+            && file_tool_kind(tool_name) == FileToolKind::Editor
+            && !SCOPED_EDITOR
+                .try_with(|(name, checked)| name == tool_name && checked == input)
+                .unwrap_or(false)
+        {
             let path = self
                 .roots
                 .as_ref()

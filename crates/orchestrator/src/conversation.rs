@@ -2516,7 +2516,6 @@ mod persistent_chat_context;
 pub use persistent_chat_context::PersistentChatContextConfig;
 
 use drivers_impl::parse_generated_session_name;
-pub(crate) use runtime_impl::{LastAchievedGoal, TurnTimingCapture};
 use runtime_impl::{
     camelize_json_keys, compact_file_reference_body, extend_session_memory_fork_context,
     find_unresolved_tool_use_in_history, CompactionRuntime, LifecycleRuntime, ModelRuntime,
@@ -2526,6 +2525,7 @@ pub use runtime_impl::{
     CostSessionSwitcher, PreparedSessionSwitch, QueryUserInterruptionKind,
     SessionActivationObserver, SessionMemoryHandle, TurnExecutionMetrics,
 };
+pub(crate) use runtime_impl::{LastAchievedGoal, TurnTimingCapture};
 
 /// Internal no-op streaming client used by [`ConversationOrchestrator::new`]
 /// when the caller doesn't supply a streaming transport. Every call to

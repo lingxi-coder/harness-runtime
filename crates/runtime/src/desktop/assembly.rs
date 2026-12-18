@@ -4546,7 +4546,8 @@ pub async fn build_with_credential_stack(
         coordinator.set_team_name(Some(team_name.clone())).await;
     }
     let (coordinator_mode, coordinator_resume_notice) = {
-        let mut mode = coordinator::CoordinatorMode::new().with_analytics_bus(analytics_bus.clone());
+        let mut mode =
+            coordinator::CoordinatorMode::new().with_analytics_bus(analytics_bus.clone());
         let env_enabled = ["LINGXI_COORDINATOR_MODE", "CLAUDE_CODE_COORDINATOR_MODE"]
             .into_iter()
             .any(|key| coordinator::is_env_truthy(std::env::var(key).ok().as_deref()));
@@ -5564,10 +5565,10 @@ pub async fn build_with_credential_stack(
     .await?;
     let coordinator_wiring = ((cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
         && (lingxi_core::host::env::agent_swarms_enabled() || coordinator_mode.is_enabled()))
-        .then(|| CoordinatorWiring {
-            team: coordinator.clone(),
-            spawn_seam: spawn_seam.clone(),
-        });
+    .then(|| CoordinatorWiring {
+        team: coordinator.clone(),
+        spawn_seam: spawn_seam.clone(),
+    });
     // (5.5b) MCP-invocation Batch 3: expose each Connected server's tools by
     //        their real `mcp__<server>__<tool>` FQN as individual wire entries
     //        (server `inputSchema` + truncated description), routed back to that

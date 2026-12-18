@@ -623,7 +623,7 @@ impl ApiService {
         let value = if anthropic {
             self.anthropic_user_agent()
         } else {
-            format!("LingXi-Code/{}", self.version)
+            format!("{}-Code/{}", branding::PRODUCT_NAME, self.version)
         };
         let policy = if anthropic {
             UserAgentPolicy::Replace(&value)

@@ -347,22 +347,27 @@ impl MessageQueueManager {
         origin: lingxi_core::session::GoalOrigin,
         cancel: CancellationToken,
     ) {
-        self.enqueue_watched_goal(QueuedCommand {
-            uuid,
-            content: QueuedCommandContent::UserInput { text: body },
-            priority: QueuePriority::Later,
-            queued_at: SystemTime::now(),
-            source: if origin == lingxi_core::session::GoalOrigin::ProposalDirect {
-                QueueSource::TaskCompletion
-            } else {
-                QueueSource::Hook
+        self.enqueue_watched_goal(
+            QueuedCommand {
+                uuid,
+                content: QueuedCommandContent::UserInput { text: body },
+                priority: QueuePriority::Later,
+                queued_at: SystemTime::now(),
+                source: if origin == lingxi_core::session::GoalOrigin::ProposalDirect {
+                    QueueSource::TaskCompletion
+                } else {
+                    QueueSource::Hook
+                },
+                agent_id: None,
+                skip_slash_commands: false,
+                is_meta: false,
+                scheduled_task_id: None,
+                scheduled_fire_id: None,
             },
-            agent_id: None,
-            skip_slash_commands: false,
-            is_meta: false,
-            scheduled_task_id: None,
-            scheduled_fire_id: None,
-        }, cancel, "goal proposal invalidated").await;
+            cancel,
+            "goal proposal invalidated",
+        )
+        .await;
     }
 
     /// Enqueue a passive goal retry through the ordinary host turn lifecycle.
@@ -372,18 +377,23 @@ impl MessageQueueManager {
         body: Utf16JsonProjection,
         cancel: CancellationToken,
     ) {
-        self.enqueue_watched_goal(QueuedCommand {
-            uuid,
-            content: QueuedCommandContent::UserInput { text: body },
-            priority: QueuePriority::Later,
-            queued_at: SystemTime::now(),
-            source: QueueSource::Hook,
-            agent_id: None,
-            skip_slash_commands: true,
-            is_meta: true,
-            scheduled_task_id: None,
-            scheduled_fire_id: None,
-        }, cancel, "goal retry invalidated").await;
+        self.enqueue_watched_goal(
+            QueuedCommand {
+                uuid,
+                content: QueuedCommandContent::UserInput { text: body },
+                priority: QueuePriority::Later,
+                queued_at: SystemTime::now(),
+                source: QueueSource::Hook,
+                agent_id: None,
+                skip_slash_commands: true,
+                is_meta: true,
+                scheduled_task_id: None,
+                scheduled_fire_id: None,
+            },
+            cancel,
+            "goal retry invalidated",
+        )
+        .await;
     }
 
     async fn enqueue_watched_goal(
@@ -422,7 +432,9 @@ impl MessageQueueManager {
     }
 
     fn finish_goal_watcher(&self, uuid: &str) {
-        if let Some(watcher) = self.goal_watchers.lock()
+        if let Some(watcher) = self
+            .goal_watchers
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(uuid)
         {
@@ -572,7 +584,11 @@ impl MessageQueueManager {
         self.enqueue_with_watcher(cmd, None).await;
     }
 
-    async fn enqueue_with_watcher(&self, cmd: QueuedCommand, watcher: Option<Arc<CancellationToken>>) {
+    async fn enqueue_with_watcher(
+        &self,
+        cmd: QueuedCommand,
+        watcher: Option<Arc<CancellationToken>>,
+    ) {
         let is_now = cmd.priority == QueuePriority::Now;
         let op = QueueOperation::Enqueue {
             uuid: cmd.uuid.clone(),
@@ -582,7 +598,9 @@ impl MessageQueueManager {
         {
             let mut q = self.queue.write().await;
             if let Some(watcher) = watcher {
-                if let Some(previous) = self.goal_watchers.lock()
+                if let Some(previous) = self
+                    .goal_watchers
+                    .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(cmd.uuid.clone(), watcher)
                 {
@@ -714,9 +732,12 @@ impl MessageQueueManager {
     pub async fn clear(&self) -> Vec<QueuedCommand> {
         let drained: Vec<QueuedCommand> = {
             let mut q = self.queue.write().await;
-            for watcher in self.goal_watchers.lock()
+            for watcher in self
+                .goal_watchers
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain().map(|(_, watcher)| watcher)
+                .drain()
+                .map(|(_, watcher)| watcher)
             {
                 watcher.cancel();
             }

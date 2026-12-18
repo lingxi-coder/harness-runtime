@@ -15,7 +15,11 @@ fn borrowed_goal_probe_preserves_exact_command_source() {
         (r#""/Goal stop""#, false, false),
         (r#""/goals stop""#, false, false),
         (r#""/goal\u0085 stop""#, false, false),
-        (r#"[{"type":"text","text":"/goal"},{"type":"image"}]"#, false, false),
+        (
+            r#"[{"type":"text","text":"/goal"},{"type":"image"}]"#,
+            false,
+            false,
+        ),
     ] {
         let content = Utf16JsonProjection::parse(source).unwrap();
         let pointer = goal_content_pointer(&content);
@@ -24,7 +28,10 @@ fn borrowed_goal_probe_preserves_exact_command_source() {
             .and_then(|pointer| content.subprojection(pointer).ok())
             .and_then(|value| parse_goal_command(&value));
         assert_eq!(parsed.is_some(), is_goal, "{source}");
-        if content.string_at("").is_some_and(|value| value.contains("(MCP)")) {
+        if content
+            .string_at("")
+            .is_some_and(|value| value.contains("(MCP)"))
+        {
             assert!(!is_goal_prompt(content.string_at("").unwrap()));
         }
     }

@@ -1364,8 +1364,7 @@ async fn accumulate_agent_stream_live(
             Ok(event) => event,
             Err(error) => {
                 let partial = accumulator.partial_content().to_vec();
-                response_error =
-                    Some((partial, accumulator.stream_failure(error)));
+                response_error = Some((partial, accumulator.stream_failure(error)));
                 break;
             }
         };

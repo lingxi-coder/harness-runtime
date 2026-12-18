@@ -217,6 +217,19 @@ pub const DISABLE_REFUSAL_FALLBACK_ENV: &str = "LINGXI_DISABLE_REFUSAL_FALLBACK"
 pub const THINKING_DISPLAY_UPDATES_ENV: &str = "LINGXI_THINKING_DISPLAY_UPDATES";
 /// Native maximum retry budget for one logical model call.
 pub const MAX_RETRIES_ENV: &str = "LINGXI_MAX_RETRIES";
+/// Product setting for max output tokens.
+pub const MAX_OUTPUT_TOKENS_ENV: &str = "LINGXI_MAX_OUTPUT_TOKENS";
+/// Product setting for disable thinking.
+pub const DISABLE_THINKING_ENV: &str = "LINGXI_DISABLE_THINKING";
+/// Product setting for disable adaptive thinking.
+pub const DISABLE_ADAPTIVE_THINKING_ENV: &str = "LINGXI_DISABLE_ADAPTIVE_THINKING";
+/// Product setting for global cache scope.
+pub const GLOBAL_CACHE_SCOPE_ENV: &str = "LINGXI_GLOBAL_CACHE_SCOPE";
+/// Product setting for cache editing.
+pub const CACHE_EDITING_ENV: &str = "LINGXI_CACHE_EDITING";
+/// Product setting for auto mode server.
+pub const AUTO_MODE_SERVER_ENV: &str = "LINGXI_AUTO_MODE_SERVER";
+
 /// Native persistent retry switch for unattended work.
 pub const RETRY_WATCHDOG_ENV: &str = "LINGXI_RETRY_WATCHDOG";
 /// Native remote-session switch, parsed as a typed boolean.
@@ -478,6 +491,12 @@ pub const NAMESPACE_VALUES: &[&str] = &[
     DISABLE_STRUCTURED_OUTPUTS_ENV,
     DISABLE_REFUSAL_FALLBACK_ENV,
     MAX_RETRIES_ENV,
+    MAX_OUTPUT_TOKENS_ENV,
+    DISABLE_THINKING_ENV,
+    DISABLE_ADAPTIVE_THINKING_ENV,
+    GLOBAL_CACHE_SCOPE_ENV,
+    CACHE_EDITING_ENV,
+    AUTO_MODE_SERVER_ENV,
     RETRY_WATCHDOG_ENV,
     REMOTE_ENV,
     NONSTREAMING_TIMEOUT_RETRIES_ENV,

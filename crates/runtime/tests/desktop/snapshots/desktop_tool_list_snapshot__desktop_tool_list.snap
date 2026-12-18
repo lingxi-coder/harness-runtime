@@ -15,6 +15,7 @@ expression: names
 - EnterWorktree
 - ExitPlanMode
 - ExitWorktree
+- GetGoal
 - Glob
 - Grep
 - LSP
@@ -23,8 +24,8 @@ expression: names
 - Monitor
 - NotebookEdit
 - ObserverReport
+- PauseGoal
 - PowerShell
-- ProposeGoal
 - PushNotification
 - Read
 - RemoteTrigger
@@ -32,6 +33,7 @@ expression: names
 - ScheduleWakeup
 - SendMessage
 - SendUserMessage
+- SetGoal
 - Skill
 - Sleep
 - TaskCreate

@@ -46,7 +46,7 @@ pub const CONTEXT_1M_BETA_HEADER: &str = "context-1m-2025-08-07";
 /// Mirrors `is1mContextDisabled`.
 fn is_1m_context_disabled() -> bool {
     is_env_truthy(
-        std::env::var("CLAUDE_CODE_DISABLE_1M_CONTEXT")
+        std::env::var(branding::DISABLE_1M_CONTEXT_ENV)
             .ok()
             .as_deref(),
     )
@@ -373,7 +373,7 @@ pub fn default_output_tokens_for_model(model: &str) -> u64 {
 }
 
 fn configured_output_tokens(default_tokens: u64, upper_limit: u64) -> u64 {
-    if let Ok(raw) = std::env::var("LINGXI_MAX_OUTPUT_TOKENS") {
+    if let Ok(raw) = std::env::var(branding::MAX_OUTPUT_TOKENS_ENV) {
         let value = lingxi_core::host::env::parse_int_env(&raw);
         if !value.is_nan() && value > 0.0 {
             return value.min(upper_limit as f64) as u64;

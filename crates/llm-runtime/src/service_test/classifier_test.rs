@@ -30,7 +30,7 @@ async fn model_validation_uses_host_base_url_assumption_for_context_retry_gate()
     let prefix = lingxi_llm_client::providers::anthropic::system_prompt::NativeSystemPrefix {
         compatibility_version: "2.1.295".into(),
         entrypoint: "cli".into(),
-        host_identity: PromptText::from_string("LingXi"),
+        host_identity: PromptText::from_string(branding::PRODUCT_NAME),
         attribution_enabled: false,
         assume_first_party_base_url: true,
     };

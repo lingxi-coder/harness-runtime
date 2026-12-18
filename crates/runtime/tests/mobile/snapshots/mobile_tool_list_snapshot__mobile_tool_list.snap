@@ -11,13 +11,14 @@ expression: names
 - Edit
 - EnterPlanMode
 - ExitPlanMode
+- GetGoal
 - Glob
 - Grep
 - LSP
 - ListAgents
 - NotebookEdit
 - ObserverReport
-- ProposeGoal
+- PauseGoal
 - PushNotification
 - Read
 - RemoteTrigger
@@ -25,6 +26,7 @@ expression: names
 - ScheduleWakeup
 - SendMessage
 - SendUserMessage
+- SetGoal
 - Skill
 - Sleep
 - TaskCreate

@@ -979,7 +979,7 @@ impl ApiService {
         // Keep the logical request's explicit/automatic intent. The SDK
         // resolves the effective budget on every selected connection before
         // validation/encoding; None uses the provider default where optional.
-        let env_budget = std::env::var("LINGXI_MAX_OUTPUT_TOKENS")
+        let env_budget = std::env::var(branding::MAX_OUTPUT_TOKENS_ENV)
             .ok()
             .and_then(|raw| {
                 let value = lingxi_core::host::env::parse_int_env(&raw);
@@ -1004,7 +1004,7 @@ impl ApiService {
                 req.execution.anthropic_context_management = Some(
                     lingxi_llm_client::providers::anthropic::request_policy::AnthropicContextManagement {
                         has_thinking: !matches!(thinking, crate::model::thinking::ThinkingConfig::Disabled)
-                            && !crate::model::thinking::is_thinking_env_disabled("LINGXI_DISABLE_THINKING"),
+                            && !crate::model::thinking::is_thinking_env_disabled(branding::DISABLE_THINKING_ENV),
                         tool_clearing: None,
                     },
                 );

@@ -29,7 +29,6 @@ use sidequery::{
     SideQueryRequest,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
 use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -1088,28 +1087,28 @@ async fn insights_identity_uses_native_provider_route_mapping() {
     }
 }
 
-struct RetryEnvironment(Option<OsString>);
-
-impl RetryEnvironment {
-    fn clear_override() -> Self {
-        let previous = std::env::var_os(branding::MAX_RETRIES_ENV);
-        std::env::remove_var(branding::MAX_RETRIES_ENV);
-        Self(previous)
-    }
-}
-
-impl Drop for RetryEnvironment {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(value) => std::env::set_var(branding::MAX_RETRIES_ENV, value),
-            None => std::env::remove_var(branding::MAX_RETRIES_ENV),
-        }
-    }
-}
-
 #[tokio::test]
 async fn insights_retry_uses_service_budget_not_sidequery_max_retries() {
-    let _retry_environment = RetryEnvironment::clear_override();
+    // Other tests mutate process-wide retry, credentials and dispatch settings.
+    // Run only this case in a clean process and verify libtest actually ran it.
+    const CHILD: &str = "RETRY_BUDGET_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let thread = std::thread::current();
+        let case = thread.name().expect("libtest case name");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--test-threads=1"])
+            .env(CHILD, "1")
+            .env_remove(branding::MAX_RETRIES_ENV)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let transport = Arc::new(ScriptedTransport::new([
         ProviderResponse::json(
             500,

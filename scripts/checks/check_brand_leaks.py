@@ -890,6 +890,12 @@ G7_INTEROP_TOKEN_PATTERNS = {
 # keep_findings entries predate this boundary and remain in the existing
 # baseline while still receiving the same strict scope check.
 G7_PLUGIN_INTEROP_ALLOWANCES = (
+    # Imported MCP config must retain both unresolved path tokens until the
+    # owning plugin instance is known. Reject them anywhere else in this file.
+    (
+        "crates/mcp/src/json_config.rs", "fn", "expand_field",
+        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1)), True,
+    ),
     (
         "crates/branding/src/lib.rs", "const", "CLAUDE_PLUGIN_MANIFEST_DIR",
         ((".claude-plugin", 1), ("CLAUDE_PLUGIN_MANIFEST_DIR", 1)), True,
@@ -956,12 +962,8 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
         (("CLAUDE_PLUGIN_MANIFEST_DIR", 1),), True,
     ),
     (
-        "crates/plugin/src/discovery.rs", "fn", "protect",
-        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1)), True,
-    ),
-    (
-        "crates/plugin/src/discovery.rs", "fn", "restore",
-        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1)), True,
+        "crates/plugin/src/discovery.rs", "fn", "mcp_plugin_ide_urls_preserve_instance_tokens",
+        (("CLAUDE_PLUGIN_ROOT", 1),), True,
     ),
     (
         "crates/plugin/src/discovery.rs", "fn",
@@ -1028,6 +1030,10 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
          ("CLAUDE_PROJECT_DIR", 1), ("CLAUDE_PLUGIN_OPTION_{suffix}", 1)), True,
     ),
     (
+        "crates/plugin/src/manager.rs", "fn", "mcp_ide_urls_resolve_both_instance_directories",
+        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1)), True,
+    ),
+    (
         "crates/plugin/src/manager.rs", "fn",
         "claude_plugin_mcp_paths_resolve_inside_only_the_owning_server_config",
         (("CLAUDE_PLUGIN_ROOT", 4), ("CLAUDE_PLUGIN_DATA", 4)), True,
@@ -1065,6 +1071,7 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
 )
 
 G7_PLUGIN_INTEROP_BOUNDARY_NEEDLES = {
+    "crates/mcp/src/json_config.rs": frozenset({"CLAUDE_PLUGIN_"}),
     "crates/branding/src/lib.rs": frozenset({r"\.claude-plugin", "CLAUDE_PLUGIN_"}),
     "crates/plugin/src/command_source.rs": frozenset({"CLAUDE_PLUGIN_"}),
     "crates/configuration-admin/src/plugin_admin.rs": frozenset({"CLAUDE_PLUGIN_"}),

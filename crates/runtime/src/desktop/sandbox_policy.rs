@@ -83,6 +83,7 @@ pub(super) fn protect_host_files(
         "output-styles",
         "scheduled_tasks.json",
         "launch.json",
+        branding::MEMORY_FILE,
         "CLAUDE.md",
         "projects",
         "daemon.json",

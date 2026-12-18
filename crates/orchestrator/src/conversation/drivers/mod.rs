@@ -1785,7 +1785,9 @@ impl ConversationOrchestrator {
                                 &id,
                                 review,
                                 is_error,
-                                frame.as_ref().and_then(|frame| frame.denial_kind.as_deref()),
+                                frame
+                                    .as_ref()
+                                    .and_then(|frame| frame.denial_kind.as_deref()),
                             )
                             .await;
                         }

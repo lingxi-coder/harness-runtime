@@ -780,9 +780,15 @@ impl RegistryToolInvoker {
                     } => gate.ask_via_transport(name, &input, &check_ctx).await,
                 }
             } else {
-                gate.check_with_context_or_abort(name, &input, &check_ctx)
-                    .await
-                    .map_err(|abort| ToolInvokerError::Abort(abort.message))?
+                permission::policy::check_scoped_editor(
+                    ctx.parent_agent_id.as_ref(),
+                    name,
+                    &input,
+                    memory_scope_source.as_ref(),
+                    gate.check_with_context_or_abort(name, &input, &check_ctx),
+                )
+                .await
+                .map_err(|abort| ToolInvokerError::Abort(abort.message))?
             };
             match outcome {
                 lingxi_core::host::permission_gate::PermissionOutcome::Allow {

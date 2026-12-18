@@ -1,4 +1,4 @@
-# Subagents, Fusion and collaboration
+# Subagents, collaboration and Fusion
 
 A subagent is a delegated runtime execution with its own tool/model policy and
 result. It is not a persistent Bot, an App Agent, a remote host or a durable
@@ -26,6 +26,8 @@ Delegate a bounded goal with required context. Children receive only their
 own permitted tools/workspace; parent credentials, Media handoff and native
 permissions do not transfer. A skill cannot add a missing tool.
 
+## Fusion
+
 Fusion, where offered, is the `fusion` Agent type. Check the catalog before
 calling it ready. Its extra model work costs more usage, and a panel result is
 not proof that an external action happened.
@@ -36,6 +38,8 @@ Old root-level `fusion.panelModels` is rejected. Inspect `/fusion` and the
 current settings schema before changing the user's configuration; preserve
 their strategy, model/profile choices and unrelated settings. Use the selected
 provider's available models rather than hard-coding another provider's roles.
+
+## Collaboration
 
 Preserve agent, session, task and Bot identities and use the relevant service
 for continuation/cancellation. A turn being interrupted does not prove all

@@ -735,9 +735,9 @@ async fn stop_goal_registers_named_prompt_hook_and_clears_when_met() {
     );
     let history = o.session().lock().await.history.clone();
     assert!(
-        history
-            .iter()
-            .any(|m| m.text_content() == "Stop hook feedback:\n[ship it]: not yet"),
+        history.iter().any(|m| m
+            .text_content()
+            .ends_with("Stop hook feedback:\n[ship it]: not yet\n</system-reminder>")),
         "an unmet goal should append blocking feedback from the /goal evaluator"
     );
     let seen = runner.seen.lock().unwrap();
@@ -797,7 +797,7 @@ async fn goal_status_transcript_records_set_progress_and_one_terminal_achievemen
             ("set".to_string(), 0),
             // 2.1.266 @4212300: a blocking evaluation is its own `not_met`
             // record, NOT a second `set` sentinel.
-            ("not_met".to_string(), 1),
+            ("not_met".to_string(), 0),
             ("achieved".to_string(), 2)
         ],
         "a successful evaluation must not emit a redundant terminal set record"
@@ -861,8 +861,7 @@ async fn goal_status_transcript_records_impossible_as_failed() {
 ///
 /// 2.1.266 tells the five variants apart with `met`/`failed`/`sentinel` rather
 /// than a `status` enum, and only the TERMINAL records carry `iterations` — the
-/// set sentinel and the not-met record carry the count inside LingXi's
-/// `goalState` resume extension instead.
+/// set sentinel and not-met record omit the terminal count.
 fn goal_status_rows(path: impl AsRef<std::path::Path>) -> Vec<(String, u64)> {
     std::fs::read_to_string(path)
         .expect("goal transcript")
@@ -883,10 +882,7 @@ fn goal_status_rows(path: impl AsRef<std::path::Path>) -> Vec<(String, u64)> {
                 (false, false, true) => "failed",
                 (false, false, false) => "not_met",
             };
-            let iterations = a["iterations"]
-                .as_u64()
-                .or_else(|| a["goalState"]["iterations"].as_u64())
-                .unwrap_or_default();
+            let iterations = a["iterations"].as_u64().unwrap_or_default();
             Some((variant.to_string(), iterations))
         })
         .collect()

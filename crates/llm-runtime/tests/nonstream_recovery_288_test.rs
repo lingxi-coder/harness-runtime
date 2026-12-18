@@ -105,7 +105,8 @@ async fn current_timeout_limits_bound_requests_and_keep_early_and_provider_timeo
     variable(branding::MAX_RETRIES_ENV, None);
     let scenarios = [
         (None, true, true, 8, Mode::Headers, false, 3),
-        (None, true, true, 8, Mode::Body, false, 3),
+        // Once a successful response has started it must never be replayed.
+        (None, true, true, 8, Mode::Body, false, 1),
         (None, true, false, 8, Mode::Headers, false, 9),
         (None, false, true, 8, Mode::Headers, false, 9),
         (Some("0"), false, false, 8, Mode::Headers, false, 1),
@@ -149,10 +150,22 @@ async fn current_timeout_limits_bound_requests_and_keep_early_and_provider_timeo
         req.execution.failed_stream_outlasted_timeout = long_stream;
         let result = api.execute_side_query_request(req).await;
         assert!(
-            matches!(
-                result.as_ref().map_err(LlmError::classification_source),
-                Err(LlmError::TransportTimeout { .. } | LlmError::ProviderTimeout { .. })
-            ),
+            match (
+                mode,
+                result.as_ref().map_err(LlmError::classification_source)
+            ) {
+                (
+                    Mode::Body,
+                    Err(LlmError::ResponseBodyInterrupted {
+                        status: 200,
+                        request_id: None,
+                    }),
+                ) => true,
+                (Mode::Body, _) => false,
+                (_, Err(LlmError::TransportTimeout { .. } | LlmError::ProviderTimeout { .. })) =>
+                    true,
+                _ => false,
+            },
             "{result:?}"
         );
         assert_eq!(capture.requests.lock().unwrap().len(),expected,"explicit={explicit:?}, persistent={persistent}, long={long_stream}, max={max_retries}, changing={change_limit}");

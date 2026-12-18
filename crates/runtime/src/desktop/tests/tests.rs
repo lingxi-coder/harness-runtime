@@ -6011,19 +6011,44 @@ async fn coordinator_session_assembles_coordinator_system_prompt() {
     assert!(sys.contains("**SendMessage** - Continue an existing worker"));
     assert!(sys.contains("**TaskStop** - Stop a running worker"));
     assert!(!sys.contains("Workers spawned via the Agent tool have access"));
-    let user_context = rt.orchestrator.additional_context_preview().await.unwrap().unwrap();
-    assert!(user_context.contains("# workerToolsContext\nWorkers spawned via the Agent tool have access to these tools:\n"));
-    assert!(user_context.lines().any(|line| line == "- Read" || line.starts_with("- Read: ")));
-    assert!(!user_context.lines().any(|line| line.starts_with("- SendMessage")));
+    let user_context = rt
+        .orchestrator
+        .additional_context_preview()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(user_context.contains(
+        "# workerToolsContext\nWorkers spawned via the Agent tool have access to these tools:\n"
+    ));
+    assert!(user_context
+        .lines()
+        .any(|line| line == "- Read" || line.starts_with("- Read: ")));
+    assert!(!user_context
+        .lines()
+        .any(|line| line.starts_with("- SendMessage")));
     assert!(sys.contains("Load a skill's full instructions inline (read-only:"));
 
     rt.coordinator_mode.exit();
-    let normal = rt.orchestrator.assemble_system_prompt_preview().await.unwrap();
+    let normal = rt
+        .orchestrator
+        .assemble_system_prompt_preview()
+        .await
+        .unwrap();
     assert!(!normal.contains("You are a **coordinator**."));
-    assert!(!rt.orchestrator.additional_context_preview().await.unwrap()
+    assert!(!rt
+        .orchestrator
+        .additional_context_preview()
+        .await
+        .unwrap()
         .is_some_and(|context| context.contains("# workerToolsContext")));
     rt.coordinator_mode.enter();
-    assert_eq!(rt.orchestrator.assemble_system_prompt_preview().await.unwrap(), sys);
+    assert_eq!(
+        rt.orchestrator
+            .assemble_system_prompt_preview()
+            .await
+            .unwrap(),
+        sys
+    );
 }
 
 /// Control for the above: a DEFAULT session must NOT assemble the coordinator

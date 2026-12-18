@@ -4459,7 +4459,8 @@ impl JsonlWriter {
             "sessionId": session_id,
         }))
         .map_err(crate::jsonl::exact_json::projection_error)?;
-        self.append_source_side_record_to_target(&source, target).await?;
+        self.append_source_side_record_to_target(&source, target)
+            .await?;
         state.mode = Some(mode.into());
         Ok(())
     }

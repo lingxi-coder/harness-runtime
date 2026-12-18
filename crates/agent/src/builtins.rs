@@ -648,7 +648,8 @@ pub fn coordinator_worker_definition() -> AgentDefinition {
     } else {
         ""
     };
-    let prompt = format!(r#"You are a worker agent executing a task assigned by the coordinator.
+    let prompt = format!(
+        r#"You are a worker agent executing a task assigned by the coordinator.
 
 ## Environment
 
@@ -683,11 +684,14 @@ Structure your response as:
 2. **Summary:** One sentence the coordinator can relay to the user
 
 Good summary: "Added Redis cache implementation. Tests pass, typecheck clean. Committed abc123."
-Bad summary: "I looked at files X, Y, and Z. Y has the changes you mentioned.""#);
+Bad summary: "I looked at files X, Y, and Z. Y has the changes you mentioned.""#
+    );
     let mut worker = def(
         "worker",
         "For executing tasks autonomously — research, implementation, or verification.",
-        AgentToolPolicy::All { use_exact_tools: false },
+        AgentToolPolicy::All {
+            use_exact_tools: false,
+        },
         AgentModel::Inherit,
         &prompt,
     );

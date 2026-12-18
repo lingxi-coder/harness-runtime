@@ -178,7 +178,9 @@ impl LastAchievedGoal {
             .find_map(Self::from_row)
     }
 
-    pub(crate) fn from_row(row: &session::JsonlMessage) -> Option<lingxi_core::host::GoalStatusAttachment> {
+    pub(crate) fn from_row(
+        row: &session::JsonlMessage,
+    ) -> Option<lingxi_core::host::GoalStatusAttachment> {
         if row.message_type != "attachment" {
             return None;
         }

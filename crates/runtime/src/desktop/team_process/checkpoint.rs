@@ -322,8 +322,9 @@ impl Call {
             super::schedule_files::NAME => "read",
             name => return READ_ONLY_TOOLS.contains(&name),
         };
-        serde_json::from_str::<serde_json::Value>(&self.input_json)
-            .is_ok_and(|args| args.get("action").and_then(serde_json::Value::as_str) == Some(action))
+        serde_json::from_str::<serde_json::Value>(&self.input_json).is_ok_and(|args| {
+            args.get("action").and_then(serde_json::Value::as_str) == Some(action)
+        })
     }
 }
 

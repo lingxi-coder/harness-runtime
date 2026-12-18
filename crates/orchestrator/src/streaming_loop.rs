@@ -323,8 +323,10 @@ pub(crate) struct StreamToolSettlement {
     /// results form one query-user batch for the same provider response.
     pub(crate) assistant_responses: HashMap<MessageId, ToolResponseGroup>,
     pub(crate) counted_tool_response_users: HashSet<ToolResponseGroup>,
-    pub(crate) native_classifier_calls:
-        HashMap<ToolUseId, crate::conversation::native_classifier_context::PlanClassifierToolReview>,
+    pub(crate) native_classifier_calls: HashMap<
+        ToolUseId,
+        crate::conversation::native_classifier_context::PlanClassifierToolReview,
+    >,
     pub(crate) query_rows: Vec<(ConversationMessage, Option<ToolUseId>)>,
     pub(crate) journal: Vec<StreamEventJournalEntry>,
     pub(crate) journal_cursor: usize,
@@ -1815,7 +1817,10 @@ async fn dispatch_native_reviewed_tools(
         let mut verdict = reviews.verdict(call.provider_id.as_deref().unwrap_or(call.id.as_str()));
         if matches!(verdict, Some(NativeAutoClassifierVerdict::Skipped))
             && (call.name != "Bash"
-                || reviews.attempt.as_ref().is_none_or(|attempt| !attempt.bash_prescreen_retry))
+                || reviews
+                    .attempt
+                    .as_ref()
+                    .is_none_or(|attempt| !attempt.bash_prescreen_retry))
         {
             verdict = Some(NativeAutoClassifierVerdict::NoVerdict {
                 reason: "it skipped this action".to_owned(),
@@ -1831,7 +1836,10 @@ async fn dispatch_native_reviewed_tools(
                     attempt: Arc::clone(attempt),
                     evaluated: matches!(
                         &verdict,
-                        Some(NativeAutoClassifierVerdict::Allow | NativeAutoClassifierVerdict::Flagged { .. })
+                        Some(
+                            NativeAutoClassifierVerdict::Allow
+                                | NativeAutoClassifierVerdict::Flagged { .. }
+                        )
                     ),
                     bash_prescreen_skipped: call.name == "Bash"
                         && matches!(&verdict, Some(NativeAutoClassifierVerdict::Skipped)),

@@ -209,7 +209,8 @@ impl ConversationOrchestrator {
             self.retain_storage_row(row).await;
             return Err(lingxi_core::host::FsError::Io(DISK_FULL_PAUSE.into()).into());
         }
-        let achieved = super::LastAchievedGoal::from_row(&row).map(|status| (status, writer.active_path()));
+        let achieved =
+            super::LastAchievedGoal::from_row(&row).map(|status| (status, writer.active_path()));
         let result = writer.append(&row).await;
         if result.is_ok() {
             *self.transcript.last_jsonl_uuid.lock().await = Some(row.uuid.clone());
@@ -253,8 +254,13 @@ impl ConversationOrchestrator {
         }
         let path = writer.active_path();
         let result = writer.append_batch(rows).await;
-        let written = result.as_ref().err().map_or(rows.len(), |(prefix, _)| *prefix);
-        if let Some((row, status)) = rows[..written].iter().rev()
+        let written = result
+            .as_ref()
+            .err()
+            .map_or(rows.len(), |(prefix, _)| *prefix);
+        if let Some((row, status)) = rows[..written]
+            .iter()
+            .rev()
             .find_map(|row| Some((row, super::LastAchievedGoal::from_row(row)?)))
         {
             if writer.active_path() == path {

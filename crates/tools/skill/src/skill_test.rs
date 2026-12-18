@@ -101,14 +101,26 @@ mod tests {
         desc.model = Some("opus".into());
         desc.body = "Before !`do-not-run` after \n```!\ndo-not-run-either\n```".into();
         let tool = SkillTool::with_loader(context, Arc::new(FixedLoader(Some(desc))));
-        let result = tool.call(source_json!({"skill": "verify"}), fresh_ctx(), fresh_tx()).await.unwrap();
+        let result = tool
+            .call(source_json!({"skill": "verify"}), fresh_ctx(), fresh_tx())
+            .await
+            .unwrap();
         assert_eq!(result.data.string_at("/model_content"), Some(
             "Loaded skill instructions (read-only): verify. Nothing was executed; delegate execution to a worker."
         ));
         assert!(result.context_modifier.is_none());
         assert!(result.data.at_pointer("/allowedTools").is_none());
-        let [message] = result.new_messages.as_slice() else { panic!("expected one instruction message"); };
-        assert!(matches!(message, ConversationMessage::User { is_meta: true, origin: None, .. }));
+        let [message] = result.new_messages.as_slice() else {
+            panic!("expected one instruction message");
+        };
+        assert!(matches!(
+            message,
+            ConversationMessage::User {
+                is_meta: true,
+                origin: None,
+                ..
+            }
+        ));
         let text = message.text_content();
         assert_eq!(text.matches("shell command not executed").count(), 2);
         assert!(!text.contains("do-not-run"));

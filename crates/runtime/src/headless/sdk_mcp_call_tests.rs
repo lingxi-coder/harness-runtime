@@ -15,7 +15,10 @@ async fn runtime_with_plane(
     runtime_with_server(root, "ordinary").await
 }
 
-async fn runtime_with_server(root: &Path, name: &str) -> (crate::desktop::DesktopRuntime, Arc<StdioControlPlane>) {
+async fn runtime_with_server(
+    root: &Path,
+    name: &str,
+) -> (crate::desktop::DesktopRuntime, Arc<StdioControlPlane>) {
     let cwd = root.join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     let peer = root.join("peer.py");
@@ -266,15 +269,26 @@ async fn staged_mcp_call_publishes_outputs_through_host_owned_cas_store() {
             "expires_at":"2099-01-01T00:00:00Z",
             "output_files":[{"name":"first","lane_path":"/working/first.txt"},
                             {"name":"second","lane_path":"/working/result.txt","if_match":original}]
-        })).unwrap();
-        let failure = execute(&runtime.orchestrator, "mcp__ordinary__files", &batch, make_environment(),
-            CancellationToken::new()).await.unwrap();
-        assert_eq!(failure.string_at("/staging/error_code"),Some(code));
+        }))
+        .unwrap();
+        let failure = execute(
+            &runtime.orchestrator,
+            "mcp__ordinary__files",
+            &batch,
+            make_environment(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(failure.string_at("/staging/error_code"), Some(code));
         let saved = store.read("first.txt").await.unwrap();
         if key == "missing" {
             assert!(saved.is_none(), "preflight must precede any publication");
         } else {
-            assert_eq!(failure.string_at("/staging/outputs/0/etag"),Some(saved.unwrap().etag.as_str()));
+            assert_eq!(
+                failure.string_at("/staging/outputs/0/etag"),
+                Some(saved.unwrap().etag.as_str())
+            );
         }
     }
     runtime.mcp_registry.disconnect("ordinary").await.unwrap();
@@ -556,10 +570,21 @@ async fn native_322_sdk_toggle_reconnect_rejection_and_operator_protection_are_r
 async fn direct_mcp_uses_catalog_for_overlapping_separator() {
     let root = tempfile::tempdir().unwrap();
     let (runtime, _plane) = runtime_with_server(root.path(), "ordinary_").await;
-    let reply = runtime.orchestrator.call_mcp_control_tool(
-        "mcp__ordinary___echo", Json::parse("{}").unwrap(), false, true, CancellationToken::new(),
-    ).await.unwrap();
-    assert_eq!(reply.structured_content.unwrap().string_at("/kind"), Some("echo"));
+    let reply = runtime
+        .orchestrator
+        .call_mcp_control_tool(
+            "mcp__ordinary___echo",
+            Json::parse("{}").unwrap(),
+            false,
+            true,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.structured_content.unwrap().string_at("/kind"),
+        Some("echo")
+    );
     runtime.mcp_registry.disconnect("ordinary_").await.unwrap();
     runtime.mcp_registry.disconnect("fixture").await.unwrap();
 }

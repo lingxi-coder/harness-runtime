@@ -9315,7 +9315,10 @@ mod verbose_json_tests {
         let stream =
             StreamJsonStream::new_json_mode_placeholder(Output::new(CapturedWriter(bytes.clone())));
         stream.begin_query_timing();
-        stream.note_response_timing(ResponseTimingEvent::RequestStarted, std::time::Instant::now());
+        stream.note_response_timing(
+            ResponseTimingEvent::RequestStarted,
+            std::time::Instant::now(),
+        );
         stream
             .emit_text(&Utf16JsonProjection::from("collected text"))
             .await;

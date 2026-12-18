@@ -29,7 +29,11 @@ pub trait CoordinatorModeHandle: Send + Sync {
     }
 
     /// Render the worker inventory for the current request.
-    fn worker_context(&self, _tools: &[(&str, Option<String>)], _mcp_servers: &[String]) -> Option<String> {
+    fn worker_context(
+        &self,
+        _tools: &[(&str, Option<String>)],
+        _mcp_servers: &[String],
+    ) -> Option<String> {
         None
     }
 }

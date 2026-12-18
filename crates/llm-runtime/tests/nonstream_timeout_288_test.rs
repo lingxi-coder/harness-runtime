@@ -131,7 +131,17 @@ async fn current_nonstream_deadlines_bound_sdk_headers_and_body_and_validate_bef
             let started = tokio::time::Instant::now();
             let result = api.execute_side_query_request(request()).await;
             assert!(
-                matches!(result, Err(LlmError::TransportTimeout { .. })),
+                if body {
+                    matches!(
+                        result,
+                        Err(LlmError::ResponseBodyInterrupted {
+                            status: 200,
+                            request_id: None
+                        })
+                    )
+                } else {
+                    matches!(result, Err(LlmError::TransportTimeout { .. }))
+                },
                 "{result:?}"
             );
             assert_eq!(started.elapsed(), Duration::from_millis(millis));

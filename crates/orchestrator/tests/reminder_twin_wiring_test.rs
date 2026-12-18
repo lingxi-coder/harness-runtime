@@ -361,6 +361,7 @@ fn staged_prompt_ingress_is_consumed_without_duplicate_producer_calls() {
     assert_eq!(
         staged_settings_kinds,
         vec![
+            "sandbox_instructions",
             "environment",
             "model",
             "output_style_instructions",

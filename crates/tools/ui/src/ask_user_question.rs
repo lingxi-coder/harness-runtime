@@ -362,9 +362,10 @@ impl AskUserQuestionResolver for HostQuestionResolver {
             .ok_or_else(unavailable)?;
         let mut answers = Vec::new();
         for field in fields {
-            if let Some(question) = questions.iter().find(|q| {
-                q.question.string_units("").as_deref() == Some(field.code_units)
-            }) {
+            if let Some(question) = questions
+                .iter()
+                .find(|q| q.question.string_units("").as_deref() == Some(field.code_units))
+            {
                 let answer = field.value.to_projection().map_err(|_| unavailable())?;
                 if answer.string_units("").is_none() {
                     return Err(unavailable());

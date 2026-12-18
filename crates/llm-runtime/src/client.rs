@@ -2361,18 +2361,29 @@ impl ModelRuntime {
             && resolved_route.provider_id == ProviderId::AnthropicFirstParty
             && effective_protocol == ProtocolFamily::AnthropicMessages
             || effective_protocol == ProtocolFamily::FoundryClaude)
-            && request.execution.native_anthropic_request_context.as_ref()
+            && request
+                .execution
+                .native_anthropic_request_context
+                .as_ref()
                 .and_then(|context| context.server_classifier.as_ref())
-                .is_some_and(|classifier| classifier.classifier_context()
-                    .string_at("/permission_mode").as_deref() == Some("plan"))
-        {
-            request.execution.thinking_recovery_scope.as_ref().map(|scope| {
-                scope.plan_classifier_fallback(
-                    prompt_cache_scope.clone(),
-                    request.execution.selected_account.clone(),
-                    prompt_cache_account_epoch_before.unwrap_or_default(),
-                )
-            })
+                .is_some_and(|classifier| {
+                    classifier
+                        .classifier_context()
+                        .string_at("/permission_mode")
+                        .as_deref()
+                        == Some("plan")
+                }) {
+            request
+                .execution
+                .thinking_recovery_scope
+                .as_ref()
+                .map(|scope| {
+                    scope.plan_classifier_fallback(
+                        prompt_cache_scope.clone(),
+                        request.execution.selected_account.clone(),
+                        prompt_cache_account_epoch_before.unwrap_or_default(),
+                    )
+                })
         } else {
             None
         };
@@ -2705,7 +2716,8 @@ impl ModelRuntime {
                 headless_messages,
             );
         }
-        if plan_classifier_fallback.as_ref()
+        if plan_classifier_fallback
+            .as_ref()
             .is_some_and(crate::thinking_scope::PlanClassifierFallback::is_active)
         {
             let request = owned.get_or_insert_with(|| request.clone());

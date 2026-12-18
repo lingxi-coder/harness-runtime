@@ -1274,11 +1274,26 @@ mod tests {
             "A".repeat(1024 * 1024)
         );
         assert!(!may_contain_record_kind(&image_record, &kinds));
-        assert!(!may_contain_record_kind(r#"{"type":"user","text":"some custom-title text"}"#, &kinds));
-        assert!(may_contain_record_kind(r#"{"value":"\"escaped\"","type":"custom-title"}"#, &kinds));
-        assert!(may_contain_record_kind(r#"{"attachment":{"type":"date_change"}}"#, &kinds));
-        assert!(may_contain_record_kind(r#"{"type":"cust\u006fm-title"}"#, &kinds));
-        assert!(may_contain_record_kind(r#"{"type":"prompt\u005fsnapshot"}"#, &kinds));
+        assert!(!may_contain_record_kind(
+            r#"{"type":"user","text":"some custom-title text"}"#,
+            &kinds
+        ));
+        assert!(may_contain_record_kind(
+            r#"{"value":"\"escaped\"","type":"custom-title"}"#,
+            &kinds
+        ));
+        assert!(may_contain_record_kind(
+            r#"{"attachment":{"type":"date_change"}}"#,
+            &kinds
+        ));
+        assert!(may_contain_record_kind(
+            r#"{"type":"cust\u006fm-title"}"#,
+            &kinds
+        ));
+        assert!(may_contain_record_kind(
+            r#"{"type":"prompt\u005fsnapshot"}"#,
+            &kinds
+        ));
     }
 
     fn attachment_row(payload_member: &str) -> String {

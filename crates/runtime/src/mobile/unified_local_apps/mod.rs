@@ -2029,12 +2029,15 @@ impl MobileLocalAppServiceHandle {
             .get()
             .expect("app executor")
             .spawn(async move {
-                self.dataset_bootstrap(&app_id, revision, &bridge_origin, &proof).await
+                self.dataset_bootstrap(&app_id, revision, &bridge_origin, &proof)
+                    .await
             })
             .await;
         match result {
             Ok(Ok(url)) => json!({"ok":true,"value":{"url":url}}).to_string(),
-            Ok(Err(error)) => json!({"ok":false,"error":{"code":error.code,"message":error.message}}).to_string(),
+            Ok(Err(error)) => {
+                json!({"ok":false,"error":{"code":error.code,"message":error.message}}).to_string()
+            }
             Err(error) => {
                 let error = join_error(error);
                 json!({"ok":false,"error":{"code":error.code,"message":error.message}}).to_string()

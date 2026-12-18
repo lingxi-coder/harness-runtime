@@ -3113,8 +3113,9 @@ impl StreamingTurnDriver<'_> {
                                 // yielded on the attempt we are abandoning.
                                 Err(e) => {
                                     if !e.allows_automatic_replay() {
-                                        stream_decision =
-                                            Some(llm_runtime::model::stream_recovery::Decision::Fail);
+                                        stream_decision = Some(
+                                            llm_runtime::model::stream_recovery::Decision::Fail,
+                                        );
                                     }
                                     break Err(crate::streaming_loop::PumpFailure {
                                         error: OrchestratorError::Streaming(e),

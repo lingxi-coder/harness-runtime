@@ -4025,10 +4025,8 @@ impl ConversationOrchestrator {
         expected_mode: lingxi_core::host::session_context::ConversationMode,
         source: &str,
     ) -> Result<(), String> {
-        let achieved = crate::conversation::LastAchievedGoal::from_entries(
-            &session_id.to_string(),
-            entries,
-        );
+        let achieved =
+            crate::conversation::LastAchievedGoal::from_entries(&session_id.to_string(), entries);
         self.restore_captured_session_history_with_goal(
             session_id,
             messages,

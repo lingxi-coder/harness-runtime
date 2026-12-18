@@ -379,7 +379,7 @@ async fn build_request_projects_sampled_cache_ttl_settings_to_wire() {
         "ENABLE_PROMPT_CACHING_1H",
         "ENABLE_PROMPT_CACHING_1H_BEDROCK",
         "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
-        "LINGXI_GLOBAL_CACHE_SCOPE",
+        branding::GLOBAL_CACHE_SCOPE_ENV,
     ]);
     let settings = Arc::new(std::sync::Mutex::new(HostSettings {
         main: Some(HostTtl::OneHour),
@@ -808,7 +808,7 @@ fn build_request_global_cache_gate_respects_experimental_beta_disable() {
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::set_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "1");
-    std::env::remove_var("LINGXI_GLOBAL_CACHE_SCOPE");
+    std::env::remove_var(branding::GLOBAL_CACHE_SCOPE_ENV);
     std::env::remove_var("ANTHROPIC_BASE_URL");
     std::env::remove_var("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL");
     let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
@@ -884,7 +884,7 @@ fn build_request_global_cache_gate_uses_native_default_without_subscription_or_o
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::remove_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS");
-    std::env::remove_var("LINGXI_GLOBAL_CACHE_SCOPE");
+    std::env::remove_var(branding::GLOBAL_CACHE_SCOPE_ENV);
     std::env::remove_var("ANTHROPIC_BASE_URL");
     std::env::remove_var("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL");
     let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
@@ -961,7 +961,7 @@ async fn sdk_request_body_emits_native_global_scope_without_subscription_or_opt_
         .unwrap_or_else(|error| error.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::remove_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS");
-    std::env::remove_var("LINGXI_GLOBAL_CACHE_SCOPE");
+    std::env::remove_var(branding::GLOBAL_CACHE_SCOPE_ENV);
     std::env::remove_var("ANTHROPIC_BASE_URL");
     std::env::remove_var("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL");
     let adapter = make_adapter(FakeTransport::always(ProviderResponse::json(
@@ -1015,7 +1015,7 @@ async fn sdk_request_body_honors_native_process_base_url_gate() {
         .unwrap_or_else(|error| error.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::remove_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS");
-    std::env::remove_var("LINGXI_GLOBAL_CACHE_SCOPE");
+    std::env::remove_var(branding::GLOBAL_CACHE_SCOPE_ENV);
     std::env::set_var("ANTHROPIC_BASE_URL", "https://proxy.example.test");
     std::env::remove_var("_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL");
     let adapter = make_adapter(FakeTransport::always(ProviderResponse::json(
@@ -1072,7 +1072,7 @@ fn build_request_cache_editing_dormant_by_default() {
     // block — byte-identical to the pre-feature request.
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
-    std::env::remove_var("LINGXI_CACHE_EDITING");
+    std::env::remove_var(branding::CACHE_EDITING_ENV);
     let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
     // Even a subscriber + injected edits must stay inert without the env.
     let adapter = make_adapter_with_subscriber(
@@ -1122,7 +1122,7 @@ fn build_request_cache_editing_opt_in_remains_dormant_without_protocol() {
     let _guard = CACHE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("DISABLE_PROMPT_CACHING");
     std::env::remove_var("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS");
-    std::env::set_var("LINGXI_CACHE_EDITING", "1");
+    std::env::set_var(branding::CACHE_EDITING_ENV, "1");
     let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
     // pinned (pos 1, the tool_result user msg) deletes ref "dup" + "p1";
     // new (last user msg) deletes "dup" (collapsed by dedup) + "n1".
@@ -1167,7 +1167,7 @@ fn build_request_cache_editing_opt_in_remains_dormant_without_protocol() {
             PromptCacheQuerySource::Unspecified,
         )
         .expect("build_request");
-    std::env::remove_var("LINGXI_CACHE_EDITING");
+    std::env::remove_var(branding::CACHE_EDITING_ENV);
 
     // No cache_reference stamping and no cache_edits insertion anywhere.
     let encoded = serde_json::to_value(&req.input).unwrap().to_string();
@@ -1939,7 +1939,7 @@ fn live_thinking_update_applies_to_the_next_request() {
 fn build_request_disable_thinking_env_drops_reasoning_sets_temperature() {
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
-    std::env::set_var("LINGXI_DISABLE_THINKING", "1");
+    std::env::set_var(branding::DISABLE_THINKING_ENV, "1");
     let transport = FakeTransport::always(ProviderResponse::json(200, ok_response_json()));
     let adapter = make_request_adapter(transport);
 

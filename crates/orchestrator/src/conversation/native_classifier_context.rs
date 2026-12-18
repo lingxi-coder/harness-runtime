@@ -37,17 +37,30 @@ impl PlanClassifierAttempt {
     pub(crate) fn from_wire(payload: &JsonPayload) -> Option<Self> {
         let projection = Utf16JsonProjection::parse(payload.as_json_source()).ok()?;
         let context = object_projection(vec![
-            ("git_state".to_owned(), projection.subprojection("/git_state").ok()?),
-            ("live_cwd".to_owned(), projection.subprojection("/live_cwd").ok()?),
-            ("platform".to_owned(), projection.subprojection("/platform").ok()?),
+            (
+                "git_state".to_owned(),
+                projection.subprojection("/git_state").ok()?,
+            ),
+            (
+                "live_cwd".to_owned(),
+                projection.subprojection("/live_cwd").ok()?,
+            ),
+            (
+                "platform".to_owned(),
+                projection.subprojection("/platform").ok()?,
+            ),
         ]);
         Some(Self {
             id: MessageId::new(),
             context,
             bash_prescreen_retry: payload
                 .string_at("/classifier_facts/bashPrescreenRetry")
-                .as_deref() == Some("true")
-                && payload.string_at("/classifier_facts/skipBashPrescreen").as_deref() != Some("true"),
+                .as_deref()
+                == Some("true")
+                && payload
+                    .string_at("/classifier_facts/skipBashPrescreen")
+                    .as_deref()
+                    != Some("true"),
         })
     }
 }
@@ -74,11 +87,7 @@ pub(crate) struct PlanClassifierHistory {
 }
 
 impl PlanClassifierHistory {
-    pub(crate) fn record_assistant(
-        &mut self,
-        row: MessageId,
-        attempt: &PlanClassifierAttempt,
-    ) {
+    pub(crate) fn record_assistant(&mut self, row: MessageId, attempt: &PlanClassifierAttempt) {
         self.assistant_rows.insert(row, attempt.id);
     }
 
@@ -117,26 +126,34 @@ impl PlanClassifierHistory {
             match message {
                 ConversationMessage::Assistant { id, content, .. } => {
                     if let Some(attempt) = self.assistant_rows.get(id) {
-                        followup.skip_bash_prescreen = self.bash_prescreen_refused.contains(attempt);
+                        followup.skip_bash_prescreen =
+                            self.bash_prescreen_refused.contains(attempt);
                     }
                     assistant_tool_ids.extend(content.iter().filter_map(|block| match block {
-                        ContentBlock::ToolUse { id, provider_id, .. } => {
-                            Some(provider_id.as_deref().unwrap_or(id.as_str()))
-                        }
+                        ContentBlock::ToolUse {
+                            id, provider_id, ..
+                        } => Some(provider_id.as_deref().unwrap_or(id.as_str())),
                         _ => None,
                     }));
                 }
                 ConversationMessage::User { id, content, .. } => {
                     let mut calls = content.iter().filter_map(|block| match block {
                         ContentBlock::ToolResult {
-                            tool_use_id, provider_tool_use_id, is_error, ..
+                            tool_use_id,
+                            provider_tool_use_id,
+                            is_error,
+                            ..
                         } => Some((
-                            provider_tool_use_id.as_deref().unwrap_or(tool_use_id.as_str()),
+                            provider_tool_use_id
+                                .as_deref()
+                                .unwrap_or(tool_use_id.as_str()),
                             *is_error == Some(true),
                         )),
                         _ => None,
                     });
-                    let Some((call, is_error)) = calls.next() else { continue };
+                    let Some((call, is_error)) = calls.next() else {
+                        continue;
+                    };
                     if let Some((second, _)) = calls.next() {
                         denied.remove(call);
                         denied.remove(second);
@@ -163,7 +180,9 @@ impl PlanClassifierHistory {
                         index
                     });
                     let ids = &mut followup.prior[*entry].1;
-                    if ids.len() < PLAN_CLASSIFIER_TOOL_IDS_PER_ATTEMPT && !ids.iter().any(|known| known == call) {
+                    if ids.len() < PLAN_CLASSIFIER_TOOL_IDS_PER_ATTEMPT
+                        && !ids.iter().any(|known| known == call)
+                    {
                         ids.push(call.to_owned());
                     }
                 }
@@ -196,11 +215,14 @@ impl PlanClassifierFollowup {
         // remaining classifier context fits its byte budget.
         while count > 0 {
             let retained = &self.prior[self.prior.len() - count..];
-            let groups = retained.iter().map(|(attempt, tool_use_ids)| {
-                let ids = serde_json::to_string(tool_use_ids).ok()?;
-                let context = attempt.context.to_json_string().ok()?;
-                Some(format!(r#"{{"tool_use_ids":{ids},"context":{context}}}"#))
-            }).collect::<Option<Vec<_>>>()?;
+            let groups = retained
+                .iter()
+                .map(|(attempt, tool_use_ids)| {
+                    let ids = serde_json::to_string(tool_use_ids).ok()?;
+                    let context = attempt.context.to_json_string().ok()?;
+                    Some(format!(r#"{{"tool_use_ids":{ids},"context":{context}}}"#))
+                })
+                .collect::<Option<Vec<_>>>()?;
             let prior = format!(r#","prior_turn_context":[{}]"#, groups.join(","));
             if base_bytes + prior.len() <= PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES {
                 return Some(prior);
@@ -242,10 +264,13 @@ pub(crate) async fn request_context(
         telemetry::flag_bool("tengu_fizzy_bonbon", false),
     );
 
-    let server_classifier_enabled = std::env::var("CLAUDE_CODE_AUTO_MODE_SERVER")
+    let server_classifier_enabled = std::env::var(branding::AUTO_MODE_SERVER_ENV)
         .ok()
         .is_none_or(|value| lingxi_core::host::env::is_env_truthy(Some(&value)));
-    if server_classifier_route && server_classifier_enabled && classifier_session_admitted(&snapshot) {
+    if server_classifier_route
+        && server_classifier_enabled
+        && classifier_session_admitted(&snapshot)
+    {
         request_context.server_classifier = server_classifier_context(&snapshot, followup).await;
     }
     Some(request_context)
@@ -308,7 +333,9 @@ async fn server_classifier_context(
     let source = if snapshot.permission_mode == "plan" {
         plan_classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?
     } else {
-        classifier_safeguard_payload(context, git).to_json_string().ok()?
+        classifier_safeguard_payload(context, git)
+            .to_json_string()
+            .ok()?
     };
     let payload = JsonPayload::parse(&source).ok()?;
     NativeAnthropicServerClassifierContext::new(payload).ok()
@@ -887,14 +914,19 @@ fn plan_classifier_wire_context(
         r#","classifier_facts":{"bashPrescreenRetry":"true"}"#
     };
     let refused_calls = if followup.refused_calls.len() <= PLAN_CLASSIFIER_REFUSED_CALL_LIMIT {
-        format!(r#","refused_calls":{}"#, serde_json::to_string(&followup.refused_calls).ok()?)
+        format!(
+            r#","refused_calls":{}"#,
+            serde_json::to_string(&followup.refused_calls).ok()?
+        )
     } else {
         String::new()
     };
     let separator = if fields.is_empty() { "" } else { "," };
     let prefix = format!(r#"{{"v":1{separator}{fields},"git_state":{git}"#);
     let prior = followup.prior_turn_context(prefix.len() + classifier_facts.len() + 1)?;
-    Some(format!("{prefix}{prior}{classifier_facts}{refused_calls}}}"))
+    Some(format!(
+        "{prefix}{prior}{classifier_facts}{refused_calls}}}"
+    ))
 }
 
 fn classifier_safeguard_payload(
@@ -1483,9 +1515,17 @@ mod tests {
             .map(|needle| source.find(needle).expect("field is present"))
             .collect();
         assert!(positions.windows(2).all(|window| window[0] < window[1]));
-        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread", &PlanClassifierFollowup::default())
-            .await
-            .unwrap();
+        let context = request_context(
+            Some(snapshot),
+            true,
+            true,
+            true,
+            false,
+            "repl_main_thread",
+            &PlanClassifierFollowup::default(),
+        )
+        .await
+        .unwrap();
         assert!(context.server_classifier.is_some());
         assert!(context.afk_mode);
         assert!(context.mid_conversation_tool_changes);
@@ -1509,7 +1549,8 @@ mod tests {
             Utf16JsonProjection::parse(r#"{"error":"not_a_repo","cwd":"/current"}"#).unwrap(),
             false,
             &followup,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(
             actual,
             r#"{"v":1,"permission_mode":"plan","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"},"refused_calls":["toolu_second"]}"#,
@@ -1587,9 +1628,17 @@ mod tests {
         let mut snapshot = admitted_plan_snapshot(&cwd, &home);
         snapshot.active_auto_mode = false;
 
-        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread", &PlanClassifierFollowup::default())
-            .await
-            .unwrap();
+        let context = request_context(
+            Some(snapshot),
+            true,
+            true,
+            true,
+            false,
+            "repl_main_thread",
+            &PlanClassifierFollowup::default(),
+        )
+        .await
+        .unwrap();
 
         assert!(context.server_classifier.is_none());
         assert!(!context.afk_mode);
@@ -1639,9 +1688,17 @@ mod tests {
         snapshot.permission_mode = "auto".to_owned();
         snapshot.native_auto_mode_circuit_broken = true;
 
-        let context = request_context(Some(snapshot), true, true, true, false, "repl_main_thread", &PlanClassifierFollowup::default())
-            .await
-            .unwrap();
+        let context = request_context(
+            Some(snapshot),
+            true,
+            true,
+            true,
+            false,
+            "repl_main_thread",
+            &PlanClassifierFollowup::default(),
+        )
+        .await
+        .unwrap();
 
         assert!(context.server_classifier.is_none());
         assert!(!context.afk_mode);

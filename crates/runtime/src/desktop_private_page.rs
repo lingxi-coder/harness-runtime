@@ -48,9 +48,10 @@ impl DesktopPrivatePageHost {
             .map_err(|_| "invalid private page request".to_string())?;
         let (id, revision) = match request {
             Request::ReadSource { id, revision } => {
-                let response = stored_page(&self.store, &id, revision)
-                    .await
-                    .map_or(Value::Null, |page| json!({ "title": page.title, "html": page.fragment }));
+                let response = stored_page(&self.store, &id, revision).await.map_or(
+                    Value::Null,
+                    |page| json!({ "title": page.title, "html": page.fragment }),
+                );
                 return Utf16JsonProjection::from_serde_value(&response)
                     .map_err(|_| "invalid private page response".to_string());
             }
