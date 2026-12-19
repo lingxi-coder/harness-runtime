@@ -229,6 +229,12 @@ criteria = "safe-to-deploy"
 version = "1.2.1"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596. AI-assisted full exact package source review and independent cross-review. Primary: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-b/review.md (SHA-256 81f9752102d7bc822e3783ae770bb3c1d045426062e108685cfb8fcb20783867); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-a/cross-lane-b.md (SHA-256 223935f928dc70f0bfafb659e8eafb783596db8c4e390f1f0ffcf20cdbea7d90). All 23 shipped unsafe marker implementations and feature gates reviewed under documented aliasing, lifetime and mutation contracts; downstream unsafe implementations and consumers require separate review."
 
+[[audits.tonic-prost]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.14.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/tonic-prost.md (SHA-256 a11336b7728307731993e4d6130baa0c327a63403b6bd00864e0650ad1f0537d). Adapter only. Require bounded frames and conforming Message implementations."
+
 [[audits.tower-service]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
