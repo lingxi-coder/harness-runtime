@@ -2425,6 +2425,39 @@ async fn suppressed_hop_updates_served_model_from_no_usage_observation_block() {
 }
 
 #[tokio::test]
+async fn budget_only_host_observation_is_not_a_persistent_assistant_row() {
+    let events = vec![
+        Ok(message_start("ordinary", "test-model")),
+        Ok(content_block_start_text(0)),
+        Ok(text_delta(0, "context-seed")),
+        Ok(content_block_stop(0)),
+        Ok(HistoryEvent::ContentBlockStart {
+            index: u32::MAX,
+            content_block: llm_runtime::ContentBlock::ProviderContent {
+                protocol: "open_ai_chat".into(),
+                value: sdk_source(&serde_json::json!({
+                    "type":"lingxi_observation",
+                    "metadata":{"llm_client":{"output_budget":{"max_tokens":1024}}}
+                })),
+            },
+        }),
+        Ok(content_block_stop(u32::MAX)),
+        Ok(message_delta_stop("end_turn")),
+        Ok(message_stop()),
+    ];
+    let output: Arc<dyn OutputStream> = Arc::new(MockOutputStream::new());
+    let (turn, _) = pump_stream_inner(boxed(events), &output, None, None)
+        .await
+        .expect("ordinary stream should complete");
+    assert_eq!(turn.served_model, None);
+    assert_eq!(turn.assistant_rows.len(), 1);
+    assert!(matches!(
+        turn.assistant_blocks.as_slice(),
+        [ContentBlock::Text { text, .. }] if text == "context-seed"
+    ));
+}
+
+#[tokio::test]
 async fn ordinary_turn_does_not_adopt_a_projected_model_without_a_fallback_event() {
     let mut spoofed_usage = projected_response_usage("spoofed-served-model");
     spoofed_usage.provider_metadata = sdk_source(&serde_json::json!({
