@@ -4657,9 +4657,9 @@ impl OutputStream for StreamJsonStream {
                 return;
             }
         }
-        Self::project_agent_result_frame(_tool, &mut frame, model_text, result);
+        Self::project_agent_result_frame(tool, &mut frame, model_text, result);
         if self.native_agent_sdk()
-            && matches!(_tool, "Agent" | "Task" | "SendMessage")
+            && matches!(tool, "Agent" | "Task" | "SendMessage")
             && result.get_property("error").is_some()
         {
             agent_events::project_error(
