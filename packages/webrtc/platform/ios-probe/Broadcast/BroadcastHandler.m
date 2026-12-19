@@ -33,7 +33,7 @@
     task_vm_info_data_t memory={0};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
     uint64_t footprint=task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&memory,&count)==KERN_SUCCESS?memory.phys_footprint:0;
     NSDictionary *value=@{@"recordedAt":@(NSDate.date.timeIntervalSince1970),@"runID":self.runID?:@"",@"phase":self.phase?:@"",@"applicationID":self.applicationID?:@"",@"callbacks":@(self.callbacks),@"submitted":@(self.submitted),@"submitResult":@(self.submitResult),@"width":@(self.width),@"height":@(self.height),@"state":@(stats.state),@"failure":@(stats.failure),@"encodedScreenFrames":@(stats.encoded_screen_frames),@"localRelayCandidates":@(stats.local_relay_candidates),@"remoteRelayCandidates":@(stats.remote_relay_candidates),@"relayRequired":@(stats.relay_required!=0),@"footprintBytes":@(footprint),@"microphoneCaptured":@NO};
-    NSURL *root=LXWebRTCSharedDiagnosticsDirectory();if(root)[[NSJSONSerialization dataWithJSONObject:value options:0 error:nil] writeToURL:[root URLByAppendingPathComponent:@"webrtc-broadcast-receipt.json"] atomically:YES];
+    NSURL *root=LXWebRTCSharedDiagnosticsDirectory([self sharedRoot]);if(root)[[NSJSONSerialization dataWithJSONObject:value options:0 error:nil] writeToURL:[root URLByAppendingPathComponent:@"webrtc-broadcast-receipt.json"] atomically:YES];
 }
 - (void)fail:(NSString *)message {
     self.phase=@"failed";[self receipt];

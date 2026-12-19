@@ -17,6 +17,9 @@ use objc2_app_kit::{
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSDictionary, NSNumber, NSSize};
 
+#[cfg(test)]
+pub(super) const REFERENCE_DIR_ENV: &str = "LINGXI_COMPUTER_JPEG_REFERENCE_DIR";
+
 const MAX_PIXELS: u64 = 33_554_432;
 const MAX_PNG_BYTES: usize = 134_217_728;
 #[link(name = "ImageIO", kind = "framework")]
@@ -262,7 +265,7 @@ mod tests {
     async fn native_seam_matches_independent_swift_appkit_bytes() {
         use lingxi_core::host::computer_control::ComputerControl;
         let root = std::path::PathBuf::from(
-            std::env::var_os("LINGXI_COMPUTER_JPEG_REFERENCE_DIR")
+            std::env::var_os(super::REFERENCE_DIR_ENV)
                 .expect("supply independent reference directory"),
         );
         let backend = super::super::MacosComputerControl::new();

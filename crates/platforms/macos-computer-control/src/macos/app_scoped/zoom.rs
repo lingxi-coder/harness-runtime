@@ -137,9 +137,9 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires LINGXI_COMPUTER_JPEG_REFERENCE_DIR from the independent Swift encoder"]
+    #[ignore = "requires the independent Swift JPEG reference directory"]
     fn window_zoom_matches_independent_swift_appkit_bytes() {
-        let root = std::env::var_os("LINGXI_COMPUTER_JPEG_REFERENCE_DIR")
+        let root = std::env::var_os(super::super::super::jpeg::REFERENCE_DIR_ENV)
             .expect("supply independent reference directory");
         let mut cases = 0;
         for path in std::fs::read_dir(root)

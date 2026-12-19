@@ -199,7 +199,7 @@ fn memory_347_dream_directives_include_the_exact_session_catalog() {
             assert_matches(name, &prompt, &expected["host"]);
             assert_matches(
                 name,
-                &prompt.replace("LINGXI.md", "CLAUDE.md"),
+                &prompt.replace(branding::MEMORY_FILE, branding::NATIVE_INSTRUCTION_FILE),
                 &expected["native"],
             );
             if name == "dream-cap" {

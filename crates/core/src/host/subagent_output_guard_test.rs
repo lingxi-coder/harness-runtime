@@ -592,7 +592,7 @@ fn large_reports_preserve_all_units_and_still_check_the_end() {
 
 #[test]
 fn candidate_scans_keep_original_lookbehind_boundaries_and_global_match_order() {
-    let input = "🚀 aBypassPermissions xmanaged-settings.json BypassPermissions ---dangerously-skip-permissions .claude/settings.local.json xpermissions.allow permissions.deny falsemanaged-settings.json managed-settings.json";
+    let input: &str = &format!("🚀 aBypassPermissions xmanaged-settings.json BypassPermissions ---dangerously-skip-permissions {}/settings.local.json xpermissions.allow permissions.deny falsemanaged-settings.json managed-settings.json", branding::DOT_DIR);
     let result = sanitize_text(input, false);
     assert_eq!(result.sanitized, input);
     assert_eq!(
