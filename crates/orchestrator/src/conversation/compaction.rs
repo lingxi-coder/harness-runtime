@@ -2303,8 +2303,9 @@ impl ConversationOrchestrator {
             let compact_for_core = compactor.clone();
             let cancel_for_core = cancel.clone();
             let usage_metadata = self.session.lock().await.native_request_history.clone();
+            let explicit_command = command.is_some();
             let sdk_manual =
-                command.is_some() && self.config.bare && self.uses_native_session_rows().await;
+                explicit_command && self.config.bare && self.uses_native_session_rows().await;
             let core: SessionCompactCore =
                 std::sync::Arc::new(move |source_messages, instructions| {
                     let compactor = compact_for_core.clone();
@@ -2329,10 +2330,11 @@ impl ConversationOrchestrator {
                                 }
                                 result = sidequery::provider_side_query::with_sdk_manual_sources(
                                     scalar,
-                                    compactor.process_forced(
+                                    compactor.process_forced_for_command(
                                         source_messages.clone(),
                                         instructions.as_ref(),
                                         Some(Self::new_compaction_api_budget()),
+                                        explicit_command,
                                     ),
                                 ) => result.map_err(|error| {
                                     hooks::mods::ModError::Native(Self::summarize_error(error))
