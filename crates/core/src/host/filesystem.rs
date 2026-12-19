@@ -36,6 +36,19 @@ impl FileSystemCacheIdentity {
     }
 }
 
+/// File selection for a bounded directory watch. Exact files are observed via
+/// their parent directories so creation and atomic replacement are detected;
+/// only the explicitly selected directories need recursive registration and
+/// initial enumeration. All paths use the same coordinates as the watch root.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileWatchScope {
+    /// Exact files to observe, including files that do not exist yet.
+    pub files: Vec<PathBuf>,
+    /// Directory subtrees whose files must all be observed. A missing subtree
+    /// is observed from its nearest existing parent until it can be armed.
+    pub recursive_dirs: Vec<PathBuf>,
+}
+
 /// Sandboxed read/write access to the workspace.
 ///
 /// Engine and tool code receive an `Arc<dyn FileSystem>` rather than calling
@@ -100,6 +113,18 @@ pub trait FileSystem: Send + Sync {
         &self,
         dir: &str,
     ) -> Result<Pin<Box<dyn Stream<Item = FileEvent> + Send>>, FsError>;
+
+    /// Watch only the selected files and subtrees below `dir`. Native desktop
+    /// backends override this to avoid scanning or recursively registering
+    /// unrelated descendants. Other backends retain their existing event
+    /// source by default; consumers must still classify the emitted paths.
+    async fn watch_scoped(
+        &self,
+        dir: &str,
+        _scope: FileWatchScope,
+    ) -> Result<Pin<Box<dyn Stream<Item = FileEvent> + Send>>, FsError> {
+        self.watch(dir).await
+    }
 
     /// Append with open/write distinction for a retrying task-output queue.
     /// Compatibility adapters conservatively classify errors as writes; native
