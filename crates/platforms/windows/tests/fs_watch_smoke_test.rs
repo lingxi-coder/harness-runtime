@@ -1,7 +1,7 @@
 //! Smoke test: create + modify + delete a file inside the watched dir, verify
 //! at least one event arrives. Detailed parity tests live in posix/.
 
-use futures_util::StreamExt;
+use futures::StreamExt;
 use lingxi_core::host::FileSystem;
 use platform_windows::WindowsFileSystem;
 use std::time::Duration;

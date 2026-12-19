@@ -19,9 +19,8 @@ webpki-roots = "1"
 pkcs8 = { version = "0.10", features = ["encryption"] }
 pem = "3"
 bytes = { workspace = true }
-futures = "0.3"
 futures-core = { workspace = true }
-futures-util = "0.3"
+futures-util.workspace = true
 tracing = { workspace = true }
 url = "2"
 http = "1"
@@ -36,10 +35,10 @@ schannel = "0.1"
 openssl-probe = "0.2"
 
 [dev-dependencies]
+futures.workspace = true
 lingxi-llm-client = { workspace = true, features = ["realtime-websocket"] }
 axum = "0.7"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-futures-util = { workspace = true }
 async-trait = { workspace = true }
 # mTLS integration test: rcgen mints a CA + server + client cert, tokio-rustls
 # stands up a client-auth-required HTTPS server on loopback, tempfile holds the

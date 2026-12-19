@@ -12,7 +12,6 @@ test-support = []
 mobile-linux-api.workspace = true
 core = { path = "../../core" }
 branding.workspace = true
-jsonrpc = { path = "../../jsonrpc" }
 # `mcp::RawConnectionProvider` is implemented on `PosixMcpTransport` so the
 # registry can bridge the transport-owned `Arc<jsonrpc::Connection>` into a
 # live `McpClient`. Dep DAG: posix → mcp → jsonrpc (no cycle; mcp has no posix dep).
@@ -25,7 +24,6 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true }
 futures = "0.3"
 futures-core = { workspace = true }
-futures-util = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -39,6 +37,7 @@ bytes = "1"
 base64 = "0.22"
 
 [dev-dependencies]
+jsonrpc = { path = "../../jsonrpc" }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27"
 # Axum + tokio TcpListener for the MCP WebSocket roundtrip integration test
@@ -48,7 +47,6 @@ url = "2"
 # `mcp` is a regular dependency (see `[dependencies]`); it is also used by the
 # integration test (`tests/mcp_client_stdio_test.rs`) that drives the real
 # `lingxi_mcp::McpClient` over a stdio-spawned mock MCP server.
-futures-util = "0.3"
 
 [lints]
 workspace = true

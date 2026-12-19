@@ -8,7 +8,7 @@ use axum::http::{header, Response, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::Router;
-use futures_util::StreamExt;
+use futures::StreamExt;
 use lingxi_core::host::HttpTransport;
 use lingxi_core::types::{HttpMethod, HttpRequest};
 use platform_windows::WindowsHttp;

@@ -1,7 +1,7 @@
 //! Verifies the FS watcher excludes `.git/**` paths (parity with claude-code
 //! `changeDetector.ts:118` which calls .split(sep).some(d => d === '.git')).
 
-use futures_util::StreamExt;
+use futures::StreamExt;
 use lingxi_core::host::FileSystem;
 use platform_posix::PosixFileSystem;
 use std::time::Duration;

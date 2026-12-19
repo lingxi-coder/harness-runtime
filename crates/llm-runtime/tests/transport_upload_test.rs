@@ -1,7 +1,7 @@
 //! Regression tests for transport upload test.
 
 use bytes::Bytes;
-use futures_util::{stream, StreamExt};
+use futures::{stream, StreamExt};
 use lingxi_llm_client::HttpStreamRequest;
 use llm_runtime::Transport;
 use std::sync::{

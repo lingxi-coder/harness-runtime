@@ -1,7 +1,7 @@
 //! Verifies the FS watcher debounces rapid writes per chokidar's
 //! awaitWriteFinish.stabilityThreshold (500ms / 200ms defaults).
 
-use futures_util::StreamExt;
+use futures::StreamExt;
 use lingxi_core::host::FileSystem;
 use platform_posix::PosixFileSystem;
 use std::time::{Duration, Instant};

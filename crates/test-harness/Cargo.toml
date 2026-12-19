@@ -17,17 +17,12 @@ default = []
 mobile-linux-api.workspace = true
 
 core = { path = "../core" }
-llm-runtime = { path = "../llm-runtime" }
-cost = { path = "../cost" }
-hooks = { path = "../hooks" }
 mcp = { path = "../mcp" }
 # `MockMcpTransport` implements `mcp::RawConnectionProvider`, handing out a
 # paired in-memory `jsonrpc::Connection` so `McpRegistry::connect` can build a
 # live `McpClient` in lifecycle tests.
 jsonrpc = { path = "../jsonrpc" }
 bytes = "1"
-compaction = { path = "../compaction" }
-coordinator = { path = "../coordinator" }
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
@@ -42,6 +37,10 @@ hyper-util = { version = "0.1", features = ["server", "tokio"] }
 http-body-util = "0.1"
 
 [dev-dependencies]
+cost = { path = "../cost" }
+hooks = { path = "../hooks" }
+coordinator = { path = "../coordinator" }
+compaction = { path = "../compaction" }
 lingxi-llm-client.workspace = true
 llm-runtime = { path = "../llm-runtime", features = ["test-support"] }
 proptest.workspace = true
