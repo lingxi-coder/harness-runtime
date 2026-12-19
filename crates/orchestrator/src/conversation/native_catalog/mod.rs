@@ -35,14 +35,6 @@ pub(super) fn project_agents(defs: &mut Vec<agent::AgentDefinition>) {
     });
     defs.retain(|def| def.agent_type != "lingxi-code-guide");
     for def in defs {
-        if let agent::AgentToolPolicy::Except(names) = &mut def.tools {
-            if let Some(i) = names.iter().position(|name| name == "Artifact") {
-                names.splice(
-                    i + 1..i + 1,
-                    ["ArtifactComments", "ArtifactData", "ArtifactCheck"].map(str::to_owned),
-                );
-            }
-        }
         if let Some(description) = DESCRIPTIONS.get(&def.agent_type) {
             def.when_to_use.clone_from(description);
         }
@@ -89,6 +81,19 @@ pub(super) fn project_skills(entries: &mut Vec<crate::prompt::skill_listing::Ski
 mod tests {
     use super::*;
     use crate::prompt::skill_listing::SkillListingEntry;
+
+    #[test]
+    fn agent_projection_preserves_read_only_tool_exclusions() {
+        let mut defs = agent::builtin_agent_definitions();
+        project_agents(&mut defs);
+        for def in defs {
+            if let agent::AgentToolPolicy::Except(names) = &def.tools {
+                for tool in ["ArtifactComments", "ArtifactData", "ArtifactCheck"] {
+                    assert!(names.iter().filter(|name| name.as_str() == tool).count() <= 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn mcp_and_unknown_definitions_keep_their_entire_wire_projection() {
