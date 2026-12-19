@@ -174,6 +174,7 @@ authors = ["LingXi Code Contributors"]
 repository = "https://github.com/lingxi-coder/harness-runtime"
 
 [workspace.dependencies]
+unicode-width = "=0.2.0"
 rustix = "1.1.6"
 which = "8.0.7"
 opentelemetry-otlp = { version = "=0.31.1", default-features = false, features = ["trace", "metrics", "logs", "http-proto", "http-json", "reqwest-blocking-client", "grpc-tonic", "gzip-tonic", "tls-webpki-roots"] }

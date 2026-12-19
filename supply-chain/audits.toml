@@ -85,6 +85,12 @@ criteria = "safe-to-deploy"
 version = "1.1.0"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/gethostname-1.1.0.md (SHA-256 74956558b70b797324841f51472a10c2e2e0a94890ce96d5b559fde91b4f70f1); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Windows API errors or a hostname-change race can panic. Caller owns hostname privacy and semantics; rustix/windows-link are separate dependency audits."
 
+[[audits.http-body]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/http-body.md (SHA-256 336424f08db00a86d2f20ea80bf42d3c6c341172fca13826828de4394159862c). Pin projections checked against http 1.4.0. Size hints are advisory."
+
 [[audits.idna_adapter]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
