@@ -352,10 +352,82 @@ fn completed_result_keeps_exact_utf16_text_from_the_final_agent_row() {
         resumable: None,
     };
 
-    let result = build_completed_result(&[exact_text], &[], Some("end_turn"), "test-model", None);
+    let result = build_completed_result(
+        &fresh_subagent_ctx(),
+        &[exact_text],
+        &[],
+        Some("end_turn"),
+        "test-model",
+        None,
+    );
 
     assert_eq!(result.string_units("/text"), Some(vec![0xD800]));
     assert_eq!(result.string_units("/content/0/text"), Some(vec![0xD800]));
+}
+
+#[tokio::test]
+async fn memory_extraction_corrects_only_a_false_no_save_result_from_confirmed_writes() {
+    use lingxi_core::host::ToolInvoker;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let gate = Arc::new(memory::agent_tools::MemoryAgentToolInvoker::new(
+        CountingInvoker::new(),
+        path.clone(),
+    ));
+    let mut ctx = fresh_subagent_ctx();
+    ctx.tool_invoker = Some(gate.clone());
+    ctx.query_source_label = Some("extract_memories".into());
+    let completed = |ctx: &SubagentContext, text: &str, expected: &str| {
+        let blocks = [ContentBlock::Text {
+            text: text.into(),
+            citations: None,
+        }];
+        let result = build_completed_result(ctx, &[], &blocks, Some("end_turn"), "model", None);
+        assert_eq!(result.string_at("/text"), Some(expected));
+        assert_eq!(result.string_at("/content/0/text"), Some(expected));
+        assert_eq!(result.string_at("/stop_reason"), Some("end_turn"));
+    };
+    let nothing = "Nothing to save.";
+    completed(&ctx, nothing, nothing);
+    for (filename, expected) in [
+        ("../outside.md", nothing),
+        ("MEMORY.md", "updated the memory index"),
+        ("first.md", "saved 1 memory"),
+        ("first.md", "saved 1 memory"),
+        ("second.md", "saved 2 memories"),
+    ] {
+        let invocation = invocation_context_for_tool(
+            &ctx,
+            "Write",
+            &ToolUseId::new(),
+            MessageId::new(),
+            &[],
+            None,
+            "model",
+            None,
+            &ctx.allowed_tools,
+            None,
+        );
+        let result = gate
+            .invoke_detailed(
+                "Write",
+                test_projection(
+                    &serde_json::json!({"file_path": path.join(filename),"content":"fact"}),
+                ),
+                invocation,
+            )
+            .await;
+        assert_eq!(result.is_err(), filename == "../outside.md");
+        completed(&ctx, nothing, expected);
+    }
+    completed(&ctx, "  NOTHING TO SAVE\n", "saved 2 memories");
+    completed(
+        &ctx,
+        "Nothing to save. Other work failed.",
+        "Nothing to save. Other work failed.",
+    );
+    ctx.query_source_label = Some("auto_dream".into());
+    completed(&ctx, nothing, nothing);
 }
 
 #[test]
@@ -823,6 +895,39 @@ impl lingxi_core::host::ToolInvoker for ReadMediaInvoker {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[test]
+fn memory_worker_errors_preserve_source_text_and_validation_wrappers() {
+    use lingxi_core::host::tool_invoker::ToolInvokerError;
+    let mut ctx = fresh_subagent_ctx();
+    let missing = ToolInvokerError::Internal("File does not exist.".into());
+    assert_eq!(
+        tool_error_content(&ctx, "Read", &missing).string_at(""),
+        Some("Error: File does not exist.")
+    );
+    for label in ["extract_memories", "auto_dream"] {
+        ctx.query_source_label = Some(label.into());
+        assert_eq!(
+            tool_error_content(&ctx, "Read", &missing).string_at(""),
+            Some("File does not exist.")
+        );
+        let original = ToolInvokerError::InvalidInput("Error: from tool".into());
+        assert_eq!(
+            tool_error_content(&ctx, "Read", &original).string_at(""),
+            Some("Error: from tool")
+        );
+        let invalid = ToolInvokerError::Validation("invalid edit".into());
+        assert_eq!(
+            tool_error_content(&ctx, "Edit", &invalid).string_at(""),
+            Some("<tool_use_error>invalid edit</tool_use_error>")
+        );
+        let precondition = ToolInvokerError::InvalidInput("invalid edit".into());
+        assert_eq!(
+            tool_error_content(&ctx, "Edit", &precondition),
+            tool_error_content(&ctx, "Edit", &invalid)
+        );
     }
 }
 
@@ -5071,6 +5176,7 @@ async fn child_step_rewrite_threads_its_own_policy_and_prefix_into_nested_tools(
     ctx.prompt_policy = Some(initial.policy);
     ctx.prompt_state = Some(Arc::new(state));
     let wire = Arc::new(crate::memory_fork::MemoryForkProjection {
+        tool_results: None,
         tool_invoker: None,
         system_prompt_input: Some(lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput::custom_prompt(
             lingxi_llm_client::providers::anthropic::system_prompt::PromptText::from_string("native frozen prefix"),
@@ -7939,6 +8045,61 @@ async fn loop_truncated_tool_use_terminates_instead_of_looping() {
     );
     let result = one_completed(&evs);
     assert_eq!(result.string_at("/stop_reason"), Some("max_tokens"));
+}
+
+#[tokio::test]
+async fn memory_forks_settle_provider_400_as_an_assistant_error_only() {
+    use llm_runtime::LlmError;
+    for (source, provider, status, settled) in [
+        ("extract_memories", true, 400, true),
+        ("auto_dream", true, 400, true),
+        ("auto_dream", false, 400, false),
+        ("auto_dream", true, 422, false),
+        ("agent", true, 400, false),
+    ] {
+        let message = format!("{status} Fixture error");
+        let mut error = LlmError::InvalidRequest {
+            message: message.clone(),
+        };
+        if provider {
+            error = LlmError::ProviderErrorText {
+                source: Box::new(error),
+                text: lingxi_llm_client::protocol::ProviderErrorText::new(
+                    message.clone(),
+                    message.encode_utf16().collect(),
+                )
+                .unwrap(),
+                native_anthropic_facts: None,
+            };
+        }
+        let mut ctx = loop_ctx(MockSubagentApiClient::new(vec![Err(error)]), None, 4);
+        ctx.query_source_label = Some(source.into());
+        ctx.memory_fork_wire = Some(Arc::new(crate::memory_fork::MemoryForkProjection {
+            tool_results: None,
+            tool_invoker: None,
+            system_prompt_input: None,
+            tools: Vec::new(),
+            typed_attachment_ids: Default::default(),
+            task_deliveries: Default::default(),
+            model_source: None,
+        }));
+        let (_tx, event_rx) = mpsc::channel(8);
+        let (out_tx, out_rx) = mpsc::channel(16);
+        run_subagent(ctx, event_rx, out_tx).await;
+        let events = drain(out_rx).await;
+        if settled {
+            let result = one_completed(&events);
+            assert_eq!(result.string_at("/stop_reason"), Some("api_error"));
+            assert_eq!(
+                result.string_at("/text"),
+                Some("API Error: 400 Fixture error")
+            );
+        } else {
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, SubagentEvent::Failed { .. })));
+        }
+    }
 }
 
 #[tokio::test]
@@ -12578,6 +12739,7 @@ async fn memory_fork_wire_survives_refusal_fallback_without_overriding_fallback_
     ctx.refusal_fallback_chain = vec!["fallback-model".into()];
     ctx.query_source_label = Some("auto_dream".into());
     ctx.memory_fork_wire = Some(Arc::new(crate::memory_fork::MemoryForkProjection {
+        tool_results: None,
         tool_invoker: None,
         system_prompt_input: Some(lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput::custom_prompt(
             lingxi_llm_client::providers::anthropic::system_prompt::PromptText::from_string("frozen memory prefix"),
@@ -12654,6 +12816,7 @@ async fn memory_fork_fallback_rebinds_source_wire_when_prompt_bundle_changes() {
     ctx.prompt_policy = Some(initial.policy);
     ctx.prompt_state = Some(Arc::new(state));
     let wire = Arc::new(crate::memory_fork::MemoryForkProjection {
+        tool_results: None,
         tool_invoker: None,
         system_prompt_input: Some(lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput::custom_prompt(
             lingxi_llm_client::providers::anthropic::system_prompt::PromptText::from_string("native frozen memory prefix"),
@@ -14578,7 +14741,7 @@ impl tool_api::Tool for NestedToolEffectsProbe {
                 verbose: context.options.verbose,
                 custom_system_prompt: context.options.custom_system_prompt.clone(),
                 append_system_prompt: context.options.append_system_prompt.clone(),
-                messages: context.messages.clone(),
+                messages: context.messages.to_vec(),
             });
 
         match self.name {

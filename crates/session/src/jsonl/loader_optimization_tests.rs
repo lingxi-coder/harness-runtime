@@ -499,6 +499,7 @@ fn catalog_cache_replaces_revisions_and_enforces_owned_byte_budget() {
         target_cwds: vec!["/workspace".into()],
     };
     let entry = |revision, title_size| CatalogCacheEntry {
+        index: None,
         revision: CatalogCacheRevision {
             source: CatalogSourceRevision {
                 len: revision,
@@ -528,6 +529,18 @@ fn catalog_cache_replaces_revisions_and_enforces_owned_byte_budget() {
         }),
     };
     let mut cache = CatalogCache::default();
+    let mut indexed = entry(0, 64);
+    indexed.index = catalog_index::parse(&indexed_source(Uuid::new_v4()), true, None, None)
+        .index
+        .map(Arc::new);
+    cache.insert(key.clone(), indexed);
+    let plain_bytes = catalog_entry_bytes(&key, &entry(0, 64));
+    assert!(cache.index_bytes > 0);
+    assert_eq!(cache.retained_bytes, plain_bytes + cache.index_bytes);
+    cache.make_room(CATALOG_CACHE_BYTES - plain_bytes);
+    assert_eq!(cache.retained_bytes, plain_bytes);
+    assert_eq!(cache.index_bytes, 0);
+    assert!(cache.entries[&key].index.is_none());
     for revision in 0..512 {
         cache.insert(key.clone(), entry(revision, 64));
     }
@@ -942,4 +955,343 @@ async fn alias_variants_preserve_first_matching_admission_order_for_uuid_ties() 
     );
     assert_eq!(read_counts().lock().unwrap()[&first_path], 1);
     assert_eq!(read_counts().lock().unwrap()[&second_path], 1);
+}
+
+fn chain_row(session: Uuid, n: u128) -> Value {
+    let kind = if n % 2 == 1 { "user" } else { "assistant" };
+    json!({
+        "type":kind, "uuid":Uuid::from_u128(n), "parentUuid":(n>1).then(||Uuid::from_u128(n-1)),
+        "sessionId":session, "cwd":"/work", "timestamp":format!("2026-01-01T00:00:{:02}Z",n%60),
+        "message":{"role":kind,"content":[{"type":"text","text":format!("turn {n}")}]}
+    })
+}
+
+fn indexed_source(session: Uuid) -> String {
+    use std::fmt::Write;
+    let header = json!({"type":"fixed-session-mode","sessionId":session,"sessionMode":"code","instructionEpoch":0});
+    let mut content = format!("{header}\n");
+    for n in 1..=32 {
+        let mut row = chain_row(session, n);
+        match n {
+            1 => row["isMeta"] = json!(true),
+            3 => {
+                row["message"]["content"] =
+                    json!([{"type":"tool_result","content":"x".repeat(65536)}])
+            }
+            5 => row["message"]["content"] = json!("<command-name>/help</command-name>"),
+            8 => row["modelProfile"] = json!("work"),
+            14 => row["message"]["model"] = json!("real-model"),
+            16 => row["message"]["model"] = json!("<synthetic>"),
+            17 => row["message"]["content"] = json!("<tick>"),
+            19 => row["message"]["content"] = json!("中".repeat(22000)),
+            _ => {}
+        }
+        writeln!(content, "  {row}\r").unwrap();
+        if n == 12 {
+            let relocation = json!({"type":"relocated","sessionId":session,"relocatedCwd":"/new"});
+            let link = json!({"type":"pr-link","sessionId":session,"prNumber":42});
+            writeln!(content, "{relocation}\n{link}").unwrap();
+        }
+    }
+    content
+}
+
+fn full_reference(content: &str) -> catalog_index::CatalogParse {
+    catalog_index::CatalogParse {
+        loaded: route_lines(content),
+        omitted_visible: 0,
+        index: None,
+    }
+}
+
+fn projected_row(
+    id: Uuid,
+    content: &str,
+    parsed: catalog_index::CatalogParse,
+    sdk: bool,
+) -> Option<SessionMetadata> {
+    let candidate = CatalogCandidate {
+        uuid: id,
+        path: PathBuf::from(format!("/projects/-work/{id}.jsonl")),
+        stem: id.to_string(),
+        file_created: SystemTime::UNIX_EPOCH,
+        file_modified: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000_000),
+        cache_revision: None,
+        alias_capture: None,
+    };
+    let mut skipped = 0;
+    let mut row = enrich_candidate_from_loaded(
+        candidate,
+        SessionMode::Code,
+        parsed.loaded,
+        sdk,
+        &[],
+        &mut scoped_cwd_from_source(content),
+        &mut skipped,
+    )
+    .unwrap();
+    assert_eq!(skipped, 0);
+    if let Some(row) = &mut row {
+        row.message_count += parsed.omitted_visible;
+    }
+    row
+}
+
+#[test]
+fn append_index_matches_complete_catalog_across_successive_revisions() {
+    use std::fmt::Write;
+    let id = Uuid::new_v4();
+    let mut source = indexed_source(id);
+    let mut prior = catalog_index::parse(&source, true, None, None)
+        .index
+        .unwrap();
+    let mut synthetic = chain_row(id, 34);
+    synthetic["message"]["model"] = json!("<synthetic>");
+    synthetic["modelProfile"] = json!("invalid profile");
+    let mut system = chain_row(id, 35);
+    system["type"] = json!("system");
+    for (suffix, title) in [
+        (
+            json!({"type":"last-prompt","leafUuid":Uuid::from_u128(10)}),
+            "turn 7",
+        ),
+        (
+            json!({"type":"summary","leafUuid":Uuid::from_u128(32),"summary":"tip"}),
+            "tip",
+        ),
+        (chain_row(id, 33), "turn 7"),
+        (synthetic, "turn 7"),
+        (system, "turn 7"),
+        (
+            json!({"type":"ai-title","sessionId":id,"aiTitle":"AI"}),
+            "AI",
+        ),
+        (
+            json!({"type":"custom-title","sessionId":id,"customTitle":"(session)"}),
+            "Autonomous session",
+        ),
+        (
+            json!({"type":"custom-title","sessionId":id,"customTitle":"renamed"}),
+            "renamed",
+        ),
+        (
+            json!({"type":"agent-name","sessionId":id,"agentName":"Agent"}),
+            "Agent",
+        ),
+        (
+            json!({"type":"relocated","sessionId":id,"relocatedCwd":"/again"}),
+            "Agent",
+        ),
+    ] {
+        writeln!(source, "{suffix}").unwrap();
+        let mut parsed = catalog_index::parse(&source, true, Some(&prior), None);
+        assert!(parsed.loaded.messages_in_order.len() <= 10);
+        assert!(parsed.omitted_visible >= 20);
+        prior = parsed.index.take().unwrap();
+        let row = projected_row(id, &source, parsed, false).unwrap();
+        let full = full_reference(&source);
+        assert_eq!(Some(&row), projected_row(id, &source, full, false).as_ref());
+        assert_eq!(row.title, title);
+        assert_eq!(row.pr_number, Some(42));
+        assert_eq!(row.resume_model.as_deref(), Some("real-model"));
+        assert_eq!(
+            row.workspace_path.as_deref(),
+            Some(if suffix["type"] == "relocated" {
+                "/again"
+            } else {
+                "/new"
+            })
+        );
+    }
+}
+
+#[test]
+fn append_index_rejects_rewrites_branches_and_incomplete_rows() {
+    let id = Uuid::new_v4();
+    let source = indexed_source(id);
+    let index = catalog_index::parse(&source, true, None, None)
+        .index
+        .unwrap();
+    let mut branch = chain_row(id, 33);
+    branch["parentUuid"] = json!(Uuid::from_u128(10));
+    let mut duplicate = chain_row(id, 33);
+    duplicate["uuid"] = json!(Uuid::from_u128(10));
+    let mut compact = chain_row(id, 33);
+    compact["type"] = json!("system");
+    compact["subtype"] = json!("compact_boundary");
+    let mut side = chain_row(id, 33);
+    side["isSidechain"] = json!(true);
+    let checkpoint = json!({"type":"last-prompt","explicit":true,"leafUuid":Uuid::from_u128(10)});
+    let next = chain_row(id, 33);
+    for changed in [
+        format!("{}{next}\n", source.replace("turn 7", "edited")),
+        format!("{source}{branch}\n"),
+        format!("{source}{duplicate}\n"),
+        format!("{source}{side}\n"),
+        format!("{source}{compact}\n"),
+        format!("{source}{checkpoint}\n"),
+        format!("{source}bad row\n"),
+        format!("{source}{next}"),
+        source
+            .lines()
+            .take(10)
+            .map(|line| format!("{line}\n"))
+            .collect(),
+    ] {
+        let parsed = catalog_index::parse(&changed, true, Some(&index), None);
+        assert_eq!(parsed.omitted_visible, 0);
+        let full = full_reference(&changed);
+        assert_eq!(
+            parsed.loaded.messages_in_order.len(),
+            full.loaded.messages_in_order.len()
+        );
+        assert_eq!(
+            projected_row(id, &changed, parsed, false),
+            projected_row(id, &changed, full, false)
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_append_rechecks_access_mode_and_authoritative_workspace() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let cwd = temp.path().join("work-one");
+    let foreign = temp.path().join("work_one");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&foreign).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let dir = project_dir_for_cwd(&home, cwd);
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = Uuid::new_v4();
+    let path = dir.join(format!("{id}.jsonl"));
+    let source = indexed_source(id)
+        .replace("\"/work\"", &json!(foreign).to_string())
+        .replace("\"/new\"", &json!(cwd).to_string());
+    std::fs::write(&path, &source).unwrap();
+    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let list = || list_recent_sessions_with_diagnostics(&home, cwd, 10, fs.clone());
+    let initial = list().await.unwrap();
+    assert_eq!(initial.sessions[0].workspace_path.as_deref(), Some(cwd));
+    assert_eq!(list().await.unwrap(), initial);
+    let mut out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(out, "{}", chain_row(id, 33)).unwrap();
+    for fault in [
+        CatalogReadFault::PermissionDenied,
+        CatalogReadFault::FullReadOnly,
+    ] {
+        let _guard = ReadFaultGuard::new(&path, fault);
+        assert!(matches!(list().await, Err(LoaderError::Io { .. })));
+    }
+    let changed = list().await.unwrap();
+    assert_eq!(
+        changed.sessions[0].message_count,
+        initial.sessions[0].message_count + 1
+    );
+    {
+        let _guard = ReadFaultGuard::new(&path, CatalogReadFault::UnsupportedPrefix);
+        assert_eq!(list().await.unwrap(), changed);
+    }
+    writeln!(out, "{}", source.lines().next().unwrap()).unwrap();
+    assert!(matches!(list().await, Err(LoaderError::Io { .. })));
+}
+
+#[test]
+fn append_index_keeps_visibility_and_does_not_promote_an_empty_anchor() {
+    let id = Uuid::new_v4();
+    let source = indexed_source(id);
+    let next = chain_row(id, 33);
+    for (source, sdk_visible) in [
+        (source.replace("/help", "/loop"), true),
+        (
+            source.replacen(
+                "\"isMeta\":true",
+                "\"isMeta\":true,\"sessionKind\":\"daemon\"",
+                1,
+            ),
+            false,
+        ),
+    ] {
+        let index = catalog_index::parse(&source, true, None, None)
+            .index
+            .unwrap();
+        let source = format!("{source}{next}\n");
+        for sdk in [false, true] {
+            let parsed = catalog_index::parse(&source, true, Some(&index), None);
+            assert!(parsed.omitted_visible > 0);
+            assert_eq!(
+                projected_row(id, &source, parsed, sdk).is_some(),
+                sdk && sdk_visible
+            );
+        }
+    }
+    let padding = json!({"type":"tag","tag":"x".repeat(65536),"sessionId":id});
+    let draft = json!({"type":"custom-title","sessionId":id,"customTitle":"draft","mobileEmptySession":1,"cwd":"/work"});
+    let source = format!("{padding}\n{draft}\n");
+    let parsed = catalog_index::parse(&source, true, None, None);
+    assert!(parsed.index.is_none());
+    assert_eq!(
+        projected_row(id, &source, parsed, false)
+            .unwrap()
+            .message_count,
+        0
+    );
+    let revoke = json!({"type":"custom-title","sessionId":id,"customTitle":"revoked"});
+    let source = format!("{source}{revoke}\n");
+    let parsed = catalog_index::parse(&source, true, None, None);
+    assert!(projected_row(id, &source, parsed, false).is_none());
+}
+
+#[test]
+fn catalog_uses_exact_prompt_units_without_replay_bookkeeping() {
+    let id = Uuid::new_v4();
+    let source = indexed_source(id).replace("turn 7", r"hello\ud800world");
+    let full = full_reference(&source);
+    assert!(!full.loaded.utf16_by_uuid.is_empty());
+    let mut first = catalog_index::parse(&source, true, None, None);
+    assert!(first.loaded.utf16_by_uuid.is_empty());
+    let index = first.index.take().unwrap();
+    assert_eq!(
+        projected_row(id, &source, first, false),
+        projected_row(id, &source, full, false)
+    );
+    let source = format!("{source}{}\n", chain_row(id, 33));
+    let appended = catalog_index::parse(&source, true, Some(&index), None);
+    assert!(appended.omitted_visible > 0);
+    assert_eq!(
+        projected_row(id, &source, appended, false),
+        projected_row(id, &source, full_reference(&source), false)
+    );
+}
+
+#[tokio::test]
+async fn unconfirmed_foreign_head_cannot_hide_a_recovered_uuid() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let cwd = base.join("work+one");
+    let other = base.join("work-one");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let dir = project_dir_for_cwd(&home, cwd);
+    let recovered = home.join("projects/recovered");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&recovered).unwrap();
+    let (id, expected) = write_session(&recovered, cwd);
+    filetime::set_file_mtime(&expected, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+    let foreign = indexed_source(id)
+        .replace("\"/work\"", &json!(other).to_string())
+        .replace("\"/new\"", &json!(other).to_string());
+    std::fs::write(dir.join(format!("{id}.jsonl")), foreign).unwrap();
+    let fs = Arc::new(PosixFileSystem::new(base));
+    let rows = list_recent_sessions_with_diagnostics(&home, cwd, 10, fs)
+        .await
+        .unwrap();
+    assert_eq!(rows.sessions.len(), 1);
+    assert_eq!(rows.sessions[0].path, expected);
 }

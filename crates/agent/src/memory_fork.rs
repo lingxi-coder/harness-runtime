@@ -11,6 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
+mod results;
+pub use results::MemoryToolResults;
+
 pub use lingxi_core::host::memory_tool_scope::{
     current_memory_settlement as current_settlement, with_memory_settlement as with_settlement,
     MemoryForkLease, MemoryForkSettlement,
@@ -19,6 +22,8 @@ pub use lingxi_core::host::memory_tool_scope::{
 /// Source-backed request facts that flattening the rendered system text loses.
 #[derive(Clone)]
 pub struct MemoryForkProjection {
+    /// Installed at spawn, never on the shared parent snapshot.
+    pub tool_results: Option<Arc<MemoryToolResults>>,
     /// Host-only private file-tool state frozen with the inherited history.
     /// This capability is never serialized into the provider request.
     pub tool_invoker: Option<Arc<dyn lingxi_core::host::ToolInvoker>>,
@@ -35,6 +40,30 @@ pub struct MemoryForkProjection {
 }
 
 impl MemoryForkProjection {
+    /// Keep the parent's frozen set intact. The new row belongs only to
+    /// this worker and must target the call that actually emitted it.
+    pub(crate) fn record_index_notices(
+        wire: &mut Arc<Self>,
+        tool_use_id: &str,
+        rows: &[lingxi_core::types::ConversationMessage],
+    ) {
+        for row in rows {
+            if let lingxi_core::types::ConversationMessage::User {
+                id,
+                is_meta: true,
+                origin: Some(origin),
+                ..
+            } = row
+            {
+                if origin.string_at("/type") == Some("memory_index_notice")
+                    && origin.string_at("/toolUseID") == Some(tool_use_id)
+                {
+                    Arc::make_mut(wire).typed_attachment_ids.insert(*id);
+                }
+            }
+        }
+    }
+
     /// Keep source bytes for the same selected prompt bundle. A route into a
     /// different bundle must use its freshly rendered system and tool schemas.
     pub(crate) fn rebind_for_route(
@@ -79,6 +108,7 @@ impl MemoryForkProjection {
     #[must_use]
     pub fn from_cache_params(params: &sidequery::CacheSafeParams) -> Self {
         Self {
+            tool_results: None,
             tool_invoker: None,
             system_prompt_input: params.system_prompt_input.clone(),
             tools: params.tools.clone(),
@@ -123,9 +153,44 @@ pub(crate) fn current_wire_snapshot() -> Option<Arc<MemoryForkProjection>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn memory_index_notice_belongs_to_the_emitting_fork_and_call_only() {
+        use lingxi_core::types::ConversationMessage;
+        let inherited = MessageId::new();
+        let parent = Arc::new(MemoryForkProjection {
+            tool_results: None,
+            tool_invoker: None,
+            system_prompt_input: None,
+            tools: Vec::new(),
+            typed_attachment_ids: HashSet::from([inherited]),
+            task_deliveries: HashMap::new(),
+            model_source: None,
+        });
+        let mut fork = Arc::clone(&parent);
+        let row = ConversationMessage::user_meta_js_utf16(
+            MessageId::new(),
+            "cap".into(),
+            "cap".encode_utf16().collect(),
+        )
+        .with_origin(
+            Utf16JsonProjection::parse(r#"{"type":"memory_index_notice","toolUseID":"worker"}"#)
+                .unwrap(),
+        );
+        let rows = std::slice::from_ref(&row);
+        MemoryForkProjection::record_index_notices(&mut fork, "other", rows);
+        assert!(Arc::ptr_eq(&parent, &fork));
+        MemoryForkProjection::record_index_notices(&mut fork, "worker", rows);
+        assert_eq!(parent.typed_attachment_ids, HashSet::from([inherited]));
+        assert_eq!(
+            fork.typed_attachment_ids,
+            HashSet::from([inherited, row.id()])
+        );
+    }
+
     #[tokio::test]
     async fn wire_scope_is_explicit_and_does_not_leak_to_an_unrelated_worker() {
         let snapshot = Arc::new(MemoryForkProjection {
+            tool_results: None,
             tool_invoker: None,
             system_prompt_input: None,
             tools: Vec::new(),

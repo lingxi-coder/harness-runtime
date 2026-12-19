@@ -2458,7 +2458,7 @@ impl hooks::mods::ModSessionContext for ConversationOrchestrator {
                 custom_system_prompt: self.config.system_prompt_override.clone(),
                 append_system_prompt: None,
             },
-            messages,
+            messages: messages.into(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: Some(self.conversation_profile().await),
@@ -3927,7 +3927,7 @@ pub(crate) async fn dispatch_tool_uses_tracked_deferred(
 #[derive(Debug, Clone)]
 pub(crate) struct ToolUseDispatchFacts {
     pub(crate) native_query_depth: u32,
-    pub(crate) query_history: std::sync::Arc<[ConversationMessage]>,
+    pub(crate) query_history: tool_api::context::RequestHistory,
     pub(crate) assistant_message: ConversationMessage,
     pub(crate) same_turn_tool_uses: Vec<ContentBlock>,
     pub(crate) native_auto_classifier_verdict:
@@ -4068,8 +4068,8 @@ mod dispatch_facts_tests {
         ));
         assert_eq!(first.same_turn_tool_uses.len(), 0);
         assert_eq!(second.same_turn_tool_uses.len(), 1);
-        let mut physical_context_messages = first.query_history.to_vec();
-        physical_context_messages.push(ConversationMessage::user(
+        let mut physical_context_messages = first.query_history;
+        std::sync::Arc::make_mut(&mut physical_context_messages).push(ConversationMessage::user(
             MessageId::new(),
             "consent".into(),
         ));
@@ -4501,8 +4501,9 @@ fn main_thread_fork_effort(orch: &ConversationOrchestrator) -> Option<serde_json
 
 pub(crate) async fn streaming_tool_context_base(
     orch: &ConversationOrchestrator,
-    messages: Vec<ConversationMessage>,
+    messages: impl Into<tool_api::context::RequestHistory>,
 ) -> ToolUseContext {
+    let messages = messages.into();
     let prompt_policy = orch.current_prompt_policy().await.ok();
     let (main_loop_model, model_profile) = match prompt_policy.as_ref() {
         Some(policy) => (
@@ -4695,8 +4696,8 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
             Some(room) => Some(room.clone()),
             None => {
                 let messages = match dispatch_facts.as_ref() {
-                    Some(facts) => facts.query_history.to_vec(),
-                    None => orch.session.lock().await.model_context_history(),
+                    Some(facts) => facts.query_history.clone(),
+                    None => orch.session.lock().await.model_context_history().into(),
                 };
                 read_context_room_for_query(orch, &model, profile.as_deref(), &messages).await
             }
@@ -6120,17 +6121,14 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // Build the per-call physical context from the frozen request history,
         // then overlay call identity/siblings/cancellation on the actor's fixed
         // shared base. Context modifiers are folded only over that shared base.
-        let messages = {
-            let session = orch.session.lock().await;
-            tool_dispatch_facts.as_ref().map_or_else(
-                || session.model_context_history(),
-                |facts| facts.query_history.to_vec(),
-            )
+        let messages = match &tool_dispatch_facts {
+            Some(facts) => facts.query_history.clone(),
+            None => orch.session.lock().await.model_context_history().into(),
         };
         let mut ctx = streaming_tool_context_base(orch, messages).await;
         ctx.options.read_context_room = read_context_room.clone();
         if let Some(consent) = permission_consent.as_ref() {
-            ctx.messages
+            std::sync::Arc::make_mut(&mut ctx.messages)
                 .push(ConversationMessage::user(MessageId::new(), consent.clone()));
         }
         ctx.tool_use_id = Some(tool_use_id.clone());
@@ -8541,9 +8539,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         #[allow(clippy::cast_possible_truncation)]
         let post_dur_ms = post_started.elapsed().as_millis() as u64;
         let mut post_additional_contexts = post_agg.additional_contexts.clone();
-        if let Some(notice) =
-            memdir_index_notice_for_tool(orch, name, &effective_input, is_error).await
-        {
+        let index_notice =
+            memdir_index_notice_for_tool(orch, name, &effective_input, is_error).await;
+        let has_index_notice = index_notice.is_some();
+        if let Some(notice) = index_notice {
             if let Some(bus) = orch.model_runtime.analytics_bus.as_ref() {
                 let mut metadata = telemetry::LogEventMetadata::new();
                 metadata.insert(
@@ -8723,11 +8722,16 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             );
             // `user_meta`: the rendering is `zr({isMeta:true})` and is
             // ephemeral — the attachment line above is the on-disk record.
-            let message = ConversationMessage::user_meta_js_utf16(
+            let mut message = ConversationMessage::user_meta_js_utf16(
                 MessageId::new(),
                 wrapped.display,
                 wrapped.utf16_code_units,
             );
+            if has_index_notice {
+                message = message.with_origin(crate::prompt::memory_update::index_notice_origin(
+                    tool_use_id.as_str(),
+                ));
+            }
             register_mod_persisted_attachment_if_visible(
                 orch,
                 &message,

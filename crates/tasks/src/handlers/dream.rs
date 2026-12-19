@@ -418,6 +418,14 @@ impl Task for DreamHandler {
                     std::path::PathBuf::from(&context.memory_directory),
                 )
                 .with_shell(shell)
+                .with_dream_review(
+                    request
+                        .parent_permission_mode
+                        .clone()
+                        .or_else(|| self.tool_invoker.permission_mode())
+                        .as_deref()
+                        == Some("auto"),
+                )
                 .with_read_directory(std::path::PathBuf::from(&context.transcript_directory)),
             )
         });
@@ -507,7 +515,24 @@ impl Task for DreamHandler {
                 // the subagent result (mirrors local_bash / local_agent). The
                 // shared `TaskStatusSink` has no token-usage method, so token usage
                 // is surfaced by spooling a `<usage><total_tokens>…` footer.
+                // Do not acknowledge a claimed cleanup or a turn-limit exit
+                // while the worker's own index changes are still inconsistent.
+                let unresolved = if matches!(&result, Ok(SubagentResult::Completed { .. })) {
+                    match worker_tool_gate.as_ref() {
+                        Some(gate) => gate.dream_index_issues().await,
+                        None => None,
+                    }
+                } else {
+                    None
+                };
                 let (payload, status) = match &result {
+                    Ok(SubagentResult::Completed { .. }) if unresolved.is_some() => (
+                        format!(
+                            "Dream left unresolved memory changes. {}",
+                            unresolved.unwrap_or_default()
+                        ),
+                        TaskStatus::Failed,
+                    ),
                     Ok(SubagentResult::Completed { content, usage, .. }) => {
                         let body = content
                             .to_pretty_json_string()
@@ -1409,6 +1434,62 @@ mod tests {
             statuses_before,
             "late kill is a no-op after completion wins"
         );
+    }
+
+    #[tokio::test]
+    async fn auto_dream_cannot_report_success_when_pruning_left_a_broken_index() {
+        let fs: Arc<dyn FileSystem> = Arc::new(InMemoryFs::new());
+        let seed = MockSpawner::new(CannedResult::Completed(json!("seed"), 0));
+        let (_seed_dir, seed_mgr) = make_output_manager(fs.clone());
+        let seed_sink = Arc::new(RecordingSink::default());
+        make_handler(seed.clone(), seed_mgr, seed_sink.clone())
+            .spawn(dream_input("seed"), make_ctx(fs.clone()))
+            .await
+            .unwrap();
+        assert_eq!(await_terminal(&seed_sink).await, TaskStatus::Completed);
+        for (mode, expected) in [
+            ("auto", TaskStatus::Failed),
+            ("default", TaskStatus::Completed),
+        ] {
+            let memory = tempdir().unwrap();
+            let root = memory.path().canonicalize().unwrap();
+            let path = root.join("retired.md");
+            std::fs::write(&path, "stale").unwrap();
+            std::fs::write(root.join("MEMORY.md"), "- [old](retired.md)").unwrap();
+            let mut template = seed.request().unwrap();
+            template.parent_permission_mode = Some(mode.to_owned());
+            let mut input = dream_input("");
+            let TaskSpawnInput::Dream {
+                context,
+                fork_request,
+                ..
+            } = &mut input
+            else {
+                unreachable!()
+            };
+            *fork_request = Some(Box::new(template));
+            context.as_mut().unwrap().memory_directory = root.to_string_lossy().into_owned();
+            let (_dir, mgr) = make_output_manager(fs.clone());
+            let sink = Arc::new(RecordingSink::default());
+            let handler = make_handler(
+                MockSpawner::new(CannedResult::Pruned(path.clone())),
+                mgr,
+                sink.clone(),
+            );
+            handler.spawn(input, make_ctx(fs.clone())).await.unwrap();
+            let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Some(status) = sink.last_status().filter(|status| status.is_terminal()) {
+                        break status;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(status, expected);
+            assert!(!path.exists());
+        }
     }
 
     #[tokio::test]

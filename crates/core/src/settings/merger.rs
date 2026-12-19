@@ -3270,6 +3270,8 @@ mod tests {
             (json!({"lower": 100000}), json!({"upper": 200000})),
             // `skillOverrides` is a record whose values are a string enum.
             (json!({"lower": "on"}), json!({"upper": "off"})),
+            // `compactTokenLimits` maps provider/model keys to positive integers.
+            (json!({"one/shared": 42000}), json!({"two/shared": 65000})),
         ];
 
         // Whether `{field: value}` survives a `SettingsJson` round trip

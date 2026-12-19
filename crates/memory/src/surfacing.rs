@@ -78,14 +78,10 @@ const IDX0_PREAMBLE: &str =
 /// blank line when `age_days > 1` (1:1 with `h6n` → `r6r`).
 fn header_for(memory: &SurfacedMemory) -> String {
     let path = memory.path.display();
-    if memory.age_days > 1 {
-        format!(
-            "This memory is {age} days old. Memories are point-in-time \
-             observations, not live state \u{2014} claims about code behavior or \
-             file:line citations may be outdated. Verify against current code \
-             before asserting as fact.\n\nMemory: {path}:",
-            age = memory.age_days,
-        )
+    if let Some(warning) =
+        lingxi_core::host::instruction_announcements::memory_age_warning(memory.age_days)
+    {
+        format!("{warning}\n\nMemory: {path}:")
     } else {
         format!("Memory: {path}:")
     }

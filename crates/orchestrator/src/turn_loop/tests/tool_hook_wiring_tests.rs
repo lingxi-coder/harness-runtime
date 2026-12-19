@@ -365,7 +365,7 @@ struct SeamTool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CapturedToolContext {
-    messages: Vec<ConversationMessage>,
+    messages: tool_api::context::RequestHistory,
     assistant_message: Option<ConversationMessage>,
     same_turn_tool_uses: Vec<ContentBlock>,
 }
@@ -753,17 +753,20 @@ async fn physical_request_history_and_raw_row_facts_reach_the_tool_context() {
     // the outbound history. The session history deliberately contains a
     // different marker; dispatch must use the captured request facts instead
     // of rereading that mutable session state.
-    let ptl_request_history = vec![ConversationMessage::user(
+    let ptl_request_history: tool_api::context::RequestHistory = vec![ConversationMessage::user(
         MessageId::new(),
         "history after prompt-too-long rewrite".into(),
-    )];
-    let turn_step_input_history = vec![ConversationMessage::user(
-        MessageId::new(),
-        "original turn.step input before PTL rewrite".into(),
-    )];
+    )]
+    .into();
+    let turn_step_input_history: tool_api::context::RequestHistory =
+        vec![ConversationMessage::user(
+            MessageId::new(),
+            "original turn.step input before PTL rewrite".into(),
+        )]
+        .into();
     let (captured_request_history, history_source) = super::select_visible_response_request_history(
         "physical-response-id",
-        std::iter::once(("physical-response-id", ptl_request_history.as_slice())),
+        std::iter::once(("physical-response-id", &ptl_request_history)),
         true,
         &turn_step_input_history,
         Some(super::mod_batched_step::RequestHistorySource::PhysicalRequest),
@@ -775,13 +778,20 @@ async fn physical_request_history_and_raw_row_facts_reach_the_tool_context() {
     );
     let (synthetic_history, synthetic_source) = super::select_visible_response_request_history(
         "synthetic-mod-response-id",
-        std::iter::empty::<(&str, &[ConversationMessage])>(),
+        std::iter::empty(),
         true,
         &turn_step_input_history,
         Some(super::mod_batched_step::RequestHistorySource::TurnStepInputForSyntheticResponse),
         &turn_step_input_history,
     );
-    assert_eq!(synthetic_history, turn_step_input_history);
+    assert!(std::sync::Arc::ptr_eq(
+        &synthetic_history,
+        &turn_step_input_history
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &captured_request_history,
+        &ptl_request_history
+    ));
     assert_eq!(
         synthetic_source,
         super::mod_batched_step::RequestHistorySource::TurnStepInputForSyntheticResponse
@@ -860,7 +870,7 @@ async fn physical_request_history_and_raw_row_facts_reach_the_tool_context() {
         Some(assistant_id),
         Some(super::tool_dispatch::ToolUseDispatchFacts {
             native_query_depth: 0,
-            query_history: captured_request_history.clone().into(),
+            query_history: captured_request_history.clone(),
             assistant_message: raw_assistant_row.clone(),
             same_turn_tool_uses: vec![prior_tool.clone()],
             native_auto_classifier_verdict: None,
@@ -874,6 +884,11 @@ async fn physical_request_history_and_raw_row_facts_reach_the_tool_context() {
     .await
     .expect("tool dispatch should succeed");
 
+    assert!(seen_context
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|ctx| std::sync::Arc::ptr_eq(&ctx.messages, &ptl_request_history)));
     assert_eq!(
         seen_context.lock().unwrap().as_slice(),
         &[

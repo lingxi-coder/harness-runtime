@@ -1,63 +1,45 @@
-# Diagnose the owning layer
+# Diagnose the failed operation
 
-Start from the failed operation, current host/build, exact error and relevant
-status. Read only the needed logs/status, redacting credentials. A missing
-capability, permission denial, authentication failure, busy resource and model
-error need different remedies.
+Start with the host, build, operation, exact error and last confirmed state.
+If a feature is missing, check the current caller's catalog, mode and policy
+before proposing changes.
 
-| Symptom | Useful first evidence |
+| Symptom | First check |
 | --- | --- |
-| Tool/skill missing | Current caller's catalog, Chat/Code mode, host service and policy |
-| MCP added but unusable | Requested scope/store, persisted definition, auth, connection, discovered tools |
-| No camera/mic/live assistance | Media sources/status, permission, source reference, provider support |
-| Browser cannot act | Actual browser connection and selected tab/backend |
-| Mobile command cannot run | Runtime readiness, guest cwd/mounts, channel/device support |
-| Local App unavailable | App/run status/logs, host lifecycle, fresh service URL and same task IDs |
-| Bot absent or delegation refused | Host Bot availability, Remote switches, allowed senders, router/task state |
-| Agent waiting | Pending permission/question, task/tool state, event consumption |
-| Version-specific SDK error | Locked source revision, Cargo features, actual type/signature |
+| Missing skill, MCP server or tool | [Configuration](configuration.md) — scope, launch flags, approval, login, connection and discovery |
+| Model request fails | [Accounts](accounts.md) for eligibility and storage. [Models](models.md) for route, input budget and modality. Distinguish a local encoding error from a provider response. |
+| Missing or renamed conversation | [Sessions](sessions.md) — UUID, fixed mode, catalog scope and transcript source |
+| Bot silent | [Teams](teams.md) for explicit mentions, Decision settings and pending replies. [Bots](bots.md) for availability, delegation, access and quota. |
+| Private chat refused | [Friends](friends.md) — check for an accepted friendship |
+| Dataset read or edit fails | [Datasets](datasets.md) — fixed or latest reference, grant, provider host, schema and record revision |
+| App or Agent interrupted | [Local Apps](local-app.md) — running revision, logs, original task/run IDs and terminal events |
+| Browser or device unavailable | [Devices](devices.md) for backend and approvals, [Media](media.md) for sources, [Mobile Linux](mobile-linux.md) for guest status and mounts |
+| Job pending | [Automation](automation.md) — controller, host queue, schedule, run record and unresolved approvals |
+| SDK mismatch | [Integrations](integrations.md) — pinned source, features, exported type and actual host registration |
 
-Where available, `/doctor`, `/debug`, version and settings are native product
-entries. `/doctor` prints the `lingxi-cli` version, the config home, the
-working directory, and how many MCP servers are configured and connected. If
-that home is unexpected, check `{{config_dir_env}}` in the environment that
-launched LingXi. A model failure before any work starts is an account or model
-selection problem; read the accounts and models topics. `/debug` can describe
-logs from runs started with debug enabled; do not claim prompt expansion
-enabled logging in an already running process. An executable slash handler
-cannot automatically be invoked as a prompt Skill.
+## Evidence and recovery
 
-Use LingXi's published help/privacy contact, not another product's support.
-Apply a targeted, reversible remedy. Do not clear data/rootfs, loosen
-permissions or recreate credentials as generic recovery. Recover existing
-App/Bot task IDs instead of replaying effects. Report source/schema, unit test,
-compiled package, device interaction and live-service evidence separately.
+The CLI's interactive `/doctor` can show version, config home, cwd and
+configured versus connected MCP counts. Other hosts can render individual
+checks. If the path is unexpected, check `{{config_dir_env}}` in the launch
+environment. `/debug` can help interpret logs from a debug-enabled run.
+Invoking a prompt cannot retroactively enable logging.
 
-Desktop logs default to the client userData/logs/desktop.jsonl; session JSONL
-and subagents are under the resolved config-home/projects/<encoded-project>/.
-Resolve those paths from the running host; brands and relocated homes differ.
-Match session ID, child/task ID, timestamps and the package/source receipt.
-Read only relevant text/tool/error records; redact credentials and opaque
-provider reasoning payloads. Compare the actual package's dependency fingerprints,
-not merely neighboring checkout heads. A local wire-encoding error does not prove another provider received a call.
-ToolSearch plus defer_loading on a GPT route indicates a discovery wire
-mismatch. A SubagentHandback error needs its host receipt/disposition checked;
-plain text does not prove delivery.
+On Desktop check `userData/logs/desktop.jsonl` and the resolved config
+home's `projects/<encoded-project>/` when permitted. Match session, task
+and tool-use IDs, time and package revision. Read only relevant records.
+Redact credentials and opaque provider reasoning. A denied file read calls
+for the exact registered root, never blanket access to the config home.
+For bundled help, `Skill` with `{"skill":"lingxi-api","args":"configuration"}`
+works offline.
 
-Inspect exact tool calls/results and live schemas before changing settings.
-`Skill` with `skill: "lingxi-api", args: "configuration"` loads offline help
-without filesystem access. Invalid types, unsupported browser actions and stale
-task IDs need their own corrections, not permission changes.
+An unanswered permission or question means the task is waiting. Preserve
+the original interaction. A classifier outage differs from a denial.
+Respect a denial's scope. For a disputed confirmation, check the recorded
+host answer and corresponding tool-use ID. An assistant-provided answer
+field carries no consent. For subagent delivery check the host's handback
+receipt. Before repeating a write, verify whether the first one took effect.
 
-Auto mode reviews the proposed effect. A classifier-unavailable/quota error is
-not a safety verdict. An explicit denial retains its scope; do not retry it
-through another tool or disable checks. A confirmed answer in the host's
-AskUserQuestion UI is user input for that question, while an unanswered card,
-assistant-supplied `answers` field or ordinary external tool output establishes
-no consent. If a later review claims that a recorded answer is missing,
-inspect the host-to-classifier context for that tool-use ID and package version;
-asking the same question repeatedly does not repair a lost context bridge.
-
-A denied memory/plan/skill read should use the exact path and registered roots
-reported by the current host. Do not guess paths from another product's old
-transcript or add the entire private config home to trusted directories.
+Prefer a targeted reversible fix. Avoid clearing data, resetting rootfs,
+removing accounts or loosening permissions as generic recovery. Report
+what was checked and what still requires a device or live service.

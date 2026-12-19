@@ -1696,6 +1696,8 @@ pub(crate) struct MainThreadAgentState {
     /// `--system-prompt` (`overrideSystemPrompt`) is set. `None` for an agent
     /// that declares no prompt (the assembled default prompt is then used).
     pub(crate) system_prompt: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    /// The definition owns the scope. The active session owns its location.
+    pub(crate) memory: Option<lingxi_core::types::WritableScope>,
     /// The agent's `tools:` frontmatter policy (claude-code `agentDef.tools`).
     /// Filters the advertised main-loop tool pool via [`Self::build_wire_tools`]
     /// — the `HJ(agentDef,to,!1,!0)` port with `n=true`, which keeps everything
@@ -2343,6 +2345,16 @@ pub struct ConversationOrchestrator {
 }
 
 impl ConversationOrchestrator {
+    fn session_global_config_path(&self) -> Option<std::path::PathBuf> {
+        let home = self.config_home.as_ref()?;
+        if migrations::global_config::lingxi_config_home().as_ref() == Some(home) {
+            migrations::global_config::global_config_path()
+        } else {
+            // A custom/mobile config home must never consult the desktop user's ambient config.
+            Some(home.join(branding::GLOBAL_CONFIG_FILE))
+        }
+    }
+
     /// Put a finalized orchestrator behind its production Arc owner and bind
     /// the weak back-reference required by owned streaming dispatch.
     pub fn into_shared(this: Self) -> Arc<Self> {

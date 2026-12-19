@@ -399,7 +399,7 @@ async fn inline_preparation_and_reattach_reuse_the_same_precompaction_envelope()
         .contains("prepared instructions"));
     source.replace_body("instructions for the next query");
     orch.refresh_instruction_context(InstructionRefreshReason::Compaction);
-    let mut rebuilt = prepared.snapshot.clone();
+    let mut rebuilt = prepared.snapshot.to_vec();
     let mut turn_reminders = prepared.turn_reminders.clone();
     let mut guarded_async_hook_reminders = prepared.guarded_async_hook_reminders.clone();
     for after_compaction in [false, true] {

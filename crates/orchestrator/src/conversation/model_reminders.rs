@@ -6,6 +6,49 @@ use lingxi_core::types::{utf16_json::Utf16JsonProjection as Source, ContentBlock
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// The Chrome startup instructions assume the entire core set is accessible.
+fn browser_instructions(
+    tools: &[std::sync::Arc<dyn tool_api::Tool>],
+    deferred: bool,
+) -> Option<&'static str> {
+    const GUIDANCE: &str = include_str!("../prompt/browser_instructions_347.txt");
+    const SEARCH: &str = include_str!("../prompt/browser_search_347.txt");
+    let core = [
+        "tabs_context_mcp",
+        "navigate",
+        "computer",
+        "read_page",
+        "tabs_create_mcp",
+        "tabs_close_mcp",
+    ];
+    if !core.iter().all(|name| {
+        tools.iter().any(|tool| {
+            tool.mcp_tool_identity()
+                .is_some_and(|id| id.raw_tool_name == *name)
+                && tool
+                    .computer_control_owner()
+                    .is_some_and(|owner| owner.name() == "browser")
+                && tool.mcp_server_provenance().is_some_and(|p| {
+                    p.source == "builtin"
+                        && p.name
+                            .utf16_units()
+                            .iter()
+                            .copied()
+                            .eq("claude-in-chrome".encode_utf16())
+                })
+        })
+    }) {
+        return None;
+    }
+    if deferred && tools.iter().any(|tool| tool.name() == "ToolSearch") {
+        static WITH_SEARCH: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!("{SEARCH}\n\n{GUIDANCE}"));
+        Some(WITH_SEARCH.as_str())
+    } else {
+        Some(GUIDANCE)
+    }
+}
+
 fn source_text_block(units: Vec<u16>) -> ContentBlock {
     match String::from_utf16(&units) {
         Ok(text) => ContentBlock::Text {
@@ -606,27 +649,45 @@ impl ConversationOrchestrator {
     pub(crate) async fn mcp_instructions_prompt_ingress_attachment(
         &self,
     ) -> Option<crate::request_context::PromptIngressAttachment> {
-        let (mut names, current) = match self.mcp_registry.as_ref() {
+        let (mut names, mut current) = match self.mcp_registry.as_ref() {
             Some(registry) => registry.server_instruction_snapshot().await,
             None => (Vec::new(), Vec::new()),
         };
         // The host's Computer Use server runs in-process, so it has no external
         // MCP transport connection. Admit its builtin block from the registered
         // trusted owner/provenance, never from a model-visible FQN prefix.
-        if self.filtered_available_tools().await.iter().any(|tool| {
-            tool.computer_control_owner().is_some()
+        let available = self.filtered_available_tools().await;
+        let mut app_scoped = false;
+        for tool in &available {
+            if tool.computer_control_owner().is_some()
                 && tool.mcp_server_provenance().is_some_and(|source| {
-                    source
-                        .name
-                        .utf16_units()
-                        .iter()
-                        .copied()
-                        .eq("computer-use".encode_utf16())
-                        && source.source == "builtin"
+                    source.source == "builtin"
+                        && source
+                            .name
+                            .utf16_units()
+                            .iter()
+                            .copied()
+                            .eq("computer-use".encode_utf16())
                 })
-        }) && !names.iter().any(|name| name == "computer-use")
-        {
-            names.push("computer-use".to_owned());
+            {
+                if !names.iter().any(|name| name == "computer-use") {
+                    names.push("computer-use".to_owned());
+                }
+                if tool
+                    .mcp_tool_identity()
+                    .is_some_and(|identity| identity.raw_tool_name == "app_screenshot")
+                {
+                    app_scoped = true;
+                    break;
+                }
+            }
+        }
+        if let Some(block) = browser_instructions(&available, self.tools.deferral().is_enabled()) {
+            let name = "claude-in-chrome";
+            names.retain(|entry| entry != name);
+            current.retain(|(entry, _)| entry != name);
+            names.push(name.into());
+            current.push((name.into(), block.into()));
         }
         let prior = {
             let session = self.session.lock().await;
@@ -651,7 +712,7 @@ impl ConversationOrchestrator {
         let attachment = crate::prompt::mcp_instructions::attachment(
             &current,
             &names,
-            &crate::prompt::mcp_instructions::BUILTIN_CLIENT_BLOCKS,
+            &crate::prompt::mcp_instructions::builtin_client_blocks(app_scoped),
             &prior,
             mcp::discovery_cache::feature_enabled(),
         )?;

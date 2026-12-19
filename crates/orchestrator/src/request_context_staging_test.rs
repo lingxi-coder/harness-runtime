@@ -596,7 +596,7 @@ async fn prepare_local_skill_ingress(
                 .iter()
                 .any(|row| row.text_content().contains("<total_tokens>")));
             orch.persist_prepared_turn_attachments(&mut prepared).await;
-            prepared.snapshot
+            std::sync::Arc::unwrap_or_clone(prepared.snapshot)
         })
         .await
 }

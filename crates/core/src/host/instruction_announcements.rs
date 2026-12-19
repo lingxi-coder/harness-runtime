@@ -21,6 +21,20 @@ pub fn js_trim(value: &str) -> &str {
     value.trim_matches(super::subagent_output_guard::is_js_space)
 }
 
+/// Native file Read and automatic recall share the same age warning. Each
+/// caller supplies its own envelope and the age of the bytes it actually read.
+#[must_use]
+pub fn memory_age_warning(age_days: u64) -> Option<String> {
+    (age_days > 1).then(|| {
+        format!(
+            "This memory is {age_days} days old. Memories are point-in-time \
+             observations, not live state \u{2014} claims about code behavior or \
+             file:line citations may be outdated. Verify against current code \
+             before asserting as fact."
+        )
+    })
+}
+
 fn root_string_units(units: Vec<u16>) -> Utf16JsonProjection {
     Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
         .expect("display string matches exact UTF-16 units")

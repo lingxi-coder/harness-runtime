@@ -216,10 +216,12 @@ fn shown_plugin_prompt(message: &JsonlMessage, content: &[u16]) -> Option<Vec<u1
 /// Exact fork-name value. Native slices at 100 UTF-16 units and can leave a
 /// dangling surrogate; the persisted title must retain that value even though
 /// the Rust display API can expose only its replacement-character rendering.
-fn first_meaningful_user_units(messages: &[JsonlMessage], shown: bool) -> Vec<u16> {
+fn first_meaningful_user_units(
+    messages: &[JsonlMessage],
+    shown: bool,
+) -> (Vec<u16>, Option<usize>) {
     let mut fallback = Vec::new();
-    let mut winner = None;
-    'messages: for message in messages {
+    'messages: for (position, message) in messages.iter().enumerate() {
         if message.message_type != "user"
             || extra_flag(message, "isMeta")
             || extra_flag(message, "isCompactSummary")
@@ -276,24 +278,27 @@ fn first_meaningful_user_units(messages: &[JsonlMessage], shown: bool) -> Vec<u1
                 if let Some(bash) = tag_body(value, "bash-input", false) {
                     let mut prompt = vec![33, 32];
                     prompt.extend_from_slice(trim_js_units(bash));
-                    winner = Some(prompt);
-                    break 'messages;
+                    return (prompt, Some(position));
                 }
             }
             if skip_first_prompt(value) {
                 continue;
             }
-            winner = Some(truncate_units_with_ellipsis(value));
-            break 'messages;
+            return (truncate_units_with_ellipsis(value), Some(position));
         }
     }
-    winner.unwrap_or(fallback)
+    (fallback, None)
+}
+
+/// A command fallback can still be superseded by a later genuine prompt.
+pub(super) fn settled_prompt_position(messages: &[JsonlMessage]) -> Option<usize> {
+    first_meaningful_user_units(messages, false).1
 }
 
 /// Exact native fork title, including a possible dangling surrogate at the
 /// 100-unit slice boundary. Only callers displaying it should decode lossily.
 pub(crate) fn derive_fork_name_projection(messages: &[JsonlMessage]) -> Utf16JsonProjection {
-    let mut units = collapse_js_whitespace(&first_meaningful_user_units(messages, true));
+    let mut units = collapse_js_whitespace(&first_meaningful_user_units(messages, true).0);
     units.truncate(FORK_NAME_MAX_CHARS);
     while units.last().is_some_and(|unit| js_space(*unit)) {
         units.pop();
@@ -367,7 +372,7 @@ pub fn derive_fork_name(messages: &[JsonlMessage]) -> String {
 /// Native's stored first-prompt path shares exact selection and 200-unit
 /// truncation with fork names, while plugin display substitution is fork-only.
 fn first_meaningful_user_text(messages: &[JsonlMessage]) -> Option<String> {
-    let units = first_meaningful_user_units(messages, false);
+    let units = first_meaningful_user_units(messages, false).0;
     (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
 }
 

@@ -1376,6 +1376,16 @@ impl PoolSubagentSpawner {
         }
         let is_fork_spawn =
             request.fork_parent_system_prompt.is_some() || request.fork_context_messages.is_some();
+        // The parent has already applied managed-only mode and the live
+        // memory switch. Keep an explicitly disabled scope out of both the
+        // child prompt and the tool resolver's Read/Write/Edit augmentation.
+        if request
+            .instruction_context
+            .as_ref()
+            .is_some_and(|context| context.agent_memory.is_none())
+        {
+            def.memory = None;
+        }
         let trusted_parent_override = request
             .parent_permission_mode
             .as_deref()
@@ -1492,6 +1502,28 @@ impl PoolSubagentSpawner {
                     })
                     .flatten()
             });
+        // Preserve the original role in the saved definition. A fork already
+        // owns a fully rendered prefix and must not receive another index.
+        let role = match (
+            role,
+            ctx.agent_definition.memory,
+            &ctx.instruction_context.agent_memory,
+        ) {
+            (Some(role), Some(scope), Some(context))
+                if !is_fork_spawn && request.system_prompt_override.is_none() =>
+            {
+                Some(
+                    crate::persistent_memory::append(
+                        role,
+                        context.clone(),
+                        ctx.agent_definition.agent_type.clone(),
+                        scope,
+                    )
+                    .await,
+                )
+            }
+            (role, _, _) => role,
+        };
         let mut prompt_state = crate::prompt_policy::SubagentPromptState {
             initial_policy: prompt_target.policy.clone(),
             role,
@@ -1597,9 +1629,24 @@ impl PoolSubagentSpawner {
             // resume could never find.
             ctx.transcript_fs = self.transcript_fs.clone();
         }
-        // Both native internal memory forks explicitly set skipTranscript.
+        // skipTranscript disables the child transcript, not persistence of a
+        // large tool result in the owning session. Never use the placeholder.
         if internal_memory_fork {
-            ctx.transcript_fs = None;
+            let output = ctx
+                .transcript_fs
+                .take()
+                .zip(ctx.transcript_subdir.parent())
+                .map(|(fs, dir)| crate::handback_output::HandbackReportOutput {
+                    fs,
+                    session_dir: dir.to_owned(),
+                });
+            if let Some(wire) = &mut ctx.memory_fork_wire {
+                let auto_dream = request.query_source_label.as_deref() == Some("auto_dream")
+                    && parent_mode == PermissionMode::Auto;
+                Arc::make_mut(wire).tool_results = Some(Arc::new(
+                    crate::memory_fork::MemoryToolResults::new(output, auto_dream),
+                ));
+            }
         }
         // Resolve THIS spawn's advertised tools + dispatch allow-list.
         // This child's recursion depth (claude `spawnDepth`): the Agent tool

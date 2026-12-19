@@ -12471,12 +12471,15 @@ mod memdir_index_cap_tests {
         }
     }
 
-    struct RelativeWriteTool;
+    struct RelativeWriteTool {
+        name: &'static str,
+        workspace: PathBuf,
+    }
 
     #[async_trait]
     impl Tool for RelativeWriteTool {
         fn name(&self) -> &str {
-            "Write"
+            self.name
         }
 
         fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
@@ -12575,7 +12578,7 @@ mod memdir_index_cap_tests {
                 .at_pointer("/content")
                 .and_then(lingxi_core::types::utf16_json::JsonValueView::as_str)
                 .ok_or_else(|| ToolError::InvalidInput("content required".into()))?;
-            let cwd = ctx.cwd.unwrap_or_else(|| PathBuf::from("/tmp"));
+            let cwd = ctx.cwd.as_deref().unwrap_or(&self.workspace);
             let path = if Path::new(raw).is_absolute() {
                 PathBuf::from(raw)
             } else {
@@ -12631,7 +12634,12 @@ mod memdir_index_cap_tests {
         bus: Arc<telemetry::AnalyticsBus>,
     ) -> ConversationOrchestrator {
         let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(RelativeWriteTool) as Arc<dyn Tool>);
+        for name in ["Write", "Edit"] {
+            registry.register_builtin(Arc::new(RelativeWriteTool {
+                name,
+                workspace: cwd.clone(),
+            }) as Arc<dyn Tool>);
+        }
         ConversationOrchestrator::new(
             OrchestratorConfig::default(),
             Arc::new(MockApiClient::new(vec![])),
@@ -12656,6 +12664,77 @@ mod memdir_index_cap_tests {
     }
 
     #[tokio::test]
+    async fn native_memory_347_write_notices_reach_their_own_result_once() {
+        use lingxi_core::types::{ConversationMessage, MessageId};
+        let oracle: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/memory_347.json"
+        ))
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let memdir = fixture_memdir(temp.path());
+        std::fs::create_dir_all(&memdir).unwrap();
+        let orch = orch_with_memdir(
+            memdir,
+            memdir_prefetch_for(temp.path()),
+            Arc::new(telemetry::AnalyticsBus::new()),
+        );
+        for case in oracle["writes"].as_array().unwrap() {
+            let content = case["unit"]
+                .as_str()
+                .unwrap()
+                .repeat(case["count"].as_u64().unwrap() as usize);
+            let name = case["name"].as_str().unwrap();
+            let tool_id = ToolUseId::new();
+            let uses = vec![(
+                tool_id.clone(),
+                name.to_owned(),
+                source_fixture!({"file_path":case["path"], "content":content}),
+                None,
+            )];
+            let (results, _, injected, _) = dispatch_tool_uses_tracked(&orch, &uses, None)
+                .await
+                .unwrap();
+            assert_eq!(tool_result_text(&results[0]), "wrote file");
+            let mut result = ConversationMessage::user(MessageId::new(), String::new());
+            let ConversationMessage::User { content, .. } = &mut result else {
+                unreachable!()
+            };
+            *content = results;
+            let mut messages = vec![result];
+            let mut ids = std::collections::HashSet::new();
+            for (message, source) in injected {
+                assert_eq!(source, tool_id);
+                ids.insert(message.id());
+                messages.push(message);
+            }
+            let system = case["system"].as_str();
+            let notice = case["notice"].as_str();
+            assert_eq!(ids.len(), usize::from(system.is_some() || notice.is_some()));
+            llm_runtime::convert::project_memory_notices(&mut messages, &ids, || {
+                case["model"] == "claude-opus-5"
+            });
+            let ConversationMessage::User { content, .. } = &messages[0] else {
+                unreachable!()
+            };
+            assert_eq!(
+                tool_result_text(&content[0]),
+                format!("wrote file{}", notice.unwrap_or_default())
+            );
+            assert_eq!(messages.len(), 1 + usize::from(system.is_some()));
+            if let Some(expected) = system {
+                let ConversationMessage::System {
+                    api_system: Some(row),
+                    ..
+                } = &messages[1]
+                else {
+                    panic!("missing API system message")
+                };
+                assert_eq!(super::exact_text_display(&row.content[0]), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn write_to_active_memory_index_injects_cap_notice_and_telemetry() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_privacy_env();
@@ -12668,7 +12747,6 @@ mod memdir_index_cap_tests {
             .map(|i| format!("- [Entry {i}](entry-{i}.md) — detail"))
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(memdir.join("MEMORY.md"), &near_cap).expect("seed memory index");
 
         let bus = Arc::new(telemetry::AnalyticsBus::new());
         let sink = Arc::new(InMemorySink::new());

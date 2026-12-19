@@ -1,77 +1,100 @@
 # Teams, channels, chats and messages
 
-Sign in and open Teams (Web: `/teams`). For a personal assistant session, use
-New Chat in LingXi. For a conversation with people, select the team first.
-For one-to-one contacts outside a team read `friends`; for Bot setup and
-audiences read `bots`; for shared data read `datasets`.
+Sign in and open Teams (Web `/teams`). On Desktop and Web use the team
+switcher to select a team or open **Team members & settings** (团队成员与设置).
+Members and the channel directory appear there. **Manage team** (管理团队)
+opens additional controls for the owner and admins with duties. Mobile
+layout can differ.
 
-| Goal | Steps in the Teams workspace |
+## Choose the conversation
+
+| Goal | Where to start |
 | --- | --- |
-| Create a team | Open the team switcher → Create team, enter a name and confirm. The new team opens and you are its owner. |
-| Invite or join | An owner or admin opens team details → Invites → Create invite link, chooses the role when joining and shares the link. The recipient opens the link or pastes it or the 32-character code under Join team, reviews the team and confirms. Opening a link never joins automatically. An owner or admin can also invite a current friend from team details → Invite friends. |
-| Chat with a member | Direct messages → New message → Direct message. Choose one current member and open the DM. An existing DM with that member reopens. Friends also have a chat in Friends. |
-| Start a group | Direct messages → New message → Group, then pick participants and any participating Bots. A group containing only Bots besides you also needs a name. |
-| Create a channel | Use the + beside Channels → New channel, enter the channel name, choose its participants and any Bots, then Create channel. |
-| Chat with a Bot | Bot chats → add, choose an available shared Bot and open or start the chat. A Bot DM addresses that Bot automatically. |
-| Send a message | Open the intended conversation, compose text or attach a file, wait for uploads to finish and choose Send. On Web/Desktop Enter sends and Shift+Enter adds a line. After reconnecting, check the original message. Web and Desktop retry temporary failures automatically. Use Retry on that entry if the button appears. |
-| Let a Bot decide when to reply | In that shared Bot's publication settings enable **Let the Bot decide when to answer** and set its daily limit. This per-Bot option requires a configured Decision service on the maintainer's Mac and defaults off. A participant then selects the Bot under **Bots that answer on their own** in the conversation. An ordinary group or channel message can get a reply without an @, or the Bot can stay silent. With either switch off, unaddressed group messages do not trigger this Bot. |
-| Ask one specific Bot | In a group or channel, type @ and pick the participating Bot. A Bot DM already addresses its Bot. Follow an accepted task's card for the result or a question. |
-| Publish a Bot to a team | On its Mac, open the team's Bot directory, select the local Bot, choose the audience and files, review and confirm. Members open the published Bot in that team. |
+| Talk to the personal assistant | **New Chat** in the main workspace |
+| Message one person privately | Open **Friends** → the person → **Open chat**. For a teammate, use **Members** → the member → **View profile** → **Add friend** and wait for acceptance. Ordinary teams cannot create human DMs (`FRIEND_REQUIRED`). See [Friends](friends.md). |
+| Start a group | **Group chats** → + → **New group**. Pick people and/or available Bots, then **Create group**. Give the group a name if you chose only Bots. Choosing one teammate here still creates a group. |
+| Create a channel | **Channels** → + → **New channel**. Enter a name, choose the participants and any Bots, then **Create channel**. |
+| Join a channel | Under team settings open **Team channel directory** or follow the channel invite. Join the team first. Use **Join channel** or **Request to join** according to admission policy. Invite-only channels need an invite. A pending request gives no access. |
+| Message a Bot | **Bot chats** → + → **Message a Bot**. Pick a usable Bot, then start, open or choose **New chat**. A Bot DM addresses its Bot automatically. |
 
-## Conversation kinds
+The channel's settings govern directory visibility, approval, member duties
+and posting. In post mode, starting a post and replying can have different
+permissions. If the composer is unavailable, check current membership, the
+channel mode and who may post or reply.
 
-A DM has exactly two members. A group and a channel are both multi-person
-conversations with a fixed participant list chosen at creation. A channel has
-a required name and appears under Channels. Every participant must be a
-current team member. Nobody joins a conversation by browsing for it, and
-team membership alone does not show a conversation you are not in.
-A Bot's maintainer can read every conversation that includes that Bot,
-but only participants can send messages there. The platform can also read
-team messages; the UI discloses both.
+## Send and follow a message
 
-## Messages
+Open the intended conversation, type or attach files, wait for uploads and
+choose Send. In an ordinary Web/Desktop chat Enter sends and Shift+Enter adds
+a line. Reply quotes a message. Use Edit or Recall on your own ordinary
+messages. Decisions are immutable. Visualizations and restricted replies
+cannot be edited. Recall leaves **Message recalled**. Cached copies may
+remain on devices.
 
-Use Reply on a message to quote it, Edit or Recall on your own message, and
-Mention (@) to address a member or Bot. Only the author can edit or recall.
-Recall clears the text for everyone and shows **Message recalled**. Unread
-counts come from each person's read mark. Offline, recently loaded messages
-stay readable (**Offline · saved messages**); a pending send keeps its
-identity and is retried on reconnect. A rejected send stays on its entry and
-can be discarded. If a mentioned member left, update the mention in a new draft.
+PNG, JPEG, PDF and plain text are supported. Channels, human DMs and Bot DMs
+also accept WAV and MP4 where offered. Limits are 5 files per message,
+10 MiB per file and 20 MiB total. ZIP is unsupported. Web/Desktop retries
+transient failures. Reconnect and check the original entry before using Retry.
+For `STALE_CHANNEL_MEMBERSHIP`, refresh the channel and verify current access
+before sending. A previous membership's upload cannot be reused.
+A pending send, a delivered message and a completed Bot task are separate.
 
-## Roles, membership and limits
+## Which Bot replies
 
-| Role | Can |
-| --- | --- |
-| Owner | Everything an admin can, plus delete the team, make or remove admins and **Make owner** (hand ownership to a member; the old owner stays an admin). The single owner cannot leave. |
-| Admin | Create and revoke invites, invite friends and remove ordinary members |
-| Member | Use conversations and shared Bots it is permitted to use, and **Leave team** |
+- For an explicit request in a group or channel, type @ and select the
+  participating Bot(s). Send a new message. Edits and @ text in a Bot's
+  answer do not start a Bot task.
+- For replies without @, check the Bot under **Manage team** → **Bots**
+  if available, or ask its maintainer to check the publication. Look
+  for **Can answer on its own in chats that turn it on**. The maintainer
+  needs [Desktop Decision](configuration.md) and a publication with **Let
+  the Bot decide when to answer** and a UTC daily limit. The team directory
+  shows published Bots. It has no setup wizard for enabling that option.
+  The personal Bot's Auto-reply preferences alone cannot enable it.
+- A participant opens **Bots that answer on their own** (自主回复的 Bot)
+  in the group or Bot DM header. In a channel open **Channel settings**
+  (频道设置) → **Bots**, under **Manage channel** if shown there.
+  Read the disclosure about sending new messages to the maintainer's
+  configured services, select the participating Bot and save. If absent,
+  check participation and publication eligibility with the maintainer.
+- For an ordinary group or channel message, eligible Bots can stay silent.
+  A reply round selects up to the conversation limit (1 by default, 1–5).
+  Mentions of people alone stay quiet unless the chat opts in. A Bot DM
+  already makes a request. Enabling judgment there lets the Bot skip replies
+  such as acknowledgements. Friend chats lack this control.
+- An explicitly requested Bot whose host is offline can queue for up to
+  24 hours in a group or channel. Bot DMs and hosted services reject new
+  requests while offline. Check the task card for expiry, waiting input or
+  approval. Maintainers can check **Auto-reply log** and **Replies waiting**
+  where available.
 
-Invite links grant 1–50 uses and expire after 1 hour to 7 days. An expired,
-revoked or used-up invite shows an error and needs a new invite. Leaving or
-removal ends access to the team's conversations and shared Bots; coming back
-needs a new invite. **Delete team** removes access for everyone and cannot be
-undone; it is access revocation, not erasure of copies already on devices.
-A team holds at most 200 members and a person can be in at most 20 teams.
-Friend chats do not count toward either limit.
+Use **Message Bot** when allowed. For sharing and delegation see
+[Bots](bots.md). **What Bots can use in this chat** narrows published
+resources. For data and interactive cards see [Datasets](datasets.md).
+For `/schedule` in a Bot DM or channel see [Automation](automation.md).
 
-## Team Bots, lists, documents and data
+## Team roles and invitations
 
-Team details → Bots lists the published Bots, their maintainer, whether you
-may use each one (all members or the maintainer and listed members) and its
-availability. A Bot runs on its maintainer's Desktop; while that host is
-offline, requests queue. Team members cannot approve the Bot's tools. A Bot
-can share a list or a document into a conversation: everyone who can use the
-Bot can edit it, and a save after someone else's change asks you to compare
-first. Conversation data opens Datasets shared into that conversation; see
-`datasets`.
+- From the switcher, **Create a team** makes you owner. Under **Manage team**
+  → **Members & roles**, the owner can **Edit duties** or **Make owner**. The former
+  owner becomes an admin with duties cleared. Hand over ownership before
+  leaving. **Delete team** ends everyone's access. Integrations submitting
+  `handOver` need the current owner's `expectedDutyRevision`, the recipient's
+  membership generation and a unique `requestId` retained for retries.
+- The owner and admins with invite duties can use **Invites** → **Create
+  invite link** or **Invite friends**. Only the owner can choose admin for
+  a link. Managing members, managing invites, editing the profile and
+  assigning channel duties are separate rights. An admin with member
+  management can remove ordinary members.
+- Open a link or use **Join a team**, paste the link or 32-character code,
+  review and confirm. Links allow 1–50 uses and expire in 1 hour to 7 days.
+  Replace expired, revoked or exhausted invites. Limits are 200 members per
+  team and 20 teams per person. Friends do not count toward them.
 
-A human team and an agent-worker team have separate participants. Ordinary
-Chat/Code can prepare a message or give the UI route. Use a Teams action only
-when the caller actually offers one, and report delivery from its receipt.
-Keep invitations, conversation membership, task acceptance and completion
-distinct. Team membership grants neither device pairing nor host file access.
+The platform can read messages. A Bot's maintainer can read conversations
+including that Bot. Membership alone grants neither all channel access nor
+Remote Control. Use a Teams tool only if exposed and check its receipt.
 
-For integrations start with `packages/teams/{index,messages,execution}.ts`,
-`NewConversationDialog.tsx`, `Composer.tsx`, `TeamDetailsDrawer.tsx` and
-`workspace.ts` in the product; the contract is `docs/TEAMS.md`.
+Check `packages/teams/{TeamSidebar,TeamProfilePanel,NewConversationDialog,TeamSettingsPage,ChannelManagement,AutoReplyDialog}.tsx`,
+`packages/teams/{channel-settings,attachments}.ts` and
+`apps/firebase/src/{teams,team-conversations,team-messages,shared-bots,reply-rounds}.mjs`.

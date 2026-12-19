@@ -5,7 +5,7 @@
 //! Unicode exclusion/reading tables are unchanged from .286, preserving the
 //! separately pinned handback recognizer's source-offset mapping.
 
-use fancy_regex::{Regex, RegexBuilder};
+use super::guard_pattern::{CandidateRegex, ScanError, ScanResult, WITHHELD};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -17,36 +17,28 @@ struct Tables {
     patterns: Vec<String>,
 }
 
-static TABLES: LazyLock<Tables> = LazyLock::new(|| {
+static TABLES: LazyLock<ScanResult<Tables>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("instruction_memory_sanitize_319.json"))
-        .expect("pinned native memory sanitizer tables")
+        .map_err(|_| ScanError)
 });
 
 const JS_SPACE_CLASS: &str =
     r"\x09-\x0d\x20\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
 
-static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    TABLES
+static PATTERNS: LazyLock<ScanResult<Vec<CandidateRegex>>> = LazyLock::new(|| {
+    tables()?
         .patterns
         .iter()
         .map(|pattern| compile_native_tag_pattern(pattern))
         .collect()
 });
 
-pub(crate) fn compile_native_tag_pattern(pattern: &str) -> Regex {
+pub(super) fn compile_native_tag_pattern(pattern: &str) -> ScanResult<CandidateRegex> {
     // These occurrences of JS \s and \w are inside character classes.
     let pattern = pattern
         .replace(r"\s", JS_SPACE_CLASS)
         .replace(r"\w", "A-Za-z0-9_");
-    // The pinned patterns recognize memory framing tags. An unlimited
-    // backtrack on a multi-megabyte AutoMem body can stall the host, so keep
-    // fancy-regex's default backtrack budget and a 1 MiB delegate.
-    RegexBuilder::new(&pattern)
-        .case_insensitive(true)
-        .delegate_size_limit(1024 * 1024)
-        .backtrack_limit(1_000_000)
-        .build()
-        .expect("pinned native tag recognizer")
+    CandidateRegex::tag(&pattern, 1024 * 1024)
 }
 
 /// ECMAScript String.prototype.trim, including BOM and excluding NEL.
@@ -61,15 +53,15 @@ pub fn js_trim(text: &str) -> &str {
     })
 }
 
-fn excluded(character: char) -> bool {
-    excluded_codepoint(u32::from(character))
+fn tables() -> ScanResult<&'static Tables> {
+    TABLES.as_ref().map_err(|_| ScanError)
 }
 
-fn excluded_codepoint(codepoint: u32) -> bool {
-    let index = TABLES
+fn excluded_codepoint(tables: &Tables, codepoint: u32) -> bool {
+    let index = tables
         .exclusions
         .partition_point(|range| range[1] < codepoint);
-    TABLES
+    tables
         .exclusions
         .get(index)
         .is_some_and(|range| range[0] <= codepoint)
@@ -78,6 +70,15 @@ fn excluded_codepoint(codepoint: u32) -> bool {
 /// The AutoMem-only transformation performed before the renderer's JS trim.
 #[must_use]
 pub fn sanitize_memory_body(text: &str) -> String {
+    PATTERNS
+        .as_deref()
+        .map_err(|_| ScanError)
+        .and_then(|patterns| scan_memory_body(text, patterns))
+        .unwrap_or_else(|_| WITHHELD.to_owned())
+}
+
+fn scan_memory_body(text: &str, patterns: &[CandidateRegex]) -> ScanResult<String> {
+    let tables = tables()?;
     let mut cleaned = String::with_capacity(text.len());
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
@@ -91,11 +92,11 @@ pub fn sanitize_memory_body(text: &str) -> String {
             '\u{2028}' | '\u{2029}' => '\n',
             other => other,
         };
-        if !excluded(character) {
+        if !excluded_codepoint(tables, u32::from(character)) {
             cleaned.push(character);
         }
     }
-    let openers = native_tag_opener_offsets(&cleaned, &PATTERNS);
+    let openers = native_tag_opener_offsets(&cleaned, patterns)?;
     let mut result = String::with_capacity(cleaned.len() + openers.len());
     let mut copied = 0;
     for opener in openers {
@@ -105,11 +106,11 @@ pub fn sanitize_memory_body(text: &str) -> String {
             + cleaned[opener..]
                 .chars()
                 .next()
-                .expect("matched opener")
+                .ok_or(ScanError)?
                 .len_utf8();
     }
     result.push_str(&cleaned[copied..]);
-    result
+    Ok(result)
 }
 
 /// UTF-16-preserving counterpart used for source strings that may contain
@@ -118,6 +119,15 @@ pub fn sanitize_memory_body(text: &str) -> String {
 /// UTF-16 buffer before applying the same neutralization.
 #[must_use]
 pub fn sanitize_memory_body_utf16(units: &[u16]) -> Vec<u16> {
+    PATTERNS
+        .as_deref()
+        .map_err(|_| ScanError)
+        .and_then(|patterns| scan_memory_units(units, patterns))
+        .unwrap_or_else(|_| WITHHELD.encode_utf16().collect())
+}
+
+fn scan_memory_units(units: &[u16], patterns: &[CandidateRegex]) -> ScanResult<Vec<u16>> {
+    let tables = tables()?;
     let mut cleaned = Vec::with_capacity(units.len());
     let mut index = 0;
     while index < units.len() {
@@ -137,24 +147,24 @@ pub fn sanitize_memory_body_utf16(units: &[u16]) -> Vec<u16> {
             let low = units[index + 1];
             let scalar = 0x1_0000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(low) - 0xdc00);
             let character = char::from_u32(scalar).expect("paired surrogate is a scalar");
-            if !excluded(character) {
+            if !excluded_codepoint(tables, u32::from(character)) {
                 cleaned.extend_from_slice(&units[index..=index + 1]);
             }
             index += 1;
         } else if (0xd800..=0xdfff).contains(&unit) {
-            if !excluded_codepoint(u32::from(unit)) {
+            if !excluded_codepoint(tables, u32::from(unit)) {
                 cleaned.push(unit);
             }
         } else {
             let character = char::from_u32(u32::from(unit)).expect("BMP unit is a scalar");
-            if !excluded(character) {
+            if !excluded_codepoint(tables, u32::from(character)) {
                 cleaned.push(unit);
             }
         }
         index += 1;
     }
 
-    let marker = utf16_marker(&cleaned);
+    let marker = utf16_marker(tables, &cleaned)?;
     let mut probe = String::with_capacity(cleaned.len());
     let mut probe_to_units = Vec::with_capacity(cleaned.len());
     let mut index = 0;
@@ -180,15 +190,15 @@ pub fn sanitize_memory_body_utf16(units: &[u16]) -> Vec<u16> {
         index += 1;
     }
 
-    let opener_units = native_tag_opener_offsets(&probe, &PATTERNS)
+    let opener_units = native_tag_opener_offsets(&probe, patterns)?
         .into_iter()
         .map(|offset| {
             probe_to_units
                 .binary_search_by_key(&offset, |(probe_offset, _)| *probe_offset)
                 .map(|position| probe_to_units[position].1)
-                .expect("tag opener offset maps to an original source unit")
+                .map_err(|_| ScanError)
         })
-        .collect::<BTreeSet<_>>();
+        .collect::<ScanResult<BTreeSet<_>>>()?;
     let mut result = Vec::with_capacity(cleaned.len() + opener_units.len());
     let mut copied = 0;
     for opener in opener_units {
@@ -204,10 +214,10 @@ pub fn sanitize_memory_body_utf16(units: &[u16]) -> Vec<u16> {
             + 1;
     }
     result.extend_from_slice(&cleaned[copied..]);
-    result
+    Ok(result)
 }
 
-fn utf16_marker(units: &[u16]) -> char {
+fn utf16_marker(tables: &Tables, units: &[u16]) -> ScanResult<char> {
     let present = units.iter().copied().collect::<HashSet<_>>();
     let used_by_source = |character: char| {
         let mut buffer = [0_u16; 2];
@@ -226,29 +236,33 @@ fn utf16_marker(units: &[u16]) -> char {
         .filter_map(char::from_u32)
         .find(|character| {
             !used_by_source(*character)
-                && !TABLES
+                && !tables
                     .reading
                     .iter()
                     .any(|(source, _)| *source == u32::from(*character))
-                && TABLES
+                && tables
                     .patterns
                     .iter()
                     .all(|pattern| !pattern.contains(*character))
         })
-        .expect("source cannot contain every Unicode noncharacter")
+        .ok_or(ScanError)
 }
 
 /// Shared native `Eu`/`M` reading and original-offset projection. This does not
 /// perform AutoMem's newline normalization or invisible-character removal.
-pub(crate) fn native_tag_opener_offsets(text: &str, patterns: &[Regex]) -> BTreeSet<usize> {
+pub(super) fn native_tag_opener_offsets(
+    text: &str,
+    patterns: &[CandidateRegex],
+) -> ScanResult<BTreeSet<usize>> {
+    let tables = tables()?;
     let mut reading = String::with_capacity(text.len());
     let mut offsets = Vec::new();
     for (original, character) in text.char_indices() {
-        let replacement = TABLES
+        let replacement = tables
             .reading
             .binary_search_by_key(&u32::from(character), |entry| entry.0)
             .ok()
-            .map(|index| TABLES.reading[index].1.as_str());
+            .map(|index| tables.reading[index].1.as_str());
         if let Some(replacement) = replacement {
             for character in replacement.chars() {
                 offsets.push((reading.len(), original));
@@ -261,13 +275,28 @@ pub(crate) fn native_tag_opener_offsets(text: &str, patterns: &[Regex]) -> BTree
     }
     let mut openers = BTreeSet::new();
     for pattern in patterns {
-        for found in pattern.find_iter(&reading) {
-            let found = found.expect("native tag recognizer match");
+        pattern.for_each_match(&reading, |found| {
             let index = offsets
-                .binary_search_by_key(&found.start(), |entry| entry.0)
-                .expect("recognizer matches a Unicode character boundary");
+                .binary_search_by_key(&found.start, |entry| entry.0)
+                .map_err(|_| ScanError)?;
             openers.insert(offsets[index].1);
-        }
+            Ok(())
+        })?;
     }
-    openers
+    Ok(openers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_match_errors_discard_partial_opener_offsets_for_both_encodings() {
+        let patterns = [CandidateRegex::zero_budget()];
+        let body = "prefix !x !y unchecked";
+        assert!(scan_memory_body(body, &patterns).is_err());
+        let mut units = vec![0xd800];
+        units.extend(body.encode_utf16());
+        assert!(scan_memory_units(&units, &patterns).is_err());
+    }
 }

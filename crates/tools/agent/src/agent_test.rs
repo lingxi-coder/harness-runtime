@@ -378,7 +378,7 @@ mod tests {
                 custom_system_prompt: None,
                 append_system_prompt: None,
             },
-            messages: vec![],
+            messages: Default::default(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: None,
@@ -6824,7 +6824,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
         messages: Vec<lingxi_core::types::ConversationMessage>,
     ) -> ToolUseContext {
         let mut c = fresh_ctx_with_registry(registry);
-        c.messages = messages;
+        c.messages = messages.into();
         c
     }
 

@@ -254,7 +254,7 @@ impl<'a> StreamingToolExecutor<'a> {
         query_history: Vec<ConversationMessage>,
         native_query_depth: u32,
     ) -> Result<Self, crate::error::OrchestratorError> {
-        Self::try_new_inner(orch, query_history, native_query_depth, None, None).await
+        Self::try_new_inner(orch, query_history.into(), native_query_depth, None, None).await
     }
 
     #[cfg(test)]
@@ -266,7 +266,7 @@ impl<'a> StreamingToolExecutor<'a> {
     ) -> Result<Self, crate::error::OrchestratorError> {
         Self::try_new_inner(
             orch,
-            query_history,
+            query_history.into(),
             native_query_depth,
             Some(user_cancel),
             None,
@@ -276,7 +276,7 @@ impl<'a> StreamingToolExecutor<'a> {
 
     pub(crate) async fn try_new_for_query(
         orch: &'a ConversationOrchestrator,
-        query_history: Vec<ConversationMessage>,
+        query_history: tool_api::context::RequestHistory,
         native_query_depth: u32,
         user_cancel: Option<tokio_util::sync::CancellationToken>,
         available_tool_names: Option<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,
@@ -293,7 +293,7 @@ impl<'a> StreamingToolExecutor<'a> {
 
     async fn try_new_inner(
         orch: &'a ConversationOrchestrator,
-        query_history: Vec<ConversationMessage>,
+        query_history: tool_api::context::RequestHistory,
         native_query_depth: u32,
         user_cancel: Option<tokio_util::sync::CancellationToken>,
         available_tool_names: Option<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,

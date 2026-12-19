@@ -425,7 +425,12 @@ pub(crate) struct FrozenGeneration {
     pub model: String,
     pub profile: Option<String>,
     pub system: Option<lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput>,
-    pub messages: Vec<lingxi_core::types::ConversationMessage>,
+    pub messages: tool_api::context::RequestHistory,
+    // A retry can outlive the async hook which produced a transient row.
+    pub reminder_guards: Vec<(
+        lingxi_core::types::MessageId,
+        std::sync::Arc<dyn hooks::attachment::HookPublicationGuard>,
+    )>,
     pub tools: Vec<lingxi_core::host::source_tool_wire::SourceToolWireDefinition>,
     pub available_tool_names: Option<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,
     pub skip_global_cache: bool,

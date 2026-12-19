@@ -4,6 +4,33 @@
 
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
+/// Retain the originating call on the in-memory rendering. The durable hook
+/// row already carries toolUseID, so no new transcript field is needed.
+pub(crate) use memory::index_cap::index_notice_origin;
+
+/// Only the last additional context can be the built-in index advisory.
+/// Recover from the typed, persisted hook payload, never a user message.
+pub(crate) fn restored_index_notice_origin(
+    hook: &Utf16JsonProjection,
+) -> Option<Utf16JsonProjection> {
+    if hook.string_at("/hookEvent")? != "PostToolUse"
+        || !matches!(
+            hook.string_at("/hookName")?,
+            "PostToolUse:Write" | "PostToolUse:Edit" | "PostToolUse:MultiEdit"
+        )
+    {
+        return None;
+    }
+    let last = hook.array_len("/content")?.checked_sub(1)?;
+    let notice = hook.string_at(&format!("/content/{last}"))?;
+    if !notice.starts_with("The memory index at MEMORY.md is ")
+        && !notice.starts_with("Error: this write left the memory index at MEMORY.md at ")
+    {
+        return None;
+    }
+    Some(index_notice_origin(hook.string_at("/toolUseID")?))
+}
+
 /// Native source labels (`Nfo` / `Ffo` in 2.1.319).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryUpdateSource {

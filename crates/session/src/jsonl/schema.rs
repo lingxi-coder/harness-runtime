@@ -254,10 +254,24 @@ pub fn cli_turn_time(timestamp: Option<&str>) -> Option<String> {
     Some(local.strftime("%-I:%M %p").to_string())
 }
 
+/// Catalog rows are read-only. Only replay needs serialization bookkeeping.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MessageRead {
+    Replay,
+    Catalog,
+}
+
 impl JsonlMessage {
     /// Parse a complete raw JSONL row into its typed scalar fields and flat
     /// exact payload projections. No member is materialized as Value.
     pub fn from_projection(row: &Utf16JsonProjection) -> Result<Self, String> {
+        Self::from_projection_for(row, MessageRead::Replay)
+    }
+
+    pub(super) fn from_projection_for(
+        row: &Utf16JsonProjection,
+        purpose: MessageRead,
+    ) -> Result<Self, String> {
         let string_field = |key: &str| -> Result<String, String> {
             row.get_property(key)
                 .and_then(|value| value.as_str())
@@ -354,7 +368,9 @@ impl JsonlMessage {
             if entry.code_units == source_order_key_units || entry.code_units == utf16_key_units {
                 continue;
             }
-            source_key_order.push(entry.code_units.to_vec());
+            if purpose == MessageRead::Replay {
+                source_key_order.push(entry.code_units.to_vec());
+            }
             if known_units.iter().any(|key| key == entry.code_units) {
                 continue;
             }
@@ -396,7 +412,9 @@ impl JsonlMessage {
             extra: Utf16JsonProjection::object_units(extra_fields)
                 .map_err(|error| format!("invalid JSONL extra object: {error}"))?,
         };
-        set_message_source_key_order(&mut message, source_key_order);
+        if purpose == MessageRead::Replay {
+            set_message_source_key_order(&mut message, source_key_order);
+        }
         Ok(message)
     }
 }

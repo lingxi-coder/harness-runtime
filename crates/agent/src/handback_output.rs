@@ -11,7 +11,7 @@ pub const REPORT_THRESHOLD_UTF16: usize = 50_000;
 pub struct PersistedHandbackBody {
     pub text: Utf16JsonProjection,
 }
-const PREVIEW_UTF16: usize = 2_000;
+pub(crate) const PREVIEW_UTF16: usize = 2_000;
 const MAX_PERSIST_UTF16: usize = 1_073_741_824;
 
 /// Host-provided transcript filesystem and actual session directory. The model
@@ -39,8 +39,20 @@ impl HandbackReportOutput {
         text: &[u16],
         tool_use_id: Option<&str>,
     ) -> Option<PersistedHandbackBody> {
+        self.substitute_above(text, tool_use_id, REPORT_THRESHOLD_UTF16)
+            .await
+    }
+
+    /// Internal workers use the same session sink and preview as Handback,
+    /// with the emitting tool's own threshold.
+    pub(crate) async fn substitute_above(
+        &self,
+        text: &[u16],
+        tool_use_id: Option<&str>,
+        threshold: usize,
+    ) -> Option<PersistedHandbackBody> {
         let original_size = text.len();
-        if original_size <= REPORT_THRESHOLD_UTF16 {
+        if original_size <= threshold {
             return None;
         }
         let leaf = tool_use_id

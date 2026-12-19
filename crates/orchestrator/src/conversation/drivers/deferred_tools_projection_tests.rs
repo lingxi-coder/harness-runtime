@@ -80,7 +80,9 @@ fn jsonl_deferred_row(
     .expect("valid cold deferred attachment row")
 }
 
-async fn prepared_snapshot(orchestrator: &ConversationOrchestrator) -> Vec<ConversationMessage> {
+async fn prepared_snapshot(
+    orchestrator: &ConversationOrchestrator,
+) -> tool_api::context::RequestHistory {
     orchestrator
         .prepare_turn_step(ModelCallPath::Batched, None, false, false, None)
         .await

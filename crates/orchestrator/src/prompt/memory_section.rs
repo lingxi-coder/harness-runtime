@@ -1,24 +1,36 @@
-//! Claude Code 2.1.319 file-memory protocols, evaluated from the pinned artifact.
-//! LingXi retains its configured directories and instruction-file name.
+//! Claude Code 2.1.347 local file memory. The standard and lean bodies still
+//! match the .319 templates. The live directory always ends in a separator.
 #![forbid(unsafe_code)]
 
 /// Fixed memory index filename.
 pub const MEMORY_INDEX_NAME: &str = "MEMORY.md";
-const AUTO: &str = include_str!("templates/claude-code-2.1.319/memory-auto.md");
+pub(super) const AUTO: &str = include_str!("templates/claude-code-2.1.319/memory-auto.md");
 const STATIC: &str = include_str!("templates/claude-code-2.1.319/memory-auto-static.md");
 const LEAN: &str = include_str!("templates/claude-code-2.1.319/memory-lean.md");
-const REWRITE: &str = include_str!("templates/claude-code-2.1.319/memory-lean-rewrite.md");
 
 /// Native single-directory lean memory protocol.
 #[must_use]
 pub fn render(path: &str) -> String {
-    render_with_hygiene(path, false)
+    LEAN.replacen("{memory_path}", path, 1)
 }
 
-/// Rewritten memory hygiene is independent of the lean layout selection.
+/// The legacy rewrite capability no longer selects a different memory body.
 #[must_use]
-pub fn render_with_hygiene(path: &str, rewrite: bool) -> String {
-    (if rewrite { REWRITE } else { LEAN }).replacen("{memory_path}", path, 1)
+pub fn render_with_hygiene(path: &str, _rewrite: bool) -> String {
+    render(path)
+}
+
+/// The same path bytes are required in the system prompt, split user context
+/// and resumed snapshots. Generic provider templates keep their own spelling.
+pub(super) fn render_directory(directory: &std::path::Path, lean: bool, split: bool) -> String {
+    let path = memory::memdir::paths::memory_directory_prompt_path(directory);
+    if lean {
+        render(&path)
+    } else if split {
+        render_auto_directory(&path)
+    } else {
+        render_auto(&path)
+    }
 }
 
 /// Static instructions used when the host splits stable and dynamic context.
@@ -55,7 +67,7 @@ pub(crate) fn snapshot_matches_directory(
             .any(|section| section.contains(text))
     };
     let has_native = || {
-        [AUTO, LEAN, REWRITE, STATIC].iter().any(|template| {
+        [AUTO, LEAN, STATIC].iter().any(|template| {
             has(template
                 .split("{memory_path}")
                 .next()
@@ -72,9 +84,10 @@ pub(crate) fn snapshot_matches_directory(
                 MemoryPromptBinding::ClaudeNative => true,
             };
     };
-    let path = directory.to_string_lossy();
     match policy.memory {
-        MemoryPromptBinding::Template(template) => has(&template.replace("{memory_path}", &path)),
+        MemoryPromptBinding::Template(template) => {
+            has(&template.replace("{memory_path}", &directory.to_string_lossy()))
+        }
         MemoryPromptBinding::ClaudeNative => {
             let model = &policy.target.canonical_model;
             let lean = lingxi_core::host::model_capabilities::claude_lean_prompt_for(model);
@@ -84,13 +97,8 @@ pub(crate) fn snapshot_matches_directory(
                 } else {
                     has(STATIC)
                 }
-            } else if lean {
-                has(&render_with_hygiene(
-                    &path,
-                    lingxi_core::host::model_capabilities::lean_rewrite_for(model),
-                ))
             } else {
-                has(&render_auto(&path))
+                has(&render_directory(directory, lean, false))
             }
         }
     }
@@ -138,18 +146,24 @@ mod tests {
         );
     }
     #[test]
-    fn every_supported_memory_renderer_matches_the_shipped_artifact() {
+    fn unchanged_bodies_still_match_the_319_renderers() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../scripts/tests/fixtures/memory_prompts_319.json"
         ))
         .unwrap();
         for case in fixture["cases"].as_array().unwrap() {
             let path = case["path"].as_str().unwrap();
-            let actual = match case["kind"].as_str().unwrap() {
-                "lean" => render_with_hygiene(path, case["rewrite"].as_bool().unwrap()),
-                "auto" => render_auto(path),
-                _ => unreachable!(),
-            };
+            let actual =
+                match case["kind"].as_str().unwrap() {
+                    "lean" if case["rewrite"] == true => {
+                        // The historical variant remains reproducible offline.
+                        include_str!("templates/claude-code-2.1.319/memory-lean-rewrite.md")
+                            .replacen("{memory_path}", path, 1)
+                    }
+                    "lean" => render(path),
+                    "auto" => render_auto(path),
+                    _ => unreachable!(),
+                };
             assert_eq!(actual, case["expected"].as_str().unwrap(), "{case}");
         }
         assert_eq!(
@@ -229,7 +243,6 @@ mod main_policy_tests {
         .unwrap();
         for (key, actual) in [
             ("lean", render("{memory_path}")),
-            ("lean_rewrite", render_with_hygiene("{memory_path}", true)),
             ("auto", render_auto("{memory_path}")),
             ("auto_static", render_auto_static()),
         ] {

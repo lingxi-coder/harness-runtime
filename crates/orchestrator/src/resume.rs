@@ -99,6 +99,39 @@ mod mod_session_turn_resume_tests {
     use super::*;
 
     #[test]
+    fn native_memory_347_replay_recovers_only_index_hook_targets() {
+        let advisory = memory::memory_index_cap_notice(&"x\n".repeat(160))
+            .unwrap()
+            .text;
+        for (event, body, marked) in [
+            ("PostToolUse", advisory.as_str(), true),
+            ("PreToolUse", advisory.as_str(), false),
+            ("PostToolUse", "an unrelated hook", false),
+        ] {
+            let id = Uuid::new_v4();
+            let row = hook_attachment_row(
+                Uuid::new_v4(),
+                id,
+                serde_json::json!({
+                    "type": "hook_additional_context",
+                    "hookEvent": event,
+                    "hookName": format!("{event}:Write"),
+                    "toolUseID": "write-347",
+                    "content": ["another context", body]
+                }),
+            );
+            let message = hook_attachment_message_for_api(&row, id).unwrap();
+            let ConversationMessage::User { origin, .. } = message else {
+                unreachable!()
+            };
+            assert_eq!(
+                origin,
+                marked.then(|| crate::prompt::memory_update::index_notice_origin("write-347"))
+            );
+        }
+    }
+
+    #[test]
     fn captured_queued_human_attachment_cold_resume_restores_system_api_input() {
         let fixture = Utf16JsonProjection::parse(include_str!(
             "../../../scripts/tests/headless-fixtures/native-2.1.293-queued-command-jsonl.json"
@@ -2256,11 +2289,17 @@ fn hook_attachment_message_for_api(
             let suffix = "\n</system-reminder>";
             display.push_str(suffix);
             units.extend(suffix.encode_utf16());
-            Some(ConversationMessage::user_meta_js_utf16(
+            let mut message = ConversationMessage::user_meta_js_utf16(
                 MessageId::from_uuid(message_uuid),
                 display,
                 units,
-            ))
+            );
+            if let Some(origin) =
+                crate::prompt::memory_update::restored_index_notice_origin(attachment)
+            {
+                message = message.with_origin(origin);
+            }
+            Some(message)
         }
         "hook_blocking_error" => {
             let hook_name = attachment.string_at("/hookName")?;

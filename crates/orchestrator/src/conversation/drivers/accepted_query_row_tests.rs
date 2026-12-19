@@ -153,7 +153,7 @@ impl Tool for ContextCaptureTool {
             input,
             tool_use_id: context.tool_use_id.clone(),
             assistant_message_id: context.assistant_message_id,
-            messages: context.messages.clone(),
+            messages: context.messages.to_vec(),
             assistant_message: context.assistant_message.clone(),
             same_turn_tool_uses: context.same_turn_tool_uses.clone(),
         });

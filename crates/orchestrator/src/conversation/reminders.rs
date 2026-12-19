@@ -1233,7 +1233,10 @@ impl ConversationOrchestrator {
             return Ok(None);
         }
         let listing_snapshot = crate::prompt::skill_listing::preparation_snapshot(provider).await?;
-        let entries = listing_snapshot.entries.clone();
+        let mut entries = listing_snapshot.entries.clone();
+        if self.tools.native_headless_defaults() {
+            native_catalog::project_skills(&mut entries);
+        }
 
         // Build a candidate without acknowledging it. Initial ingress can still
         // be blocked or cancelled before any catalog row reaches history.
@@ -2471,6 +2474,9 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
         // a built-in, matching the inline `AgentTool` prompt's
         // `PoolSubagentSpawner::listing_entries` (built-in < user/project).
         let mut defs = agent::builtin_agent_definitions();
+        if self.tools.native_headless_defaults() {
+            native_catalog::project_agents(&mut defs);
+        }
         let built_in_types = defs
             .iter()
             .map(|definition| definition.agent_type.clone())

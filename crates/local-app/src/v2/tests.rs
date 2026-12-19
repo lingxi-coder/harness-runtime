@@ -69,6 +69,71 @@ fn setup() -> (tempfile::TempDir, AppLibrary, PublishRequest) {
 }
 
 #[test]
+fn run_log_wraps_across_reopens_and_keeps_the_exact_lossy_byte_tail() {
+    let (root, library, request) = setup();
+    let id = library.publish(request).unwrap().record.app_id;
+    let run = library.prepare_run(&id, 1).unwrap().run.run_id;
+    let reader = AppLibrary::open(root.path().join("config")).unwrap();
+    assert_eq!(reader.logs(&id, &run).unwrap(), "");
+    let dir = library
+        .root()
+        .join("apps")
+        .join(&id)
+        .join("runs")
+        .join(&run);
+    let path = dir.join("output.ring");
+    const CAP: usize = 4 * 1024 * 1024;
+    let mut expected = "旧".repeat(CAP / 3 - 1).into_bytes();
+    library.append_log(&id, &run, std::str::from_utf8(&expected).unwrap()).unwrap();
+    let identity = rooted_fs::opened_file_identity(&fs::File::open(&path).unwrap()).unwrap();
+    for chunk in ["ab", "345", "中文", &"x".repeat(CAP + 11), "tail", ""] {
+        reader.append_log(&id, &run, chunk).unwrap();
+        expected.extend_from_slice(chunk.as_bytes());
+        expected.drain(..expected.len().saturating_sub(CAP));
+        assert_eq!(
+            library.logs(&id, &run).unwrap(),
+            String::from_utf8_lossy(&expected)
+        );
+        assert!(fs::metadata(&path).unwrap().len() <= CAP as u64);
+        assert_eq!(
+            rooted_fs::opened_file_identity(&fs::File::open(&path).unwrap()).unwrap(),
+            identity
+        );
+    }
+    assert_eq!(fs::metadata(dir.join("output.tail")).unwrap().len(), 8 + 4);
+}
+
+#[test]
+fn run_log_writers_serialize_across_library_instances() {
+    let (root, library, request) = setup();
+    let id = library.publish(request).unwrap().record.app_id;
+    let run = library.prepare_run(&id, 1).unwrap().run.run_id;
+    let other = AppLibrary::open(root.path().join("config")).unwrap();
+    std::thread::scope(|scope| {
+        for (writer, label) in [(&library, "a"), (&other, "b")] {
+            let (id, run) = (&id, &run);
+            scope.spawn(move || {
+                for i in 0..12 {
+                    writer
+                        .append_log(id, run, &format!("{label}{i}\n"))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let output = library.logs(&id, &run).unwrap();
+    assert_eq!(output.lines().count(), 24);
+    for label in ["a", "b"] {
+        assert!(
+            output
+                .lines()
+                .filter(|line| line.starts_with(label))
+                .eq((0..12).map(|i| format!("{label}{i}")))
+        );
+    }
+}
+
+#[test]
 fn exclusive_runtime_owner_recovers_only_after_previous_owner_releases() {
     let (_root, library, request) = setup();
     let owner = library.acquire_runtime_lease().unwrap();

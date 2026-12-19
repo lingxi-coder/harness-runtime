@@ -172,6 +172,53 @@ fn actual_route_system_turn_support_overrides_model_defaults() {
 }
 
 #[test]
+fn native_memory_347_system_bytes_and_activation() {
+    use sha2::{Digest, Sha256};
+    let oracle: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/tests/fixtures/memory_347.json"
+    ))
+    .unwrap();
+    let directory = oracle["canonical"].as_str().unwrap();
+    for row in oracle["prompts"].as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        let model = row["model"].as_str().unwrap();
+        let env = memory::AutoMemoryEnv {
+            disable_auto_memory: row["disable"].as_str().map(str::to_owned),
+            simple_mode: name == "bare",
+        };
+        let enabled = memory::auto_memory_enabled(&env, row["enabled"].as_bool());
+        assert_eq!(enabled, !row["section"].is_null(), "{name}");
+        let ctx = SystemPromptContext {
+            memory_dir: enabled.then(|| PathBuf::from(directory)),
+            ..context(model)
+        };
+        let system = assemble_system_prompt(&ctx);
+        let mut start = system
+            .match_indices("\n\n# auto memory\n")
+            .chain(system.match_indices("\n\n# Memory\n"));
+        if !enabled {
+            assert!(start.next().is_none(), "{name}");
+            continue;
+        }
+        let offset = start.next().unwrap().0 + 2;
+        assert!(start.next().is_none(), "{name}: duplicate memory section");
+        let (section, _) = system[offset..].split_once("\n\n# Environment\n").unwrap();
+        let path = memory::memdir::paths::memory_directory_prompt_path(directory.as_ref());
+        if name == "rewrite" {
+            assert_eq!(section, memory_section::render_with_hygiene(&path, true));
+        }
+        let portable = section.replace(&path, &format!("{directory}/"));
+        let expected = &row["section"]["host"];
+        assert_eq!(portable.len(), expected["bytes"], "{name}");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(portable.as_bytes())),
+            expected["sha256"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn generic_memory_uses_its_portable_protocol_and_actual_directory() {
     let mut ctx = context("qwen3-coder");
     ctx.memory_dir = Some(PathBuf::from("/persistent/user-memory"));

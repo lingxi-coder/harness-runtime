@@ -1,47 +1,38 @@
 # Remote Control and WebRTC
 
-Remote Control connects an approved viewer to a selected host's sessions.
-Account identity, device approval, administrator policy, host switches and
-session/Bot switches govern access. A ready connection is not permission for
-every session or media source. Use the native connection/status interface and
-tools actually exposed in the current session.
+## Pair and continue a session
 
-WebRTC is a transport, not a model-callable remote-management API. The product
-control link negotiates a separate media peer. Control/session messages,
-fallback encrypted tunnels and camera/audio streams have different data paths.
-Do not describe Firebase signaling or a control connection as the media stream.
+1. Sign in on Desktop and enable **Remote Control** in Settings. Keep
+   LingXi running and the computer online.
+2. On the viewing device open the remote page (`/remote` on Web), sign in
+   with the same account and select the computer.
+3. On first use compare the pairing codes and approve on the computer.
+   Open the intended host session, Bot or app. Work and files stay on
+   that computer.
 
-For “use my connected phone's camera”, identify the selected host and source,
-read the `media` topic, and check its live source/readiness results. Avoid
-opening local hardware when the request names a remote device. A connected
-phone does not automatically grant camera, microphone, screen or file access.
+Team membership and friendship grant no pairing rights. The CLI
+`lingxi remote-control` handler returns `NOT_IMPLEMENTED`. It cannot start
+this Desktop service.
 
-The current CLI `remote-control` handler can report `NOT_IMPLEMENTED`; do not
-recommend it as an established remote hosting service. The product route is
-Desktop: sign in, enable Remote control in desktop settings, then open the
-remote page in a browser with the same account. The first connection compares
-a pairing code and is allowed on the computer. The browser connects to that
-running desktop app. The computer must be on, online, and have remote control
-enabled. This is not a cloud virtual machine. Private browsing may drop the
-pairing. Forgetting the computer in the browser does not remove it from the
-desktop app. Connection loss, revocation and host shutdown must be reported as
-availability changes, not successful continuation.
+## Connection problems
 
-If the computer is missing, check the account, host connectivity and its main
-Remote Control switch. If the computer appears but the session or Bot is
-missing, check its own remote-access switch on Desktop. For Local Apps enable
-access from paired devices for that app and open Apps on the connected
-computer. The selected host runs the work.
+| Symptom | Check |
+| --- | --- |
+| Computer missing | Account, host connectivity, Remote Control switch and administrator policy |
+| Computer visible but session or Bot missing | Remote-access switch for that session or Bot, current viewer approval and host availability |
+| App missing | Desktop remote app gateway and the app's **Allow access from paired devices** switch. Open Apps on the connected host. See [Local Apps](local-app.md). |
+| Asked to pair again | Private browsing may discard pairing. Forgetting a computer in the browser leaves Desktop's device record in place. Remove it there as well for revocation. |
+| Camera or microphone unavailable | Check [Media](media.md) sources, readiness and permissions for the requested device. A control connection alone grants no capture rights. |
 
-For SDK work, inspect `RtcSession`, ICE, DataChannel and codec contracts at the
-chosen revision. RTP/audio/video plumbing does not authorize media capture.
+## Integrating a viewer
 
-Source anchors: Harness `packages/webrtc/{core,media}`; product
+The control link negotiates a separate media peer. Distinguish signaling,
+control and fallback transport from actual audio/video streams. File
+transfer and the authenticated Local App gateway have independent grants.
+Do not expose host administration through a page or assume transport types
+are callable model tools.
+
+Check Harness `packages/webrtc/{core,media}` and product
 `packages/remote-control-client/src/{media,host_media}.rs`,
 `apps/electron/src/main/remoteControl` and
 `apps/cli/host/src/commands/remote_control.rs`.
-
-File transfer and the authenticated Local App gateway use their own resource
-and permission boundaries alongside control and media. A media peer does not
-publish an arbitrary filesystem. There is no implied model-callable PeerSession
-API. Teams membership does not grant same-account Remote Control access.

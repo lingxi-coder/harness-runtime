@@ -54,6 +54,7 @@ pub mod observer;
 pub mod observer_delivery;
 pub mod observer_text;
 pub mod permission_mode;
+pub mod persistent_memory;
 pub mod pool;
 pub mod prompt_policy;
 pub mod runner;

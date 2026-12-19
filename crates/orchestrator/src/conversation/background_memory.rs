@@ -6,6 +6,48 @@ use lingxi_core::host::SubagentSpawnRequest;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use tasks::auto_dream::{AutoDreamRunContext, AutoDreamScheduler};
 
+#[derive(Default)]
+pub(super) struct MemoryWorkerFlags {
+    pub(super) extract: bool,
+    pub(super) cadence: u32,
+    dream: serde_json::Value,
+}
+
+impl MemoryWorkerFlags {
+    fn read_cache(path: &std::path::Path) -> serde_json::Value {
+        let Ok(mut config) = migrations::global_config::read_map(path) else {
+            return serde_json::Value::Null;
+        };
+        config
+            .remove("cachedGrowthBookFeatures")
+            .filter(serde_json::Value::is_object)
+            .or_else(|| config.remove("cachedFeatureFlags"))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn resolve(mut lookup: impl FnMut(&str) -> serde_json::Value) -> Self {
+        let cadence = lookup("tengu_bramble_lintel")
+            .as_f64()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(1.0)
+            .ceil() as u32;
+        Self {
+            extract: migrations::context::js_truthy(&lookup("tengu_passport_quail")),
+            cadence,
+            dream: lookup("tengu_onyx_plover"),
+        }
+    }
+}
+
+fn background_update_message(
+    update: &crate::prompt::memory_update::MemoryUpdate,
+) -> ConversationMessage {
+    let body = crate::prompt::memory_update::render_memory_update(update);
+    source_user_meta(MessageId::new(), wrap_system_reminder_source(&body)).with_origin(
+        Utf16JsonProjection::plain(serde_json::json!({"type":"background_memory_update"})),
+    )
+}
+
 /// One admitted settings snapshot for the active local-memory store.
 #[derive(Clone, Debug)]
 pub struct MemoryPreferences {
@@ -64,6 +106,105 @@ mod tests {
             PathBuf::from("/tmp"),
         )
         .with_memory_prefetch(prefetch)
+    }
+
+    #[test]
+    fn memory_worker_cache_is_scoped_and_accepts_both_native_cache_keys() {
+        use serde_json::json;
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(branding::GLOBAL_CONFIG_FILE);
+        assert!(MemoryWorkerFlags::read_cache(&path).is_null());
+        std::fs::write(&path, "{").unwrap();
+        assert!(MemoryWorkerFlags::read_cache(&path).is_null());
+        let features = json!({
+            "tengu_passport_quail": "false",
+            "tengu_bramble_lintel": 1.5,
+            "tengu_onyx_plover": {"available":true}
+        });
+        for key in ["cachedFeatureFlags", "cachedGrowthBookFeatures"] {
+            std::fs::write(&path, json!({(key): features}).to_string()).unwrap();
+            let cache = MemoryWorkerFlags::read_cache(&path);
+            let flags = MemoryWorkerFlags::resolve(|key| cache[key].clone());
+            assert!(flags.extract);
+            assert_eq!(flags.cadence, 2);
+            assert_eq!(flags.dream, features["tengu_onyx_plover"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_347_update_envelopes_match_the_next_user_turn() {
+        use crate::prompt::memory_update::{MemoryUpdate, MemoryUpdateSource};
+        let captures: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../scripts/tests/fixtures/memory_workers_347.json"
+        ))
+        .unwrap();
+        let root = PathBuf::from(captures["directory"].as_str().unwrap());
+        let mut checked = 0;
+        for case in captures["records"].as_array().unwrap() {
+            let Some(expected) = case["reminders"].get(0) else {
+                continue;
+            };
+            let name = case["name"].as_str().unwrap();
+            let paths = match case["action"].as_str().unwrap() {
+                "mixed" => vec![root.join("MEMORY.md"), root.join("a<1>&b.md")],
+                "index" => vec![root.join("MEMORY.md")],
+                "prune" => vec![root.join("file.md")],
+                "topic" => vec![root.join("a<1>&b.md")],
+                _ => unreachable!(),
+            };
+            let (source, summary) = if case["dreams"].as_array().unwrap().is_empty() {
+                (
+                    MemoryUpdateSource::Extract,
+                    memory::auto_memory_extract::extraction_write_summary(&paths),
+                )
+            } else {
+                let update =
+                    tasks::auto_dream::AutoDreamUpdate::from_touched_paths(paths.clone()).unwrap();
+                (MemoryUpdateSource::Dream, update.summary)
+            };
+            let row = background_update_message(&MemoryUpdate {
+                source,
+                summary: summary.into(),
+                paths: paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                in_context_paths: paths
+                    .iter()
+                    .filter(|p| p.ends_with("MEMORY.md"))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+            });
+            let user = ConversationMessage::user(MessageId::new(), "next turn".into());
+            let mut messages = vec![row.clone(), user.clone()];
+            let typed = [row.id()].into_iter().collect();
+            let model = case["model"].as_str().unwrap();
+            llm_runtime::convert::project_memory_notices(&mut messages, &typed, || {
+                lingxi_core::host::model_capabilities::prompt_system_turns_for(model)
+            });
+            let wire = llm_runtime::convert::normalize_messages_for_api(messages);
+            let actual = if expected["role"] == "system" {
+                assert_eq!(wire[0].id(), user.id(), "{name}");
+                let ConversationMessage::System {
+                    api_system: Some(body),
+                    ..
+                } = &wire[1]
+                else {
+                    panic!("missing system notice in {name}");
+                };
+                body.content[0].visible_text().unwrap()
+            } else {
+                assert_eq!(wire.len(), 1, "{name}");
+                let ConversationMessage::User { content, .. } = &wire[0] else {
+                    panic!("{name}")
+                };
+                assert_eq!(content[1].visible_text(), Some("next turn"));
+                content[0].visible_text().unwrap()
+            };
+            assert_eq!(actual, expected["text"], "{name}");
+            checked += 1;
+        }
+        assert_eq!(checked, 7);
     }
 
     #[tokio::test]
@@ -336,6 +477,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_347_live_fork_counts_only_dialogue_and_inherits_the_date_once() {
+        use lingxi_core::host::instruction_announcements::context_attachments;
+        use lingxi_core::host::instructions::InstructionRendering;
+        use lingxi_core::types::ContentBlock;
+        let temp = tempfile::tempdir().unwrap();
+        let roots = memory::memdir::paths::memdir_roots_at(temp.path(), temp.path(), false);
+        let prefetch = Arc::new(memory::prefetch::MemoryPrefetch::new(
+            Arc::new(memory::selector::MemorySelector::new(Arc::new(NoQueries))),
+            Arc::new(NoBackgroundRuntime),
+            roots,
+        ));
+        let mut orch = orchestrator(prefetch)
+            .with_cache_safe_slot(Arc::new(sidequery::CacheSafeParamsSlot::new()));
+        orch.config.context_rendering = InstructionRendering::Announced;
+        orch.session.lock().await.model = "claude-sonnet-4-6".into();
+        let system = orch
+            .provider_system_prompt_for_main_request()
+            .await
+            .unwrap();
+        let prompt = ConversationMessage::user(MessageId::new(), "Review this release note".into());
+        let mut rows = vec![prompt.clone()];
+        for kind in ["environment", "model", "auto_mode", "date"] {
+            let id = MessageId::new();
+            let payload = Utf16JsonProjection::plain(serde_json::json!({
+                "type":kind, "date":"2026-12-15"
+            }));
+            orch.transcript
+                .model_reminder_attachments
+                .lock()
+                .unwrap()
+                .insert(id, payload);
+            rows.push(ConversationMessage::user_meta(id, kind.to_owned()));
+        }
+        let mut physical = rows.clone();
+        physical.rotate_left(1);
+        orch.save_cache_safe_params_for_request(
+            Some(&system),
+            "claude-sonnet-4-6",
+            &[],
+            &physical,
+            None,
+        )
+        .await
+        .unwrap();
+        let reply = ConversationMessage::Assistant {
+            id: MessageId::new(),
+            content: vec![ContentBlock::Text {
+                text: "Approved".into(),
+                citations: None,
+            }],
+            stop_reason: None,
+            per_turn_effort: None,
+            resumable: None,
+        };
+        rows.push(reply.clone());
+        orch.session.lock().await.history = rows.clone();
+        let (fork, history, wire, _) = orch.background_memory_snapshot().await.unwrap();
+        assert_eq!(history, [prompt, reply]);
+        assert_eq!(wire.typed_attachment_ids.len(), 4);
+        physical.push(rows.last().unwrap().clone());
+        assert_eq!(fork.fork_context_messages.unwrap(), physical);
+        // Replacing text while retaining its id must not replay the old row.
+        rows[0] = ConversationMessage::user(rows[0].id(), "Rewritten".into());
+        orch.session.lock().await.history = rows.clone();
+        let (rewritten, _, _, _) = orch.background_memory_snapshot().await.unwrap();
+        assert_eq!(rewritten.fork_context_messages.unwrap(), rows);
+        let context = fork.instruction_context.unwrap();
+        assert_eq!(context.announcement_history.len(), 4);
+        let announces_date = |date| {
+            context_attachments(&context, date, "session_start")
+                .iter()
+                .any(|a| a.string_at("/type") == Some("date"))
+        };
+        assert!(!announces_date("2026-12-15"));
+        assert!(announces_date("2026-12-16"));
+    }
+
+    #[tokio::test]
     async fn excluded_memory_directory_reaches_inline_announced_and_fork_context() {
         use lingxi_core::host::instructions::InstructionRendering;
         let temp = tempfile::tempdir().unwrap();
@@ -371,7 +590,7 @@ mod tests {
                     .contains(directory.to_string_lossy().as_ref()));
                 systems.push(system.display_text());
                 let expected = crate::prompt::memory_section::render_auto_directory(
-                    &directory.to_string_lossy(),
+                    &memory::memdir::paths::memory_directory_prompt_path(&directory),
                 );
                 let scalar = orch.additional_context_message().await.unwrap();
                 let mut messages = vec![ConversationMessage::user(
@@ -491,6 +710,7 @@ mod tests {
         let context = load.get().await.unwrap();
         let text = context.user_context_utf8("instructions").unwrap();
         assert!(text.contains("[Second]"));
+        assert_eq!(context.auto_memory_directory.as_ref(), Some(&second));
         assert!(!text.contains("[First]"));
         assert!(first.join("MEMORY.md").exists());
         assert_eq!(prefetch.user_memdir(), Some(second));
@@ -510,6 +730,7 @@ mod tests {
         orch.refresh_memory_activation().await;
         assert!(!orch.has_memory_prefetch());
         let (_, load) = orch.main_instruction_load().await;
+        assert!(load.get().await.unwrap().auto_memory_directory.is_none());
         assert!(
             !load
                 .get()
@@ -536,6 +757,41 @@ pub type MemoryPreferencesProvider = dyn Fn(
 pub(crate) struct AutoDreamBinding {
     pub(crate) scheduler: Arc<AutoDreamScheduler>,
     context: AutoDreamRunContext,
+}
+
+/// The physical request moves typed reminders ahead of their user message.
+/// Preserve that exact order only when this is the same live prefix, allowing
+/// only typed rows to move. A rewrite or compaction invalidates the snapshot.
+fn extend_worker_prefix(
+    prefix: &mut Vec<ConversationMessage>,
+    history: &[ConversationMessage],
+    typed: &std::collections::HashSet<MessageId>,
+) {
+    if let Some(head) = history.get(..prefix.len()) {
+        let ordinary = |row: &&ConversationMessage| !typed.contains(&row.id());
+        if !typed.is_empty()
+            && prefix
+                .iter()
+                .filter(ordinary)
+                .eq(head.iter().filter(ordinary))
+        {
+            let mut attachments = head
+                .iter()
+                .filter(|row| !ordinary(row))
+                .map(|row| (row.id(), row))
+                .collect::<std::collections::HashMap<_, _>>();
+            if prefix
+                .iter()
+                .filter(|row| !ordinary(row))
+                .all(|row| attachments.remove(&row.id()) == Some(row))
+                && attachments.is_empty()
+            {
+                prefix.extend_from_slice(&history[head.len()..]);
+                return;
+            }
+        }
+    }
+    extend_session_memory_fork_context(prefix, history);
 }
 
 impl ConversationOrchestrator {
@@ -657,11 +913,16 @@ impl ConversationOrchestrator {
                 .read()
                 .await
                 .as_ref()
-                .is_some_and(|agent| agent.system_prompt.is_some());
+                .filter(|agent| agent.system_prompt.is_some())
+                .map(|agent| agent.memory);
             let policy = self.current_prompt_policy().await.ok();
             if self.config.system_prompt_override.is_none()
-                && !custom_agent
                 && snapshot.as_ref().is_some_and(|snapshot| {
+                    // Scoped indices are embedded in the role, so a cold
+                    // resume must bind the current root and contents once.
+                    if let Some(scope) = custom_agent {
+                        return scope.is_some();
+                    }
                     policy.as_ref().is_none_or(|policy| {
                         !crate::prompt::memory_section::snapshot_matches_directory(
                             snapshot,
@@ -770,7 +1031,7 @@ impl ConversationOrchestrator {
             .as_ref()?
             .get_last()
             .await?;
-        let (session_id, model, profile, history, tool_invoker) = {
+        let (session_id, model, profile, mut history, tool_invoker) = {
             let session = self.session.lock().await;
             (
                 session.session_id,
@@ -790,13 +1051,17 @@ impl ConversationOrchestrator {
             matches!(message, ConversationMessage::User { is_meta: true, origin: Some(origin), .. }
                 if origin.string_at("/type") == Some("dynamic_memory_context"))
         }).cloned();
-        extend_session_memory_fork_context(&mut params.fork_context_messages, &history);
         if dynamic_memory.is_some() {
             params.fork_context_messages.retain(|message| {
                 !matches!(message, ConversationMessage::User { is_meta: true, origin: Some(origin), .. }
                     if origin.string_at("/type") == Some("dynamic_memory_context"))
             });
         }
+        extend_worker_prefix(
+            &mut params.fork_context_messages,
+            &history,
+            &params.typed_attachment_ids,
+        );
         let transcript_directory = params
             .transcript_path
             .as_ref()
@@ -813,6 +1078,14 @@ impl ConversationOrchestrator {
         if let Some(memory) = dynamic_memory {
             self.prepend_transient_leading_context(&mut prefix, memory);
         }
+        // A worker inherits the full prompt, including announcements the
+        // parent already sent. Carry their baseline too, so the child does
+        // not append another date to its extraction or Dream directive.
+        let instruction_context = self.instruction_context_snapshot().await;
+        // Native counts conversation rows, not the host's user-shaped
+        // attachment projections. Only filter the extraction cursor view.
+        let attachments = self.typed_attachment_ids_for_snapshot(&history);
+        history.retain(|row| !attachments.contains(&row.id()));
         let model = if !params.tool_use_options.main_loop_model.is_empty() {
             params.tool_use_options.main_loop_model.clone()
         } else {
@@ -847,7 +1120,7 @@ impl ConversationOrchestrator {
                 .as_ref()
                 .and_then(|agent| agent.system_prompt.clone()),
             fork_context_messages: Some(prefix),
-            instruction_context: self.prompt_runtime.instruction_context.lock().await.clone(),
+            instruction_context: Some(instruction_context),
             effort: params.effort,
             ..Default::default()
         };
@@ -886,6 +1159,37 @@ impl ConversationOrchestrator {
         true
     }
 
+    async fn memory_worker_flags(&self) -> MemoryWorkerFlags {
+        use lingxi_core::host::env::{is_env_truthy, var_with_legacy};
+        let switch = |suffix: &str| {
+            is_env_truthy(
+                var_with_legacy(
+                    &format!("{}{suffix}", branding::ENV_PREFIX),
+                    &format!("CLAUDE_CODE_{suffix}"),
+                )
+                .as_deref(),
+            )
+        };
+        if switch("DISABLE_FEATURE_FLAGS")
+            || is_env_truthy(std::env::var("DISABLE_GROWTHBOOK").ok().as_deref())
+        {
+            return MemoryWorkerFlags::default();
+        }
+        // Only the active host's opt-in cache can supply a missing rollout.
+        // Do not seed the process-wide snapshot from one session's home.
+        let mut cached = serde_json::Value::Null;
+        if switch("GB_DISK_CACHE_WHEN_TELEMETRY_OFF") {
+            if let Some(path) = self.session_global_config_path() {
+                cached = tokio::task::spawn_blocking(move || MemoryWorkerFlags::read_cache(&path))
+                    .await
+                    .unwrap_or_default();
+            }
+        }
+        MemoryWorkerFlags::resolve(|key| {
+            telemetry::feature_flags::flag_value(key, cached.get(key).cloned().unwrap_or_default())
+        })
+    }
+
     /// Called once for a successful outer main turn, including streaming turns.
     pub(crate) async fn maybe_start_background_memory(&self) {
         // A settings change may have landed during a long foreground call.
@@ -912,14 +1216,17 @@ impl ConversationOrchestrator {
         {
             return;
         }
+        let dream = self.prompt_runtime.auto_dream.as_ref();
+        if self.prompt_runtime.auto_memory.is_none() && dream.is_none() {
+            return;
+        }
+        let flags = self.memory_worker_flags().await;
         let extract = self
             .prompt_runtime
             .auto_memory
             .as_ref()
-            .filter(|_| telemetry::feature_flags::flag_bool("tengu_passport_quail", false));
-        let dream_flag =
-            telemetry::feature_flags::flag_value("tengu_onyx_plover", serde_json::Value::Null);
-        let dream = self.prompt_runtime.auto_dream.as_ref();
+            .filter(|_| flags.extract);
+        let dream_flag = flags.dream;
         if extract.is_none()
             && dream.is_none_or(|_| {
                 dream_flag
@@ -994,15 +1301,7 @@ impl ConversationOrchestrator {
             return;
         };
         if let Some(handle) = extract {
-            let cadence = telemetry::feature_flags::flag_value(
-                "tengu_bramble_lintel",
-                serde_json::Value::Null,
-            )
-            .as_f64()
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .unwrap_or(1.0)
-            .ceil();
-            handle.set_every_n_turns(cadence.min(u32::MAX as f64) as u32);
+            handle.set_every_n_turns(flags.cadence);
             handle
                 .submit(super::auto_memory::AutoMemorySnapshot {
                     request: request.clone(),
@@ -1021,21 +1320,12 @@ impl ConversationOrchestrator {
                 .to_string();
             context.fork_request = Some(Box::new(request));
             context.fork_wire = Some(wire);
-            if let Some(directory) =
-                transcript_directory.filter(|directory| !directory.as_os_str().is_empty())
-            {
-                context.prompt_context.transcript_directory =
-                    memory::memdir::paths::memory_directory_prompt_path(&directory);
-            }
-            if let Some(directory) = self
+            let memory_directory = self
                 .prompt_runtime
                 .memory_prefetch
                 .as_ref()
-                .and_then(|prefetch| prefetch.user_memdir())
-            {
-                context.prompt_context.memory_directory =
-                    memory::memdir::paths::memory_directory_prompt_path(&directory);
-            }
+                .and_then(|prefetch| prefetch.user_memdir());
+            context.bind_directories(memory_directory.as_deref(), transcript_directory.as_deref());
             context.gates = context.gates.with_flag(&dream_flag);
             // The outer turn has just admitted the live auto-memory switch.
             // The composition-time value may predate a settings change.
@@ -1055,9 +1345,7 @@ impl ConversationOrchestrator {
     }
 
     pub(crate) async fn native_memory_update_reminders(&self) -> Vec<ConversationMessage> {
-        use crate::prompt::memory_update::{
-            render_memory_update, MemoryUpdate, MemoryUpdateSource,
-        };
+        use crate::prompt::memory_update::{MemoryUpdate, MemoryUpdateSource};
         // Finish the only asynchronous source operation before draining the
         // synchronous extractor. Once either drain returns, rendering and the
         // caller's pending publication run in the same poll.
@@ -1099,7 +1387,7 @@ impl ConversationOrchestrator {
                     .filter(|path| read_state.contains(path) || index_path.as_ref() == Some(path))
                     .map(|path| path.to_string_lossy().into_owned())
                     .collect();
-                let body = render_memory_update(&MemoryUpdate {
+                background_update_message(&MemoryUpdate {
                     source,
                     summary: summary.into(),
                     in_context_paths,
@@ -1107,8 +1395,7 @@ impl ConversationOrchestrator {
                         .into_iter()
                         .map(|path| path.to_string_lossy().into_owned())
                         .collect(),
-                });
-                source_user_meta(MessageId::new(), wrap_system_reminder_source(&body))
+                })
             })
             .collect()
     }

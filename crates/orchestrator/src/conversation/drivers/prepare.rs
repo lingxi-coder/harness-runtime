@@ -20,7 +20,7 @@ pub(crate) struct PreparedTurnStep {
     pub(crate) prompt_policy: Arc<lingxi_core::host::prompt_policy::ResolvedPromptPolicy>,
     pub(crate) effective_system_prompt:
         Option<lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput>,
-    pub(crate) snapshot: Vec<ConversationMessage>,
+    pub(crate) snapshot: tool_api::context::RequestHistory,
     pub(crate) model: String,
     pub(crate) model_profile: Option<String>,
     pub(crate) outgoing_history_rewriter: Option<Arc<dyn OutgoingHistoryRewriter>>,
@@ -271,10 +271,13 @@ impl ConversationOrchestrator {
                             &mut guarded_async_hook_reminders,
                         );
                         let mut deferred_context_announcement_rows = Vec::new();
-                        if let Some(row) = self.project_model_prompt_ingress_for_snapshot(
-                            &call.model, call.model_profile.as_deref(), &mut snapshot,
+                        if let Some((row, projected)) = self.project_model_prompt_ingress_for_snapshot(
+                            &call.model, call.model_profile.as_deref(), &snapshot,
                             &deferred_context_announcement_rows,
                         ).await {
+                            if let Some(message) = projected {
+                                snapshot.push(message);
+                            }
                             deferred_context_announcement_rows.push((row.message, row.payload));
                         }
                         self.project_headless_announcements(
@@ -302,7 +305,7 @@ impl ConversationOrchestrator {
                         Ok(PreparedTurnStep {
                             prompt_policy,
                             effective_system_prompt: effective_system_prompt.clone(),
-                            snapshot,
+                            snapshot: snapshot.into(),
                             model: call.model,
                             model_profile: call.model_profile,
                             outgoing_history_rewriter: call.outgoing_history_rewriter,
@@ -1178,10 +1181,13 @@ impl ConversationOrchestrator {
             &mut guarded_async_hook_reminders,
         );
 
-        if let Some(row) = self.project_model_prompt_ingress_for_snapshot(
-            &prepared_call.model, prepared_call.model_profile.as_deref(), &mut snapshot,
+        if let Some((row, projected)) = self.project_model_prompt_ingress_for_snapshot(
+            &prepared_call.model, prepared_call.model_profile.as_deref(), &snapshot,
             &deferred_context_announcement_rows,
         ).await {
+            if let Some(message) = projected {
+                snapshot.push(message);
+            }
             deferred_context_announcement_rows.push((row.message, row.payload));
         }
         self.project_dynamic_memory_context(&mut snapshot).await;
@@ -1244,7 +1250,7 @@ impl ConversationOrchestrator {
         Ok(PreparedTurnStep {
             prompt_policy,
             effective_system_prompt: effective_system_prompt.clone(),
-            snapshot,
+            snapshot: snapshot.into(),
             model: prepared_call.model,
             model_profile: prepared_call.model_profile,
             outgoing_history_rewriter: prepared_call.outgoing_history_rewriter,

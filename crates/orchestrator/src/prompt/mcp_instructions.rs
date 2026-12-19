@@ -14,24 +14,31 @@ const KIND: &str = "mcp_instructions_delta";
 pub(crate) struct ClientInstructionBlock<'a> {
     pub(crate) server_name: &'a str,
     pub(crate) block: &'a str,
+    pub(crate) owed_mark: Option<&'a str>,
 }
 
-/// Native 2.1.325 `Ov` / `QLn` / `xNe`, reproduced by the hash-pinned generator.
-/// The computer-use block is byte-identical to the historical 2.1.286 block.
+/// The native instruction template is split around the ToolSearch limit.
+/// Only trusted hosts offering window actions need more than 30 tools.
 pub(crate) const BUILTIN_CLIENT_BLOCKS: [ClientInstructionBlock<'static>; 1] =
     [ClientInstructionBlock {
         server_name: "computer-use",
-        block: include_str!("computer_use_mcp_instructions_325.txt"),
+        block: include_str!("computer_use_mcp_instructions_347.txt"),
+        owed_mark: Some("**Access flow:**"),
     }];
 
-/// Build the attachment payload for the next model turn. `prior` contains full
-/// transcript attachment rows in transcript order; `eligible_names` contains
-/// both connected and cached clients, including clients with no instructions.
-/// `current` contains raw server instructions, without the server heading.
-///
-/// The cache gate controls change detection and raw baseline recording. A
-/// connected server clearing its instructions does not retract its earlier
-/// announcement; only leaving the eligible client pool emits a removal.
+pub(crate) fn builtin_client_blocks(app_scoped: bool) -> [ClientInstructionBlock<'static>; 1] {
+    static WINDOW_TOOLS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        BUILTIN_CLIENT_BLOCKS[0]
+            .block
+            .replacen("max_results: 30", "max_results: 50", 1)
+    });
+    let mut blocks = BUILTIN_CLIENT_BLOCKS;
+    if app_scoped {
+        blocks[0].block = WINDOW_TOOLS.as_str();
+    }
+    blocks
+}
+
 fn string_projection(value: &str) -> Utf16JsonProjection {
     Utf16JsonProjection::root_string(value.to_owned(), value.encode_utf16().collect())
         .expect("valid Rust string UTF-16 projection")
@@ -92,7 +99,7 @@ pub(crate) fn attachment(
 ) -> Option<Utf16JsonProjection> {
     // Some(raw) is the current-format baseline. None marks an older persisted
     // announcement that did not record its raw server instructions.
-    let mut announced: BTreeMap<&str, Option<Utf16JsonProjection>> = BTreeMap::new();
+    let mut announced = BTreeMap::new();
     for row in prior {
         if row.string_at("/type") != Some("attachment") {
             continue;
@@ -108,19 +115,24 @@ pub(crate) fn attachment(
                     let Some(name) = names.get_index(index).and_then(|value| value.as_str()) else {
                         continue;
                     };
-                    let baseline = if index >= block_count
-                        || blocks
-                            .get_index(index)
-                            .and_then(|value| value.as_str())
-                            .is_none()
-                    {
+                    let text = blocks.get_index(index).and_then(|value| value.as_str());
+                    let baseline = if index >= block_count || text.is_none() {
                         Some(string_projection(""))
                     } else {
                         row.subprojection(&format!("/attachment/addedServerInstructions/{index}"))
                             .ok()
                             .filter(|value| value.string_units("").is_some())
                     };
-                    announced.insert(name, baseline);
+                    // A shorter skill-only announcement can precede the full
+                    // access instructions. Recover the latter once on resume
+                    // even if the server's own instructions did not change.
+                    let owed = client_blocks.iter().any(|client| {
+                        client.server_name == name
+                            && client
+                                .owed_mark
+                                .is_some_and(|mark| !text.is_some_and(|block| block.contains(mark)))
+                    });
+                    announced.insert(name, (baseline, owed));
                 }
             }
         }
@@ -175,13 +187,13 @@ pub(crate) fn attachment(
             )
         })
         .filter(|(name, _, raw)| match announced.get(name) {
-            None => true,
-            Some(Some(previous)) => {
+            None | Some((_, true)) => true,
+            Some((Some(previous), false)) => {
                 cache_enabled
                     && raw.string_units("").is_some_and(|units| !units.is_empty())
                     && !previous.semantically_eq(raw)
             }
-            Some(None) => false,
+            Some((None, false)) => false,
         })
         .collect();
     added.sort_by(|(left, _, _), (right, _, _)| tool_api::wire::locale_cmp(left, right));
@@ -341,6 +353,7 @@ mod tests {
                 .map(|block| ClientInstructionBlock {
                     server_name: block["serverName"].as_str().unwrap(),
                     block: block["block"].as_str().unwrap(),
+                    owed_mark: None,
                 })
                 .collect();
             let prior = projections(case["history"].as_array().unwrap_or(&empty));
@@ -365,25 +378,51 @@ mod tests {
 
     #[test]
     fn builtin_computer_use_block_matches_hash_pinned_native_string() {
+        use sha2::{Digest, Sha256};
         let fixture: Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/instructions-2.1.325/computer_use_mcp.json"
+            "../../tests/fixtures/instructions-2.1.347/computer_use_mcp.json"
         ))
         .unwrap();
-        assert_eq!(fixture["version"], "2.1.325");
+        assert_eq!(fixture["version"], "2.1.347");
         assert_eq!(
-            fixture["binary_sha256"],
-            "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2"
+            fixture["binarySha256"],
+            "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57"
         );
-        assert_eq!(BUILTIN_CLIENT_BLOCKS[0].server_name, fixture["serverName"]);
-        assert_eq!(BUILTIN_CLIENT_BLOCKS[0].block, fixture["block"]);
-        assert_eq!(BUILTIN_CLIENT_BLOCKS[0].block.len(), 5116);
-        assert_eq!(BUILTIN_CLIENT_BLOCKS[0].block.encode_utf16().count(), 5084);
-        assert_eq!(fixture["substitutions"], json!([]));
-        assert_eq!(fixture["comparison"]["identical_utf8_bytes"], true);
-        assert_eq!(
-            BUILTIN_CLIENT_BLOCKS[0].block,
-            include_str!("computer_use_mcp_instructions_286.txt")
-        );
+        for (index, scoped) in [false, true].into_iter().enumerate() {
+            let [client] = builtin_client_blocks(scoped);
+            let expected = &fixture["blocks"][index];
+            assert_eq!(client.server_name, fixture["serverName"]);
+            assert_eq!(expected["utf8Bytes"], client.block.len());
+            assert_eq!(expected["utf16Units"], client.block.encode_utf16().count());
+            assert_eq!(
+                expected["utf8Sha256"],
+                format!("{:x}", Sha256::digest(client.block.as_bytes()))
+            );
+            assert!(client.block.contains(client.owed_mark.unwrap()));
+        }
+    }
+
+    #[test]
+    fn skill_only_computer_use_history_still_gets_access_flow_once() {
+        let eligible = vec!["computer-use".into()];
+        let clients = builtin_client_blocks(true);
+        let mut prior = vec![projection(&json!({
+            "type":"attachment",
+            "attachment":{"type":KIND, "addedNames":["computer-use"],
+                "addedBlocks":["## computer-use\nThe tools are available."]}
+        }))];
+        for cache in [false, true] {
+            let full = attachment(&[], &eligible, &clients, &prior, cache).unwrap();
+            assert_eq!(
+                value(&full)["addedBlocks"][0],
+                format!("## computer-use\n{}", clients[0].block)
+            );
+            prior.push(projection(
+                &json!({"type":"attachment", "attachment":value(&full)}),
+            ));
+            assert!(attachment(&[], &eligible, &clients, &prior, cache).is_none());
+            prior.pop();
+        }
     }
 
     #[test]

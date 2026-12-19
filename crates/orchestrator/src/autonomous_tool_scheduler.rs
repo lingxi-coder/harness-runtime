@@ -2639,7 +2639,7 @@ mod tests {
             MessageId::new(),
             "frozen shared request history".into(),
         )];
-        shared_context.messages = request_history.clone();
+        shared_context.messages = request_history.clone().into();
         shared_context.session = Some(Arc::new(tokio::sync::Mutex::new(
             lingxi_core::session::SessionState::empty(
                 lingxi_core::types::SessionId::new(),
@@ -2681,7 +2681,7 @@ mod tests {
                 let expected_registry_ptr = shared_registry_ptr;
                 let modifier =
                     ToolInvocationContextModifier::new::<ToolUseContext, _>(move |mut context| {
-                        assert_eq!(context.messages, request_history);
+                        assert_eq!(*context.messages, request_history);
                         assert!(context.tool_use_id.is_none());
                         assert!(context.assistant_message_id.is_none());
                         assert!(context.assistant_message.is_none());

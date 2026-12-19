@@ -37,7 +37,7 @@ use lingxi_core::types::{
 use lingxi_llm_client::protocol::JsonPayload;
 use std::collections::HashSet;
 
-/// One request-local Native token reminder that belongs at the end of an
+/// One request-local Native reminder that belongs at the end of an
 /// Anthropic tool result. Its message identity lets the API-bound clone remove
 /// the separate reminder only when the intended tool result was updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,125 @@ pub struct AnthropicToolResultReminderSuffix {
     pub reminder_message_id: MessageId,
     /// Exact reminder text as a root JSON string.
     pub text: Utf16JsonProjection,
+}
+
+fn project_memory_system_row(message: &mut ConversationMessage, units: &[u16]) {
+    let start = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+    let end = "\n</system-reminder>".encode_utf16().collect::<Vec<_>>();
+    let Some(body) = units
+        .strip_prefix(start.as_slice())
+        .and_then(|u| u.strip_suffix(end.as_slice()))
+    else {
+        return;
+    };
+    *message = ConversationMessage::api_system(
+        message.id(),
+        lingxi_core::types::messages::ApiSystemMessage {
+            content: vec![ProtoBlock::TextJsUtf16 {
+                text: String::from_utf16_lossy(body),
+                utf16_code_units: body.to_vec(),
+                citations: None,
+            }],
+            output_config: None,
+        },
+    );
+}
+
+/// Choose the route's envelope for a typed worker update or a successful
+/// index write on the API copy. The next retry may use a different route.
+pub fn project_memory_notices(
+    messages: &mut Vec<ConversationMessage>,
+    typed: &HashSet<MessageId>,
+    supports_system: impl FnOnce() -> bool,
+) {
+    let mut batch = None;
+    let mut folded = HashSet::new();
+    let mut pending_updates = None;
+    let supports_system = std::cell::LazyCell::new(supports_system);
+    for index in 0..messages.len() {
+        let (prior, current) = messages.split_at_mut(index);
+        let message = &mut current[0];
+        let ConversationMessage::User {
+            id,
+            is_meta,
+            origin,
+            ..
+        } = message
+        else {
+            batch = None;
+            pending_updates = None;
+            continue;
+        };
+        if !*is_meta {
+            // Typed attachments sort before the user's text. On a native
+            // system route these updates follow it instead. Never move one
+            // across a tool result, assistant, or an existing system row.
+            if let Some(start) = pending_updates.take() {
+                if matches!(message, ConversationMessage::User { content, .. }
+                    if content.first().is_some_and(is_text_block))
+                {
+                    // The only system rows in this span are the projected
+                    // updates. Keep other attachments ahead of the user.
+                    messages[start..=index]
+                        .sort_by_key(|row| matches!(row, ConversationMessage::System { .. }));
+                    batch = None;
+                    continue;
+                }
+            }
+            batch = Some(index);
+            continue;
+        }
+        let Some(origin) = origin.as_ref().filter(|_| typed.contains(id)) else {
+            continue;
+        };
+        match origin.string_at("/type") {
+            Some("background_memory_update") => {
+                if *supports_system {
+                    if let Some(units) = single_text_message_units(message) {
+                        project_memory_system_row(message, &units);
+                        if matches!(message, ConversationMessage::System { .. }) {
+                            pending_updates.get_or_insert(index);
+                        }
+                    }
+                }
+                batch = None;
+                continue;
+            }
+            Some("memory_index_notice") => {}
+            _ => continue,
+        }
+        let Some(target) = origin.string_at("/toolUseID") else {
+            continue;
+        };
+        let Some(result) = batch.and_then(|index| {
+            let ConversationMessage::User { content, .. } = &mut prior[index] else {
+                return None;
+            };
+            content.iter_mut().find_map(|block| match block {
+                ProtoBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    content_blocks: None,
+                    is_error,
+                    ..
+                } if tool_use_id.as_str() == target && *is_error != Some(true) => Some(content),
+                _ => None,
+            })
+        }) else {
+            continue;
+        };
+        let Some(units) = single_text_message_units(message) else {
+            continue;
+        };
+        if *supports_system {
+            project_memory_system_row(message, &units);
+        } else if append_to_root_string(result, &units) {
+            folded.insert(message.id());
+        }
+    }
+    if !folded.is_empty() {
+        messages.retain(|message| !folded.contains(&message.id()));
+    }
 }
 
 /// Append a request-local reminder to the identified tool result and remove
@@ -130,10 +249,18 @@ fn single_text_message_units(message: &ConversationMessage) -> Option<Vec<u16>> 
 }
 
 fn append_to_root_string(target: &mut Utf16JsonProjection, suffix: &[u16]) -> bool {
-    let Some(mut units) = target.string_units("") else {
+    let Some(original) = target.string_units("") else {
         return false;
     };
-    units.extend([b'\n' as u16, b'\n' as u16]);
+    // Native folds reminder text just like other string tool results. In
+    // particular the final blank numbered Read line ends in a tab until then.
+    let result = trim_native_text_units(&original);
+    let suffix = trim_native_text_units(suffix);
+    let mut units = Vec::with_capacity(result.len() + suffix.len() + 2);
+    units.extend_from_slice(result);
+    if !result.is_empty() && !suffix.is_empty() {
+        units.extend([b'\n' as u16, b'\n' as u16]);
+    }
     units.extend_from_slice(suffix);
     let display = String::from_utf16_lossy(&units);
     let Ok(updated) = Utf16JsonProjection::root_string(display, units) else {

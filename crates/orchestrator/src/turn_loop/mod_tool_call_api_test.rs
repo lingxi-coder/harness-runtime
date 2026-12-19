@@ -153,7 +153,7 @@ impl tool_api::Tool for ApiCatalogTool {
         self.observed_permission_messages
             .lock()
             .unwrap()
-            .push(context.messages.clone());
+            .push(context.messages.to_vec());
         self.observed_tool_use_ids
             .lock()
             .unwrap()

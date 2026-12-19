@@ -1054,8 +1054,9 @@ fn strip_comment_spans(s: &str) -> String {
 /// Strip block-level `<!-- ... -->` HTML comments, preserving comments inside
 /// fenced code blocks and inline code spans. Mirrors
 /// `stripHtmlCommentsFromTokens` (claudemd.ts:303-334): a comment that begins
-/// a line (≤3 leading spaces) is removed up to and including the line that
-/// contains `-->`; any residue on that closing line is kept. Unclosed
+/// a block (≤3 leading spaces) is removed up to and including the line that
+/// contains `-->`. An indented comment continuing a paragraph is inline.
+/// Any residue on the closing line is kept. Unclosed
 /// comments and mid-line (inline) comments are left in place.
 #[must_use]
 pub fn strip_html_comments(content: &str) -> String {
@@ -1070,6 +1071,7 @@ pub fn strip_html_comments(content: &str) -> String {
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
     let mut out = String::with_capacity(content.len());
     let mut fence: Option<(char, usize)> = None;
+    let mut in_paragraph = false;
     let mut i = 0;
     while i < lines.len() {
         let raw = lines[i];
@@ -1085,12 +1087,14 @@ pub fn strip_html_comments(content: &str) -> String {
         }
         if let Some((c, n)) = opening_fence(probe) {
             fence = Some((c, n));
+            in_paragraph = false;
             out.push_str(raw);
             i += 1;
             continue;
         }
 
-        if strip_leading_spaces_max3(probe).starts_with("<!--") {
+        let block = strip_leading_spaces_max3(probe);
+        if block.starts_with("<!--") && (!in_paragraph || block == probe) {
             // Find the line that closes the comment block.
             let mut j = i;
             let mut found = false;
@@ -1114,13 +1118,23 @@ pub fn strip_html_comments(content: &str) -> String {
                 block.push_str(line);
             }
             let residue = strip_comment_spans(&block);
+            in_paragraph = false;
             if !residue.trim().is_empty() {
                 out.push_str(&residue);
+            } else {
+                // The Markdown HTML token consumes its trailing LF run.
+                while lines.get(j + 1) == Some(&"\n") {
+                    j += 1;
+                }
             }
             i = j + 1;
             continue;
         }
 
+        let heading = block.trim_start_matches('#');
+        in_paragraph = !block.trim().is_empty()
+            && !((1..=6).contains(&(block.len() - heading.len()))
+                && (heading.is_empty() || heading.starts_with([' ', '\t'])));
         out.push_str(raw);
         i += 1;
     }

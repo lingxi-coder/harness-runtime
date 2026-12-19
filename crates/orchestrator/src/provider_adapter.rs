@@ -4040,6 +4040,7 @@ mod tests {
             ConversationMessage::user(MessageId::new(), "Memory fork directive".into()),
         ];
         let wire = Arc::new(agent::memory_fork::MemoryForkProjection {
+            tool_results: None,
             tool_invoker: None,
             system_prompt_input: Some(system.clone()),
             tools: vec![source_tool.clone()],

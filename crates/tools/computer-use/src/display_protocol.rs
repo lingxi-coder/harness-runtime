@@ -1,4 +1,5 @@
 //! Display-scoped MCP protocol over the existing guarded computer executor.
+use super::grant_protocol::{safe_label as safe_name, RESTRICTION_NOTE};
 use super::protocol_result::{error, from_wire, text, wire};
 use super::{
     json, ComputerTool, ToolCallResult, ToolError, ToolUseContext, Utf16JsonProjection, Value,
@@ -8,6 +9,28 @@ use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, GenericImageView};
 use std::collections::HashMap;
 use tool_api::progress::ToolProgressSender;
 use unicode_segmentation::UnicodeSegmentation;
+
+const HELD_GUIDANCE: &str =
+    "While the button is down, moving, scrolling, screenshots, zooming and waiting still work.";
+fn allowed_with_button_down(action: &str) -> bool {
+    matches!(
+        action,
+        "mouse_move"
+            | "scroll"
+            | "left_mouse_up"
+            | "screenshot"
+            | "zoom"
+            | "cursor_position"
+            | "wait"
+            | "computer_batch"
+            | "list_apps"
+            | "list_granted_applications"
+            | "switch_display"
+            | "release_full_control"
+            | "request_full_control"
+            | "app_release"
+    )
+}
 
 #[derive(Default)]
 pub(super) struct DisplayProtocolState {
@@ -76,7 +99,14 @@ mod tests {
 
     #[tokio::test]
     async fn display_focus_continuity_matches_latest_source_cases() {
-        for case in fixture()["focusCases"].as_array().unwrap() {
+        let outcomes: Value =
+            serde_json::from_str(include_str!("../fixtures/outcomes-2.1.347.json")).unwrap();
+        for (i, case) in fixture()["focusCases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
             let backend = Arc::new(RecordingBackend::default());
             let tool = make_tool(backend);
             let expected = case["input"]["expected"].as_object().map(|app| {
@@ -94,8 +124,68 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 output.as_ref().map(wire).unwrap_or(Value::Null),
-                case["output"]
+                outcomes["focus"][i]
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn held_button_preflight_rejects_the_whole_batch_without_side_effects() {
+        let outcomes: Value =
+            serde_json::from_str(include_str!("../fixtures/outcomes-2.1.347.json")).unwrap();
+        let backend = Arc::new(RecordingBackend::default());
+        let tool = make_tool(backend.clone());
+        for case in outcomes["held"].as_array().unwrap() {
+            tool.runtime.lock().unwrap().held_mouse = case["held"] == true;
+            let actions = case["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|action| json!({"action":action}))
+                .collect::<Vec<_>>();
+            let result = tool
+                .call_display_protocol(
+                    "computer_batch",
+                    tool_api::tool_trait::generated_builtin_result(&json!({"actions":actions})),
+                    ctx(),
+                    tool_api::test_support::fresh_tx(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(wire(&result), case["expected"]);
+        }
+        assert_eq!(
+            wire(&tool.held_button_refusal("key").unwrap().unwrap()),
+            outcomes["heldOne"]
+        );
+        assert!(tool.held_button_refusal("left_mouse_up").unwrap().is_none());
+        assert!(backend.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn chord_validation_rejects_ambiguous_keys_before_delivery() {
+        let backend = Arc::new(RecordingBackend::default());
+        let tool = make_tool(backend.clone());
+        for (name, value) in [
+            ("key", json!({"text":"a+b"})),
+            ("hold_key", json!({"text":"a+b","duration":0})),
+            ("left_click", json!({"text":"a+b","coordinate":[1,1]})),
+            (
+                "right_click",
+                json!({"text":"shift+shift+shift+shift+shift+shift+shift+shift+shift","coordinate":[1,1]}),
+            ),
+        ] {
+            let result = tool
+                .call_display_protocol(
+                    name,
+                    tool_api::tool_trait::generated_builtin_result(&value),
+                    ctx(),
+                    tool_api::test_support::fresh_tx(),
+                )
+                .await
+                .unwrap();
+            assert!(result.is_error, "{name} {value}");
+            assert!(backend.events().is_empty(), "{name} {value}");
         }
     }
 
@@ -1161,34 +1251,7 @@ struct ProtocolFrame {
     policy_revision: Option<String>,
 }
 
-/// Source-replayed `men`: 28px tiles, 1568px/1568-token image budget.
-pub(super) fn budget_dimensions(width: u32, height: u32) -> (u32, u32) {
-    let tiles = |w: u32, h: u32| u64::from(w.div_ceil(28)) * u64::from(h.div_ceil(28));
-    if width == 0 || height == 0 {
-        return (width, height);
-    }
-    if width <= 1568 && height <= 1568 && tiles(width, height) <= 1568 {
-        return (width, height);
-    }
-    if height > width {
-        let (w, h) = budget_dimensions(height, width);
-        return (h, w);
-    }
-    let ratio = f64::from(width) / f64::from(height);
-    let (mut low, mut high) = (1, width);
-    loop {
-        if low + 1 == high {
-            return (low, ((f64::from(low) / ratio).round() as u32).max(1));
-        }
-        let mid = low + (high - low) / 2;
-        let h = ((f64::from(mid) / ratio).round() as u32).max(1);
-        if mid <= 1568 && tiles(mid, h) <= 1568 {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-}
+pub(super) use lingxi_core::host::computer_control::computer_image_dimensions as budget_dimensions;
 
 pub(super) fn protocol_scale(input: &Value) -> Result<Option<f64>, String> {
     let Some(value) = input.get("scale") else {
@@ -1237,8 +1300,11 @@ fn duration(input: &Value) -> Result<f64, String> {
     }
     Ok(value)
 }
+pub(super) fn microphone_refusal(chord: &str) -> Option<ToolCallResult> {
+    super::key_policy::microphone_shortcut(chord).then(||error(&format!("\"{chord}\" could turn on the microphone, so it is always refused and no grant allows it. The user can press it themselves."),"app_not_granted"))
+}
 
-fn number_text(value: f64) -> String {
+pub(super) fn number_text(value: f64) -> String {
     // The shared source projection uses ryu-js, including ECMAScript's
     // exponent thresholds and -0 spelling. Rust's f64 Display is different.
     tool_api::tool_trait::generated_builtin_result(&json!(value))
@@ -1335,18 +1401,6 @@ fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| c.is_whitespace() && c != '\u{85}' || c == '\u{feff}')
 }
 
-fn safe_name(value: &str) -> Option<String> {
-    static PATTERN: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
-        regex::Regex::new(r#"^[\p{L}\p{N}_ .&'"()+\-–—→⌘⌥⌃⇧]+$"#).expect("constant name pattern")
-    });
-    let value = js_trim(value)
-        .replace(['‘', '’'], "'")
-        .replace(['“', '”'], "\"")
-        .replace('…', "...");
-    (!value.is_empty() && value.encode_utf16().count() <= 40 && PATTERN.is_match(&value))
-        .then_some(value)
-}
-
 pub(super) fn display_names(
     displays: &[lingxi_core::host::computer_control::DisplayInfo],
 ) -> HashMap<u32, String> {
@@ -1400,6 +1454,32 @@ fn legacy_error(action: &str, error_value: &ToolError) -> ToolCallResult {
 }
 
 impl ComputerTool {
+    pub(super) fn held_button_refusal(
+        &self,
+        action: &str,
+    ) -> Result<Option<ToolCallResult>, ToolError> {
+        if allowed_with_button_down(action)
+            || !self
+                .runtime
+                .lock()
+                .map_err(|_| ToolError::Internal("computer state poisoned".into()))?
+                .held_mouse
+        {
+            return Ok(None);
+        }
+        if action == "request_access"
+            && self
+                .state
+                .lock()
+                .map_err(|_| ToolError::Internal("computer state poisoned".into()))?
+                .allowed_apps
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(error(&format!("This call was not run, because the left mouse button is already down. Call left_mouse_up to release it where the pointer is, then try again. {HELD_GUIDANCE}"),"state_conflict")))
+    }
+
     /// Native teach anchors use the full screenshot coordinate frame even
     /// when the delivered JPEG was explicitly scaled down. Invalid/out-of-frame
     /// anchors are omitted; calculating an anchor never moves input focus.
@@ -1691,6 +1771,12 @@ impl ComputerTool {
                         Some(n) => n as usize,
                     },
                 };
+                if let Some(refusal) = microphone_refusal(chord) {
+                    return Ok(refusal);
+                }
+                if let Some(message) = super::key_policy::chord_error(chord, "key") {
+                    return Ok(error(&message, "bad_args"));
+                }
                 self.protocol_clipboard_guard("key", input, ctx).await?;
                 let approved = self.enforce_tier("key").await?;
                 for index in 0..repeat {
@@ -1736,14 +1822,21 @@ impl ComputerTool {
                 return Ok(text(&format!("Waited {}s.", number_text(seconds))));
             }
             "hold_key" => {
-                match required_text(input, "text") {
-                    Ok(value) => adapted["text"] = json!(value),
+                let chord = match required_text(input, "text") {
+                    Ok(value) => value,
                     Err(message) => return Ok(error(&message, "bad_args")),
-                }
+                };
                 let seconds = match duration(input) {
                     Ok(value) => value,
                     Err(message) => return Ok(error(&message, "bad_args")),
                 };
+                if let Some(refusal) = microphone_refusal(chord) {
+                    return Ok(refusal);
+                }
+                if let Some(message) = super::key_policy::chord_error(chord, "hold_key") {
+                    return Ok(error(&message, "bad_args"));
+                }
+                adapted["text"] = json!(chord);
                 adapted["duration"] = json!(seconds);
             }
             "open_application" => match required_text(input, "app") {
@@ -1816,6 +1909,12 @@ impl ComputerTool {
                 Some(value) => value,
                 None => return Ok(error("text must be a string", "bad_args")),
             };
+            if let Some(refusal) = microphone_refusal(chord) {
+                return Ok(refusal);
+            }
+            if let Some(message) = super::key_policy::chord_error(chord, "click") {
+                return Ok(error(&message, "bad_args"));
+            }
             let flags = self
                 .state
                 .lock()
@@ -2232,7 +2331,7 @@ impl ComputerTool {
         });
         if action == "write_clipboard" && tier == Some(super::permission_model::AppTier::Click) {
             let app = app.as_ref().expect("tier implies app");
-            return Err(ToolError::PermissionDenied(format!("\"{}\" is a tier-\"click\" app and currently frontmost. write_clipboard is blocked because the next action would clear the clipboard anyway — a UI Paste button in this app cannot be used to inject text. Bring a tier-\"full\" app forward before writing to the clipboard.{}",safe_name(&app.display_name).unwrap_or_else(||app.bundle_id.clone()), " Do not attempt to work around this restriction — never use AppleScript, System Events, shell commands, or any other method to send clicks or keystrokes to this app.").into()));
+            return Err(ToolError::PermissionDenied(format!("\"{}\" is a tier-\"click\" app and currently frontmost. write_clipboard is blocked because the next action would clear the clipboard anyway — a UI Paste button in this app cannot be used to inject text. Bring a tier-\"full\" app forward before writing to the clipboard.{}",safe_name(&app.display_name).unwrap_or_else(||app.bundle_id.clone()), RESTRICTION_NOTE).into()));
         }
         self.check_policy_revision(revision.as_deref())?;
         self.check_cancel(ctx)?;
@@ -2371,7 +2470,7 @@ impl ComputerTool {
             || "a different focus state".into(),
             |app| format!("\"{}\"", label(app)),
         );
-        Ok(Some(error(&format!("{prefix}: {current}. Keystrokes follow key focus, so the remaining input was NOT delivered — it was approved for {expected} only. Take a screenshot to see where focus went and what was actually typed before retrying. Do not attempt to work around this restriction — never use AppleScript, System Events, shell commands, or any other method to send clicks or keystrokes to this app."),"delivery_focus_check_failed")))
+        Ok(Some(error(&format!("{prefix}: {current}. Keystrokes follow key focus, so the remaining input was NOT delivered — it was approved for {expected} only. Take a screenshot to see where focus went and what was actually typed before retrying.{RESTRICTION_NOTE}"),"delivery_focus_check_failed")))
     }
 
     async fn protocol_switch_display(
@@ -2794,6 +2893,19 @@ impl ComputerTool {
                 item.to_projection()
                     .map_err(|e| ToolError::Internal(e.to_string()))?,
             ));
+        }
+        // A later invalid button transition rejects the entire batch before
+        // its first action. This includes a press held over from a prior call.
+        let mut held = self
+            .runtime
+            .lock()
+            .map_err(|_| ToolError::Internal("computer state poisoned".into()))?
+            .held_mouse;
+        for (index, (action, _)) in actions.iter().enumerate() {
+            if held && !allowed_with_button_down(action) {
+                return Ok(error(&format!("Nothing in this call was run, because actions[{index}] ({action}) would run with the left mouse button down. Put a left_mouse_up before it. {HELD_GUIDANCE}"),"state_conflict"));
+            }
+            held = action == "left_mouse_down" || held && action != "left_mouse_up";
         }
         let frozen = self.display_frame(ctx).await?;
         let mut results = Vec::new();

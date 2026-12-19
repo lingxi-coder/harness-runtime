@@ -42,6 +42,100 @@ fn reminder_message(id: MessageId, text: &Utf16JsonProjection) -> ConversationMe
 }
 
 #[test]
+fn memory_read_trims_the_numbered_tail_only_when_folding_a_reminder() {
+    let mut text = Utf16JsonProjection::from("1\tone\n2\t");
+    let suffix =
+        "<system-reminder>\n<total_tokens>90 tokens left</total_tokens>\n</system-reminder>";
+    assert!(super::append_to_root_string(
+        &mut text,
+        &suffix.encode_utf16().collect::<Vec<_>>()
+    ));
+    assert_eq!(
+        text.string_at("").unwrap(),
+        format!("1\tone\n2\n\n{suffix}")
+    );
+}
+
+#[test]
+fn memory_updates_stay_ordered_without_crossing_results_or_moving_other_attachments() {
+    let update = || {
+        reminder_message(
+            MessageId::new(),
+            &"<system-reminder>\nnews\n</system-reminder>".into(),
+        )
+        .with_origin(Utf16JsonProjection::parse(r#"{"type":"background_memory_update"}"#).unwrap())
+    };
+    let before = update();
+    let result = tool_result_message(MessageId::new(), "unrelated", "output".into());
+    let first = update();
+    let unrelated = update(); // Same shape, but not a host attachment.
+    let second = update();
+    let text = ConversationMessage::user(MessageId::new(), "next".into());
+    let ids = [before.id(), first.id(), second.id()].into_iter().collect();
+    let mut messages = vec![
+        before.clone(),
+        result.clone(),
+        first.clone(),
+        unrelated.clone(),
+        second.clone(),
+        text.clone(),
+    ];
+    super::project_memory_notices(&mut messages, &ids, || true);
+    assert_eq!(
+        messages
+            .iter()
+            .map(ConversationMessage::id)
+            .collect::<Vec<_>>(),
+        [
+            before.id(),
+            result.id(),
+            unrelated.id(),
+            text.id(),
+            first.id(),
+            second.id()
+        ]
+    );
+    assert_eq!(messages[2], unrelated);
+    for i in [0, 4, 5] {
+        assert!(matches!(messages[i], ConversationMessage::System { .. }));
+    }
+}
+
+#[test]
+fn memory_notice_requires_a_typed_row_and_a_matching_success_in_the_same_batch() {
+    let id = MessageId::new();
+    let origin =
+        Utf16JsonProjection::parse(r#"{"type":"memory_index_notice","toolUseID":"write"}"#)
+            .unwrap();
+    let notice = reminder_message(id, &"<system-reminder>\nnotice\n</system-reminder>".into())
+        .with_origin(origin);
+    for (typed, target, failed, intervening) in [
+        (false, "write", false, false),
+        (true, "other", false, false),
+        (true, "write", true, false),
+        (true, "write", false, true),
+    ] {
+        let mut result = tool_result_message(MessageId::new(), target, "output".into());
+        let ConversationMessage::User { content, .. } = &mut result else {
+            unreachable!()
+        };
+        let ContentBlock::ToolResult { is_error, .. } = &mut content[0] else {
+            unreachable!()
+        };
+        *is_error = Some(failed);
+        let mut messages = vec![result];
+        if intervening {
+            messages.push(ConversationMessage::user(MessageId::new(), "more".into()));
+        }
+        messages.push(notice.clone());
+        let original = messages.clone();
+        let ids = typed.then_some(id).into_iter().collect();
+        super::project_memory_notices(&mut messages, &ids, || panic!("unrelated row"));
+        assert_eq!(messages, original);
+    }
+}
+
+#[test]
 fn exact_target_appends_utf16_suffix_and_only_removes_its_reminder_from_the_clone() {
     let suffix_units = vec![b'<' as u16, 0xd800, b'>' as u16];
     let suffix_text = root_string(suffix_units.clone());

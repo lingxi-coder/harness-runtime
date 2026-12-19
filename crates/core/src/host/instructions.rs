@@ -210,6 +210,15 @@ pub enum InstructionRendering {
     Inline,
 }
 
+/// Live host inputs for named roles that declare a writable memory scope.
+/// Never recover filesystem locations from a serialized conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMemoryContext {
+    pub config_home: Option<PathBuf>,
+    pub project_root: PathBuf,
+    pub protocol: &'static str,
+}
+
 /// Frozen user context and lazy-instruction cursor inherited by forks.
 /// This is host metadata, never parsed from model-authored tool input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +230,13 @@ pub struct InstructionContext {
     /// Live routing from the parent prompt snapshot; never a Gv disk cache.
     #[serde(skip)]
     pub rendering: InstructionRendering,
+    /// Active file-memory store for Read's age hint, including when MEMORY.md
+    /// is absent. Presentation only. This never grants access to a path.
+    #[serde(skip)]
+    pub auto_memory_directory: Option<PathBuf>,
+    /// Present only for an active, unrestricted instruction context.
+    #[serde(skip)]
+    pub agent_memory: Option<AgentMemoryContext>,
     /// Actual typed attachment payloads in visible history order. Cold restore
     /// recovers these from existing attachment rows, never from reminder prose.
     #[serde(skip)]
@@ -255,6 +271,8 @@ impl Default for InstructionContext {
         Self {
             eager_instructions: None,
             rendering: InstructionRendering::default(),
+            auto_memory_directory: None,
+            agent_memory: None,
             announcement_history: Vec::new(),
             native_settings_attachments: Vec::new(),
             user_context: empty_user_context(),

@@ -909,6 +909,11 @@ fn proactivity_payload(
 }
 
 fn model_attachment(payload: Source, body: String) -> Option<PromptIngressAttachment> {
+    let body = if payload.string_at("/type") == Some("auto_mode") {
+        format!("<system-reminder>\n{body}\n</system-reminder>")
+    } else {
+        body
+    };
     let message = ConversationMessage::user_meta(MessageId::new(), body);
     let rendered = rendered_system_message(&message)?;
     Some(PromptIngressAttachment {
@@ -1014,7 +1019,7 @@ fn render_auto_mode(payload: &Source) -> String {
     if steer_only {
         return format!("While auto mode is active:\n\n{shell_guidance}");
     }
-    let mut body = format!("{heading}{consent}");
+    let mut body = format!("{heading}\n\nStop only the programs that you started, by their task or process id, unless the user asks you to stop another.{consent}");
     if bash_first {
         body.push_str("\n\n");
         body.push_str(shell_guidance);
@@ -1653,6 +1658,10 @@ mod tests {
         assert!(body.starts_with("## Auto Mode Active\n"));
         assert!(body.contains("AskUserQuestion or otherwise"));
         assert!(!body.contains("with ask or otherwise"));
+        let row = model_attachment(payload, body).unwrap();
+        let wire = row.rendered.string_at("/0/content").unwrap();
+        assert!(wire.starts_with("<system-reminder>\n## Auto Mode Active\n"));
+        assert!(wire.ends_with("unless the user asks you to stop another.\n</system-reminder>"));
     }
 
     #[test]

@@ -508,16 +508,8 @@ pub(crate) fn dynamic_memory_section_for_policy(
         return None;
     }
     let model = &policy.target.canonical_model;
-    Some(
-        if lingxi_core::host::model_capabilities::claude_lean_prompt_for(model) {
-            memory_section::render_with_hygiene(
-                &directory.to_string_lossy(),
-                lingxi_core::host::model_capabilities::lean_rewrite_for(model),
-            )
-        } else {
-            memory_section::render_auto_directory(&directory.to_string_lossy())
-        },
-    )
+    let lean = lingxi_core::host::model_capabilities::claude_lean_prompt_for(model);
+    Some(memory_section::render_directory(directory, lean, true))
 }
 
 #[must_use]
@@ -637,10 +629,8 @@ pub(crate) fn named_prompt_sections_for_route(
                 ));
             }
             MemoryPromptBinding::ClaudeNative => {
-                let profile = lingxi_core::host::model_capabilities::prompt_profile_for(model);
                 let lean_memory =
                     lingxi_core::host::model_capabilities::claude_lean_prompt_for(model);
-                let rewrite_memory = lingxi_core::host::model_capabilities::lean_rewrite_for(model);
                 if ctx.exclude_dynamic_sections {
                     if !lean_memory {
                         let index = sections
@@ -659,17 +649,7 @@ pub(crate) fn named_prompt_sections_for_route(
                 } else {
                     sections.push(PromptSection::new(
                         if lean_memory { "memory:L" } else { "memory" },
-                        if lean_memory {
-                            memory_section::render_with_hygiene(
-                                &directory.to_string_lossy(),
-                                rewrite_memory,
-                            )
-                        } else {
-                            memory_section::render_for_profile(
-                                &directory.to_string_lossy(),
-                                profile,
-                            )
-                        },
+                        memory_section::render_directory(directory, lean_memory, false),
                         PromptSectionScope::Session,
                     ));
                 }

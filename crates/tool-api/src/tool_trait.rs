@@ -396,6 +396,12 @@ pub trait Tool: Send + Sync {
     /// (feature flags, environment, etc.).
     fn is_enabled(&self, ctx: &ToolStaticContext) -> bool;
 
+    /// A host may present different protocols over one enabled device. Keep
+    /// lookup of an already admitted call independent of another query's route.
+    fn is_advertised(&self, _ctx: &ToolStaticContext) -> bool {
+        true
+    }
+
     /// Whether this tool is sourced from an MCP server.
     fn is_mcp(&self) -> bool {
         false
@@ -739,6 +745,9 @@ pub trait Tool: Send + Sync {
 /// host-level toggles that do not depend on a specific invocation.
 #[derive(Debug, Clone, Default)]
 pub struct ToolStaticContext {
+    /// Resolved request policy, when available. Standalone registries only
+    /// have the canonical main-loop model for selecting the prompt family.
+    pub native_tool_prompts: Option<bool>,
     /// Boolean feature flags keyed by name.
     pub feature_flags: std::collections::HashMap<String, bool>,
     /// The session's canonical main-loop model id (claude-code `J$e()` =

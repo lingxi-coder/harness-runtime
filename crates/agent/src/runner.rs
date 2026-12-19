@@ -361,12 +361,42 @@ impl AgentStreamAttempt {
     }
 }
 
+fn memory_worker_gate<'a>(
+    ctx: &'a SubagentContext,
+    source: &str,
+) -> Option<&'a memory::agent_tools::MemoryAgentToolInvoker> {
+    if ctx.query_source_label.as_deref() != Some(source) {
+        return None;
+    }
+    ctx.tool_invoker
+        .as_ref()?
+        .as_any()
+        .downcast_ref::<memory::agent_tools::MemoryAgentToolInvoker>()
+}
+
+fn extraction_receipt(ctx: &SubagentContext) -> Option<(usize, String)> {
+    use memory::auto_memory_extract::{extraction_write_summary, FILE_EXTRACTION_QUERY_SOURCE};
+    let writes = memory_worker_gate(ctx, FILE_EXTRACTION_QUERY_SOURCE)?.completed_write_paths();
+    (!writes.is_empty()).then(|| (writes.len(), extraction_write_summary(&writes)))
+}
+
+async fn dream_file_review(ctx: &SubagentContext) -> Option<ConversationMessage> {
+    memory_worker_gate(ctx, "auto_dream")?
+        .dream_file_review()
+        .await
+}
+
 fn live_agent_tool_dispatch(ctx: &SubagentContext) -> Option<live_tools::LiveAgentToolDispatch> {
     let invoker = ctx.tool_invoker.clone()?;
+    let memory_results = ctx
+        .memory_fork_wire
+        .as_ref()
+        .and_then(|wire| wire.tool_results.clone());
     let handback = ctx.handback.clone();
     let supplied_mcp_tools = ctx.supplied_mcp_tools.clone();
     Some(std::sync::Arc::new(move |call| {
         let invoker = invoker.clone();
+        let memory_results = memory_results.clone();
         let handback = handback.clone();
         let supplied_mcp_tools = supplied_mcp_tools.clone();
         Box::pin(async move {
@@ -400,6 +430,20 @@ fn live_agent_tool_dispatch(ctx: &SubagentContext) -> Option<live_tools::LiveAge
                         std::sync::Arc::new(tool_api::tool_invoker_impl::SuppliedTool(
                             tool.clone(),
                         )),
+                    )
+                    .await
+            } else if let Some(results) = memory_results {
+                // Apply once before the streaming and completed-only paths split.
+                let result = invoker
+                    .invoke_detailed(&call.name, call.input.clone(), call.context)
+                    .await
+                    .map_err(|error| results.invocation_error(&call.name, error))?;
+                results
+                    .project(
+                        &call.name,
+                        &call.input,
+                        Some(call.provider_id.as_deref().unwrap_or(call.id.as_str())),
+                        result,
                     )
                     .await
             } else {
@@ -1111,7 +1155,32 @@ async fn append_unmatched_stream_tool_results(
     }
 }
 
+fn tool_error_content(
+    ctx: &SubagentContext,
+    name: &str,
+    error: &lingxi_core::host::tool_invoker::ToolInvokerError,
+) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
+    use lingxi_core::host::tool_invoker::ToolInvokerError;
+    if matches!(
+        ctx.query_source_label.as_deref(),
+        Some("extract_memories" | "auto_dream")
+    ) {
+        match error {
+            // The file tool performs Edit precondition checks inside call().
+            ToolInvokerError::InvalidInput(text) if name == "Edit" => {
+                return ToolInvokerError::Validation(text.clone()).model_tool_result_content();
+            }
+            ToolInvokerError::Internal(_) | ToolInvokerError::InvalidInput(_) => {
+                return error.model_facing_message();
+            }
+            _ => {}
+        }
+    }
+    error.model_tool_result_content()
+}
+
 fn live_tool_result_blocks(
+    ctx: &SubagentContext,
     name: &str,
     id: &lingxi_core::types::ToolUseId,
     provider_id: Option<&str>,
@@ -1130,7 +1199,7 @@ fn live_tool_result_blocks(
         Err(lingxi_core::host::tool_invoker::ToolInvokerError::Abort(_)) => None,
         Err(error) => Some(vec![ContentBlock::ToolResult {
             tool_use_id: id.clone(),
-            content: error.model_tool_result_content(),
+            content: tool_error_content(ctx, name, error),
             is_error: Some(true),
             provider_tool_use_id: provider_id.map(str::to_owned),
             content_blocks: None,
@@ -1161,7 +1230,8 @@ async fn publish_live_tool_completion(
         provider_id,
         ..
     } = call;
-    let Some(content) = live_tool_result_blocks(&name, &id, provider_id.as_deref(), result) else {
+    let Some(content) = live_tool_result_blocks(ctx, &name, &id, provider_id.as_deref(), result)
+    else {
         return;
     };
     let tool_use_id = id;
@@ -2740,6 +2810,7 @@ fn result_object(
 /// Build the terminal current `Completed.result` object directly in the exact
 /// JSON carrier. The text arrays and joined text retain source UTF-16 units.
 fn build_completed_result(
+    ctx: &SubagentContext,
     history: &[lingxi_core::types::ConversationMessage],
     final_assistant_blocks: &[lingxi_core::types::ContentBlock],
     stop_reason: Option<&str>,
@@ -2748,6 +2819,21 @@ fn build_completed_result(
 ) -> Utf16JsonProjection {
     let live = drop_retracted(history);
     let mut blocks = final_text_blocks(&live, final_assistant_blocks);
+    // The model can repeat the no-op sentinel even after successful writes.
+    // Match only that standalone reply. Preserve raw provider history and
+    // derive both result fields from the same receipts as the parent notice.
+    if ctx.query_source_label.as_deref()
+        == Some(memory::auto_memory_extract::FILE_EXTRACTION_QUERY_SOURCE)
+        && joined_exact_text(&blocks)
+            .display
+            .trim()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("nothing to save")
+    {
+        if let Some((_, summary)) = extraction_receipt(ctx) {
+            blocks = vec![ExactAgentText::plain(summary)];
+        }
+    }
     if let Some(notice) = local_refusal_notice(&live, serving_model) {
         let mut units = "\u{26A0} ".encode_utf16().collect::<Vec<_>>();
         units.extend(
@@ -4431,7 +4517,46 @@ async fn run_subagent_loop(
         // through by exhausting `max_turns`, which needs the max-turns `Completed`.
         let mut terminated_cleanly = false;
         let mut foreground_parked = false;
+        let mut dream_review_sent = false;
+        let mut reported_write_count = 0;
         'model_turns: for turn_idx in 0..max_turns {
+            // One receipt for a whole batch, after all admitted tools settle.
+            // Never modify the inherited prompt, tool definitions or turn budget.
+            if let Some((count, summary)) = extraction_receipt(&ctx) {
+                if count > reported_write_count {
+                    reported_write_count = count;
+                    let receipt = ConversationMessage::user_meta(
+                        MessageId::new(),
+                        format!("<system-reminder>\nConfirmed memory writes in this pass: {summary}. Do not repeat completed writes. If necessary, finish updating MEMORY.md. When finished, return only this confirmed result: {summary}\n</system-reminder>"),
+                    );
+                    history.push(receipt.clone());
+                    emit_message(&out_tx, agent_id, &receipt).await;
+                }
+            }
+            if let Some(hint) =
+                memory_worker_gate(&ctx, "auto_dream").and_then(|gate| gate.dream_merge_hint())
+            {
+                history.push(hint.clone());
+                emit_message(&out_tx, agent_id, &hint).await;
+            }
+            // A stalled worker needs concrete outstanding work before the
+            // no-progress limit, even when it never reaches an end_turn.
+            if let Some(results) = ctx
+                .memory_fork_wire
+                .as_ref()
+                .and_then(|wire| wire.tool_results.as_ref())
+            {
+                if let Some(reminder) = results.take_denial_notice() {
+                    history.push(reminder.clone());
+                    emit_message(&out_tx, agent_id, &reminder).await;
+                }
+                if results.take_stalled_review() {
+                    if let Some(reminder) = dream_file_review(&ctx).await {
+                        history.push(reminder.clone());
+                        emit_message(&out_tx, agent_id, &reminder).await;
+                    }
+                }
+            }
             loop {
                 drain_peer_messages(
                     &ctx,
@@ -5443,15 +5568,51 @@ async fn run_subagent_loop(
                         .await;
                             return;
                         }
-                        // CC 2.1.207 subagent api_error_partial recovery. Only
-                        // transient provider failures can return already-produced
-                        // prose; schema-bound runs must keep their structured contract.
-                        let salvaged = translate_response_blocks(&partial_blocks);
-                        match classify_api_termination(&e) {
-                            Some((_error_kind, api_error_text))
-                                if ctx.schema.is_none()
-                                    && !final_text_blocks(history, &salvaged).is_empty() =>
-                            {
+                        // 2.1.347 consumes a provider's HTTP 400 as one terminal
+                        // assistant error in a private memory fork. A failed
+                        // launch, local validation or cancellation must still
+                        // leave the cursor and consolidation clock retryable.
+                        let mut salvaged = translate_response_blocks(&partial_blocks);
+                        let recovered = if ctx.schema.is_some() {
+                            None
+                        } else if ctx.memory_fork_wire.is_some()
+                            && matches!(
+                                ctx.query_source_label.as_deref(),
+                                Some("extract_memories" | "auto_dream")
+                            )
+                            && !had_streamed_assistant_rows
+                            && partial_blocks.is_empty()
+                            && e.provider_error_text().is_some()
+                            && matches!(e.classification_source(), LlmError::InvalidRequest { .. })
+                            && e.http_status() == Some(400)
+                        {
+                            let mut units = "API Error: ".encode_utf16().collect::<Vec<_>>();
+                            units.extend_from_slice(&stream_error_utf16);
+                            salvaged.push(ContentBlock::TextJsUtf16 {
+                                text: String::from_utf16_lossy(&units),
+                                utf16_code_units: units,
+                                citations: None,
+                            });
+                            Some(result_object(
+                                exact_texts_of(&salvaged),
+                                Some("api_error"),
+                                None,
+                            ))
+                        } else {
+                            // Ordinary subagents can only salvage existing prose
+                            // after a classified transient provider failure.
+                            classify_api_termination(&e)
+                                .filter(|_| !final_text_blocks(history, &salvaged).is_empty())
+                                .map(|(_, text)| {
+                                    build_recovered_result(
+                                        history,
+                                        &salvaged,
+                                        &build_cutoff_note(text),
+                                    )
+                                })
+                        };
+                        match recovered {
+                            Some(mut result) => {
                                 if had_streamed_assistant_rows {
                                     if defer_local_work {
                                         accept_deferred_assistant_rows(
@@ -5472,9 +5633,6 @@ async fn run_subagent_loop(
                                     )
                                     .await;
                                 }
-                                let cutoff_note = build_cutoff_note(api_error_text);
-                                let mut result =
-                                    build_recovered_result(history, &salvaged, &cutoff_note);
                                 let handback = finalize_handback_result(&ctx, &mut result).await;
                                 if !salvaged.is_empty() {
                                     if !had_streamed_assistant_rows {
@@ -5929,6 +6087,15 @@ async fn run_subagent_loop(
                         };
                         match invocation {
                             Ok(invocation) => {
+                                if let Some(wire) = &mut ctx.memory_fork_wire {
+                                    if !invocation.is_error
+                                        && matches!(name.as_str(), "Write" | "Edit")
+                                    {
+                                        crate::memory_fork::MemoryForkProjection::record_index_notices(
+                                            wire, tool_use_id.as_str(), &invocation.new_messages,
+                                        );
+                                    }
+                                }
                                 let result_blocks = (!early_tool_result_ids.contains(tool_use_id))
                                     .then(|| {
                                         successful_live_tool_result_blocks(
@@ -6065,7 +6232,7 @@ async fn run_subagent_loop(
                                 if !early_tool_result_ids.contains(tool_use_id) {
                                     tool_results.push(ContentBlock::ToolResult {
                                         tool_use_id: tool_use_id.clone(),
-                                        content: error.model_tool_result_content(),
+                                        content: tool_error_content(&ctx, name, &error),
                                         is_error: Some(true),
                                         provider_tool_use_id: provider_id.clone(),
                                         content_blocks: None,
@@ -6539,6 +6706,20 @@ async fn run_subagent_loop(
                     && !tool_uses.is_empty()
                     && structured_result.is_none();
                 if !should_continue {
+                    // Reconcile at most once, within the original turn and
+                    // cancellation budgets, after all tool calls have settled.
+                    if !dream_review_sent
+                        && tool_turn_end.is_none()
+                        && stop_reason.as_deref() == Some("end_turn")
+                        && turn_idx + 1 < max_turns
+                    {
+                        if let Some(reminder) = dream_file_review(&ctx).await {
+                            dream_review_sent = true;
+                            history.push(reminder.clone());
+                            emit_message(&out_tx, agent_id, &reminder).await;
+                            continue 'model_turns;
+                        }
+                    }
                     if tool_turn_end.is_none()
                         && !pending_peer_messages.is_empty()
                         && turn_idx + 1 < max_turns
@@ -6686,6 +6867,7 @@ async fn run_subagent_loop(
                     let mut result = match structured_result.take() {
                         Some(structured) => structured,
                         None => build_completed_result(
+                            &ctx,
                             history,
                             &assistant_blocks,
                             stop_reason.as_deref(),
@@ -6831,7 +7013,8 @@ async fn run_subagent_loop(
             // result and carry the reason alongside it, so the reason readers
             // (`tasks::handlers::local_agent::max_turns_reached_from`,
             // `fusion::panel::max_turns_exhausted_detail`) still see it.
-            let mut result = build_completed_result(history, &[], None, &model, Some(max_turns));
+            let mut result =
+                build_completed_result(&ctx, history, &[], None, &model, Some(max_turns));
             let handback = finalize_handback_result(&ctx, &mut result).await;
             foreground_parked = park_foreground_owner(
                 &ctx,

@@ -509,10 +509,11 @@ async fn spawned_same_route_reuses_exact_captured_utf16_without_reresolving() {
         }],
         available_tool_names: Some(vec!["Read".into()]),
         skip_global_cache: true,
-        request_history: None,
+        request_history: Default::default(),
         reminders: Default::default(),
     };
     let tools = previous.tools.clone();
+    let history = Arc::clone(&previous.request_history);
     let before = api.resolutions.load(Ordering::SeqCst);
     let worker = Arc::clone(&orch);
     let selected =
@@ -525,6 +526,7 @@ async fn spawned_same_route_reuses_exact_captured_utf16_without_reresolving() {
     assert_eq!(selected.policy.target.mode, ConversationMode::Chat);
     assert_eq!(selected.system, system);
     assert_eq!(selected.tools, tools);
+    assert!(Arc::ptr_eq(&history, &selected.request_history));
     assert!(selected.skip_global_cache);
 }
 
@@ -572,7 +574,7 @@ async fn changed_profile_rebuilds_tools_with_frozen_mode_and_preserves_custom_so
                 tools: vec![],
                 available_tool_names: None,
                 skip_global_cache: false,
-                request_history: Some(history.clone()),
+                request_history: history.clone().into(),
                 reminders: Default::default(),
             },
             crate::query_model::ModelRoute {

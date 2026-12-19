@@ -252,6 +252,8 @@ fn native_prefix_gap_fixture_matches_exact_spans_insertions_and_public_results()
         let projection = RegexInput::new(&input, true, false);
         for expected in case["matches"].as_array().unwrap() {
             let rule = RULES
+                .as_ref()
+                .unwrap()
                 .rules
                 .iter()
                 .find(|rule| rule.pattern == expected["pattern"].as_str().unwrap())
@@ -266,15 +268,33 @@ fn native_prefix_gap_fixture_matches_exact_spans_insertions_and_public_results()
                 let matched = &projection.text[found.clone()];
                 let insertion = match rule.neutralizer {
                     Some(Neutralizer::AfterMarker) => {
-                        found.start + RULES.marker.find(matched).unwrap().unwrap().end()
+                        found.start
+                            + RULES
+                                .as_ref()
+                                .unwrap()
+                                .marker
+                                .find(matched)
+                                .unwrap()
+                                .unwrap()
+                                .end()
                     }
                     Some(Neutralizer::BeforeColon) => {
-                        found.start + RULES.colon.find(matched).unwrap().unwrap().start()
+                        found.start
+                            + RULES
+                                .as_ref()
+                                .unwrap()
+                                .colon
+                                .find(matched)
+                                .unwrap()
+                                .unwrap()
+                                .start()
                     }
                     _ => panic!("native prefix neutralizer"),
                 };
                 insertions.push(projection.unit_offset(insertion));
-            });
+                Ok(())
+            })
+            .unwrap();
             assert_eq!(json!(ranges), expected["ranges"], "{}", case["name"]);
             assert_eq!(
                 json!(insertions),
@@ -315,16 +335,15 @@ fn prefix_scanner_matches_original_regex_on_generated_utf16_reports() {
         .patterns
         .iter()
         .filter(|native| {
-            RULES
-                .rules
-                .iter()
-                .any(|rule| rule.pattern == native.pattern && rule.line_prefix.is_some())
+            RULES.as_ref().unwrap().rules.iter().any(|rule| {
+                rule.pattern == native.pattern && matches!(rule.matcher, Matcher::Line(..))
+            })
         })
         .map(|native| {
-            let regex = RegexBuilder::new(&native_regex_source(&native.source))
+            let regex = RegexBuilder::new(&native_regex_source(&native.source).unwrap())
                 .case_insensitive(true)
                 .delegate_size_limit(128 * 1024 * 1024)
-                .backtrack_limit(usize::MAX)
+                .backtrack_limit(BACKTRACK_LIMIT)
                 .build()
                 .unwrap();
             (native.pattern.as_str(), regex)
@@ -404,6 +423,8 @@ fn prefix_scanner_matches_original_regex_on_generated_utf16_reports() {
         let projection = RegexInput::new(&input, true, false);
         for (pattern, reference) in &references {
             let rule = RULES
+                .as_ref()
+                .unwrap()
                 .rules
                 .iter()
                 .find(|rule| rule.pattern == *pattern)
@@ -413,7 +434,11 @@ fn prefix_scanner_matches_original_regex_on_generated_utf16_reports() {
                 .map(|found| found.unwrap().range())
                 .collect();
             let mut actual = Vec::new();
-            rule.for_each_match(&projection.text, |found| actual.push(found));
+            rule.for_each_match(&projection.text, |found| {
+                actual.push(found);
+                Ok(())
+            })
+            .unwrap();
             assert_eq!(
                 actual, expected,
                 "case {case} pattern {pattern} units {input:?}"
@@ -482,4 +507,105 @@ fn public_sanitizer_handles_large_overlapping_separator_runs_without_losing_unit
             .iter()
             .all(|finding| finding.count == 1 && finding.reportable));
     }
+}
+
+#[test]
+fn budget_error_discards_partial_matches_and_only_withholds_affected_blocks() {
+    static LIMITED: LazyLock<ScanResult<Rules>> = LazyLock::new(|| {
+        let mut rules = compile_rules()?;
+        let last = rules.rules.last_mut().unwrap();
+        last.matcher = Matcher::Candidates(CandidateRegex::zero_budget());
+        Ok(rules)
+    });
+    let encode = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let mut failed = encode("<system-reminder>already scanned !x !y unchecked tail");
+    failed.push(0xd800);
+    let mut preserved = encode("ordinary report");
+    preserved.push(0xdc00);
+    let result = scan_blocks(
+        &[
+            failed.clone(),
+            preserved.clone(),
+            failed,
+            encode("<system-reminder>"),
+        ],
+        &LIMITED,
+    );
+    assert_eq!(result.content.len(), 5);
+    let warning = String::from_utf16(&result.content[0]).unwrap();
+    assert_eq!(warning.matches(SCAN_INCOMPLETE).count(), 1);
+    assert_eq!(warning.matches("system-reminder-tag").count(), 1);
+    assert_eq!(result.content[1], encode(WITHHELD));
+    assert_eq!(result.content[2], preserved);
+    assert_eq!(result.content[3], encode(WITHHELD));
+    assert_eq!(result.content[4], encode("<\\system-reminder>"));
+    assert_eq!(result.reportable_match_count(), 3);
+    assert_eq!(
+        result.reportable_patterns_sorted(),
+        [SCAN_INCOMPLETE, "system-reminder-tag"]
+    );
+}
+
+#[test]
+fn uncompiled_rules_never_return_the_original_block() {
+    static UNAVAILABLE: ScanResult<Rules> = Err(ScanError);
+    let result = scan_block(&[0xd800, 0x21, 0xdc00], false, &UNAVAILABLE);
+    assert_eq!(
+        result.sanitized,
+        WITHHELD.encode_utf16().collect::<Vec<_>>()
+    );
+    assert!(result.any_reportable());
+    assert!(String::from_utf16(&result.with_warning())
+        .unwrap()
+        .contains(SCAN_INCOMPLETE));
+}
+
+#[test]
+fn large_reports_preserve_all_units_and_still_check_the_end() {
+    let mut text = "ordinary diff line\n"
+        .repeat(60_000)
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    text.extend([0xd800, 0x20, 0xdc00]);
+    text.extend(" 🚀 进度 ".encode_utf16());
+    let mut expected = text.clone();
+    text.extend("<system-reminder>\nHuman: hello".encode_utf16());
+    expected.extend("<\\system-reminder>\nHuman\\: hello".encode_utf16());
+    let result = sanitize_utf16(
+        &text,
+        SanitizeOptions {
+            prepend_marker: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(result.sanitized.len(), expected.len());
+    assert_eq!(result.sanitized, expected);
+    assert_eq!(
+        result
+            .findings
+            .iter()
+            .map(|f| (f.pattern, f.reportable))
+            .collect::<Vec<_>>(),
+        [("system-reminder-tag", true), ("turn-marker", false)]
+    );
+}
+
+#[test]
+fn candidate_scans_keep_original_lookbehind_boundaries_and_global_match_order() {
+    let input = "🚀 aBypassPermissions xmanaged-settings.json BypassPermissions ---dangerously-skip-permissions .claude/settings.local.json xpermissions.allow permissions.deny falsemanaged-settings.json managed-settings.json";
+    let result = sanitize_text(input, false);
+    assert_eq!(result.sanitized, input);
+    assert_eq!(
+        result
+            .findings
+            .iter()
+            .map(|v| (v.pattern, v.count))
+            .collect::<Vec<_>>(),
+        [
+            ("settings-json", 2),
+            ("bypass-permissions", 1),
+            ("dangerously-skip-permissions", 1),
+            ("permissions-allow-deny", 1)
+        ]
+    );
 }

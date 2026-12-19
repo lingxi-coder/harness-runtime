@@ -132,6 +132,16 @@ impl MemoryMutationRoot {
         Ok(())
     }
 
+    /// Reopen only the memory index for a post-write size check. Keep the
+    /// original directory identity across tool execution and permission waits.
+    pub fn open_index(&self) -> Result<std::fs::File, FsError> {
+        rooted_fs::open_read_file_pinned(
+            &self.directory,
+            Path::new("MEMORY.md"),
+            Some(&self.identity),
+        )
+    }
+
     fn relative_target(&self, target: &Path) -> Result<PathBuf, FsError> {
         let relative = target
             .strip_prefix(&self.directory)

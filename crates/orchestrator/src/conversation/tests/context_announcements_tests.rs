@@ -189,7 +189,8 @@ async fn cold_valid_session_context_freezes_missing_git_but_invalid_latest_uses_
                 new_rows.is_empty(),
                 "valid prior empty context freezes absent gitStatus"
             );
-            let request = llm_runtime::convert::normalize_messages_for_api(prepared.snapshot);
+            let request =
+                llm_runtime::convert::normalize_messages_for_api(prepared.snapshot.to_vec());
             assert!(!request
                 .iter()
                 .filter_map(body)
@@ -402,7 +403,7 @@ async fn prepared_main_request_and_raw_jsonl_match_native_initial_announcements(
             "retry preserves context-before-user ordering"
         );
         assert_eq!(retry[4], user);
-        assert_eq!(retry, prepared.snapshot);
+        assert_eq!(retry, *prepared.snapshot);
         // The ordinary producer also persisted the stock total-token suffix.
         // Replay the whole durable step, including that attachment.
         let total_tokens = &prepared.turn_reminders[0];

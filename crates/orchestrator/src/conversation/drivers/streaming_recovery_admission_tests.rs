@@ -21,6 +21,7 @@ const NOT_RUN: &str =
     "Not run: the response that made this tool call was stopped by a safety classifier.";
 
 struct RecoveryApi {
+    retire_during_route_capture: std::sync::OnceLock<CancellationToken>,
     responses: tokio::sync::Mutex<VecDeque<HistoryResponse>>,
     requests: tokio::sync::Mutex<Vec<llm_runtime::MessagesCreateRequest>>,
 }
@@ -28,6 +29,7 @@ struct RecoveryApi {
 impl RecoveryApi {
     fn new(responses: Vec<HistoryResponse>) -> Arc<Self> {
         Arc::new(Self {
+            retire_during_route_capture: Default::default(),
             responses: tokio::sync::Mutex::new(responses.into()),
             requests: tokio::sync::Mutex::new(Vec::new()),
         })
@@ -51,6 +53,17 @@ impl crate::OrchestratorApiClient for RecoveryApi {
             .ok_or_else(|| LlmError::Transport {
                 message: "recovery response script exhausted".into(),
             })
+    }
+
+    fn refusal_api_text_snapshot(
+        &self,
+        _model: &str,
+        _profile: Option<&str>,
+    ) -> Result<Option<lingxi_core::host::refusal_api_text::RefusalApiTextSnapshot>, LlmError> {
+        if let Some(generation) = self.retire_during_route_capture.get() {
+            generation.cancel();
+        }
+        Ok(None)
     }
 
     fn resolve_media_route(
@@ -824,4 +837,182 @@ async fn absent_failed_usage_does_not_invent_an_extra_measurement() {
         200
     );
     assert_eq!(orch.snapshot_cost_real().await.api_calls, 1);
+}
+
+#[tokio::test]
+async fn stream_dispatch_and_budget_retry_share_only_the_final_guarded_history() {
+    for retire_at_dispatch in [false, true] {
+        let api = RecoveryApi::new(vec![]);
+        let streaming = Arc::new(MockStreamingApiClient::with_turns(vec![vec![], vec![]]));
+        let orch = ConversationOrchestrator::into_shared(orchestrator(
+            config(),
+            api.clone(),
+            streaming.clone(),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(MockOutputStream::new()),
+        ));
+        let id = MessageId::new();
+        let prompt = ConversationMessage::user(id, "same user".into());
+        orch.session.lock().await.history.push(prompt.clone());
+        orch.begin_output_turn(id).await.unwrap();
+        let mut state = TurnLoopState::new(&orch, id, None);
+        let retry = ModelCallRetryScope::default();
+        let PrepareStreamingOutcome::Ready(mut prepared) = Box::pin(
+            StreamingTurnDriver::prepare_iteration(&orch, &None, &None, &mut state, true, None),
+        )
+        .await
+        .unwrap() else {
+            panic!("unexpected preempt")
+        };
+        let generation = CancellationToken::new();
+        let reminder = ConversationMessage::user_meta(MessageId::new(), "transient".into());
+        let before = Arc::new(vec![prompt.clone(), reminder.clone()]);
+        prepared.step.snapshot = Arc::clone(&before);
+        prepared.step.guarded_async_hook_reminders = vec![(
+            reminder.id(),
+            Arc::new(
+                crate::autonomous_tool_scheduler::ToolDispatchPublicationFence::new(
+                    generation.clone(),
+                    Arc::new(tokio::sync::Mutex::new(())),
+                ),
+            ),
+        )];
+        prepared.step.turn_reminders = vec![reminder];
+        let mut next = prepared.step.clone();
+        if retire_at_dispatch {
+            api.retire_during_route_capture
+                .set(generation.clone())
+                .unwrap();
+        }
+        let OpenStreamingOutcome::Opened(opened) =
+            StreamingTurnDriver::open_iteration(&orch, prepared, &None, &None, &mut state, &retry)
+                .await
+                .unwrap()
+        else {
+            panic!("expected a stream")
+        };
+        let frozen = state.recovery.last_generation.clone().unwrap();
+        assert!(Arc::ptr_eq(&opened.query_history, &frozen.messages));
+        assert_eq!(
+            Arc::ptr_eq(&opened.query_history, &before),
+            !retire_at_dispatch
+        );
+        assert_eq!(before.len(), 2);
+        assert_eq!(
+            opened.query_history.len(),
+            if retire_at_dispatch { 1 } else { 2 }
+        );
+        assert_eq!(
+            streaming.captured_calls().await[0].messages,
+            *frozen.messages
+        );
+        drop(opened);
+
+        // A new preparation may contain different attachments for the same
+        // user. Reuse the frozen request but still honor generation retirement.
+        generation.cancel();
+        next.guarded_async_hook_reminders.clear();
+        next.turn_reminders.clear();
+        next.snapshot = Arc::new(vec![
+            prompt.clone(),
+            ConversationMessage::user_meta(MessageId::new(), "not part of the retry".into()),
+        ]);
+        state.recovery.retry_generation = Some(frozen.clone());
+        state.recovery.max_output_tokens_override = Some(777);
+        let prepared = PreparedStreamingIteration {
+            step: next,
+            assistant_id: MessageId::new(),
+            partial_finalize: None,
+            partial_finalize_notice_id: None,
+            turn_id: state.mod_turn_id.clone(),
+            display_hook_active: false,
+            cost_scope: None,
+        };
+        let OpenStreamingOutcome::Opened(reopened) =
+            StreamingTurnDriver::open_iteration(&orch, prepared, &None, &None, &mut state, &retry)
+                .await
+                .unwrap()
+        else {
+            panic!("expected a retry stream")
+        };
+        let calls = streaming.captured_calls().await;
+        assert_eq!(calls[1].messages, vec![prompt]);
+        assert_eq!(calls[1].model, calls[0].model);
+        assert_eq!(calls[1].profile, calls[0].profile);
+        assert_eq!(calls[1].output_budget, Some(777));
+        assert_eq!(calls[1].messages, *reopened.query_history);
+        assert_eq!(calls[0].messages, *frozen.messages);
+        assert!(Arc::ptr_eq(
+            &reopened.query_history,
+            &state.recovery.last_generation.unwrap().messages
+        ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "manual timing of prepared history through stream open"]
+async fn measure_prepared_history_stream_open() {
+    for (len, width) in [(32, 256), (1024, 4096), (4096, 256)] {
+        let seed: Vec<_> = (0..len)
+            .map(|_| ConversationMessage::user(MessageId::new(), "a".repeat(width)))
+            .collect();
+        let mut ms = Vec::new();
+        for _ in 0..23 {
+            let streaming = Arc::new(MockStreamingApiClient::with_turns(vec![vec![]]));
+            let orch = ConversationOrchestrator::into_shared(orchestrator(
+                config(),
+                RecoveryApi::new(vec![]),
+                Arc::clone(&streaming),
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(MockOutputStream::new()),
+            ));
+            let id = MessageId::new();
+            orch.session
+                .lock()
+                .await
+                .history
+                .push(ConversationMessage::user(id, "test".into()));
+            orch.begin_output_turn(id).await.unwrap();
+            let mut state = TurnLoopState::new(&orch, id, None);
+            let PrepareStreamingOutcome::Ready(mut p) = Box::pin(
+                StreamingTurnDriver::prepare_iteration(&orch, &None, &None, &mut state, true, None),
+            )
+            .await
+            .unwrap() else {
+                panic!("preempted")
+            };
+            p.step.snapshot = seed.clone().into();
+            let retry = ModelCallRetryScope::default();
+            let now = std::time::Instant::now();
+            let result =
+                StreamingTurnDriver::open_iteration(&orch, p, &None, &None, &mut state, &retry)
+                    .await
+                    .unwrap();
+            ms.push(now.elapsed().as_secs_f64() * 1000.);
+            let OpenStreamingOutcome::Opened(opened) = result else {
+                panic!("no stream")
+            };
+            assert!(Arc::ptr_eq(
+                &opened.query_history,
+                &state.recovery.last_generation.as_ref().unwrap().messages
+            ));
+            assert_eq!(&opened.query_history[..], seed.as_slice());
+            assert_eq!(
+                state
+                    .recovery
+                    .last_generation
+                    .as_ref()
+                    .unwrap()
+                    .messages
+                    .as_slice(),
+                seed.as_slice()
+            );
+            assert_eq!(streaming.captured_calls().await[0].messages, seed);
+            drop(opened);
+            tokio::task::yield_now().await;
+        }
+        ms.drain(..2);
+        ms.sort_by(f64::total_cmp);
+        println!("{len}x{width} ms P50={:.4} P95={:.4}", ms[10], ms[19]);
+    }
 }

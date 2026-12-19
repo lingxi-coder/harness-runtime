@@ -85,6 +85,12 @@ fn assert_native_body(case_name: &str) {
         format!("{:x}", Sha256::digest(expected.as_bytes())),
         case["expected_host_body_sha256"].as_str().unwrap()
     );
+    // The .319 fixture uses a token in place of the entire directory.
+    // Expand it to the .347 directory spelling after checking the old hash.
+    let expected = expected.replace(
+        "<MEMORY_DIR>",
+        &format!("<MEMORY_DIR>{}", std::path::MAIN_SEPARATOR),
+    );
     if actual != expected {
         let mismatch = actual
             .as_bytes()

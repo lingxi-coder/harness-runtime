@@ -2,7 +2,7 @@
 use super::{app_policy, permission_model::AppTier, ToolError};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::Path};
+use std::{collections::HashSet, fs::File, io::Read, path::Path};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,22 +31,33 @@ pub struct PolicySource {
 }
 
 impl DevicePolicy {
+    pub(super) fn denial_ids(&self) -> HashSet<String> {
+        app_policy::denial_ids(
+            self.apps
+                .iter()
+                .filter_map(|app| (app.permission == "deny").then_some(app.bundle_id.as_str())),
+        )
+    }
+
     pub fn denies(&self, id: &str, name: &str) -> bool {
+        Self::denied(id, name, &self.denial_ids())
+    }
+
+    fn denied(id: &str, name: &str, denied: &HashSet<String>) -> bool {
         id == branding::MANAGED_PREFERENCES_DOMAIN
             || id
                 .strip_prefix(branding::MANAGED_PREFERENCES_DOMAIN)
                 .is_some_and(|suffix| suffix.starts_with('.'))
             || app_policy::blocked(Some(id), name)
-            || self
-                .apps
-                .iter()
-                .any(|app| app.bundle_id == id && app.permission == "deny")
+            || app_policy::user_denied(id, denied)
     }
     pub fn permanent_grants(&self) -> impl Iterator<Item = (&str, AppTier)> {
+        let denied = self.denial_ids();
         self.apps
             .iter()
-            .filter(|app| {
-                app.permission == "allow" && !self.denies(&app.bundle_id, &app.display_name)
+            .filter(move |app| {
+                app.permission == "allow"
+                    && !Self::denied(&app.bundle_id, &app.display_name, &denied)
             })
             .map(|app| {
                 (
@@ -60,6 +71,39 @@ impl DevicePolicy {
 #[cfg(test)]
 mod tests {
     use super::DevicePolicy;
+
+    #[test]
+    fn explicit_denials_match_aliases_but_grants_keep_exact_ids() {
+        let policy: DevicePolicy = serde_json::from_value(serde_json::json!({
+            "revision":"v1","enabled":true,"apps":[
+                {"bundleId":" Foo ","displayName":"Foo","permission":"deny"},
+                {"bundleId":"C:/Apps/Foo-1.2.exe","displayName":"Foo","permission":"allow"},
+                {"bundleId":"com.example.Alpha","displayName":"Alpha","permission":"deny"},
+                {"bundleId":"org.Example.OK","displayName":"Ok","permission":"allow"},
+                {"bundleId":"C:/Apps/Hidden.exe","displayName":"Hidden","permission":"deny"}
+            ]
+        }))
+        .unwrap();
+        for id in [
+            "FOO",
+            "com.example.ALPHA",
+            r"C:\APPS\foo-1.2.exe",
+            "/snap/bin/foo.runner",
+            "/exports/bin/net.example.Foo",
+            r"c:\Apps\HIDDEN.exe",
+        ] {
+            assert!(policy.denies(id, "Example"), "{id}");
+        }
+        assert!(!policy.denies("com.example.AlphaSibling", "Example"));
+        assert!(!policy.denies("D:/Elsewhere/Hidden.exe", "Example"));
+        assert_eq!(
+            policy
+                .permanent_grants()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            ["org.Example.OK"]
+        );
+    }
 
     #[test]
     fn desktop_bundle_and_children_are_denied_without_matching_sibling_ids() {

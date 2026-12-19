@@ -146,12 +146,18 @@ async fn actual_background_protocol_drag_key_and_current_space_guard() {
     let names = protocol_tool_names_for_host(backend.as_ref(), true);
     assert_eq!(
         names.len(),
-        42,
+        41,
         "actual native host must publish full protocol surface"
     );
     assert!(names
         .iter()
         .any(|name| name == "mcp__computer-use__app_drag"));
+    assert!(names
+        .iter()
+        .any(|name| name == "mcp__computer-use__app_zoom"));
+    assert!(names
+        .iter()
+        .any(|name| name == "mcp__computer-use__app_focus"));
     assert!(names
         .iter()
         .any(|name| name == "mcp__computer-use__app_bring_to_current_space"));
@@ -290,6 +296,34 @@ async fn actual_background_protocol_drag_key_and_current_space_guard() {
     };
     let start = map("textStartWindow");
     let end = map("textEndWindow");
+    // This read must leave the original screenshot as the coordinate frame
+    // for the focus and drag below, even though its JPEG is much smaller.
+    let zoom = call(
+        &tool,
+        "app_zoom",
+        json!({"app":TARGET,"window_id":window(&before),"region":[0,0,32,32],"scale":0.5}),
+        &ctx,
+    )
+    .await;
+    successful("app_zoom", &zoom);
+    let zoom_blocks = wire(&zoom);
+    assert_eq!(zoom_blocks.as_array().unwrap().len(), 2);
+    assert_eq!(zoom_blocks[0]["mimeType"], "image/jpeg");
+    assert_eq!(zoom_blocks[1]["type"], "text");
+    let zoom_bytes = base64::engine::general_purpose::STANDARD
+        .decode(zoom_blocks[0]["data"].as_str().unwrap())
+        .unwrap();
+    let magnified = image::load_from_memory(&zoom_bytes).unwrap();
+    assert!(magnified.width() < image.width() && magnified.height() < image.height());
+    let focus = call(
+        &tool,
+        "app_focus",
+        json!({"app":TARGET,"window_id":window(&before),"coordinate":start}),
+        &ctx,
+    )
+    .await;
+    successful("app_focus", &focus);
+    surface(&before, &fixture(&root, "target"), shadow_pid);
     let drag = call(
         &tool,
         "app_drag",

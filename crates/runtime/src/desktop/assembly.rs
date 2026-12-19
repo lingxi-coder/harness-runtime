@@ -7026,13 +7026,21 @@ pub async fn build_with_credential_stack(
             roots,
         ));
         prefetch.set_enabled(memory_active);
-        let builder = orch_builder
+        orch_builder
             .with_memory_prefetch(prefetch)
-            .with_memory_preferences_provider(desktop_memory_preferences_provider(&cfg));
+            .with_memory_preferences_provider(desktop_memory_preferences_provider(&cfg))
+    } else {
+        orch_builder
+    };
+    // Print turns can read the store, but do not start either interactive worker.
+    let orch_builder = if let Some(directory) = memory_directory
+        .as_ref()
+        .filter(|_| session_composition != super::DesktopSessionComposition::HeadlessCli)
+    {
         // The orchestrator reads the extractor's independent rollout on every
         // eligible turn, so a refreshed flag can enable this already-wired
         // handle without rebuilding the conversation.
-        let builder = builder.with_auto_memory(Arc::new(orchestrator::AutoMemoryHandle::new(
+        let builder = orch_builder.with_auto_memory(Arc::new(orchestrator::AutoMemoryHandle::new(
             directory.clone(),
             subagent_spawner.clone(),
             dream_invoker.clone(),
@@ -8091,12 +8099,13 @@ pub async fn build_with_credential_stack(
                     tracing::warn!(error = %e, "failed to persist --agent agent-setting record");
                 }
             }
-            orch.set_main_thread_agent(
+            orch.set_main_thread_agent_with_memory(
                 agent_type,
                 system_prompt,
                 tools,
                 disallowed_tools,
                 model_override,
+                resolved_definition.memory,
             )
             .await;
 

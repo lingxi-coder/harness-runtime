@@ -565,6 +565,9 @@ pub enum ToolInvokerError {
     /// A schema or tool precondition rejected input before execution.
     #[error("ToolInvoker: input validation failed")]
     Validation(Utf16JsonProjection),
+    /// The policy supplied the full recoverable tool-result text.
+    #[error("ToolInvoker: permission denied: {}", .0.string_at("").unwrap_or_default())]
+    Denied(Utf16JsonProjection),
     /// Permission policy terminated the owning prompt-avoiding agent.
     ///
     /// Unlike an ordinary denial, callers must not convert this into a
@@ -588,9 +591,10 @@ impl ToolInvokerError {
     pub fn model_facing_message(&self) -> Utf16JsonProjection {
         match self {
             Self::NotFound(name) => format!("tool '{name}' not found").into(),
-            Self::InvalidInput(message) | Self::Validation(message) | Self::Internal(message) => {
-                message.clone()
-            }
+            Self::InvalidInput(message)
+            | Self::Validation(message)
+            | Self::Denied(message)
+            | Self::Internal(message) => message.clone(),
             Self::Abort(message) => message.clone().into(),
         }
     }
@@ -598,6 +602,7 @@ impl ToolInvokerError {
     #[must_use]
     pub fn model_tool_result_content(&self) -> Utf16JsonProjection {
         match self {
+            Self::Denied(message) => message.clone(),
             Self::Validation(message) => {
                 wrap_source_error_text("<tool_use_error>", message, "</tool_use_error>")
             }

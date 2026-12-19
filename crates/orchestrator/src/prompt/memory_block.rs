@@ -713,7 +713,9 @@ fn append_auto_memory_index(
     instructions.extend("\n\nContents of ".encode_utf16());
     instructions.extend(path.to_string_lossy().encode_utf16());
     instructions.extend(" (user's auto-memory, persists across conversations):\n\n".encode_utf16());
-    instructions.extend(&units);
+    // Sanitizing can expose whitespace at either end. Keep the original
+    // descriptor for announcements and trim only the inline projection.
+    instructions.extend(trim_instruction_content(&units));
     context
         .set_user_context_value(
             &key,
@@ -1079,6 +1081,23 @@ async fn instruction_context_after_read(
 }
 
 impl crate::ConversationOrchestrator {
+    pub(crate) fn active_agent_memory(
+        &self,
+    ) -> Option<lingxi_core::host::instructions::AgentMemoryContext> {
+        if self.memory.instruction_files_mode() == InstructionFilesMode::ManagedOnly {
+            return None;
+        }
+        self.prompt_runtime
+            .memory_prefetch
+            .as_ref()?
+            .user_memdir()?;
+        Some(lingxi_core::host::instructions::AgentMemoryContext {
+            config_home: self.config_home.clone(),
+            project_root: self.prompt_probe_cwd(&self.session_cwd.cwd()),
+            protocol: super::memory_section::AUTO,
+        })
+    }
+
     /// Claude 2.1.286 `Ye` adds AGENTS context to every successful Read result,
     /// including media and unchanged results that do not update readFileState.
     /// Its self-read cursor depends only on the original offset/limit fields.
@@ -1270,15 +1289,13 @@ impl crate::ConversationOrchestrator {
         let email_provider = self.prompt_runtime.instruction_user_email_provider.clone();
         let configured_email = self.config.user_email.clone();
         let date = self.session_start_date(session_id);
-        let memory_index = (!managed)
-            .then(|| {
-                self.prompt_runtime
-                    .memory_prefetch
-                    .as_ref()
-                    .and_then(|prefetch| prefetch.user_memdir())
-                    .map(|directory| directory.join("MEMORY.md"))
-            })
-            .flatten();
+        let memory_directory = self
+            .prompt_runtime
+            .memory_prefetch
+            .as_ref()
+            .filter(|_| !managed)
+            .and_then(|prefetch| prefetch.user_memdir());
+        let agent_memory = self.active_agent_memory();
         let load = self.prompt_runtime.instruction_cache.begin_context_with_files(
             key,
             InstructionFileCacheKey { scope: file_scope, force_external: false },
@@ -1294,10 +1311,18 @@ impl crate::ConversationOrchestrator {
                 let native_managed = provider_for_context.native_managed_instruction_files();
                 let mut context =
                     context_from_instruction_files(&cwd, &files, &native_managed, managed);
-                if let Some(index_path) = memory_index {
-                    if let Ok(bytes) = tokio::fs::read(&index_path).await {
-                        let view = memory::prefetch::load_memory_index(&String::from_utf8_lossy(&bytes));
-                        append_auto_memory_index(&mut context, &index_path, view.content);
+                if let Some(directory) = memory_directory {
+                    let index_path = directory.join(super::memory_section::MEMORY_INDEX_NAME);
+                    context.auto_memory_directory = Some(directory);
+                    context.agent_memory = agent_memory;
+                    // The regular-file / 4 MiB admission check runs before
+                    // decoding. The separate index caps count UTF-16 units.
+                    if let Ok(Some((path, content))) = tokio::task::spawn_blocking(move || {
+                        let file = memory::lingxi_md::loader::load_file(&index_path, None).ok()?;
+                        let view = memory::prefetch::load_memory_index(&file.body);
+                        Some((file.path, view.content))
+                    }).await {
+                        append_auto_memory_index(&mut context, &path, content);
                     }
                 }
                 let email = if let Some(provider) = email_provider {

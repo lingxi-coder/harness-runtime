@@ -1113,6 +1113,7 @@ impl ConversationOrchestrator {
         }
         let ctx = self.tool_static_context();
         if !tool.is_enabled(&ctx)
+            || !tool.is_advertised(&ctx)
             || (honor_pool_deny && self.is_tool_pool_denied(tool.as_ref()))
             || (self.is_coordinator_mode_enabled() && !self.is_coordinator_pool_tool(tool.as_ref()))
         {

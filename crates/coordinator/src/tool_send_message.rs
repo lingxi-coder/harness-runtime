@@ -1305,7 +1305,7 @@ mod tests {
                 custom_system_prompt: None,
                 append_system_prompt: None,
             },
-            messages: vec![],
+            messages: Default::default(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: None,

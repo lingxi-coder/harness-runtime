@@ -4732,6 +4732,29 @@ impl Tool for BashTool {
                         Some(trailing_notes.as_str())
                     },
                 );
+                // Memory forks receive this mapped result directly. Respect
+                // command semantics (e.g. grep with no matches is successful).
+                let memory_worker = lingxi_core::host::memory_tool_scope::memory_tool_scope_directory(
+                    TOOL_NAME, &input,
+                )
+                .is_some();
+                let is_error = memory_worker && interp.is_error;
+                let model_content = if is_error {
+                    format!("Exit code {}\n{model_content}", out.exit_code)
+                        .trim_end()
+                        .to_owned()
+                } else if memory_worker
+                    && stderr_clean.is_empty()
+                    && trailing_notes.is_empty()
+                    && stdout_clean.len() > BASH_MAX_OUTPUT_DEFAULT
+                    && stdout_clean.encode_utf16().count() > BASH_MAX_OUTPUT_DEFAULT
+                {
+                    // The persistence decision precedes trimEnd. In particular,
+                    // a final newline may be the unit that crosses the limit.
+                    stdout_clean
+                } else {
+                    model_content
+                };
                 Ok(ToolCallResult {
                     // claude-code 2.1.191 `BashTool` outputSchema (pure metadata).
                     // A completed text command: `interrupted: false`, `isImage:
@@ -4752,7 +4775,7 @@ impl Tool for BashTool {
                     model_content: Some(model_content.into()),
                     new_messages: vec![],
                     context_modifier: None,
-                    is_error: false,
+                    is_error,
                     mcp_meta: None,
                     subagent_hooks_fired: false,
                 })
