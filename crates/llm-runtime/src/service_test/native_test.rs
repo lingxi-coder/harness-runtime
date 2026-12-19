@@ -409,7 +409,7 @@ async fn native_tbc_h3_fact_and_final_authentication_share_one_selected_key_snap
 // These integration cases deliberately supply invalid request fields or
 // override the output budget. Isolate the writer from unrelated stream tests.
 fn run_extra_body_child(name: &str) -> bool {
-    const CHILD: &str = "LINGXI_TEST_EXTRA_BODY_CHILD";
+    const CHILD: &str = "EXTRA_BODY_TEST_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {
         return false;
     }
