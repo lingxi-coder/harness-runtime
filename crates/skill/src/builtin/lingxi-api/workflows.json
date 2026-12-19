@@ -25,10 +25,10 @@
   {"topic":"friends","page":"friends","section":"block","queries":["block a friend","remove a friend","unfriend","删除好友","拉黑","屏蔽好友"]},
   {"topic":"friends","page":"friends","section":"friend-bots","queries":["把 Bot 分享给好友","给好友共享 Bot","好友的 Bot"]},
   {"topic":"friends","page":"friends","section":"team-offer","queries":["invite a friend to a team","invite friends to a team","邀请好友加入团队","邀请好友进团队"]},
-  {"topic":"datasets","page":"datasets","section":"personal-data","queries":["create a dataset","new dataset","创建数据集","新建数据集"]},
+  {"topic":"datasets","page":"datasets","section":"personal-data","queries":["create a dataset","new dataset","list my remote datasets","default remote dataset","创建数据集","新建数据集","默认数据集","默认用户有哪些 remote dataset","个人云数据集"]},
   {"topic":"datasets","page":"datasets","section":"share-data","queries":["share a dataset","share data","共享数据集","分享数据集","分享数据"]},
   {"topic":"datasets","page":"datasets","section":"conversation-data","queries":["conversation data","会话数据"]},
   {"topic":"datasets","page":"datasets","section":"data-providers","queries":["connect a database","data provider","live dataset","连接数据库","数据源","实时数据集"]},
   {"topic":"datasets","page":"datasets","section":"agent-data","queries":["query my data","ask the agent about my data","agent data tools","让 Agent 查数据","查询数据集","Agent 数据工具"]},
-  {"topic":"datasets","page":"datasets","section":"bindings","queries":["bind a dataset","dataset binding","绑定数据集"]}
+  {"topic":"datasets","page":"datasets","section":"bindings","queries":["bind a dataset","dataset binding","bind a dataset to visualize","dataset-backed visualization","绑定数据集","可视化绑定数据集","用数据集生成可视化"]}
 ]

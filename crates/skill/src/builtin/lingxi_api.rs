@@ -596,6 +596,16 @@ mod tests {
             ("怎么在群里分享数据集？", "datasets#share-data"),
             ("How do I connect a database as a data source?", "datasets#data-providers"),
             ("如何给 Local App 绑定数据集？", "datasets#bindings"),
+            ("新账号有哪些默认数据集？", "datasets#personal-data"),
+            (
+                "How can I list my remote datasets?",
+                "datasets#personal-data",
+            ),
+            (
+                "现在默认用户有哪些remote dataset？",
+                "datasets#personal-data",
+            ),
+            ("团队 Bot 如何用数据集生成可视化？", "datasets#bindings"),
         ] {
             let prompt = render(body(), &question.into());
             let text = prompt.string_at("").unwrap();
