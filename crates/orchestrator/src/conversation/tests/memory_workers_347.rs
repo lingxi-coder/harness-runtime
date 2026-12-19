@@ -244,8 +244,7 @@ async fn memory_347_worker_denials_and_successful_index_writes_match_the_model()
             .await;
         if let Some(expected) = row["denial"].as_str() {
             let denial = outcome
-                .err()
-                .expect("policy must deny this call")
+                .expect_err("policy must deny this call")
                 .model_tool_result_content();
             let actual = denial.string_at("").unwrap().replace(
                 root.to_str().unwrap(),

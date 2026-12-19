@@ -427,7 +427,7 @@ fn publish(
     let pinned = TranscriptFileAuthority::from_capture(
         root.clone(),
         relative.clone(),
-        identity.clone(),
+        identity,
         opened_file_identity(&file)?,
     )?;
     let source = pinned.read_checked()?;
