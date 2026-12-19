@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::Mutex as AsyncMutex;
 
 pub use mobile_linux_core::*;
 
@@ -59,6 +59,17 @@ fn to_process_error(error: MobileLinuxError) -> ProcessError {
             ProcessError::SandboxEnforcementFailed(format!("resource_limit_exceeded: {message}"))
         }
         MobileLinuxError::Timeout => ProcessError::Timeout,
+    }
+}
+
+fn raw_stdio_read_error(error: MobileLinuxError) -> ProcessError {
+    match error {
+        // A timeout returned by a read does not establish that this runner's
+        // command deadline elapsed. ProcessError cannot carry captured output.
+        MobileLinuxError::Timeout => ProcessError::Io(
+            "raw stdio read returned timeout; command deadline is unconfirmed".into(),
+        ),
+        other => to_process_error(other),
     }
 }
 
@@ -536,21 +547,43 @@ pub struct MobileLinuxProcessRunner {
 
 #[derive(Default)]
 struct ForegroundOwner {
+    generation: Arc<()>,
     cancelled: bool,
     sessions: HashMap<String, Arc<OwnedRawStdio>>,
+}
+
+// Reserve the owner before awaiting native open. A dropped opening future
+// must release its reservation, but never a newer command's reservation.
+struct ForegroundReservation<'a> {
+    runner: &'a MobileLinuxProcessRunner,
+    owner: &'a str,
+    generation: Arc<()>,
+}
+
+impl Drop for ForegroundReservation<'_> {
+    fn drop(&mut self) {
+        let mut owners = self
+            .runner
+            .foreground_owners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owners.get(self.owner).is_some_and(|state| {
+            Arc::ptr_eq(&state.generation, &self.generation) && state.sessions.is_empty()
+        }) {
+            owners.remove(self.owner);
+        }
+    }
 }
 
 struct OwnedRawStdio {
     handle: RawStdioSessionHandle,
     strict_cleanup: bool,
     close_state: AsyncMutex<RawStdioCloseState>,
-    close_notify: Notify,
 }
 
 #[derive(Clone)]
 enum RawStdioCloseState {
     Open,
-    Closing,
     Closed(Result<(), String>),
 }
 
@@ -571,21 +604,27 @@ impl MobileLinuxProcessRunner {
         }
     }
 
-    fn begin_foreground_owner(&self, owner: &str) -> Result<(), ProcessError> {
+    fn begin_foreground_owner<'a>(
+        &'a self,
+        owner: &'a str,
+    ) -> Result<ForegroundReservation<'a>, ProcessError> {
         let mut owners = self
             .foreground_owners
             .lock()
             .expect("mobile-linux foreground owner map poisoned");
         match owners.get(owner) {
-            Some(existing) if existing.cancelled || !existing.sessions.is_empty() => {
-                Err(ProcessError::Io(format!(
-                    "foreground owner is already active or cancelled: {owner}"
-                )))
-            }
-            Some(_) => Ok(()),
+            Some(_) => Err(ProcessError::Io(format!(
+                "foreground owner is already active or cancelled: {owner}"
+            ))),
             None => {
-                owners.insert(owner.to_string(), ForegroundOwner::default());
-                Ok(())
+                let state = ForegroundOwner::default();
+                let generation = state.generation.clone();
+                owners.insert(owner.to_string(), state);
+                Ok(ForegroundReservation {
+                    runner: self,
+                    owner,
+                    generation,
+                })
             }
         }
     }
@@ -615,12 +654,20 @@ impl MobileLinuxProcessRunner {
         Ok(())
     }
 
-    fn unregister_foreground_session(&self, owner: &str, session_id: &str) {
+    fn unregister_foreground_session(&self, owner: &str, session: &Arc<OwnedRawStdio>) {
         let mut owners = self
             .foreground_owners
             .lock()
             .expect("mobile-linux foreground owner map poisoned");
         if let Some(owner_state) = owners.get_mut(owner) {
+            let session_id = &session.handle.id;
+            if !owner_state
+                .sessions
+                .get(session_id)
+                .is_some_and(|registered| Arc::ptr_eq(registered, session))
+            {
+                return;
+            }
             owner_state.sessions.remove(session_id);
             if owner_state.sessions.is_empty() {
                 owners.remove(owner);
@@ -639,42 +686,22 @@ impl MobileLinuxProcessRunner {
                 error
             })
         };
-        loop {
-            let notified = session.close_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let should_close = {
-                let mut state = session.close_state.lock().await;
-                match &*state {
-                    RawStdioCloseState::Open => {
-                        *state = RawStdioCloseState::Closing;
-                        true
-                    }
-                    RawStdioCloseState::Closing => false,
-                    RawStdioCloseState::Closed(Err(_)) if session.strict_cleanup => {
-                        // A failed reap is not a terminal session state. A
-                        // later owner-stop must be able to confirm cleanup.
-                        *state = RawStdioCloseState::Closing;
-                        true
-                    }
-                    RawStdioCloseState::Closed(result) => {
-                        return result.clone().map_err(&close_error);
-                    }
-                }
-            };
-            if !should_close {
-                notified.await;
-                continue;
+        // Serialize this handle only. Dropping a caller while native close is
+        // pending releases the lock so an owner stop can retry instead of
+        // waiting forever for a notification that will never be sent.
+        let mut state = session.close_state.lock().await;
+        if let RawStdioCloseState::Closed(result) = &*state {
+            if result.is_ok() || !session.strict_cleanup {
+                return result.clone().map_err(close_error);
             }
-            let result = self
-                .runtime
-                .close_raw_stdio(&session.handle)
-                .await
-                .map_err(|error| error.to_string());
-            *session.close_state.lock().await = RawStdioCloseState::Closed(result.clone());
-            session.close_notify.notify_waiters();
-            return result.map_err(&close_error);
         }
+        let result = self
+            .runtime
+            .close_raw_stdio(&session.handle)
+            .await
+            .map_err(|error| error.to_string());
+        *state = RawStdioCloseState::Closed(result.clone());
+        result.map_err(close_error)
     }
 
     fn spawn_background_reaper(&self, task_id: String) {
@@ -775,20 +802,10 @@ impl MobileLinuxProcessRunner {
                 NEXT_UNOWNED_FOREGROUND_ID.fetch_add(1, Ordering::Relaxed)
             )
         });
-        self.begin_foreground_owner(&owner)?;
+        let _reservation = self.begin_foreground_owner(&owner)?;
         let result = self
             .run_raw_stdio_foreground(&plan, &owner, max_output_bytes, strict_cleanup)
             .await;
-        let mut owners = self
-            .foreground_owners
-            .lock()
-            .expect("mobile-linux foreground owner map poisoned");
-        if owners
-            .get(&owner)
-            .is_some_and(|owner_state| owner_state.sessions.is_empty())
-        {
-            owners.remove(&owner);
-        }
         result.map(|output| lingxi_core::host::ForegroundRunResult {
             outcome: lingxi_core::host::ForegroundOutcome::Completed(output),
             output_file: None,
@@ -837,7 +854,6 @@ impl MobileLinuxProcessRunner {
             handle: opened,
             strict_cleanup,
             close_state: AsyncMutex::new(RawStdioCloseState::Open),
-            close_notify: Notify::new(),
         });
         if let Err(error) = session
             .handle
@@ -853,7 +869,7 @@ impl MobileLinuxProcessRunner {
                     .sessions
                     .insert(session_id.clone(), session.clone());
                 self.close_raw_session(&session).await?;
-                self.unregister_foreground_session(owner, &session_id);
+                self.unregister_foreground_session(owner, &session);
             } else {
                 let _ = self.runtime.close_raw_stdio(&session.handle).await;
             }
@@ -870,7 +886,7 @@ impl MobileLinuxProcessRunner {
                     .sessions
                     .insert(session_id.clone(), session.clone());
                 self.close_raw_session(&session).await?;
-                self.unregister_foreground_session(owner, &session_id);
+                self.unregister_foreground_session(owner, &session);
             } else {
                 let _ = self.close_raw_session(&session).await;
             }
@@ -888,13 +904,13 @@ impl MobileLinuxProcessRunner {
             let mut stderr = Vec::new();
             let mut stdout_truncated = false;
             let mut stderr_truncated = false;
-            let mut exit_code = -1;
+            let mut exit_code = None;
             loop {
                 let result: RawStdioReadResult = self
                     .runtime
                     .read_raw_stdio(&session.handle, RAW_STDIO_READ_CHUNK_BYTES)
                     .await
-                    .map_err(to_process_error)?;
+                    .map_err(raw_stdio_read_error)?;
                 append_bounded(
                     &mut stdout,
                     &result.stdout,
@@ -908,7 +924,12 @@ impl MobileLinuxProcessRunner {
                     &mut stderr_truncated,
                 );
                 if let Some(code) = result.exit_code {
-                    exit_code = code;
+                    if code < 0 || exit_code.is_some_and(|prior| prior != code) {
+                        return Err(ProcessError::Io(
+                            "inconsistent raw stdio exit status".into(),
+                        ));
+                    }
+                    exit_code = Some(code);
                 }
                 if result.closed {
                     break;
@@ -936,7 +957,9 @@ impl MobileLinuxProcessRunner {
             Ok::<_, ProcessError>(ProcessOutput {
                 stdout,
                 stderr,
-                exit_code,
+                exit_code: exit_code.ok_or_else(|| {
+                    ProcessError::Io("raw stdio closed without an exit status".into())
+                })?,
                 timed_out: false,
             })
         };
@@ -946,7 +969,7 @@ impl MobileLinuxProcessRunner {
         };
         let close_result = self.close_raw_session(&session).await;
         if close_result.is_ok() || !strict_cleanup {
-            self.unregister_foreground_session(owner, &session_id);
+            self.unregister_foreground_session(owner, &session);
         }
         if let Err(error) = close_result {
             return Err(error);
@@ -1055,14 +1078,10 @@ impl ProcessRunner for MobileLinuxProcessRunner {
                 Err(error) => {
                     tracing::warn!(%error, session_id = %session.handle.id, "mobile-linux foreground reap failed")
                 }
-                Ok(()) if session.strict_cleanup => {
-                    self.unregister_foreground_session(&owner, &session.handle.id)
-                }
-                Ok(()) => {}
+                Ok(()) => self.unregister_foreground_session(&owner, &session),
             }
         }
-        // Raw stdio deliberately does not expose a host PID. Its close method
-        // synchronously reaps the complete guest process tree.
+        // Raw stdio has no host PID. Closing the handle alone does not prove tree exit.
         Vec::new()
     }
 
@@ -1150,6 +1169,31 @@ mod tests {
     };
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicBool;
+    use tokio::sync::Notify;
+
+    #[test]
+    fn raw_read_timeout_does_not_establish_a_command_deadline() {
+        assert!(matches!(
+            raw_stdio_read_error(MobileLinuxError::Timeout),
+            ProcessError::Io(_)
+        ));
+    }
+
+    #[test]
+    fn raw_read_error_keeps_non_timeout_error_categories() {
+        assert!(matches!(
+            raw_stdio_read_error(MobileLinuxError::Unsupported),
+            ProcessError::Unsupported
+        ));
+        assert!(matches!(
+            raw_stdio_read_error(MobileLinuxError::ResourceLimitExceeded("limit".into())),
+            ProcessError::SandboxEnforcementFailed(ref detail) if detail.contains("limit")
+        ));
+        assert!(matches!(
+            raw_stdio_read_error(MobileLinuxError::NetworkPolicyUnavailable("policy".into())),
+            ProcessError::PolicyUnsupported(ref detail) if detail.contains("policy")
+        ));
+    }
 
     #[derive(Default)]
     struct RecordingSink {
@@ -1187,6 +1231,8 @@ mod tests {
         raw_stdio_never_close: AtomicBool,
         raw_stdio_open_gate: Mutex<Option<Arc<Notify>>>,
         raw_stdio_open_started: Notify,
+        raw_stdio_close_pending: AtomicBool,
+        raw_stdio_close_started: Notify,
     }
 
     impl MockRuntime {
@@ -1218,6 +1264,8 @@ mod tests {
                 raw_stdio_never_close: AtomicBool::new(false),
                 raw_stdio_open_gate: Mutex::new(None),
                 raw_stdio_open_started: Notify::new(),
+                raw_stdio_close_pending: AtomicBool::new(false),
+                raw_stdio_close_started: Notify::new(),
             }
         }
 
@@ -1413,6 +1461,10 @@ mod tests {
             &self,
             handle: &RawStdioSessionHandle,
         ) -> Result<(), MobileLinuxError> {
+            self.raw_stdio_close_started.notify_one();
+            if self.raw_stdio_close_pending.load(Ordering::Acquire) {
+                std::future::pending::<()>().await;
+            }
             if let Some(error) = self
                 .raw_stdio_close_error
                 .lock()
@@ -1607,6 +1659,90 @@ mod tests {
         );
         assert_eq!(request.network, mobile_linux_api::NetworkPolicy::Disabled);
         assert_eq!(runtime.raw_stdio_closed.lock().expect("closed").len(), 1);
+    }
+
+    #[test]
+    fn opening_reserves_owner_and_stale_release_cannot_remove_replacement() {
+        let runner =
+            MobileLinuxProcessRunner::new(Arc::new(MockRuntime::new(SandboxBackend::AndroidProot)));
+        let first = runner.begin_foreground_owner("owner").unwrap();
+        assert!(runner.begin_foreground_owner("owner").is_err());
+        runner.foreground_owners.lock().unwrap().remove("owner");
+        let next = runner.begin_foreground_owner("owner").unwrap();
+        drop(first);
+        assert!(runner.begin_foreground_owner("owner").is_err());
+        drop(next);
+        assert!(runner.begin_foreground_owner("owner").is_ok());
+    }
+
+    #[tokio::test]
+    async fn missing_negative_and_inconsistent_raw_exit_status_close_without_success() {
+        for (first, last) in [(None, None), (None, Some(-1)), (Some(2), Some(0))] {
+            let runtime = Arc::new(MockRuntime::new(SandboxBackend::AndroidProot));
+            for (closed, exit_code) in [(false, first), (true, last)] {
+                runtime
+                    .raw_stdio_reads
+                    .lock()
+                    .unwrap()
+                    .push_back(RawStdioReadResult {
+                        stdout: vec![1],
+                        stderr: vec![],
+                        closed,
+                        exit_code,
+                    });
+            }
+            let (runner, command) = foreground_fixture(
+                runtime.clone(),
+                None,
+                std::time::Duration::from_secs(1),
+                "main/exit",
+            );
+            assert!(matches!(
+                runner
+                    .run_foreground_with_output_limit(&command, Some(64))
+                    .await,
+                Err(ProcessError::Io(_))
+            ));
+            assert_eq!(runtime.raw_stdio_closed.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn aborted_close_can_be_retried_by_owner_stop() {
+        let runtime = Arc::new(MockRuntime::new(SandboxBackend::AndroidProot));
+        runtime
+            .raw_stdio_close_pending
+            .store(true, Ordering::Release);
+        let owner = "local-app-chat:aborted-close";
+        let (runner, command) = foreground_fixture(
+            runtime.clone(),
+            None,
+            std::time::Duration::from_secs(2),
+            owner,
+        );
+        let runner = Arc::new(runner);
+        let task_runner = runner.clone();
+        let running =
+            tokio::spawn(async move { task_runner.run_inline_foreground(&command, 64).await });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            runtime.raw_stdio_close_started.notified(),
+        )
+        .await
+        .expect("close started");
+        running.abort();
+        assert!(running.await.is_err());
+        runtime
+            .raw_stdio_close_pending
+            .store(false, Ordering::Release);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            runner.kill_owner_processes(owner),
+        )
+        .await
+        .expect("retry should not wait for the aborted caller");
+        assert_eq!(runtime.raw_stdio_closed.lock().unwrap().len(), 1);
+        assert!(!runner.foreground_owners.lock().unwrap().contains_key(owner));
     }
 
     #[tokio::test]
