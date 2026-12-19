@@ -525,22 +525,26 @@ impl ApiService {
             } else {
                 None
             };
-            let (request_client, projected) = crate::execution::classifier_attempt_bound(
-                classifier_attempt_deadline,
-                self.bind_attempt_route(&mut req, true, any_dispatched, note),
-            )
+            let (request_client, projected) = boxed_model_future(|| {
+                crate::execution::classifier_attempt_bound(
+                    classifier_attempt_deadline,
+                    self.bind_attempt_route(&mut req, true, any_dispatched, note),
+                )
+            })
             .await?;
-            let mut prepared = match crate::execution::classifier_attempt_bound(
-                classifier_attempt_deadline,
-                request_client.prepare_on(
-                    projected.as_ref().unwrap_or(&req),
-                    self.transport.clone(),
-                    crate::execution::PreparationDispatchPolicy {
-                        quota: self.scope_output_quota.clone(),
-                        prior_dispatch: any_dispatched,
-                    },
-                ),
-            )
+            let mut prepared = match boxed_model_future(|| {
+                crate::execution::classifier_attempt_bound(
+                    classifier_attempt_deadline,
+                    request_client.prepare_on(
+                        projected.as_ref().unwrap_or(&req),
+                        self.transport.clone(),
+                        crate::execution::PreparationDispatchPolicy {
+                            quota: self.scope_output_quota.clone(),
+                            prior_dispatch: any_dispatched,
+                        },
+                    ),
+                )
+            })
             .await
             {
                 Ok(p) => p,
@@ -646,77 +650,83 @@ impl ApiService {
             } else {
                 None
             };
-            let opened = crate::native_stream_capture::AttemptCapture::scope(
-                native_stream_capture.as_ref(),
-                async {
-                    let responses_ws_session = conversation_lease
-                        .as_mut()
-                        .expect("conversation lease")
-                        .session();
-                    let preparing = tokio::time::Instant::now();
-                    let prepared = crate::execution::classifier_attempt_bound(
-                        classifier_attempt_deadline,
-                        crate::execution::first_byte_bound(
-                            first_byte_timeout,
-                            request_client.prepare_shared_stream(
-                                prepared,
-                                draft,
-                                responses_ws_session,
-                            ),
-                        ),
-                    )
-                    .await?;
-                    let remaining = first_byte_timeout
-                        .map(|timeout| timeout.saturating_sub(preparing.elapsed()));
-                    allow_replay = allows_route_replay(&req, &prepared);
-                    self.validate_scope_output(&prepared)?;
-                    // Budget/queue admission is host work, outside the network
-                    // watchdog. Its wait must not masquerade as a provider timeout.
-                    let admission_started = tokio::time::Instant::now();
-                    attempt = self.begin_model_attempt(&req, &prepared).await?;
-                    admission.authorize_quota().await?;
-                    if let Some(deadline) = classifier_attempt_deadline.as_mut() {
-                        *deadline += admission_started.elapsed();
-                    }
-                    safety.inherit_if_missing(attempt.model_safety_observer());
-                    let observations = super::attempt::DispatchObservations::capture(&prepared);
-                    crate::execution::classifier_attempt_bound(
-                        classifier_attempt_deadline,
-                        crate::execution::first_byte_bound(remaining, async {
-                            admission.check_computer_submission()?;
-                            request_client
-                                .open_shared_stream(
+            let opened = boxed_model_future(|| {
+                crate::native_stream_capture::AttemptCapture::scope(
+                    native_stream_capture.as_ref(),
+                    async {
+                        let responses_ws_session = conversation_lease
+                            .as_mut()
+                            .expect("conversation lease")
+                            .session();
+                        let preparing = tokio::time::Instant::now();
+                        let prepared = crate::execution::classifier_attempt_bound(
+                            classifier_attempt_deadline,
+                            crate::execution::first_byte_bound(
+                                first_byte_timeout,
+                                request_client.prepare_shared_stream(
                                     prepared,
+                                    draft,
                                     responses_ws_session,
-                                    &mut |prepared| {
-                                        admission.mark_dispatch(
-                                            &mut attempt,
-                                            &observations,
-                                            &mut any_dispatched,
-                                        )?;
-                                        if !allow_replay {
-                                            retry_scope.forbid_route_replay();
-                                        }
-                                        *dispatched_route_allows_replay = allow_replay;
-                                        Ok(self.admit_rate_limit_route(
-                                            rate_limit_account_epoch,
-                                            prepared,
-                                        ))
-                                    },
-                                    &mut |binding, response| {
-                                        prompt_cache_header_order = Some(
-                                            self.anthropic.prompt_cache_overage.observe_headers(),
-                                        );
-                                        rate_limit_headers = self
-                                            .observe_rate_limit_headers(binding, response.status());
-                                    },
-                                )
-                                .await
-                        }),
-                    )
-                    .await
-                },
-            )
+                                ),
+                            ),
+                        )
+                        .await?;
+                        let remaining = first_byte_timeout
+                            .map(|timeout| timeout.saturating_sub(preparing.elapsed()));
+                        allow_replay = allows_route_replay(&req, &prepared);
+                        self.validate_scope_output(&prepared)?;
+                        // Budget/queue admission is host work, outside the network
+                        // watchdog. Its wait must not masquerade as a provider timeout.
+                        let admission_started = tokio::time::Instant::now();
+                        attempt = self.begin_model_attempt(&req, &prepared).await?;
+                        admission.authorize_quota().await?;
+                        if let Some(deadline) = classifier_attempt_deadline.as_mut() {
+                            *deadline += admission_started.elapsed();
+                        }
+                        safety.inherit_if_missing(attempt.model_safety_observer());
+                        let observations = super::attempt::DispatchObservations::capture(&prepared);
+                        crate::execution::classifier_attempt_bound(
+                            classifier_attempt_deadline,
+                            crate::execution::first_byte_bound(remaining, async {
+                                admission.check_computer_submission()?;
+                                request_client
+                                    .open_shared_stream(
+                                        prepared,
+                                        responses_ws_session,
+                                        &mut |prepared| {
+                                            admission.mark_dispatch(
+                                                &mut attempt,
+                                                &observations,
+                                                &mut any_dispatched,
+                                            )?;
+                                            if !allow_replay {
+                                                retry_scope.forbid_route_replay();
+                                            }
+                                            *dispatched_route_allows_replay = allow_replay;
+                                            Ok(self.admit_rate_limit_route(
+                                                rate_limit_account_epoch,
+                                                prepared,
+                                            ))
+                                        },
+                                        &mut |binding, response| {
+                                            prompt_cache_header_order = Some(
+                                                self.anthropic
+                                                    .prompt_cache_overage
+                                                    .observe_headers(),
+                                            );
+                                            rate_limit_headers = self.observe_rate_limit_headers(
+                                                binding,
+                                                response.status(),
+                                            );
+                                        },
+                                    )
+                                    .await
+                            }),
+                        )
+                        .await
+                    },
+                )
+            })
             .await;
             match opened {
                 Err(mut transport_err) => {
@@ -867,23 +877,25 @@ impl ApiService {
                             .or_else(crate::model::stream_watchdog::resolve_stream_idle_timeout);
                         let collect =
                             async { streaming.collect().await.map_err(crate::upstream::error) };
-                        let result = crate::execution::classifier_attempt_bound(
-                            classifier_attempt_deadline,
-                            async {
-                                match timeout {
-                                    Some(timeout) => tokio::time::timeout(timeout, collect)
-                                        .await
-                                        .unwrap_or_else(|_| {
-                                            Err(LlmError::TransportTimeout {
-                                                message:
-                                                    "Timed out reading provider error response"
-                                                        .into(),
-                                            })
-                                        }),
-                                    None => collect.await,
-                                }
-                            },
-                        )
+                        let result = boxed_model_future(|| {
+                            crate::execution::classifier_attempt_bound(
+                                classifier_attempt_deadline,
+                                async {
+                                    match timeout {
+                                        Some(timeout) => tokio::time::timeout(timeout, collect)
+                                            .await
+                                            .unwrap_or_else(|_| {
+                                                Err(LlmError::TransportTimeout {
+                                                    message:
+                                                        "Timed out reading provider error response"
+                                                            .into(),
+                                                })
+                                            }),
+                                        None => collect.await,
+                                    }
+                                },
+                            )
+                        })
                         .await;
                         let collected = match result {
                             Ok(collected) => collected,
