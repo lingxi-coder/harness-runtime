@@ -679,7 +679,7 @@ fn fork_context_for_launch(
                 .last()
                 .is_none_or(|last| last.id() != owner.id()) =>
         {
-            let mut history = ctx.messages.clone();
+            let mut history = ctx.messages.to_vec();
             history.extend(lingxi_core::host::fork_subagent::build_forked_messages(
                 prompt, owner,
             ));
