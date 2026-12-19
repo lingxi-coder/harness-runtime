@@ -19,21 +19,17 @@ fn cfg(allow_write: Vec<&str>, deny_read: Vec<&str>) -> SandboxRuntimeConfig {
 }
 
 #[test]
-fn macos_wrap_starts_with_sandbox_exec_dash_f() {
+fn macos_wrap_starts_with_sandbox_exec_dash_p() {
     let wrapped =
         wrap_with_sandbox("ls", &cfg(vec!["/tmp/work"], vec![]), Platform::Mac).expect("wrap ok");
-    assert!(wrapped.starts_with("sandbox-exec -f "), "got: {wrapped}");
+    assert!(wrapped.starts_with("sandbox-exec -p "), "got: {wrapped}");
     assert!(wrapped.contains("/bin/sh -c"), "got: {wrapped}");
 }
 
 #[test]
-fn macos_wrap_emits_profile_at_real_path() {
+fn macos_wrap_emits_inline_profile() {
     let wrapped = wrap_with_sandbox("ls", &cfg(vec![], vec![]), Platform::Mac).expect("wrap ok");
-    // Extract the profile path from `sandbox-exec -f <path> ...`.
-    let tail = wrapped.strip_prefix("sandbox-exec -f ").unwrap();
-    let mut parts = tail.splitn(2, ' ');
-    let path = parts.next().expect("profile path");
-    let content = std::fs::read_to_string(path).expect("read profile");
+    let content = profile_of(wrapped);
     // The profile is now the full claude-code k0d template: `(deny default)`
     // carries a `(with message "<logTag>")` and the static header follows.
     assert!(content.starts_with("(version 1)\n"), "got: {content}");
@@ -42,7 +38,6 @@ fn macos_wrap_emits_profile_at_real_path() {
         "got: {content}"
     );
     assert!(content.contains("(allow file-read*)"), "got: {content}");
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -53,13 +48,7 @@ fn macos_sbpl_includes_allow_write_entries() {
         Platform::Mac,
     )
     .expect("wrap ok");
-    let path = wrapped
-        .strip_prefix("sandbox-exec -f ")
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap();
-    let content = std::fs::read_to_string(path).unwrap();
+    let content = profile_of(wrapped);
     // k0d form: a non-glob allow_write path becomes `(allow file-write*\n
     // (subpath "<path>")\n (with message "<logTag>"))`.
     assert!(
@@ -70,51 +59,36 @@ fn macos_sbpl_includes_allow_write_entries() {
         content.contains("(allow file-write*\n  (subpath \"/tmp/work\")"),
         "missing second allow_write entry: {content}"
     );
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn macos_sbpl_includes_deny_read_entries() {
     let wrapped = wrap_with_sandbox("ls", &cfg(vec![], vec!["/private/etc"]), Platform::Mac)
         .expect("wrap ok");
-    let path = wrapped
-        .strip_prefix("sandbox-exec -f ")
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap();
-    let content = std::fs::read_to_string(path).unwrap();
+    let content = profile_of(wrapped);
     // k0d form: a non-glob deny_read path becomes `(deny file-read*\n
     // (subpath "<path>")\n (with message "<logTag>"))`.
     assert!(
         content.contains("(deny file-read*\n  (subpath \"/private/etc\")"),
         "missing deny_read entry: {content}"
     );
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn macos_sbpl_no_network_unless_requested() {
     let wrapped = wrap_with_sandbox("ls", &cfg(vec![], vec![]), Platform::Mac).expect("wrap ok");
-    let path = wrapped
-        .strip_prefix("sandbox-exec -f ")
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap();
-    let content = std::fs::read_to_string(path).unwrap();
+    let content = profile_of(wrapped);
     assert!(
         !content.contains("(allow network*)"),
         "network should be denied by default: {content}"
     );
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn macos_sbpl_full_network_only_for_wildcard() {
     // claude-code parity: full `(allow network*)` is emitted only for the
     // wildcard-all policy. A SPECIFIC allow-list restricts (the binary proxy-
-    // filters it; the legacy `sandbox-exec -f` path has no proxy, so it yields
+    // filters it; the legacy `sandbox-exec -p` path has no proxy, so it yields
     // the restricted branch — never silently granting full egress).
     let mut specific = cfg(vec![], vec![]);
     specific.network.allowed_domains = vec!["api.example.com".to_string()];
@@ -133,16 +107,12 @@ fn macos_sbpl_full_network_only_for_wildcard() {
     );
 }
 
-/// Read + delete the SBPL profile a wrapped `sandbox-exec -f <path> …` points at.
 fn profile_of(wrapped: String) -> String {
-    let path = wrapped
-        .strip_prefix("sandbox-exec -f ")
+    wrapped
+        .strip_prefix("sandbox-exec -p '")
         .unwrap()
-        .split(' ')
-        .next()
+        .split_once("' /bin/sh -c ")
         .unwrap()
-        .to_string();
-    let content = std::fs::read_to_string(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
-    content
+        .0
+        .replace(r"'\''", "'")
 }

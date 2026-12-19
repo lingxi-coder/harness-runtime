@@ -66,6 +66,25 @@ impl ResultUsageLedger {
         after_models: &IndexMap<ModelRef, ModelUsage>,
         catalog: &PricingCatalog,
     ) {
+        self.record_scoped_transition(
+            true,
+            before_total,
+            after_total,
+            before_models,
+            after_models,
+            catalog,
+        );
+    }
+
+    pub(crate) fn record_scoped_transition(
+        &mut self,
+        include_in_query: bool,
+        before_total: u64,
+        after_total: u64,
+        before_models: &IndexMap<ModelRef, ModelUsage>,
+        after_models: &IndexMap<ModelRef, ModelUsage>,
+        catalog: &PricingCatalog,
+    ) {
         self.initialize_models(before_models);
         let mut model_nano = 0_i128;
         let mut model_usd = 0.0;
@@ -78,7 +97,7 @@ impl ResultUsageLedger {
                 - i128::from(before.map_or(0, |row| row.cost_nano_usd));
             let cost_usd =
                 Self::priced_delta(before, after, catalog).unwrap_or(nano as f64 / 1_000_000_000.0);
-            self.record_usd(before, after, cost_usd);
+            self.record_usd(before, after, cost_usd, include_in_query);
             model_nano += nano;
             model_usd += cost_usd;
         }
@@ -145,10 +164,16 @@ impl ResultUsageLedger {
         let cost_usd = (i128::from(after.cost_nano_usd)
             - i128::from(before.map_or(0, |row| row.cost_nano_usd))) as f64
             / 1_000_000_000.0;
-        self.record_usd(before, after, cost_usd);
+        self.record_usd(before, after, cost_usd, true);
     }
 
-    fn record_usd(&mut self, before: Option<&ModelUsage>, after: &ModelUsage, cost_usd: f64) {
+    fn record_usd(
+        &mut self,
+        before: Option<&ModelUsage>,
+        after: &ModelUsage,
+        cost_usd: f64,
+        include_in_query: bool,
+    ) {
         if before == Some(after) {
             return;
         }
@@ -180,7 +205,9 @@ impl ResultUsageLedger {
         cumulative.cost.cost_usd += cost_usd;
         cumulative.cost.nano_usd = after.cost_nano_usd;
         Self::record_into(&mut self.rows, before, after, cost_usd);
-        Self::record_into(&mut self.query_rows, before, after, cost_usd);
+        if include_in_query {
+            Self::record_into(&mut self.query_rows, before, after, cost_usd);
+        }
     }
 
     fn record_into(
@@ -354,6 +381,44 @@ mod tests {
             cache_creation_input_tokens: 18,
             cost_nano_usd: 83800,
         }
+    }
+
+    #[test]
+    fn subagent_usage_stays_in_model_totals_and_out_of_the_parent_query() {
+        let mut ledger = ResultUsageLedger::default();
+        let parent = usage(ProviderId::Anthropic, 2);
+        let mut combined = usage(ProviderId::Anthropic, 13);
+        combined.cost_nano_usd += parent.cost_nano_usd;
+        let separate = usage(ProviderId::OpenAI, 7);
+        let catalog = PricingCatalog::builtin_reference();
+        let first = IndexMap::from([(parent.model_ref.clone(), parent.clone())]);
+        let all = IndexMap::from([
+            (combined.model_ref.clone(), combined.clone()),
+            (separate.model_ref.clone(), separate.clone()),
+        ]);
+        ledger.record_transition(0, parent.cost_nano_usd, &IndexMap::new(), &first, &catalog);
+        ledger.record_scoped_transition(
+            false,
+            parent.cost_nano_usd,
+            combined.cost_nano_usd + separate.cost_nano_usd,
+            &first,
+            &all,
+            &catalog,
+        );
+        ledger.query_usage(&mut |rows| {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].input_tokens, 2);
+        });
+        ledger.begin_query();
+        ledger.query_usage(&mut |rows| assert!(rows.is_empty()));
+        ledger.publish(&mut |rows, totals| {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(totals.models.len(), 2);
+            assert_eq!(rows[0].input_tokens, 13);
+            assert_eq!(rows[1].input_tokens, 7);
+            assert_eq!(rows[1].provider, "openai");
+            true
+        });
     }
 
     #[test]

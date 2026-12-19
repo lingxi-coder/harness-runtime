@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tool_api::context::RequestHistory;
 
 use futures::StreamExt as _;
 use hooks::attachment::HookPublicationGuard;
@@ -25,7 +26,7 @@ pub(super) struct Request {
     pub skip_global_cache_for_system_prompt: bool,
     pub model: String,
     pub profile: Option<String>,
-    pub history: Vec<ConversationMessage>,
+    pub history: RequestHistory,
     pub rewriter: Option<Arc<dyn OutgoingHistoryRewriter>>,
     pub tools: Vec<lingxi_core::host::SourceToolWireDefinition>,
     pub available_tool_names: Option<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,
@@ -89,7 +90,7 @@ pub(super) enum RequestHistorySource {
 
 pub(super) struct PhysicalStepResponse {
     pub response: HistoryResponse,
-    pub request_history: Vec<ConversationMessage>,
+    pub request_history: RequestHistory,
     pub model: String,
     pub profile: Option<String>,
     pub duration: Duration,
@@ -102,7 +103,7 @@ impl PhysicalStepResponse {
     async fn capture(
         orch: &ConversationOrchestrator,
         response: HistoryResponse,
-        request_history: Vec<ConversationMessage>,
+        request_history: RequestHistory,
         model: String,
         profile: Option<String>,
         duration: Duration,
@@ -234,7 +235,7 @@ impl PhysicalStepResponse {
         if let Some(error) = cache_safe_error {
             return Err(error);
         }
-        prompt_components.request_history = Some(request_history.clone());
+        prompt_components.request_history = Arc::clone(&request_history);
         Ok(Self {
             response,
             request_history,
@@ -263,7 +264,7 @@ pub(super) async fn dispatch(
         tools: params.tools.clone(),
         available_tool_names: params.available_tool_names.clone(),
         skip_global_cache: params.skip_global_cache_for_system_prompt,
-        request_history: Some(params.history.clone()),
+        request_history: Arc::clone(&params.history),
         reminders: params.reminders.clone(),
     };
     let mut input = lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(&json!({
@@ -394,24 +395,17 @@ pub(super) async fn dispatch(
             params.tools = components.tools.clone();
             params.skip_global_cache_for_system_prompt = components.skip_global_cache;
             params.reminders = components.reminders.clone();
-            if let Some(history) = &components.request_history {
-                params.history = history.clone();
-            }
+            params.history = Arc::clone(&components.request_history);
             crate::query_model::ROUTE
                 .scope(
                     Some(route.clone()),
                     PROMPT_POLICY_OVERRIDE.scope((route, Arc::clone(&components.policy)), async {
-                        if let Some(row) = orch
-                            .project_model_prompt_ingress_for_snapshot(
-                                &model,
-                                profile.as_deref(),
-                                &mut params.history,
-                                &[],
-                            )
-                            .await
-                        {
-                            orch.persist_prompt_ingress_reminder(&row).await;
-                        }
+                        orch.project_model_prompt_ingress_for_request(
+                            &model,
+                            profile.as_deref(),
+                            &mut params.history,
+                        )
+                        .await;
                         let effort_override = forwarded
                             .string_at("/effort")
                             .filter(|effort| Some(*effort) != params.effort.as_deref());

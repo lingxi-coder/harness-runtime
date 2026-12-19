@@ -37,7 +37,24 @@ pub fn catalog_from_profiles(profiles: Vec<wire::ProviderProfile>) -> BuiltinCat
     let mut pricing = PricingCatalog::empty();
     let mut providers: Vec<ProviderProfile> = profiles
         .into_iter()
-        .map(|profile| {
+        .map(|mut profile| {
+            // Both the bundled and refreshed first-party presets omit this
+            // flag for Haiku 5.5. The pinned SDK capability matrix lists
+            // messages.json_schema as supported. Preserve explicit denials.
+            if profile.provider_id.as_str() == "anthropic"
+                && profile.protocol == wire::ProtocolFamily::AnthropicMessages
+            {
+                for model in &mut profile.models {
+                    if model.request_model == "claude-haiku-5-5" {
+                        let support = model
+                            .capability_support
+                            .get_or_insert_with(Default::default);
+                        if support.structured_output.is_unknown() {
+                            support.structured_output = wire::CapabilitySupport::Supported;
+                        }
+                    }
+                }
+            }
             // Provider identity is independent of the caller-selected wire.
             let provider_id = match (profile.provider_id.as_str(), profile.protocol) {
                 ("anthropic", _) => ProviderId::AnthropicFirstParty,

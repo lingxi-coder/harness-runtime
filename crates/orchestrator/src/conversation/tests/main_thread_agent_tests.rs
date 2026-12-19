@@ -775,6 +775,95 @@ fn resumed_agent_with_model(model: agent::AgentModel) -> agent::AgentDefinition 
 }
 
 #[tokio::test]
+async fn native_memory_347_named_role_and_resumed_scope_match_captures() {
+    use super::memory_update_reminder_tests::test_memory_prefetch;
+    use lingxi_core::types::WritableScope;
+    use sha2::{Digest, Sha256};
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/memory_347.json"
+    ))
+    .unwrap();
+    for row in fixture["agents"].as_array().unwrap() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path().join("project");
+        let home = temp.path().join("config");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let (scope, root, subdir) = match row["scope"].as_str().unwrap() {
+            "user" => (WritableScope::User, home.clone(), "agent-memory"),
+            "project" => (
+                WritableScope::Project,
+                work.join(branding::DOT_DIR),
+                "agent-memory",
+            ),
+            "local" => (
+                WritableScope::Local,
+                work.join(branding::DOT_DIR),
+                "agent-memory-local",
+            ),
+            _ => unreachable!(),
+        };
+        let mut def = resumed_agent_with_model(agent::AgentModel::Inherit);
+        def.agent_type = row["agent"].as_str().unwrap().to_owned();
+        def.system_prompt = Some("You are the fixture.".into());
+        def.memory = Some(scope);
+        def.tools = agent::AgentToolPolicy::Explicit(vec!["Read".to_owned()]);
+        def.disallowed_tools = serde_json::from_value(row["denied"].clone()).unwrap();
+        let slug = match def.agent_type.as_str() {
+            "plug:Case_A-1.2" => "plug-Case_A-1-2",
+            "café hello 🧠" => "caf--hello---",
+            name => name,
+        };
+        let directory = root.join(subdir).join(slug);
+        if !row["unit"].is_null() {
+            std::fs::create_dir_all(&directory).unwrap();
+            let bytes = if let Some(unit) = row["unit"].as_str() {
+                let mut contents = unit.repeat(row["count"].as_u64().unwrap() as usize);
+                contents.push_str(row["tail"].as_str().unwrap_or_default());
+                contents.into_bytes()
+            } else {
+                serde_json::from_value::<Vec<u8>>(row["unit"].clone()).unwrap()
+            };
+            std::fs::write(directory.join("MEMORY.md"), bytes).unwrap();
+        }
+        let prefetch = test_memory_prefetch(&work.join("memdir"));
+        prefetch.set_enabled(row["enabled"].as_bool().unwrap());
+        let mut orch = orch_with_tools(&["Read", "Write", "Edit", "Bash"])
+            .with_session_cwd(tool_api::SessionCwd::new(work, vec![]))
+            .with_config_home(home)
+            .with_memory_prefetch(prefetch);
+        let model = row["model"].as_str().unwrap();
+        orch.config.model = model.into();
+        orch.session.lock().await.model = model.into();
+        orch.config.system_prompt_override = row["custom"].as_str().map(Into::into);
+        orch.config.append_system_prompt = row["append"].as_str().map(Into::into);
+        orch.restore_main_thread_agent_for_test(
+            Some(def.agent_type.clone()),
+            Some(serde_json::to_value(&def).unwrap()),
+        )
+        .await
+        .unwrap();
+        let actual = orch.effective_system_prompt().await.unwrap();
+        let portable = actual.replace(root.to_str().unwrap(), "/fixture/config");
+        assert_eq!(portable.len(), row["host"]["bytes"], "{row}");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(portable.as_bytes())),
+            row["host"]["sha256"],
+            "{row}"
+        );
+        assert_eq!(
+            serde_json::json!(wire_tool_names(&orch).await),
+            row["tools"],
+            "{row}"
+        );
+        if row["unit"].is_null() {
+            assert!(directory.is_dir());
+        }
+    }
+}
+
+#[tokio::test]
 async fn resumed_concrete_agent_model_recovers_a_retired_saved_model() {
     use agent::model_resolution::{ModelResolutionContext, ModelResolutionError, ModelRouteFacts};
 

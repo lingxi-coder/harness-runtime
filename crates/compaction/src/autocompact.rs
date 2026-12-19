@@ -270,14 +270,12 @@ pub struct Autocompactor {
     cache_slot: Option<Arc<CacheSafeParamsSlot>>,
 }
 
-/// Overrides that make one `compact_impl` pass a `/rewind` message-selector
-/// summarize instead of an ordinary compaction — oracle `zir`'s two deltas
-/// against `Juy`/`Ejt`.
-struct SelectorSummarize {
-    /// `xer(instructions, direction)` — the direction-specific body.
-    prompt: Utf16JsonProjection,
-    /// `pbe`'s `suppressFollowUpQuestions`.
-    suppress_follow_up_questions: bool,
+/// Manual commands and selector summaries return control to the user.
+/// Automatic and overflow summaries resume an in-flight model turn.
+enum SummaryMode {
+    Continue,
+    Manual,
+    Selector(Utf16JsonProjection),
 }
 
 impl Autocompactor {
@@ -358,7 +356,7 @@ impl Autocompactor {
             custom_instructions,
             None,
             None,
-            None,
+            SummaryMode::Continue,
             api_attempts_left,
             None,
         )
@@ -387,7 +385,7 @@ impl Autocompactor {
                 keep_no_round: false,
             }),
             None,
-            None,
+            SummaryMode::Manual,
             api_attempts_left,
             None,
         )
@@ -425,21 +423,13 @@ impl Autocompactor {
                 "no forked summarizer wired".into(),
             ));
         }
-        let overrides = SelectorSummarize {
-            prompt: crate::prompt::get_summarize_prompt_source(custom_instructions, direction),
-            // `pbe(Je, {suppressFollowUpQuestions: !1, …})`. Every automatic and
-            // `/compact` path passes `!0`; this one passes FALSE, because the
-            // user asked for a summary and is still sitting in the conversation
-            // — the "Resume directly, do not acknowledge the summary"
-            // continuation would be addressed to nobody.
-            suppress_follow_up_questions: false,
-        };
+        let prompt = crate::prompt::get_summarize_prompt_source(custom_instructions, direction);
         self.compact_impl(
             context,
             custom_instructions,
             None,
             None,
-            Some(overrides),
+            SummaryMode::Selector(prompt),
             api_attempts_left,
             None,
         )
@@ -484,7 +474,7 @@ impl Autocompactor {
             custom_instructions,
             Some(options),
             initial_token_gap,
-            None,
+            SummaryMode::Continue,
             api_attempts_left,
             None,
         )
@@ -505,7 +495,7 @@ impl Autocompactor {
             custom_instructions,
             Some(options),
             None,
-            None,
+            SummaryMode::Continue,
             api_attempts_left,
             Some(model_override),
         )
@@ -518,7 +508,7 @@ impl Autocompactor {
         custom_instructions: Option<&Utf16JsonProjection>,
         reactive_options: Option<ReactiveCompactOptions>,
         initial_token_gap: Option<u64>,
-        selector: Option<SelectorSummarize>,
+        summary_mode: SummaryMode,
         api_attempts_left: Option<llm_runtime::ApiAttemptsLeft>,
         model_override: Option<&CompactModelOverride>,
     ) -> Result<CompactionResult, CompactionError> {
@@ -649,8 +639,12 @@ impl Autocompactor {
             }
             // The message-selector path brings its own body (`xer`); every other
             // path uses the base prompt, prebuilt unless focus text was given.
-            let prompt = if let Some(overrides) = selector.as_ref() {
-                overrides.prompt.clone()
+            let sdk_manual = matches!(summary_mode, SummaryMode::Manual)
+                && sidequery::provider_side_query::has_sdk_manual_sources();
+            let prompt = if sdk_manual {
+                crate::prompt::sdk_manual_prompt(custom_instructions)
+            } else if let SummaryMode::Selector(prompt) = &summary_mode {
+                prompt.clone()
             } else if custom_instructions.is_some_and(|source| {
                 crate::prompt::trim_compact_source_text(source)
                     .string_units("")
@@ -683,8 +677,21 @@ impl Autocompactor {
                 // them only from the summarizer's view, preserving the source
                 // history and the original split/tail for restoration. Current
                 // effective skill instructions are reattached independently.
-                let summary_context =
-                    crate::prompt::without_skill_activation_instructions(&summarize);
+                // 2.1.348 replays the complete parent on a normal SDK
+                // command. The kept tail is still spliced verbatim on resume.
+                // A context overflow must use the shortened retry prefix.
+                let replay = if sdk_manual
+                    && !summarize_all
+                    && !stripped_media
+                    && head_truncations == 0
+                    && !opening_attempted
+                    && groups_preserved == 1
+                {
+                    &messages
+                } else {
+                    &summarize
+                };
+                let summary_context = crate::prompt::without_skill_activation_instructions(replay);
                 cache_params.fork_context_messages = if stripped_media {
                     crate::strip_media::strip_images_from_messages(summary_context)
                 } else {
@@ -933,9 +940,7 @@ impl Autocompactor {
             }
             let summary_text = crate::prompt::get_compact_continuation_source(
                 &raw_summary_text,
-                selector
-                    .as_ref()
-                    .is_none_or(|overrides| overrides.suppress_follow_up_questions),
+                matches!(summary_mode, SummaryMode::Continue),
                 cache_params
                     .transcript_path
                     .as_deref()
@@ -1790,6 +1795,9 @@ mod tests {
             result.raw_summary_text.string_at(""),
             Some("<summary>p9l4s=m6q1z</summary>")
         );
+        let continuation = result.summary_messages[0].text_content();
+        assert!(continuation.contains("p9l4s=m6q1z"));
+        assert!(!continuation.contains("Continue the conversation from where it left off"));
         let seen = client.seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
         let retry = &seen[1];
@@ -2120,6 +2128,43 @@ mod tests {
             crate::prompt::get_compact_prompt_source(Some(&focus))
                 .string_at("")
                 .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn bare_sdk_manual_summary_reuses_full_history_without_changing_retention() {
+        let history = vec![
+            user_msg("q1"),
+            assistant_text("first reply"),
+            user_msg("q2"),
+            assistant_text("second reply"),
+        ];
+        let (compactor, client) = wired("<summary>ok</summary>", history.clone()).await;
+        let focus = Utf16JsonProjection::parse(r#""hello\ud800""#).unwrap();
+        let result = sidequery::provider_side_query::with_sdk_manual_sources(
+            Some([history[0].id(), history[2].id()].into_iter().collect()),
+            compactor.compact_manual_with_instructions(history.clone(), Some(&focus), None),
+        )
+        .await
+        .unwrap();
+        assert!(!sidequery::provider_side_query::has_sdk_manual_sources());
+        assert_eq!(result.messages_to_preserve.len(), 1);
+        assert_eq!(result.messages_to_preserve[0].id(), history[3].id());
+        let sent = client.seen.lock().unwrap().clone().unwrap();
+        assert_eq!(sent.messages[..4], history);
+        let prompt = sent.messages[4].text_content();
+        assert!(prompt.contains("Additional Instructions:\nhello"));
+        assert!(!prompt.contains("<analysis>"));
+        assert!(crate::prompt::sdk_manual_prompt(Some(&focus))
+            .string_units("")
+            .unwrap()
+            .contains(&0xd800));
+        assert_eq!(
+            crate::prompt::sdk_manual_prompt(None)
+                .string_at("")
+                .unwrap()
+                .len(),
+            6078
         );
     }
 

@@ -85,7 +85,7 @@ pub(super) fn process_visible_response<'a>(
     requested_model: bool,
     no_physical_responses: bool,
     has_server_fallback_event: bool,
-    request_history: Vec<ConversationMessage>,
+    request_history: tool_api::context::RequestHistory,
     same_turn_tool_uses: Vec<ContentBlock>,
     request_history_source: super::mod_batched_step::RequestHistorySource,
     available_tool_names: Option<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,
@@ -383,7 +383,7 @@ pub(super) fn process_visible_response<'a>(
                         assistant_id,
                         super::tool_dispatch::ToolUseDispatchFacts {
                             native_query_depth: query_depth,
-                            query_history: request_history.into(),
+                            query_history: request_history,
                             assistant_message: assistant_msg.clone(),
                             same_turn_tool_uses,
                             native_auto_classifier_verdict: None,

@@ -6,6 +6,7 @@ use hooks::attachment::HookPublicationGuard;
 use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId, ToolUseId};
 use llm_runtime::LlmError;
 use std::sync::Arc;
+use tool_api::context::RequestHistory;
 
 /// Construct large phase futures outside the caller's poll stack frame.
 /// Passing the factory also avoids a large temporary before heap allocation.
@@ -228,22 +229,19 @@ pub(crate) const TEST_RECOVERY_OUTPUT_BUDGET: u32 = 77_777;
 
 fn select_visible_response_request_history<'a>(
     visible_response_id: &str,
-    physical_request_histories: impl Iterator<Item = (&'a str, &'a [ConversationMessage])>,
+    physical_request_histories: impl Iterator<Item = (&'a str, &'a RequestHistory)>,
     final_response: bool,
-    final_request_history: &'a [ConversationMessage],
+    final_request_history: &'a RequestHistory,
     final_history_source: Option<mod_batched_step::RequestHistorySource>,
-    turn_step_input_history: &'a [ConversationMessage],
-) -> (
-    Vec<ConversationMessage>,
-    mod_batched_step::RequestHistorySource,
-) {
+    turn_step_input_history: &'a RequestHistory,
+) -> (RequestHistory, mod_batched_step::RequestHistorySource) {
     let mut matching = physical_request_histories.filter(|(response_id, _)| {
         !visible_response_id.is_empty() && *response_id == visible_response_id
     });
     if let Some((_, history)) = matching.next() {
         if matching.next().is_none() {
             return (
-                history.to_vec(),
+                Arc::clone(history),
                 mod_batched_step::RequestHistorySource::PhysicalRequest,
             );
         }
@@ -251,7 +249,7 @@ fn select_visible_response_request_history<'a>(
 
     if final_response {
         return (
-            final_request_history.to_vec(),
+            Arc::clone(final_request_history),
             final_history_source.unwrap_or(
                 mod_batched_step::RequestHistorySource::TurnStepInputForSyntheticResponse,
             ),
@@ -259,7 +257,7 @@ fn select_visible_response_request_history<'a>(
     }
 
     (
-        turn_step_input_history.to_vec(),
+        Arc::clone(turn_step_input_history),
         mod_batched_step::RequestHistorySource::TurnStepInputForSyntheticResponse,
     )
 }
@@ -616,6 +614,7 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                             && model_profile == frozen.profile
                         {
                             history_snapshot = frozen.messages;
+                            guarded_async_hook_reminders.extend(frozen.reminder_guards);
                             tools = frozen.tools;
                             available_tool_names = frozen.available_tool_names;
                             skip_global_cache_for_system_prompt = frozen.skip_global_cache;
@@ -688,7 +687,7 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                     } else {
                         recovery.resume_incomplete_thinking_next_request = None;
                     }
-                    crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+                    crate::prompt::async_hook_response::retain_current_request_reminders(
                         &mut history_snapshot,
                         &mut turn_reminders,
                         &mut guarded_async_hook_reminders,
@@ -698,7 +697,8 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                             model: model.clone(),
                             profile: model_profile.clone(),
                             system: system.cloned(),
-                            messages: history_snapshot.clone(),
+                            messages: Arc::clone(&history_snapshot),
+                            reminder_guards: guarded_async_hook_reminders.clone(),
                             tools: tools.clone(),
                             available_tool_names: available_tool_names.clone(),
                             skip_global_cache: skip_global_cache_for_system_prompt,
@@ -707,7 +707,7 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                     } else {
                         None
                     };
-                    let turn_step_input_history = history_snapshot.clone();
+                    let turn_step_input_history = Arc::clone(&history_snapshot);
                     let computer_projection = crate::native_computer::prepare_projection(
                         orch,
                         &model,
@@ -789,7 +789,7 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                         profile: model_profile.clone(),
                     },
                 );
-                crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+                crate::prompt::async_hook_response::retain_current_request_reminders(
                     &mut history_snapshot,
                     &mut turn_reminders,
                     &mut guarded_async_hook_reminders,
@@ -1334,7 +1334,7 @@ async fn execute_one_turn_with_recovery_tracked_impl(
                             select_visible_response_request_history(
                                 &visible.id,
                                 physical_responses.iter().map(|call| {
-                                    (call.response.id.as_str(), call.request_history.as_slice())
+                                    (call.response.id.as_str(), &call.request_history)
                                 }),
                                 final_response,
                                 &final_request_history,

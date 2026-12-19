@@ -463,6 +463,10 @@ impl SubagentSpawner for BackgroundAgentSpawner {
             .await
     }
 
+    async fn tools_denied_agent_types(&self) -> Vec<String> {
+        self.inner.tools_denied_agent_types().await
+    }
+
     async fn resolve_required_mcp_servers(&self, subagent_type: &str) -> Vec<String> {
         self.inner.resolve_required_mcp_servers(subagent_type).await
     }

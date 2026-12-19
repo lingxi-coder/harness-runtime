@@ -232,16 +232,26 @@ impl FusionImplementHost for DesktopFusionImplementHost {
             .sandbox_runner
             .execution()
             .unwrap_or_else(|| ctx.sandbox_runner.clone());
-        let wrapped = match runner
-            .wrap(
+        let remaining = || timeout.saturating_sub(started.elapsed());
+        let prepared = tokio::select! {
+            biased;
+            ()=cancel.cancelled()=>return error("cancelled"),
+            result=tokio::time::timeout(remaining(),runner.wrap(
                 command,
                 &cfg,
                 ctx.platform,
                 Some(VERIFY_SHELL),
                 Some(worktree),
-            )
-            .await
-        {
+            ))=>result,
+        };
+        let Ok(prepared) = prepared else {
+            return finish(VerificationOutcome::TimedOut, String::new());
+        };
+        let timeout = remaining();
+        if timeout.is_zero() {
+            return finish(VerificationOutcome::TimedOut, String::new());
+        }
+        let wrapped = match prepared {
             Ok(wrapped) => wrapped,
             Err(refused) => return error(&format!("the sandbox refused the command: {refused}")),
         };
@@ -255,7 +265,7 @@ impl FusionImplementHost for DesktopFusionImplementHost {
         };
         let sandboxed = ctx.sandbox.bypass_with_audit(spawn, "fusion_verification");
         let tail = Arc::new(TailSink::new(FUSION_VERIFICATION_OUTPUT_BYTE_CAP));
-        let run = ctx.process.run_streaming(&sandboxed, tail.clone());
+        let run = ctx.process.run_streaming_status(&sandboxed, tail.clone());
         // Dropping the run kills the command's whole process group.
         let outcome = tokio::select! {
             biased;
@@ -298,6 +308,53 @@ mod tests {
         let text = sink.text();
         assert!(text.len() <= 32, "{}", text.len());
         assert!(text.ends_with("line 99\n"));
+    }
+
+    #[tokio::test]
+    async fn verification_budget_includes_sandbox_preparation() {
+        struct Slow;
+        #[async_trait::async_trait]
+        impl tool_api::SandboxRunner for Slow {
+            async fn wrap(
+                &self,
+                _: &str,
+                _: &sandbox::runtime_config::SandboxRuntimeConfig,
+                _: sandbox::runtime_config::Platform,
+                _: Option<&str>,
+                _: Option<&Path>,
+            ) -> Result<String, sandbox::wrap::SandboxWrapError> {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok("true".into())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let host = DesktopFusionImplementHost::new(
+            Arc::new(platform_posix::worktree::PosixWorktreeManager::new(
+                dir.path().to_owned(),
+            )),
+            dir.path().to_owned(),
+        );
+        let mut ctx = tool_api::test_support::shell_test_ctx(mobile_linux_api::ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+        });
+        ctx.sandbox_runtime.enabled = true;
+        ctx.sandbox_runtime.filesystem.disabled = false;
+        ctx.sandbox_enabled_override = None;
+        ctx.sandbox_available = true;
+        ctx.sandbox_runner = Arc::new(Slow);
+        let _ = host.context_cell().set(Arc::new(ctx));
+        let run = host
+            .verify(
+                dir.path(),
+                "true",
+                Duration::from_millis(25),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(run.outcome, VerificationOutcome::TimedOut));
     }
 
     #[tokio::test]

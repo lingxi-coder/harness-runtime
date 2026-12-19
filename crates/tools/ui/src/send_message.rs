@@ -195,7 +195,10 @@ impl SendMessageTool {
         Self::source_object(fields)
     }
 
-    fn string_preview(value: &Utf16JsonProjection) -> Utf16JsonProjection {
+    /// Shared SDK and routing preview, measured in terminal columns while
+    /// retaining the source UTF-16 units of the visible prefix.
+    #[must_use]
+    pub fn string_preview(value: &Utf16JsonProjection) -> Utf16JsonProjection {
         let Some(units) = value.string_units("") else {
             return Self::source_text("");
         };
@@ -274,6 +277,50 @@ impl SendMessageTool {
             ctx.agent_id
                 .map_or_else(|| TEAM_LEAD_NAME.to_string(), |a| a.to_string())
         })
+    }
+
+    /// The peer inbox is the delivery of record. Use its actual message ID
+    /// on the SDK and provider surfaces, even if the optional wakeup failed.
+    fn native_peer_receipt(
+        target: &str,
+        sent: Option<(&Utf16JsonProjection, &str)>,
+        subscribed: bool,
+    ) -> Utf16JsonProjection {
+        let subscription = format!(
+            "Subscribed — you will get one notice here when \"{target}\" is next idle (or exits), provided that session runs in the same permission class as this one (or is one this session spawned) or asserts none; otherwise it is only logged here. Do not poll or wait for it; carry on."
+        );
+        let notice = format!("You will be told here when {target} is next idle.");
+        let Some((summary, id)) = sent else {
+            return Self::source_result_fields(
+                true,
+                format!("{subscription} ({target} is another Claude session on this machine)"),
+                [(
+                    "display".into(),
+                    Self::source_text(&format!(
+                        "{notice} (another Claude session on this machine)"
+                    )),
+                )],
+            );
+        };
+        let mut message = format!("” → {target} (another Claude session on this machine; in that session's inbox, not yet read by its Claude — a [Cross-session delivery notice] follows if that session holds it (usually a different permission mode) or refuses it)");
+        let mut display = format!("” → sent to {target} — another Claude session on this machine");
+        if subscribed {
+            message.push('\n');
+            message.push_str(&subscription);
+            display.push('\n');
+            display.push_str(&notice);
+        }
+        Self::source_result_fields_projection(
+            true,
+            Self::source_text_with_value("“", summary, &message),
+            [
+                (
+                    "display".into(),
+                    Self::source_text_with_value("“", summary, &display),
+                ),
+                ("msg_id".into(), Self::source_text(id)),
+            ],
+        )
     }
 
     fn idle_subscription_success(target: &str) -> String {
@@ -547,7 +594,15 @@ impl SendMessageTool {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .map(std::path::PathBuf::from)
-                .filter(|p| lingxi_core::host::uds_inbox::is_canonical_inbox_sock(p))
+                .filter(|p| {
+                    lingxi_core::host::uds_inbox::is_canonical_inbox_sock(p)
+                        || (task_registry
+                            .is_some_and(|registry| registry.wants_native_agent_rows())
+                            && lingxi_core::host::uds_inbox::registered_session_socket(
+                                p,
+                                peer.sid(),
+                            ))
+                })
             {
                 let _ =
                     lingxi_core::host::uds_inbox::send_peer_message(&sock, &message, peer.sid());
@@ -570,6 +625,15 @@ impl SendMessageTool {
             } else {
                 false
             };
+            if task_registry.is_some_and(|registry| registry.wants_native_agent_rows()) {
+                if let Some(id) = message.msg_id.as_deref() {
+                    return Ok(Self::native_peer_receipt(
+                        to_display,
+                        Some((summary.unwrap_or(content), id)),
+                        subscribed,
+                    ));
+                }
+            }
             return Ok(Self::source_result_fields(
                 true,
                 if subscribed {
@@ -619,6 +683,7 @@ impl SendMessageTool {
         to_display: &str,
         summary: Option<&Utf16JsonProjection>,
         sender: &str,
+        native: bool,
     ) -> Result<Utf16JsonProjection, ToolError> {
         let Some((dir, peer)) = lingxi_core::host::live_sessions::process_dir().and_then(|d| {
             let peer = match recipient {
@@ -654,6 +719,9 @@ impl SendMessageTool {
                 "SendMessage: failed to register idle notification for live session: {e}"
             ))
         })?;
+        if native {
+            return Ok(Self::native_peer_receipt(to_display, None, true));
+        }
         Ok(Self::source_result_fields(
             true,
             Self::idle_subscription_success(to_display),
@@ -1003,12 +1071,12 @@ impl Tool for SendMessageTool {
         DESCRIPTION.into()
     }
 
-    async fn prompt(&self, _: &PromptOptions) -> Utf16JsonProjection {
-        tool_api::send_message_contract::prompt(
-            lingxi_core::host::live_sessions::cross_session_messaging_enabled(),
-            agent_swarms_enabled(),
-        )
-        .into()
+    async fn prompt(&self, options: &PromptOptions) -> Utf16JsonProjection {
+        tool_api::send_message_contract::prompt_for_options(options).into()
+    }
+
+    fn headless_validation_schema(&self, _: &Utf16JsonProjection) -> &Utf16JsonProjection {
+        tool_api::send_message_contract::headless_validation_schema()
     }
 
     async fn call(
@@ -1146,8 +1214,17 @@ impl Tool for SendMessageTool {
         let data_result: Result<Utf16JsonProjection, ToolError> = match message {
             None => {
                 if notify_when_idle {
-                    Self::handle_idle_subscription_only(&recipient, &to, summary.as_ref(), &sender)
-                        .await
+                    Self::handle_idle_subscription_only(
+                        &recipient,
+                        &to,
+                        summary.as_ref(),
+                        &sender,
+                        self.ctx
+                            .task_registry
+                            .as_ref()
+                            .is_some_and(|r| r.wants_native_agent_rows()),
+                    )
+                    .await
                 } else {
                     Self::emit_failed(
                         &bus,

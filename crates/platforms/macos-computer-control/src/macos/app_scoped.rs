@@ -2,6 +2,8 @@
 //! moves the real cursor, posts global input, or reads/writes the clipboard.
 //! Each operation resolves the live process/window again; AX objects and tree
 //! indices never cross this native request boundary.
+mod zoom;
+
 use super::{app_info_from, tcc, ComputerError, NSRunningApplication, NSString};
 use base64::Engine;
 use core_foundation::{
@@ -439,7 +441,16 @@ fn execute_sync(
             .filter(|id| target.live() && super::spaces::owner_matches(target.pid, *id))
             .map_or(Value::Null, |_| json!({"bundleId":app,"pid":target.pid}))),
         "is_window_ax_live" => Ok(json!(target.window(id).is_ok())),
-        "capture_window" => capture(&target, id, input),
+        "capture_window" => capture(&target, id, input, None),
+        "zoom_window" => {
+            let id = id.ok_or_else(|| ComputerError::Other("window_id is required".into()))?;
+            capture(
+                &target,
+                Some(id),
+                input,
+                Some(zoom::WindowZoom::parse(input)?),
+            )
+        }
         "dispatch" => dispatch(&target, id, input),
         "menu" => menu(&target, input),
         "bring_to_current_space" => {
@@ -737,7 +748,12 @@ fn summary(target: &Target, window: &Ax, bounds: Bounds) -> (Vec<Value>, bool, b
     }
     (nodes, truncated, foreign)
 }
-fn capture(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, ComputerError> {
+fn capture(
+    target: &Target,
+    id: Option<u32>,
+    input: &Value,
+    zoom: Option<zoom::WindowZoom>,
+) -> Result<Value, ComputerError> {
     if !tcc::query_os_permissions()?.1 {
         return Err(ComputerError::PermissionDenied(
             "macOS Screen Recording permission is not granted".into(),
@@ -783,13 +799,17 @@ fn capture(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, Com
             })?,
     };
     if !foreign && xcap::native_filtered_capture_available() {
-        let size = w.zip(h);
+        // Zoom crops the live backing store, never the model-sized screenshot.
+        let size = if zoom.is_some() { None } else { w.zip(h) };
         let image = xcap::native_window_image(id, [bounds.x, bounds.y, bounds.w, bounds.h], size)
             .map_err(|e| super::monitor_error(&e))?;
         if !target.owns(&target.window(Some(id))?, id) {
             return Err(ComputerError::Other(
                 "window changed during native capture".into(),
             ));
+        }
+        if let Some(zoom) = zoom {
+            return zoom.render(bounds, &image);
         }
         let encoded = super::jpeg::encode_window_cgimage(&image, quality as f64 / 100.)?;
         return Ok(
@@ -811,6 +831,13 @@ fn capture(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, Com
                 mask_foreign_region(&mut image, bounds, rectangle);
             }
         }
+    }
+    if let Some(zoom) = zoom {
+        // Apply the foreign-panel mask to the full frame before cropping it.
+        if !target.owns(&target.window(Some(id))?, id) {
+            return Err(ComputerError::Other("window changed during capture".into()));
+        }
+        return zoom.render_masked(bounds, &image);
     }
     if let (Some(w), Some(h)) = (w, h) {
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
@@ -961,6 +988,10 @@ fn perform_owned(target: &Target, element: &Ax, id: u32, action: &str) -> i32 {
 }
 fn dispatch(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, ComputerError> {
     let result = dispatch_ax(target, id, input)?;
+    // app_focus must never click the target, send a key or activate the app.
+    if input["intent"]["kind"] == "focus" {
+        return Ok(result);
+    }
     let reason = result
         .get("reasonCode")
         .and_then(Value::as_str)
@@ -969,7 +1000,6 @@ fn dispatch(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, Co
         reason,
         "canvas"
             | "key_not_mapped"
-            | "ax_write_silent_noop"
             | "no_range_for_position"
             | "non_text_drag"
             | "not_text_editable"
@@ -978,6 +1008,110 @@ fn dispatch(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, Co
     }
     dispatch_raw(target, id, input, result)
 }
+
+fn focus_element(target: &Target, window: &Ax, id: u32, element: &Ax) -> Result<Ax, &'static str> {
+    let mut candidate = element.clone();
+    let mut focusable = None;
+    for _ in 0..MAX_DEPTH {
+        if !target.owns(&candidate, id) {
+            return Err("foreign_pid");
+        }
+        if candidate.0 == window.0 {
+            return focusable.ok_or("focus_not_settable");
+        }
+        if candidate.text("AXRole").as_deref() == Some("AXSheet") || candidate.boolean("AXModal") {
+            return Err("focus_unavailable");
+        }
+        if candidate.text("AXSubrole").as_deref() == Some("AXSecureTextField")
+            || candidate.boolean("AXProtectedContent")
+        {
+            return Err("secure_field");
+        }
+        if focusable.is_none() && candidate.settable("AXFocused") {
+            // Keep walking to check for a sheet or protected ancestor.
+            focusable = Some(candidate.clone());
+        }
+        let Some(parent) = candidate.child("AXParent") else {
+            break;
+        };
+        candidate = parent;
+    }
+    Err("focus_unavailable")
+}
+
+fn focus_guard(target: &Target, window: &Ax, id: u32) -> Result<(), &'static str> {
+    if let Some(reason) = sheet_refusal(target, window) {
+        return Err(reason);
+    }
+    let focused_window = target
+        .process
+        .child("AXFocusedWindow")
+        .ok_or("focus_unavailable")?;
+    if focused_window.pid() != Some(target.pid) {
+        return Err("foreign_pid");
+    }
+    if focused_window.window_id() != Some(id) {
+        return Err("focus_in_sibling_window");
+    }
+    if target
+        .process
+        .child("AXFocusedUIElement")
+        .is_some_and(|current| !target.owns(&current, id))
+    {
+        return Err("focus_unavailable");
+    }
+    let frontmost = super::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .ok_or("user_active_in_app")?;
+    if frontmost.processIdentifier() == target.pid {
+        return Err("user_active_in_app");
+    }
+    Ok(())
+}
+
+fn selection_may_replace(range_len: Option<isize>, text: Option<&str>) -> bool {
+    // A positive range wins even if the application hides the text. An
+    // unreadable selection is not proof that the caret is collapsed.
+    match (range_len, text) {
+        (None, None) => true,
+        (length, text) => length.is_some_and(|n| n != 0) || text.is_some_and(|s| !s.is_empty()),
+    }
+}
+
+fn selection_at_risk(element: &Ax) -> bool {
+    let range = element
+        .attr("AXSelectedTextRange")
+        .and_then(|value| cf_range(&value));
+    let text = element.text("AXSelectedText");
+    selection_may_replace(range.map(|r| r.length), text.as_deref())
+}
+
+fn field_may_replace(value: Option<&str>, count: Option<i64>) -> bool {
+    value != Some("") || count.is_some_and(|length| length != 0)
+}
+
+fn key_may_replace_selection(combo: &str) -> bool {
+    use core_graphics::event::CGEventFlags as F;
+    let Some((code, flags)) = raw_key(combo) else {
+        return false;
+    };
+    match code {
+        // Backspace and forward delete still remove a selection with modifiers.
+        51 | 117 => true,
+        0..=37 | 40 | 45 | 46 | 49 => {
+            !flags.intersects(F::CGEventFlagCommand | F::CGEventFlagControl)
+        }
+        _ => false,
+    }
+}
+
+fn record_previous(out: &mut Value, value: Option<&str>) {
+    if let Some(value) = value.filter(|s| !s.is_empty()) {
+        out["previousContent"] = json!(value.chars().take(500).collect::<String>());
+        out["previousContentTruncated"] = json!(value.encode_utf16().take(501).count() > 500);
+    }
+}
+
 fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value, ComputerError> {
     let mut out = record();
     let window = target.window(id)?;
@@ -998,6 +1132,14 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
         Ok(e) => e,
         Err(reason) => return Ok(refuse(out, reason)),
     };
+    let element = if kind == "focus" {
+        match focus_element(target, &window, id, &element) {
+            Ok(candidate) => candidate,
+            Err(reason) => return Ok(refuse(out, reason)),
+        }
+    } else {
+        element
+    };
     let role = element.text("AXRole").unwrap_or_default();
     let subrole = element.text("AXSubrole");
     out["role"] = json!(role);
@@ -1005,7 +1147,7 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
     out["title"] = json!(element.text("AXTitle"));
     out["descentPath"] = json!([window.text("AXRole").unwrap_or_default(), role]);
     out["textWritable"] = json!(element.settable("AXSelectedText") || element.settable("AXValue"));
-    if matches!(kind, "type" | "key")
+    if matches!(kind, "type" | "key" | "focus")
         && (subrole.as_deref() == Some("AXSecureTextField")
             || element.boolean("AXProtectedContent")
             || unsafe { IsSecureEventInputEnabled() })
@@ -1023,6 +1165,19 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
         return Ok(refuse(out, reason));
     }
     let status = match kind {
+        "focus" => {
+            out["axOp"] = json!("set AXFocused");
+            if let Err(reason) = focus_guard(target, &window, id) {
+                return Ok(refuse(out, reason));
+            }
+            set_owned(
+                target,
+                &element,
+                id,
+                "AXFocused",
+                &CFBoolean::true_value().as_CFType(),
+            )
+        }
         "click" => {
             if intent.get("button").and_then(Value::as_str) == Some("right") {
                 return Ok(refuse(out, "context_menu"));
@@ -1053,19 +1208,24 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ComputerError::Other("intent.text must be a string".into()))?;
-            let before = element.text("AXValue");
-            let replace = intent.get("mode").and_then(Value::as_str) == Some("replace")
-                || intent.get("overwriteExisting").and_then(Value::as_bool) == Some(true);
+            let replace = intent["mode"] == "replace";
+            let overwrite = replace || intent["overwriteExisting"] == true;
             let value = CFString::new(text).as_CFType();
-            if replace && element.settable("AXValue") {
-                if let Some(before) = before.as_ref() {
-                    out["previousContent"] = json!(before.chars().take(500).collect::<String>());
-                    out["previousContentTruncated"] = json!(before.chars().count() > 500);
+            if !matches!(role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox")
+                && !element.settable("AXSelectedText")
+            {
+                return Ok(refuse(out, "not_text_editable"));
+            }
+            if !replace && element.settable("AXSelectedText") {
+                // overwrite_existing authorizes replacing a selection. Only
+                // mode=replace explicitly asks to replace the entire field.
+                let selection = selection_at_risk(&element);
+                if selection && !overwrite {
+                    return Ok(refuse(out, "would_replace_content"));
                 }
-                out["axOp"] = json!("set AXValue");
-                set_owned(target, &element, id, "AXValue", &value)
-            } else if element.settable("AXSelectedText") {
-                if input.get("target").and_then(Value::as_str) != Some("focused") {
+                if selection {
+                    record_previous(&mut out, element.text("AXSelectedText").as_deref());
+                } else if input.get("target").and_then(Value::as_str) != Some("focused") {
                     if let Some(range) = range_at_point(
                         &element,
                         &window,
@@ -1078,22 +1238,25 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
                         }
                     }
                 }
+                if !overwrite && selection_at_risk(&element) {
+                    return Ok(refuse(out, "would_replace_content"));
+                }
                 out["axOp"] = json!("set AXSelectedText");
                 set_owned(target, &element, id, "AXSelectedText", &value)
-            } else if element.settable("AXValue") && before.as_deref().unwrap_or("").is_empty() {
+            } else if element.settable("AXValue") {
+                let count = element
+                    .attr("AXNumberOfCharacters")
+                    .and_then(|v| v.downcast::<CFNumber>())
+                    .and_then(|value| value.to_i64());
+                let before = element.text("AXValue");
+                if !overwrite && field_may_replace(before.as_deref(), count) {
+                    return Ok(refuse(out, "would_replace_content"));
+                }
+                record_previous(&mut out, before.as_deref());
                 out["axOp"] = json!("set AXValue");
                 set_owned(target, &element, id, "AXValue", &value)
             } else {
-                out["previousContent"] =
-                    json!(before.map(|s| s.chars().take(500).collect::<String>()));
-                return Ok(refuse(
-                    out,
-                    if element.settable("AXValue") {
-                        "would_replace_content"
-                    } else {
-                        "not_text_editable"
-                    },
-                ));
+                return Ok(refuse(out, "not_text_editable"));
             }
         }
         "key" => {
@@ -1102,6 +1265,12 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            if matches!(role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox")
+                && key_may_replace_selection(&combo)
+                && selection_at_risk(&element)
+            {
+                return Ok(refuse(out, "would_replace_content"));
+            }
             let action = match combo.as_str() {
                 "return" | "enter" | "space" => "AXPress",
                 "escape" | "esc" => "AXCancel",
@@ -1152,6 +1321,11 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
             perform_owned(target, &candidate, id, action)
         }
         "drag" => {
+            // AX text selection knows two endpoints only. A polyline must
+            // reach the per-window mouse backend with every waypoint intact.
+            if intent.get("viaWindowPts").is_some() {
+                return Ok(refuse(out, "non_text_drag"));
+            }
             let Some(start) = range_at_point(
                 &element,
                 &window,
@@ -1191,14 +1365,17 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
     }
     if status == 0 && kind == "type" {
         let text = intent.get("text").and_then(Value::as_str).unwrap_or("");
-        let replacing = intent.get("mode").and_then(Value::as_str) == Some("replace")
-            || intent.get("overwriteExisting").and_then(Value::as_bool) == Some(true);
+        let replacing = out["axOp"] == "set AXValue";
         if !text.is_empty()
             && before_text.is_some()
             && before_text == element.text("AXValue")
             && !(replacing && before_text.as_deref() == Some(text))
         {
-            return Ok(refuse(out, "ax_write_silent_noop"));
+            // A delayed AX write can still land. Retrying with keystrokes
+            // could duplicate text or destroy a selection.
+            out["outcome"] = json!("ineffective");
+            out["previousContent"] = Value::Null;
+            return Ok(refuse(out, "ax_write_not_confirmed"));
         }
     }
     if status != 0 {
@@ -1211,7 +1388,16 @@ fn dispatch_ax(target: &Target, id: Option<u32>, input: &Value) -> Result<Value,
     } else {
         status.to_string()
     });
-    out["outcome"] = json!(if status == 0 { "ok" } else { "ineffective" });
+    let confirmed = kind != "focus"
+        || target
+            .process
+            .child("AXFocusedUIElement")
+            .is_some_and(|current| target.owns(&current, id) && current.0 == element.0);
+    out["outcome"] = json!(if status == 0 && confirmed {
+        "ok"
+    } else {
+        "ineffective"
+    });
     Ok(out)
 }
 fn dispatch_raw(
@@ -1270,6 +1456,14 @@ fn dispatch_raw(
             && !element.boolean("AXProtectedContent")
             && !unsafe { IsSecureEventInputEnabled() }
     };
+    if kind == "type"
+        && text_editable
+        && intent["mode"] != "replace"
+        && intent["overwriteExisting"] != true
+        && selection_at_risk(&element)
+    {
+        return Ok(refuse(out, "would_replace_content"));
+    }
     let mut delivered = false;
     out["path"] = json!("rawfallback");
     out["axError"] = out
@@ -1337,19 +1531,21 @@ fn dispatch_raw(
                 if intent["button"].as_str().is_some_and(|b| b != "left") {
                     return Err(ComputerError::Unsupported("background context menu".into()));
                 }
-                // Reference background dragging remains text-selection only.
-                if kind == "drag" && !text_editable {
-                    return Err(ComputerError::Unsupported("non_text_drag".into()));
+                if kind == "drag" && matches!(role.as_str(), "AXLink" | "AXImage" | "AXWindow") {
+                    return Err(ComputerError::Unsupported(
+                        "unsafe background drag origin".into(),
+                    ));
                 }
                 let point = input
                     .get("point")
                     .or_else(|| input.get("windowPt"))
                     .ok_or_else(|| ComputerError::Other("mouse point required".into()))?;
                 let origin = raw_point(point, bounds)?;
-                let end = if kind == "drag" {
-                    raw_point(&intent["toWindowPt"], bounds)?
+                // Preflight the *whole* path before a mouse-down can escape.
+                let path = if kind == "drag" {
+                    drag_path(origin, intent, bounds)?
                 } else {
-                    origin
+                    Vec::new()
                 };
                 let count = intent["count"].as_u64().unwrap_or(1);
                 if !(1..=3).contains(&count) {
@@ -1379,22 +1575,15 @@ fn dispatch_raw(
                     // still-owned window; never post the release to a global tap.
                     let mut last_point = origin;
                     let drag = (|| {
-                        if kind == "drag" {
-                            for step in 1..=12 {
-                                if !current() {
-                                    return Err(ComputerError::Other(
-                                        "background drag guard changed".into(),
-                                    ));
-                                }
-                                let t = f64::from(step) / 12.;
-                                let point = (
-                                    origin.0 + (end.0 - origin.0) * t,
-                                    origin.1 + (end.1 - origin.1) * t,
-                                );
-                                post(NSEventType::LeftMouseDragged, point, click_count)?;
-                                last_point = point;
-                                std::thread::sleep(Duration::from_millis(8));
+                        for &point in &path {
+                            if !current() {
+                                return Err(ComputerError::Other(
+                                    "background drag guard changed".into(),
+                                ));
                             }
+                            post(NSEventType::LeftMouseDragged, point, click_count)?;
+                            last_point = point;
+                            std::thread::sleep(Duration::from_millis(8));
                         }
                         Ok(())
                     })();
@@ -1459,6 +1648,33 @@ fn raw_point(point: &Value, bounds: Bounds) -> Result<(f64, f64), ComputerError>
     }
     Ok((x, y))
 }
+fn drag_path(
+    origin: (f64, f64),
+    intent: &Value,
+    bounds: Bounds,
+) -> Result<Vec<(f64, f64)>, ComputerError> {
+    let via = match intent.get("viaWindowPts") {
+        None => &[][..],
+        Some(value) => value
+            .as_array()
+            .filter(|points| points.len() <= 18)
+            .ok_or_else(|| ComputerError::Other("invalid background drag path".into()))?
+            .as_slice(),
+    };
+    let steps = 12_usize.div_ceil(via.len() + 1);
+    let mut path = Vec::with_capacity(steps * (via.len() + 1));
+    let mut from = origin;
+    for point in via.iter().chain(std::iter::once(&intent["toWindowPt"])) {
+        let to = raw_point(point, bounds)?;
+        for index in 1..steps {
+            let t = index as f64 / steps as f64;
+            path.push((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t));
+        }
+        path.push(to);
+        from = to;
+    }
+    Ok(path)
+}
 fn raw_key(combo: &str) -> Option<(u16, core_graphics::event::CGEventFlags)> {
     use core_graphics::event::CGEventFlags as F;
 
@@ -1519,7 +1735,7 @@ fn raw_key(combo: &str) -> Option<(u16, core_graphics::event::CGEventFlags)> {
         "tab" => 48,
         "space" => 49,
         "backspace" => 51,
-        "delete" => 117,
+        "delete" | "forward_delete" => 117,
         "escape" | "esc" => 53,
         "home" => 115,
         "pageup" => 116,
@@ -1779,6 +1995,60 @@ mod tests {
             )))
             .is_err()
         );
+    }
+
+    #[test]
+    fn drag_preserves_every_corner_and_preflights_the_entire_path() {
+        let bounds = Bounds::new(-100., 40., 100., 50.).unwrap();
+        let mut intent = json!({"toWindowPt":{"x":60,"y":10}});
+        let line = drag_path((12., 10.), &intent, bounds).unwrap();
+        assert_eq!(line.len(), 12);
+        assert_eq!(line[0], (16., 10.));
+        assert_eq!(line[11], (60., 10.));
+        intent["viaWindowPts"] = json!([{"x":12,"y":42},{"x":60,"y":42}]);
+        let line = drag_path((12., 10.), &intent, bounds).unwrap();
+        assert_eq!(
+            [line[3], line[7], line[11]],
+            [(12., 42.), (60., 42.), (60., 10.)]
+        );
+        for invalid in [
+            json!(null),
+            json!([{"x":12,"y":50}]),
+            json!([{"x":-1,"y":0}]),
+            json!(vec![json!({"x":20,"y":10}); 19]),
+        ] {
+            intent["viaWindowPts"] = invalid;
+            assert!(drag_path((12., 10.), &intent, bounds).is_err());
+        }
+        intent["viaWindowPts"] = json!(vec![json!({"x":20,"y":10}); 18]);
+        assert_eq!(drag_path((12., 10.), &intent, bounds).unwrap().len(), 19);
+    }
+
+    #[test]
+    fn background_insert_refuses_unknown_selected_or_hidden_content() {
+        assert!(selection_may_replace(None, None));
+        assert!(selection_may_replace(Some(1), Some("")));
+        assert!(selection_may_replace(Some(0), Some("selected")));
+        assert!(!selection_may_replace(Some(0), None));
+        assert!(!selection_may_replace(None, Some("")));
+        assert!(field_may_replace(None, Some(0)));
+        assert!(field_may_replace(Some(""), Some(3)));
+        assert!(field_may_replace(Some("draft"), None));
+        assert!(!field_may_replace(Some(""), None));
+        assert!(!field_may_replace(Some(""), Some(0)));
+        for key in [
+            "return",
+            "space",
+            "shift+a",
+            "delete",
+            "forward_delete",
+            "opt+backspace",
+        ] {
+            assert!(key_may_replace_selection(key), "{key}");
+        }
+        for key in ["cmd+a", "shift+left", "down", "esc", "tab"] {
+            assert!(!key_may_replace_selection(key), "{key}");
+        }
     }
 
     #[test]

@@ -1,61 +1,53 @@
 ---
 name: lingxi-api
-description: Use LingXi (灵犀) APIs for teams, messages, Datasets, Bot Decision replies, Local Apps and device pairing. For a new personal Bot use create-bot.
+description: Help users operate, troubleshoot or integrate LingXi (灵犀). Covers Teams, Friends (好友), Bot replies without @ (自主回复), Datasets (数据集), sharing Local Apps (共享 Local App), Remote Control, models, MCP, the CLI and host SDKs. For a new personal Bot proposal use create-bot.
 ---
 
 # LingXi API guide
 
-Help the user understand or use LingXi, in their language. This guide ships
-offline. It describes product capabilities. The current host, session, tool
-schemas, and returned status decide what can run here.
+Answer in the user's language. For a product question, give the shortest path
+from their current screen to the requested result. For an integration, identify
+the caller, owning interface and version before giving code.
 
 ## Read the matching topic before answering
 
-Use `/lingxi-api <topic> [question]` or ask in ordinary language, for example
-`/lingxi-api 如何发送团队消息`. With `Skill`, pass the topic as `args` when known.
-Skill installation/MCP uses `configuration`. Start a failed product workflow
-in its own topic. For a general tool failure use `troubleshooting`. Load only relevant topics.
-File-based installations read the linked references beside this file; bundled
-topics load offline through `Skill`, without probing private folders or a CLI.
+The bundled guide works offline in Chat and Code. Use `/lingxi-api <topic> [question]`
+or pass the question to `Skill` as `args`. Use the attached **Bundled resource**
+when it answers the question. If only this menu appears, call `Skill` with
+the matching topic ID, for example `{"skill":"lingxi-api","args":"configuration"}`
+for MCP setup. These IDs work without a handbook match. Load another topic
+only for a missing detail. File-based copies can use the relative links.
 
-| Topic | Read when the question concerns |
+| Topic | What it covers |
 | --- | --- |
-| [overview](references/overview.md) | Product surfaces, installable builds, command names |
-| [teams](references/teams.md) | Create or join a team, roles and invites, open a DM, group or channel, send, edit or recall a message, Team Bots, lists and documents |
-| [friends](references/friends.md) | Add a friend by username, email or friend link, requests, block or remove, share a Bot with a friend, invite a friend to a team |
-| [datasets](references/datasets.md) | Data picker, schema and records, fixed/latest/edit grants, data providers, live datasets and reports, Local App, visualization, Bot and Task bindings |
-| [accounts](references/accounts.md) | Host-global provider accounts and execution routing |
-| [configuration](references/configuration.md) | Settings, permission mode, MCP, hooks, plugins, skills, slash commands |
-| [media](references/media.md) | Camera, microphone, transcription, speech, live assistance |
-| [remote-control](references/webrtc.md) | Pair your devices and continue a host session. Also accepts `webrtc` |
-| [local-app](references/local-app.md) | Publish on Desktop or Mobile, make a market listing public, share a source ZIP privately, or open a running app on a paired device |
-| [bots](references/bots.md) | Bot identity, Effort and Fast, starter skills, MCP tools, scoped session actions, Computer use, delegation and publication |
-| [devices](references/devices.md) | Computer Use, browser, Android automation, native device tools |
-| [mobile-linux](references/mobile-linux.md) | Mobile Shell/Git, guest paths, rootfs |
-| [sessions](references/sessions.md) | Resume, instruction files, config home, history, memory |
-| [automation](references/automation.md) | Schedules, wakeups, Workflow, background tasks |
-| [agents](references/agents.md) | Subagents, agent view, /fork, /subtask and Fusion |
-| [models](references/models.md) | Model choice, provider profiles, credentials |
-| [integrations](references/integrations.md) | Rust SDKs, native hosts, Bridge, protocol ownership |
-| [troubleshooting](references/troubleshooting.md) | Version, logs, failed tools, unavailable features |
+| [overview](references/overview.md) | Which host runs a task, product surfaces, CLI entry |
+| [teams](references/teams.md) | Team membership, channels, groups, DMs, sending messages and Bot replies without @ |
+| [friends](references/friends.md) | Private chats, username search, requests, links, blocking and sharing a Bot with a friend |
+| [bots](references/bots.md) | Personal Bot setup, folders, scope, delegation, sharing and missing replies |
+| [datasets](references/datasets.md) | Records, fixed/latest/edit grants, live providers, reports, Agent tools and bindings |
+| [local-app](references/local-app.md) | Publish, share source or a listing, open the same running app, MCP and App Agent |
+| [remote-control](references/webrtc.md) | Pair devices, find a host session or Bot, WebRTC transport (`webrtc` also works) |
+| [configuration](references/configuration.md) | Settings layers, permission modes, skills, hooks, plugins and MCP |
+| [accounts](references/accounts.md) | Provider sign-in, account selection and execution routes |
+| [models](references/models.md) | Model picker, provider profiles, context limits and llm-client |
+| [sessions](references/sessions.md) | Chat/Code, resume, handoff, instructions, memory and workspaces |
+| [automation](references/automation.md) | Goals, Scheduled, Bot schedules, Cron, Workflow and wakeups |
+| [agents](references/agents.md) | Subagents, agent view, `/fork`, `/subtask` and Fusion |
+| [devices](references/devices.md) | Computer use, browser, Android and native device tools |
+| [media](references/media.md) | Capture, transcription, speech and live assistance |
+| [mobile-linux](references/mobile-linux.md) | Mobile shell, Git, guest paths and rootfs |
+| [integrations](references/integrations.md) | Rust SDKs, Bridge, FFI and protocol boundaries |
+| [troubleshooting](references/troubleshooting.md) | Missing capabilities, errors, logs and version checks |
 
-## Apply the guide to this session
+## Apply the answer to the current host
 
-Use the current host, caller catalog and tool schema. Feature support,
-visible tools, permission, readiness and successful execution are separate
-facts. Native UI and SDK declarations do not create model-callable tools.
+A handbook link locates a topic. If names or controls differ, follow the
+selected build, signed-in role, tool schemas and returned state. Use the host's
+resolved paths and selected provider. For source questions, check the app's
+pinned dependency revision. Distinguish source findings from live results.
 
-Use LingXi's branded paths and the current provider. Answer in Chat or Code
-according to the request: give the actual UI steps for a product task and the
-owning contract for an integration. Team member messages use the Teams
-composer. Coordinator `SendMessage` addresses agent workers.
-
-For actions, use the registered domain skill: `local-app` for App authoring,
-`media`, `visualize`, `workflow-authoring`, `update-config` or mobile skills
-where available. Reading help does not activate hardware, call an extra model,
-change settings or publish an App. A skill adds no tools or permissions.
-
-Keep accounts and grants with their host owners. Preserve pending questions,
-permissions and task IDs during recovery; accepted/running/completed differ.
-Inspect the selected source revision for SDK symbols. Label guide, source,
-test and live evidence; repeating this guide is not independent verification.
+A how-to question needs guidance only. For requested actions, use the tools
+and domain skills this session actually offers. A skill grants no access.
+Use Friends or Teams for human messages. Coordinator `SendMessage` reaches
+agent workers. When work is pending, keep the original task ID and approval
+or question open. Check the result before resubmitting anything.

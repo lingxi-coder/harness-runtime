@@ -99,18 +99,21 @@ impl ConversationOrchestrator {
     /// session's model gate rather than the most recently rendered child.
     pub(crate) fn tool_static_context(&self) -> tool_api::tool_trait::ToolStaticContext {
         let current_route = crate::query_model::current();
-        let route = super::prompt_selection::PROMPT_POLICY_OVERRIDE
+        let policy = super::prompt_selection::PROMPT_POLICY_OVERRIDE
             .try_with(|(policy_route, policy)| {
                 current_route
                     .as_ref()
                     .is_none_or(|route| route == policy_route)
-                    .then(|| crate::query_model::ModelRoute {
-                        model: policy.target.request_model.clone(),
-                        profile: policy.target.profile_name.clone(),
-                    })
+                    .then(|| Arc::clone(policy))
             })
             .ok()
-            .flatten()
+            .flatten();
+        let route = policy
+            .as_ref()
+            .map(|policy| crate::query_model::ModelRoute {
+                model: policy.target.request_model.clone(),
+                profile: policy.target.profile_name.clone(),
+            })
             .or(current_route);
         let model = route
             .map(|route| {
@@ -126,6 +129,7 @@ impl ConversationOrchestrator {
             })
             .or_else(|| self.tools.main_loop_model());
         tool_api::tool_trait::ToolStaticContext {
+            native_tool_prompts: policy.map(|policy| policy.tools.is_native()),
             main_loop_model: model,
             ..Default::default()
         }
@@ -785,7 +789,11 @@ impl ConversationOrchestrator {
         // Use the provider profile selected by the trusted runtime route, not
         // a model-name guess. This also fills in a configured default profile
         // when the session has no explicit profile pin.
-        let tools = self.filtered_available_tools().await;
+        let mut tool_context = self.tool_static_context();
+        tool_context.native_tool_prompts = Some(prompt_policy.tools.is_native());
+        let tools = self
+            .filtered_available_tools_for_context(&tool_context)
+            .await;
         // Capture canonical names and aliases from the exact post-filter vector
         // used below to build this request's wire tool declarations. A later
         // catalog read could diverge if settings or hooks refresh mid-query.
@@ -859,6 +867,8 @@ impl ConversationOrchestrator {
             workflow_authoring_available,
             bash_precommit_skills,
             bash_precommit_session_generation,
+            headless_agent_can_continue: headless
+                .then(|| tools.iter().any(|tool| tool.name() == "SendMessage")),
             headless_git_instructions: (headless && !self.config.bare)
                 .then(|| self.config.headless_git.instructions_enabled()),
         };
@@ -1131,8 +1141,11 @@ impl ConversationOrchestrator {
         }
         // Publish ordinary search text alongside the exact definitions returned on discovery.
         if loaded_wire.is_empty() {
-            self.tools
-                .refresh_tool_search_view_from_wire(&complete_wire);
+            self.tools.refresh_tool_search_view_for_context(
+                &tool_context,
+                &complete_wire,
+                &complete_wire,
+            );
         } else {
             self.apply_mod_tool_descriptions(
                 mod_host.as_ref(),
@@ -1154,8 +1167,11 @@ impl ConversationOrchestrator {
                     *entry = loaded;
                 }
             }
-            self.tools
-                .refresh_tool_search_view_with_definitions(&complete_wire, &discovery_definitions);
+            self.tools.refresh_tool_search_view_for_context(
+                &tool_context,
+                &complete_wire,
+                &discovery_definitions,
+            );
         }
         if !self.tools.deferral().is_enabled() {
             wire.retain(|tool| tool.name != "ToolSearch");
@@ -1498,16 +1514,40 @@ impl ConversationOrchestrator {
         }
     }
 
-    pub(crate) fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
-        self.config.print && !self.side_chat && self.api.uses_headless_system_prompt(model, profile)
+    pub fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
+        (self.config.print || self.config.interactive_session)
+            && !self.side_chat
+            && self.api.uses_headless_system_prompt(model, profile)
     }
 
     fn mcp_resource_helper(name: &str) -> bool {
         tool_mcp::mcp_tool::headless_resource_schema(name).is_some()
     }
 
+    /// The SDK and model-facing tools share the same route and product policy.
+    /// Embedded, interactive, bare, side-chat and portable routes opt out.
+    pub async fn uses_headless_agent_catalog(&self) -> bool {
+        if !self.config.print || self.config.bare || self.side_chat {
+            return false;
+        }
+        let (model, profile) = self.current_prompt_route().await;
+        self.use_headless_tools_for(&model, profile.as_deref())
+            && self
+                .current_prompt_policy()
+                .await
+                .is_ok_and(|policy| policy.tools.is_native())
+    }
+
     pub(crate) async fn filtered_available_tools(
         &self,
+    ) -> Vec<std::sync::Arc<dyn tool_api::tool_trait::Tool>> {
+        self.filtered_available_tools_for_context(&self.tool_static_context())
+            .await
+    }
+
+    async fn filtered_available_tools_for_context(
+        &self,
+        ctx: &tool_api::tool_trait::ToolStaticContext,
     ) -> Vec<std::sync::Arc<dyn tool_api::tool_trait::Tool>> {
         // `eZf()` — refresh the registry's synchronous pending-server mirror
         // before the enable-filter runs, so `WaitForMcpServersTool::is_enabled`
@@ -1515,7 +1555,7 @@ impl ConversationOrchestrator {
         if let Some(registry) = self.mcp_registry.as_ref() {
             registry.refresh_pending_servers().await;
         }
-        let mut tools = self.tools.available_tools(&self.tool_static_context());
+        let mut tools = self.tools.available_tools(ctx);
         // Resource helpers arrive through the dynamic registry but are builtins
         // for --tools. Do not filter server-provided tools or disconnect MCP:
         // the SDK's direct resource control is independent of model visibility.
@@ -1576,7 +1616,22 @@ impl ConversationOrchestrator {
                     agent::AgentToolPolicy::Explicit(names) => {
                         let allowed: std::collections::HashSet<&str> =
                             names.iter().map(String::as_str).collect();
+                        // Append missing memory tools in native order, using
+                        // only tools that survived both deny filters above.
+                        let mut additions = Vec::new();
+                        if agent.memory.is_some() && self.active_agent_memory().is_some() {
+                            for name in ["Write", "Edit", "Read"] {
+                                if !allowed.contains(name) {
+                                    if let Some(tool) =
+                                        tools.iter().find(|tool| tool.name() == name)
+                                    {
+                                        additions.push(tool.clone());
+                                    }
+                                }
+                            }
+                        }
                         tools.retain(|t| allowed.contains(t.name()));
+                        tools.extend(additions);
                     }
                     agent::AgentToolPolicy::Except(names) => {
                         let blocked: std::collections::HashSet<&str> =

@@ -1,44 +1,45 @@
-# Schedules, workflows and background work
+# Goals, schedules and background work
 
-Select by the requested lifecycle:
+Choose by who owns the work and when it should run.
 
-| Need | Existing service/entry when present |
+| Request | Entry and result to check |
 | --- | --- |
-| Repeat work on a schedule | `CronCreate`, `CronList`, `CronDelete`; active scheduler required |
-| Continue this main interaction later | `ScheduleWakeup`; requires its owning host queue |
-| Reusable/resumable procedure | Workflow tools and `workflow-authoring` skill |
-| Independent runtime task | Background Agent/task service and its actual task IDs |
-| Persistent personal assistant's routine | Bot's own routine UI/controller; read `bots` |
+| Keep working toward a condition in this session | `/goal <condition>` sets a session Goal. `/goal` shows status. `/goal clear` removes it. |
+| Manage a personal task across runs | Use the native **Scheduled** task center. Check its project or session, time zone, next trigger and run history. |
+| Run as my personal Bot | Use the Bot's **Routines** tab. Its workspace, skills and permissions apply. |
+| Ask a shared Bot to repeat work | In a Bot DM, send `/schedule` followed by the task and timing. In a channel, select the Bot with @ first, then write `/schedule` and the request. Check the receipt and **Schedules** in that conversation. |
+| Enqueue a session prompt | `CronCreate` takes `prompt` and a five-field `cron` in the host's local time. Compare the user's time zone first. By default `recurring` is true and `durable` is false. For one run set `recurring: false`. Use `CronList` and `CronDelete` for existing jobs. |
+| Wake this main interaction later | `ScheduleWakeup` requires a host wakeup queue. |
+| Run a reusable procedure | Use the available Workflow tools and `workflow-authoring` skill. |
+| Delegate independent work | Use the [agent](agents.md) or [Bot](bots.md) task service and its returned ID. |
 
-Inspect live schemas for timing/recurrence and use the user's timezone. A
-registered tool can lack an executor. `ScheduleWakeup` needs its host queue;
-Mobile has finite lifecycle/background constraints. Persisted, next-trigger,
-running, waiting-approval and completed are distinct states. A saved Workflow
-is not a successful run. Recover work through its original task/mailbox ID,
-not a new submission or the list of currently live agents. Do not promise
-continuation across host shutdown without an explicit host guarantee.
+Goals track a completion condition, with a limit of 4,000 UTF-16 code units.
+Interactive setup can require workspace trust and may be blocked by hook
+policy. Check the current Goal and pause reason before continuing. Clearing
+the Goal does not cancel a separate job.
 
-Source anchors: Harness `crates/tools/cron`, `crates/workflow`,
-`crates/runtime/src/desktop/background_agent.rs`; Bot-capable product scheduler
-and `apps/electron/src/main/bots/service.ts`.
+For chat schedules, check the time zone, next run, last run and any pause
+reason. The available edit, pause, resume and cancellation actions depend
+on the caller's rights. Reuse the original job and run IDs after a disconnect.
+A saved schedule can still miss a run while the host is unavailable. A
+running job can be waiting for approval. Check the final receipt.
 
-Native task-center schedules and session Cron are independent contracts. The
-Desktop task center uses `<controller-cwd>/{{config_dir}}/scheduled_tasks.json`
-(schema 2 automation). Desktop tracks controller scopes in
-`userData/scheduled-scopes.json`; this is not the job definition file.
-Mobile resolves its own native/guest scope through the host's scheduler/store;
-do not apply a Desktop filesystem path to it. CronCreate durable jobs use
-`<session-cwd>/{{config_dir}}/session-cron/scheduled_tasks.json`, with
-separate leader/mutation locks. Session-only jobs remain in memory. Opening an
-empty project does not create scheduler files. loop.md lives under {{config_dir}} or
-in the current directory. Persistence alone does not guarantee an active host.
-Old paths and task formats are not read, migrated or imported. Only the current
-store contracts are accepted. Do not run old tasks as part of an upgrade.
+## Where to look for missing work
 
-For a task without a selected Project or session, the host owns its workspace
-under `~/{{config_dir}}-workspaces`. Generated runs use
-`cron/<sha256(taskId)>/runs/<date>/<title>-<runId>/work/` and `outputs/`;
-task memory uses `cron/<sha256(taskId)>/memory.md`. Existing selected-session
-tasks retain their authorized cwd. Read the host's resolved paths and task
-record instead of using the private config home for working files. See product
-`docs/WORKSPACE_STORAGE.md` and `apps/electron/src/main/scheduled.ts`.
+- Desktop tracks controller scopes in `userData/scheduled-scopes.json`.
+  Task definitions live in `<controller-cwd>/{{config_dir}}/scheduled_tasks.json`.
+  Mobile resolves its own controller and guest paths.
+- Durable session Cron uses
+  `<session-cwd>/{{config_dir}}/session-cron/scheduled_tasks.json`.
+  Session-only jobs stay in memory. An empty project may have neither file.
+- For tasks without a selected Project or session, use the resolved brand
+  workspace root (default `~/{{config_dir}}-workspaces`). The task directory
+  is `cron/<sha256(taskId)>/`, with `memory.md` and
+  `runs/<date>/<title>-<runId>/`. Each run puts intermediate files in
+  `work/` and deliverables in `outputs/`. Selected project or session tasks
+  keep their authorized cwd.
+
+Check Harness `crates/command-api/src/builtins/goal.rs`, `crates/tools/cron`,
+`crates/cron`, `crates/workflow` and product `docs/WORKSPACE_STORAGE.md`,
+`apps/electron/src/main/{scheduled,scheduled-workspaces}.ts` and
+`packages/teams/{ChatSchedulesDialog.tsx,messages.ts}`.

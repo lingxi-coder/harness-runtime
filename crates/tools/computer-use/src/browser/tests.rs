@@ -13,6 +13,9 @@ use tokio_util::sync::CancellationToken;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+#[path = "protocol_tests.rs"]
+mod protocol_tests;
+
 #[test]
 fn desktop_descriptor_environment_is_read_in_child() {
     const CHILD: &str = "HARNESS_TEST_BROWSER_DESCRIPTOR_EXPECTED";

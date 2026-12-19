@@ -1,47 +1,35 @@
 # Media and realtime assistance
 
-Load the current `media` skill for execution if available. Its instructions
-track registered operations. The Media host owns sources, recordings, stored
-assets, asynchronous operations and live sessions. Use their returned typed
-references; do not turn a filename, URL or device label into a guessed source ID.
+Use the registered `media` skill and its host-filtered tool schemas when
+the user requests execution. For a named remote device verify the selected
+[connection](webrtc.md) and the sources it exposes before opening hardware.
+Keep the exact typed references returned by the host.
 
-| Intent | Existing operations to look for |
+| Intent | Operations when available |
 | --- | --- |
-| Find a camera/microphone or check readiness | `media_sources`, `media_status` |
-| Take a still image or select media | `media_capture` |
+| Find a source or check readiness | `media_sources`, `media_status` |
+| Take a still or select media | `media_capture` with a listed source |
 | Record and finalize | `media_record`, then `media_stop` with its recording reference |
-| Recognize speech | `media_transcribe`, choosing live source or stored media explicitly |
-| Produce an audio asset / speak text | `media_synthesize` / `media_speak` |
-| Play an asset | `media_play` |
-| Observe or converse live | `media_session_start`, update/observe/wait/stop as supported |
+| Transcribe speech | `media_transcribe` with the correct live-source or stored-media input |
+| Produce speech, play an asset or speak directly | `media_synthesize`, `media_play` or `media_speak`, according to the requested result |
+| Start or adjust live assistance | `media_session_start`, `media_session_update` |
+| Observe, wait or stop | `media_observe`, `media_wait` or `media_stop` with the appropriate reference |
 
-`observation` inspects a live source without a conversational Agent.
-`conversation` hands the current interactive main Agent to realtime assistance
-after admission; it is not a new subagent or scheduled task. A successful
-start must precede claims of live assistance. Do not substitute observation for
-conversation without the user's agreement. Video-only conversation and provider
-image/video support depend on the actual connector and schema.
+An `observation` session inspects a live source. A `conversation` session
+can hand the current interactive Agent to realtime assistance after host
+admission. Confirm a successful start before claiming live guidance.
+If conversation is unavailable, ask before substituting observation.
 
-Only attached image pixels establish what was seen. Media IDs, dimensions,
-timestamps and byte counts are metadata. Audio content requires returned
-transcription/event text before reporting what was said. A recording started
-successfully is not a completed recording or transcript.
+A recording start needs a separate completion check. Keep the operation
+reference after a bounded wait. Describe visual content only from returned
+pixels and speech only from transcript or event text. A label, ID or byte
+count contains neither.
 
-OS permission, resource contention, installed recognition/speech models and
-provider capabilities are separate from feature support. Respect cancellation
-and permission denial. Automatic local audio service selection does not imply
-permission to upload recordings to a cloud provider.
+Check OS permission, resource contention, installed speech models and the
+selected connector's modality support separately. Local audio selection
+does not authorize a cloud upload. [App Agent](local-app.md) input and
+permissions are independent of the main chat.
 
-For a remote device, first establish the selected connection and use sources
-actually exposed by that host. For App Agent input and permissions, read the
-`local-app` topic; main-chat Media access does not transfer to an App Agent.
-
-Source anchors: Harness `crates/tools/media/skill/SKILL.md`,
-`crates/media-api`, `crates/runtime/src/media_skill.rs`; product
-`apps/audio-provider/src/media_host.rs` and `media_attachment.rs`.
-
-The current registry has media_sources, media_status, media_capture,
-media_record, media_transcribe, media_synthesize, media_play, media_speak,
-media_session_start, media_session_update, media_observe, media_wait and
-media_stop. Do not invent media_session_observe/media_session_wait.
-The live registry and filtered media skill determine which are exposed here.
+Check Harness `crates/tools/media/skill/SKILL.md`,
+`crates/runtime/src/media_skill.rs`, `crates/media-api` and product
+`apps/audio-provider/src/{media_host,media_attachment}.rs`.

@@ -213,6 +213,13 @@ impl ConversationOrchestrator {
             super::LastAchievedGoal::from_row(&row).map(|status| (status, writer.active_path()));
         let result = writer.append(&row).await;
         if result.is_ok() {
+            if (self.config.print || self.config.interactive_session) && !row.is_sidechain {
+                self.prompt_runtime
+                    .sdk_position
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .appended(&row);
+            }
             *self.transcript.last_jsonl_uuid.lock().await = Some(row.uuid.clone());
             if let Some((status, path)) = achieved {
                 if writer.active_path() == path {
@@ -258,6 +265,16 @@ impl ConversationOrchestrator {
             .as_ref()
             .err()
             .map_or(rows.len(), |(prefix, _)| *prefix);
+        if self.config.print || self.config.interactive_session {
+            let mut position = self
+                .prompt_runtime
+                .sdk_position
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for row in &rows[..written] {
+                position.appended(row);
+            }
+        }
         if let Some((row, status)) = rows[..written]
             .iter()
             .rev()

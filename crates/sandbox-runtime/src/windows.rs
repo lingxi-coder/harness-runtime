@@ -250,6 +250,13 @@ pub fn group_ref_args(group: &WindowsGroupRef) -> Vec<String> {
 /// skips the `GIT_SSH_COMMAND` branch (matching `getPlatform()==='windows'`).
 #[must_use]
 pub fn wrap_command_with_sandbox_windows(p: &WindowsWrapParams) -> WindowsInvocation {
+    wrap_windows_invocation(p, None)
+}
+
+pub(crate) fn wrap_windows_invocation(
+    p: &WindowsWrapParams,
+    positional: Option<&[String]>,
+) -> WindowsInvocation {
     let mut argv = vec![p.srt_win_path.clone(), "exec".to_string()];
     argv.extend(group_ref_args(&p.group));
     argv.push("--".to_string());
@@ -257,7 +264,9 @@ pub fn wrap_command_with_sandbox_windows(p: &WindowsWrapParams) -> WindowsInvoca
     let system_root = p.system_root.as_deref().unwrap_or("C:\\Windows");
     let shell = p.bin_shell.as_deref().unwrap_or("cmd").to_lowercase();
 
-    if shell == "pwsh" || shell.contains("powershell") {
+    if let Some(args) = positional {
+        argv.extend_from_slice(args);
+    } else if shell == "pwsh" || shell.contains("powershell") {
         let ps_exe = if shell == "pwsh" {
             "pwsh.exe".to_string()
         } else {
@@ -1228,6 +1237,19 @@ mod tests {
             system_root: None,
             srt_win_path: "C:\\srt-win.exe".into(),
         }
+    }
+
+    #[test]
+    fn windows_positional_argv_is_not_shell_text() {
+        let args = vec![
+            r"C:\Program Files\echo.exe".to_owned(),
+            String::new(),
+            "two words".into(),
+            "a'b".into(),
+        ];
+        let inv = wrap_windows_invocation(&base_params(None), Some(&args));
+        let boundary = inv.argv.iter().position(|s| s == "--").unwrap();
+        assert_eq!(&inv.argv[boundary + 1..], args);
     }
 
     #[test]

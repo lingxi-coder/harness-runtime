@@ -1279,7 +1279,6 @@ G3	crates/test-harness/tests/parity_system_tools.rs	.lingxi
 G3	crates/tool-api/src/read_file_state.rs	LINGXI.md
 G3	crates/tool-api/src/test_support.rs	.lingxi
 G3	crates/tool-api/src/worktree_session.rs	.lingxi
-G3	crates/tools/agent/src/agent.rs	.lingxi
 G3	crates/tools/agent/src/agent.rs	LINGXI.md
 G3	crates/tools/agent/src/agent_test.rs	.lingxi
 G3	crates/tools/agent/src/contract_319_test.rs	LINGXI.md

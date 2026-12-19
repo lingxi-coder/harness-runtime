@@ -487,6 +487,8 @@ pub struct ExecutionContext {
     /// Current Native thinking state admitted before request preparation.
     pub anthropic_context_management:
         Option<lingxi_llm_client::providers::anthropic::request_policy::AnthropicContextManagement>,
+    /// Captured Agent facts for native child tool lists and fork history.
+    pub headless_agent: Option<crate::service::AgentRequestOptions>,
     /// Host-selected thinking display policy for an explicitly admitted Native route.
     pub native_thinking_display:
         Option<lingxi_llm_client::providers::anthropic::thinking_display::ThinkingDisplayPolicy>,
@@ -537,6 +539,9 @@ pub struct ExecutionContext {
     /// ambiguous provenance by source-aware repairs.
     pub(crate) request_content_source_ids:
         Vec<Vec<std::collections::HashSet<lingxi_core::types::MessageId>>>,
+    /// A native SDK manual summary reuses the parent cache only up to
+    /// the last conversation row, excluding the one-shot instruction.
+    pub sdk_manual_compaction: bool,
     /// Stable parent identity for Native's optional fork cache pin.
     pub fork_point_message_id: Option<lingxi_core::types::MessageId>,
     /// Historical identities used by signature recovery; never provider wire.

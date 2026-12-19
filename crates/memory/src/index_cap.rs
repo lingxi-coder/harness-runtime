@@ -24,14 +24,8 @@
 //!   pointing at `JWu = 0.7` × cap as the rewrite target.
 //! - `Ua(bytes)` → [`human_bytes`]: the `bytes`/`KB`/`MB`/`GB` size formatter.
 //!
-//! The write-hook that actually delivers the advisory (`IZg`/`XGu`, a
-//! `PostToolUse` callback on Write/Edit that emits
-//! [`TENGU_MEMDIR_ENTRYPOINT_NEAR_CAP`] with an `over_cap` flag and returns
-//! [`MemoryIndexNotice::text`] as `additionalContext`) is a composition-root
-//! activation step: the memdir-entrypoint `PostToolUse` surface is not yet wired
-//! in the engine. This generator is the reusable core it calls — pure,
-//! byte-exact, and driven by the (previously dead) entrypoint caps
-//! [`crate::MAX_ENTRYPOINT_BYTES`] / [`crate::MAX_ENTRYPOINT_LINES`].
+//! The orchestrator's successful Write/Edit hook delivers this through
+//! `PostToolUse` additional context and reports whether the limit was exceeded.
 #![forbid(unsafe_code)]
 
 use crate::{MAX_ENTRYPOINT_BYTES, MAX_ENTRYPOINT_LINES};
@@ -45,6 +39,16 @@ pub const TENGU_MEMDIR_ENTRYPOINT_NEAR_CAP: &str = "tengu_memdir_entrypoint_near
 
 /// Display name of the memory index in the advisory (claude-code `o0`).
 const MEMORY_INDEX_DISPLAY_PATH: &str = "MEMORY.md";
+
+/// Identity shared by the foreground PostToolUse hook and private memory forks.
+#[must_use]
+pub fn index_notice_origin(tool_use_id: &str) -> Utf16JsonProjection {
+    Utf16JsonProjection::object(vec![
+        ("type".into(), "memory_index_notice".into()),
+        ("toolUseID".into(), tool_use_id.into()),
+    ])
+    .expect("index notice origin")
+}
 
 // Surface threshold (claude-code `TQg = 0.8`) and rewrite target (`JWu = 0.7`)
 // are applied with exact integer arithmetic to match the crate's fixed-point

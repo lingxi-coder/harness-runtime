@@ -40,17 +40,22 @@ pub enum ToolCancellationScope {
     HostRequest,
 }
 
+/// One physical request's pre-response history. Sharing the vector keeps
+/// the prepared allocation intact. Call `Arc::make_mut` before a local edit
+/// so siblings and retries continue to observe their own generation.
+pub type RequestHistory = Arc<Vec<lingxi_core::types::ConversationMessage>>;
+
 /// Per-invocation context passed to every [`crate::Tool`] method that needs
 /// to reason about the current call (validation, permission, execution).
 ///
-/// Handles are shared, while history and source projections are owned.
+/// Handles and request history are shared. Source projections are owned.
 /// Nested dispatch skips query fields that it immediately refreshes.
 #[derive(Clone)]
 pub struct ToolUseContext {
     /// Static per-call options (debug flags, budget, system-prompt overrides).
     pub options: ToolUseOptions,
     /// Conversation history up to (but not including) the current call.
-    pub messages: Vec<lingxi_core::types::ConversationMessage>,
+    pub messages: RequestHistory,
     /// The tool-use id assigned by the model, if this call is bound to one.
     pub tool_use_id: Option<ToolUseId>,
     /// The current assistant message that owns this tool-use batch, if known.
@@ -278,7 +283,7 @@ impl ToolUseContext {
     pub(crate) fn clone_for_nested_refresh(&self) -> Self {
         Self {
             options: self.options.clone(),
-            messages: Vec::new(),
+            messages: Arc::default(),
             tool_use_id: self.tool_use_id.clone(),
             assistant_message_id: self.assistant_message_id,
             trusted_session_profile: self.trusted_session_profile.clone(),
@@ -406,7 +411,7 @@ impl ToolUseContext {
                 custom_system_prompt: None,
                 append_system_prompt: None,
             },
-            messages: Vec::new(),
+            messages: Arc::default(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: None,

@@ -97,6 +97,7 @@ async fn fallback_stitch_stops_when_published_tombstone_sidecar_fails() {
         .unwrap();
     let candidate_id = MessageId::new();
     let row = |id, order, text: &str, persisted_link| CompletedAssistantRow {
+        session_block: None,
         per_turn_effort: None,
         stream_order: order,
         row_id: id,
@@ -2209,6 +2210,7 @@ fn fallback_tombstones_use_completed_block_indices_not_vector_positions() {
         ],
         assistant_rows: vec![
             CompletedAssistantRow {
+                session_block: None,
                 stream_order: 0,
                 row_id: kept_text_row_id,
                 logical_message_id: None,
@@ -2233,6 +2235,7 @@ fn fallback_tombstones_use_completed_block_indices_not_vector_positions() {
                 per_turn_effort: None,
             },
             CompletedAssistantRow {
+                session_block: None,
                 stream_order: 1,
                 row_id: kept_tool_row_id,
                 logical_message_id: None,
@@ -2259,6 +2262,7 @@ fn fallback_tombstones_use_completed_block_indices_not_vector_positions() {
                 per_turn_effort: None,
             },
             CompletedAssistantRow {
+                session_block: None,
                 stream_order: 2,
                 row_id: discarded_thinking_row_id,
                 logical_message_id: None,
@@ -2283,6 +2287,7 @@ fn fallback_tombstones_use_completed_block_indices_not_vector_positions() {
                 per_turn_effort: None,
             },
             CompletedAssistantRow {
+                session_block: None,
                 stream_order: 3,
                 row_id: discarded_tool_row_id,
                 logical_message_id: None,

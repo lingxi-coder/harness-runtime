@@ -12,6 +12,7 @@ use crate::headless::config::HeadlessOptions as Argv;
 use crate::headless::control_plane::StdioControlPlane;
 use crate::headless::exit_codes;
 use crate::headless::output::OutputSink;
+use crate::headless::queued_commands::record_print_dispatch;
 use crate::headless::stream_json::{
     build_init_params, permission_mode_str, StreamJsonInitHostMetadata, StreamJsonStream,
 };
@@ -68,6 +69,48 @@ async fn with_request_span<T>(
         future,
     )
     .await
+}
+
+fn bind_agent_route(
+    runtime: &Runtime,
+    stream: &StreamJsonStream,
+    model: &str,
+    profile: Option<&str>,
+) -> bool {
+    let native = runtime.services.native_agent_sdk()
+        && runtime.orchestrator.use_headless_tools_for(model, profile);
+    runtime.task_registry.set_native_agent_rows(native);
+    stream.configure_agent_sdk(
+        native,
+        runtime
+            .sandbox_toggle
+            .load(std::sync::atomic::Ordering::Acquire),
+        runtime.native_endpoint_is_first_party
+            && runtime
+                .orchestrator
+                .model_is_first_party_route(model, profile),
+    );
+    native
+}
+
+async fn configure_agent_stream(
+    runtime: &Runtime,
+    stream: &StreamJsonStream,
+    init: &mut super::stream_json::StreamJsonInitParams,
+    model: &str,
+    profile: Option<&str>,
+) {
+    if !bind_agent_route(runtime, stream, model, profile) {
+        return;
+    }
+    init.per_turn_effort_active =
+        Some(lingxi_llm_client::providers::anthropic::supports_per_message_effort(model));
+    if runtime.orchestrator.uses_headless_agent_catalog().await {
+        init.memory_paths = runtime
+            .orchestrator
+            .active_memory_path()
+            .map(|path| serde_json::json!({"auto": path}));
+    }
 }
 
 fn init_host_metadata(runtime: &Runtime) -> StreamJsonInitHostMetadata {
@@ -341,8 +384,21 @@ impl NativeQueryResultPublisher<'_> {
         self.runtime
             .execution_interrupted
             .store(false, std::sync::atomic::Ordering::Release);
+        // An SDK set_model control can change the provider or named profile
+        // between turns. Never carry native-only projections across routes.
+        if self.runtime.services.native_agent_sdk() {
+            let handle = self.runtime.orchestrator.session();
+            let session = handle.lock().await;
+            bind_agent_route(
+                self.runtime,
+                self.stream,
+                &session.model,
+                session.model_profile.as_deref(),
+            );
+        }
         self.stream.begin_query_timing();
         self.stream.begin_query_usage().await;
+        self.stream.begin_agent_query(false);
     }
 
     async fn begin_notification_query(&mut self) {
@@ -351,6 +407,7 @@ impl NativeQueryResultPublisher<'_> {
             .await;
         self.suggestion_turn_origin = Some("task_notification");
         self.begin_query().await;
+        self.stream.begin_agent_query(true);
         let _ = self.stream.begin_request_markers(None, Vec::new(), false);
         self.stream.emit_live_init(self.runtime).await;
     }
@@ -639,6 +696,14 @@ async fn run_oneshot_inner(argv: &Argv, runtime: &Runtime, sink: &dyn OutputSink
         return finish_print_branch(runtime, argv.max_budget_usd, sink, code).await;
     }
 
+    if let Err(error) = record_print_dispatch(argv, runtime, &prompt).await {
+        runtime.record_execution_error(&error);
+        if runtime.policy_helper_refusal.current().is_none() {
+            sink.error("runtime", &error).await;
+        }
+        return exit_codes::RUNTIME_ERROR;
+    }
+
     // Structured-output branch (`--json-schema`): `crate::desktop::build` wires
     // the StructuredOutput tool and requests forced tool choice. Providers that
     // reject that request still receive an explicit prompt requirement here. We
@@ -917,11 +982,14 @@ async fn run_stream_compact_command(
     let instructions_source = Utf16JsonProjection::from(instructions);
     // A successful manual compact emits init from the boundary callback.
     stream.refresh_init_catalog(runtime).await;
+    let mut command =
+        super::stream_json::compact_command(instructions, &uuid, &timestamp, argv.verbose);
     let result = runtime
         .orchestrator
-        .force_compact_with_instructions_and_cancel(
+        .force_compact_with_command(
             (!instructions.is_empty()).then_some(&instructions_source),
             cancel,
+            Some(&mut command),
         )
         .await;
     if runtime.policy_helper_refusal.current().is_some() {
@@ -944,14 +1012,12 @@ async fn run_stream_compact_command(
         )
     });
     stream
-        .emit_compact_command_output(
-            instructions,
+        .emit_prepared_compact_command(
+            &command,
             &uuid,
-            &timestamp,
             failure
                 .as_ref()
                 .map(|(display, is_error)| (display.as_str(), *is_error)),
-            argv.verbose,
             argv.replay_user_messages,
         )
         .await;
@@ -1130,13 +1196,30 @@ async fn run_stream_json_print_inner(
         .await
         .model_source;
 
+    if let Err(error) = record_print_dispatch(argv, runtime, &prompt).await {
+        runtime.record_execution_error(&error);
+        let _ = runtime.output.write_line(&error).await;
+        return exit_codes::RUNTIME_ERROR;
+    }
+
     // Thread the real params + session_id into the stream.
+    configure_agent_stream(
+        runtime,
+        &stream,
+        &mut init_params,
+        &model_str,
+        model_profile.as_deref(),
+    )
+    .await;
     stream.set_init_params(init_params).await;
 
     // Phase 0 (0a): start the single-writer stdout drain task before any frames
     // are emitted. All subsequent emit_* calls push onto the mpsc channel;
     // the drain task is the sole stdout writer.
     stream.ensure_drain_started().await;
+    if let Some(title) = runtime.services.agent_session_title() {
+        stream.emit_agent_title(&session_id_str, title);
+    }
 
     if let Some(instructions) = compact_command_instructions(&prompt) {
         run_stream_compact_command(
@@ -1415,12 +1498,23 @@ async fn run_stream_json_input_loop_inner(
         .await
         .model_source;
 
+    configure_agent_stream(
+        runtime,
+        &stream,
+        &mut init_params,
+        &model_str,
+        model_profile.as_deref(),
+    )
+    .await;
     stream.set_init_params(init_params).await;
 
     // Phase 0 (0a): start the single-writer stdout drain task before any frames
     // are emitted. All subsequent emit_* calls push onto the mpsc channel;
     // the drain task is the sole stdout writer.
     stream.ensure_drain_started().await;
+    if let Some(title) = runtime.services.agent_session_title() {
+        stream.emit_agent_title(&session_id_str, title);
+    }
 
     // Phase 0 (0b): spawn the streaming stdin router. Frames arrive AS THEY
     // ARE SENT (not buffered to EOF), routed by type onto three channels:
@@ -1745,7 +1839,29 @@ async fn run_stream_json_input_loop_inner(
                         publisher.publish(&result, input_rx.len().await).await;
                     }
                     if let Err(error) = result { last_turn_err = Some(error); break; }
-
+                } else if had_any_turn && stream.agent_input_replay(runtime.services.as_ref())
+                    && input_rx.len().await == 0
+                {
+                    // Idle wakeups are reserved for the explicitly addressed
+                    // socket. The inbox has already checked process identity,
+                    // Mod interception, sender permission class and message ID.
+                    let _operation = control_plane.lock_operation().await;
+                    let session = runtime.orchestrator.current_session_id().await.to_string();
+                    if let Some(wake) = super::stream_json::PeerWake::take(&session) {
+                        let cancel = runtime.turn_cancel();
+                        publisher.begin_query().await;
+                        publisher.suggestion_turn_origin = None;
+                        let _ = stream.begin_request_markers(None, Vec::new(), false);
+                        stream.emit_peer_command(&wake, &session_id_str, "started");
+                        stream.emit_init().await;
+                        stream.emit_peer_replay(&wake, &session_id_str);
+                        control_plane.set_active_turn(cancel.clone()).await;
+                        let result = runtime.orchestrator.run_admitted_peer_turn(wake.id, &wake.prompt, cancel).await;
+                        control_plane.clear_active_turn().await;
+                        publisher.publish_completed_query(&result, input_rx.len().await).await;
+                        stream.emit_peer_command(&wake, &session_id_str, "completed");
+                        if let Err(error) = result { last_turn_err = Some(error); break; }
+                    }
                 }
                 continue;
             },
@@ -1852,7 +1968,7 @@ async fn run_stream_json_input_loop_inner(
             }
         }
         let prompt = content_to_prompt(&turn.content);
-        let external_message_id = turn
+        let mut external_message_id = turn
             .uuid
             .as_deref()
             .and_then(lingxi_core::types::MessageId::parse_prefixed);
@@ -1914,12 +2030,18 @@ async fn run_stream_json_input_loop_inner(
         // Under --replay-user-messages, re-emit the inbound user frame as
         // isReplay:true (the initial-prompt ack for each new turn). Echo the
         // ORIGINAL uuid + content so the host can correlate the ack.
-        if argv.replay_user_messages && compact_command_instructions(&prompt).is_none() {
-            let _ = emit_replay_ack_projected_queued(
-                &outbound_tx,
-                &turn.frame_projection,
-                &session_id_str,
-            );
+        if (argv.replay_user_messages || stream.agent_input_replay(runtime.services.as_ref()))
+            && compact_command_instructions(&prompt).is_none()
+        {
+            let mut frame = turn.frame_projection.clone();
+            if turn.uuid.is_none() && stream.agent_input_replay(runtime.services.as_ref()) {
+                let id = lingxi_core::types::MessageId::new();
+                external_message_id = Some(id);
+                frame
+                    .set_field("uuid", id.as_uuid().to_string().into())
+                    .expect("SDK replay input");
+            }
+            let _ = emit_replay_ack_projected_queued(&outbound_tx, &frame, &session_id_str);
         }
 
         // msg_lifecycle_v1: the dequeued command's turn is now dispatching.
@@ -1964,9 +2086,8 @@ async fn run_stream_json_input_loop_inner(
         control_plane.set_active_turn(cancel.clone()).await;
 
         if let Some(instructions) = compact_command_instructions(&prompt) {
-            // This local command publishes a zeroed result, not an admitted
-            // model query carrying the inbound SDK request marker.
-            let _ = stream.begin_request_markers(None, Vec::new(), false);
+            // A compact command uses zero model turns, but the SDK result
+            // still acknowledges the inbound command and its queue position.
             set_result_position(
                 runtime,
                 &stream,
@@ -2097,7 +2218,8 @@ async fn run_stream_json_input_loop_inner(
                     Err(error) => Err(error),
                 }
             } else {
-                orchestrator::native_user_message_source::with_sdk_source(
+                orchestrator::native_user_message_source::with_sdk_frame(
+                    external_message_id,
                     orchestrator::mod_prompt_origin::with_origin(
                         json!({"kind":"sdk"}),
                         runtime
@@ -2441,7 +2563,8 @@ async fn execute_structured_output(
     // driver. Re-entering run_turn here would create another user message,
     // rerun UserPromptSubmit, and reset the query's limits and identity.
     let outcome = if let Some(projected) = projected_content {
-        orchestrator::native_user_message_source::with_sdk_source(
+        orchestrator::native_user_message_source::with_sdk_frame(
+            message_id,
             orchestrator::mod_prompt_origin::with_origin(
                 json!({"kind":"sdk"}),
                 runtime

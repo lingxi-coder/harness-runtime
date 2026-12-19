@@ -366,6 +366,16 @@ pub const PRODUCT_NAME_ZH: &str = "灵犀";
 /// not claim a relationship with Anthropic's Claude Agent SDK.
 pub const NATIVE_AGENT_SDK_IDENTITY: &str = "You are a LingXi agent, built on LingXi's Agent SDK.";
 
+/// Reference names used only inside the native headless Agent template.
+/// These do not select host paths or change discovery of product files.
+pub const NATIVE_AGENT_DIRECTORY: &str = ".claude/agents";
+/// Project instructions filename in the native headless template.
+pub const NATIVE_INSTRUCTION_FILE: &str = "CLAUDE.md";
+/// Short host name in the native headless role.
+pub const NATIVE_AGENT_HOST: &str = "Claude Code";
+/// Full host description in the native headless role.
+pub const NATIVE_AGENT_HOST_DESCRIPTION: &str = "Claude Code, Anthropic's official CLI for Claude";
+
 /// Preamble for a native headless Git attribution update, including removal.
 #[must_use]
 pub fn native_git_attribution_preamble(clear: bool) -> &'static str {
@@ -413,10 +423,22 @@ pub const fn git_instructions_env_keys() -> (&'static str, &'static str) {
 #[must_use]
 pub fn native_sdk_prompt_role(has_append: bool) -> &'static str {
     if has_append {
-        "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
+        "You are LingXi, an agentic command-line coding assistant running within the LingXi Agent SDK."
     } else {
-        "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+        NATIVE_AGENT_SDK_IDENTITY
     }
+}
+
+#[cfg(test)]
+#[test]
+fn session_roles_use_the_product_identity() {
+    for append in [false, true] {
+        let role = native_sdk_prompt_role(append);
+        assert!(role.contains(PRODUCT_NAME));
+        assert!(!role.contains("Claude"));
+        assert!(!role.contains("Anthropic"));
+    }
+    assert_ne!(native_sdk_prompt_role(true), native_sdk_prompt_role(false));
 }
 
 /// Prefix for the product's own (non-protocol) environment variables, e.g.
@@ -526,6 +548,10 @@ pub const NAMESPACE_VALUES: &[&str] = &[
     PRODUCT_NAME,
     PRODUCT_NAME_ZH,
     NATIVE_AGENT_SDK_IDENTITY,
+    NATIVE_AGENT_DIRECTORY,
+    NATIVE_INSTRUCTION_FILE,
+    NATIVE_AGENT_HOST,
+    NATIVE_AGENT_HOST_DESCRIPTION,
     ENV_PREFIX,
     MANAGED_DIR_MACOS,
     MANAGED_DIR_WINDOWS,

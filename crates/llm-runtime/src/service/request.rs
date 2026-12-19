@@ -660,6 +660,12 @@ impl ApiService {
 
         let mut msgs = msgs;
         let family = self.protocol_for_model(model, profile)?;
+        if family == crate::ProtocolFamily::AnthropicMessages && !typed_attachment_ids.is_empty() {
+            crate::convert::project_memory_notices(&mut msgs, typed_attachment_ids, || {
+                self.supports_native_mid_conversation_system(model, profile)
+                    && self.native_api_system_route(model, profile)
+            });
+        }
         apply_anthropic_tool_result_reminder_suffixes(
             family,
             &mut msgs,

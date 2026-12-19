@@ -4,6 +4,8 @@
 //! Lock: serialize via `serde_json::to_string` (no whitespace, no indent),
 //! terminate every line with a single `\n`, file mode `0o600`, dir mode `0o700`.
 
+#[path = "read_receipt.rs"]
+mod read_receipt;
 pub use crate::jsonl::durable_writer::TranscriptFileAuthority;
 use crate::jsonl::durable_writer::{
     require_complete_transcript_tail, DurableTranscriptTransaction, DurableTranscriptWriter,
@@ -2268,6 +2270,7 @@ impl JsonlWriter {
     ) -> Vec<Utf16JsonProjection> {
         let session_id = canonical_metadata_session_id(session_id);
         const KINDS: &[&str] = &[
+            "api-request-shape",
             "custom-title",
             "ai-title",
             "tag",
@@ -2352,6 +2355,7 @@ impl JsonlWriter {
                         .filter(|title| title.string_units("").is_some())
                 }
                 Some("ai-title") => state.ai_title = string("aiTitle"),
+                Some("api-request-shape") => state.last_request_shape = string("shapeHash"),
                 Some("tag") => state.tag = string("tag"),
                 Some("relocated") => state.relocated_cwd = string("relocatedCwd"),
                 Some("last-prompt") => {
@@ -4312,6 +4316,185 @@ impl JsonlWriter {
         Ok(())
     }
 
+    /// Publish a bare CLI request only after its shape is durable on the
+    /// same transcript. Side records do not advance the message chain.
+    pub async fn append_cli_request(
+        &self,
+        session_id: &str,
+        shape: &Utf16JsonProjection,
+        blobs: &[Utf16JsonProjection],
+        record: &Utf16JsonProjection,
+    ) -> Result<(), WriterError> {
+        if shape.string_at("/type") != Some("api-request-shape")
+            || record.string_at("/type") != Some("api-request")
+            || shape.string_at("/sessionId") != Some(session_id)
+            || record.string_at("/sessionId") != Some(session_id)
+            || blobs.iter().any(|b| {
+                b.string_at("/type") != Some("api-request-blob")
+                    || b.string_at("/sessionId") != Some(session_id)
+                    || b.string_at("/hash").is_none()
+            })
+            || shape.string_at("/shapeHash").is_none()
+            || shape.string_at("/shapeHash") != record.string_at("/shapeHash")
+        {
+            return Err(FsError::Io("invalid CLI request owner or shape".into()).into());
+        }
+        let target = self.capture_metadata_target(session_id)?;
+        let slot = self.session_metadata_state(session_id, &target.0).await;
+        let mut state = slot.lock().await;
+        if blobs.is_empty() && state.last_request_shape.as_deref() == shape.string_at("/shapeHash")
+        {
+            self.append_source_side_record_to_target(record, target)
+                .await?;
+        } else {
+            // Admit the group once. A concurrent message, queue operation or
+            // transcript relocation must not split a request from its inputs.
+            let rows = std::iter::once(shape)
+                .chain(blobs)
+                .chain(std::iter::once(record));
+            let _guard = self.lock.lock().await;
+            let (path, durable) = self.admitted_metadata_target(session_id, target);
+            if let Some(durable) = durable {
+                let identity_store = self.identity_store.clone();
+                let rows = rows.cloned().collect::<Vec<_>>();
+                tokio::task::spawn_blocking(move || {
+                    durable.with_transaction(|transaction| {
+                        if read_receipt::publish_sdk_request(transaction, &durable, &path, &rows)? {
+                            return Ok(());
+                        }
+                        for row in rows {
+                            append_durable_row_in_transaction(
+                                transaction,
+                                &durable,
+                                &path,
+                                &identity_store,
+                                row,
+                                None,
+                            )?;
+                        }
+                        Ok(())
+                    })
+                })
+                .await
+                .map_err(|error| WriterError::Fs(FsError::Io(error.to_string())))??;
+            } else {
+                let mut payload = String::new();
+                for row in rows {
+                    let line = row
+                        .to_json_string()
+                        .map_err(crate::jsonl::exact_json::projection_error)?;
+                    payload.push_str(&line);
+                    payload.push('\n');
+                }
+                let _identity_guard = self.prepare_metadata_identity_non_durable(&path).await?;
+                self.append_payload_to_path(&path, &payload, true).await?;
+            }
+            state.last_request_shape = shape.string_at("/shapeHash").map(str::to_owned);
+        }
+        drop(state);
+        self.maybe_re_append_metadata().await;
+        Ok(())
+    }
+
+    /// Return only an explicit title from this session's admitted metadata.
+    /// Auto titles and the first prompt are picker labels, not user names.
+    pub async fn cli_custom_title(&self, session_id: &str) -> Option<String> {
+        let (path, _) = self.capture_metadata_target(session_id).ok()?;
+        let slot = self.session_metadata_state(session_id, &path).await;
+        let state = slot.lock().await;
+        state.title.as_ref()?.string_at("").map(str::to_owned)
+    }
+
+    /// Auto titles may be used for the terminal window without changing
+    /// the explicit session name or suppressing title generation.
+    pub async fn cli_window_title(&self, session_id: &str) -> Option<String> {
+        let (path, _) = self.capture_metadata_target(session_id).ok()?;
+        let slot = self.session_metadata_state(session_id, &path).await;
+        let state = slot.lock().await;
+        state
+            .title
+            .as_ref()
+            .and_then(|value| value.string_at(""))
+            .map(str::to_owned)
+            .or_else(|| state.ai_title.clone())
+    }
+
+    /// Publish a new tool list on observation, independently of the exit summary.
+    pub async fn append_cli_tools(
+        &self,
+        session_id: &str,
+        tools: &[String],
+    ) -> Result<(), WriterError> {
+        let target = self.capture_metadata_target(session_id)?;
+        let used = Utf16JsonProjection::plain(
+            serde_json::json!({"type":"tools-used","tools":tools,"sessionId":session_id}),
+        );
+        self.append_source_side_record_to_target(&used, target)
+            .await
+    }
+
+    /// Save the committed CLI leaf and any newly observed tool names.
+    pub async fn append_cli_summary(
+        &self,
+        session_id: &str,
+        leaf: &str,
+        prompt: Option<&str>,
+        tools: &[String],
+    ) -> Result<(), WriterError> {
+        let target = self.capture_metadata_target(session_id)?;
+        let slot = self.session_metadata_state(session_id, &target.0).await;
+        let mut state = slot.lock().await;
+        if !tools.is_empty() {
+            let used = Utf16JsonProjection::plain(
+                serde_json::json!({"type":"tools-used","tools":tools,"sessionId":session_id}),
+            );
+            self.append_source_side_record_to_target(&used, target.clone())
+                .await?;
+        }
+        let mut entry = serde_json::json!({"type":"last-prompt"});
+        if let Some(text) = prompt {
+            entry["lastPrompt"] = text.into();
+        }
+        entry["leafUuid"] = leaf.into();
+        entry["sessionId"] = session_id.into();
+        self.append_source_side_record_to_target(&Utf16JsonProjection::plain(entry), target)
+            .await?;
+        state.last_prompt = prompt.map(str::to_owned);
+        state.leaf_uuid = Some(leaf.to_owned());
+        Ok(())
+    }
+
+    /// Store a CLI label on its original session, including after a UI switch.
+    /// A generated label never replaces a custom title.
+    pub async fn append_cli_label(
+        &self,
+        session_id: &str,
+        label: &str,
+        generated: bool,
+    ) -> Result<(), WriterError> {
+        let target = self.capture_metadata_target(session_id)?;
+        let slot = self.session_metadata_state(session_id, &target.0).await;
+        let mut state = slot.lock().await;
+        let value = if generated {
+            if state.title.is_some() || state.ai_title.is_some() {
+                return Ok(());
+            }
+            serde_json::json!({"type":"ai-title","aiTitle":label,"sessionId":session_id})
+        } else {
+            serde_json::json!({"type":"agent-name","agentName":label,"sessionId":session_id})
+        };
+        self.append_source_side_record_to_target(&Utf16JsonProjection::plain(value), target)
+            .await?;
+        if generated {
+            state.ai_title = Some(label.to_owned());
+        } else {
+            state.agent_name = Some(label.to_owned());
+        }
+        drop(state);
+        self.maybe_re_append_metadata().await;
+        Ok(())
+    }
+
     pub async fn append_custom_title(
         &self,
         session_id: &str,
@@ -5521,6 +5704,79 @@ mod tests {
         let fs: Arc<dyn FileSystem> =
             Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
         (dir, path.clone(), JsonlWriter::new(path, fs))
+    }
+
+    #[tokio::test]
+    async fn cli_request_journal_keeps_inputs_adjacent_under_contention() {
+        let sid = "11111111-2222-3333-4444-555555555555";
+        for durable in [false, true] {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(fixture.path()).unwrap();
+            let path = root.join(format!("projects/bucket/{sid}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let fs = Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+            let writer = JsonlWriter::new(path.clone(), fs);
+            if durable {
+                let state = root.join("state");
+                std::fs::create_dir(&state).unwrap();
+                writer
+                    .activate_session_target_with_durable_lock_and_authority(
+                        SessionId::parse_prefixed(sid).unwrap(),
+                        path.clone(),
+                        root,
+                        Arc::new(DurableTranscriptWriter::open(state).unwrap()),
+                        None,
+                    )
+                    .unwrap();
+            }
+            let shape = Utf16JsonProjection::plain(json!({
+                "type":"api-request-shape","sessionId":sid,"shapeHash":"s"
+            }));
+            let request = |id: &str| {
+                Utf16JsonProjection::plain(json!({
+                    "type":"api-request","sessionId":sid,"shapeHash":"s","id":id
+                }))
+            };
+            let blob = |owner: &str, hash: &str| {
+                Utf16JsonProjection::plain(json!({
+                    "type":"api-request-blob","sessionId":owner,"hash":hash
+                }))
+            };
+            let first = request("one");
+            let unrelated = json!({"type":"mode","sessionId":sid,"mode":"normal"});
+            assert!(writer
+                .append_cli_request(sid, &shape, &[blob("wrong", "a")], &first)
+                .await
+                .is_err());
+            let blobs = [blob(sid, "a"), blob(sid, "b")];
+            // Queue both writers before granting the mutex to the request.
+            // A per-row lock would let the mode record precede the blobs.
+            writer.session_metadata_state(sid, &path).await;
+            let guard = writer.lock.lock().await;
+            let (result, (), ()) = tokio::join!(
+                biased;
+                writer.append_cli_request(sid, &shape, &blobs, &first),
+                writer.append_side_record_for_test(&unrelated),
+                async { drop(guard) },
+            );
+            result.unwrap();
+            writer
+                .append_cli_request(sid, &shape, &[], &request("two"))
+                .await
+                .unwrap();
+            let rows: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(rows.len(), 6);
+            assert_eq!(rows[0]["type"], "api-request-shape");
+            assert_eq!(rows[1]["hash"], "a");
+            assert_eq!(rows[2]["hash"], "b");
+            assert_eq!(rows[3]["id"], "one");
+            assert_eq!(rows[4], unrelated);
+            assert_eq!(rows[5]["id"], "two");
+        }
     }
 
     #[tokio::test]

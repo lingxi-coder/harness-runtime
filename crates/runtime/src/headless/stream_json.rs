@@ -32,6 +32,9 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "stream_json/agent_events.rs"]
+mod agent_events;
+pub(super) use agent_events::PeerWake;
 #[path = "request_markers.rs"]
 mod request_markers;
 use request_markers::RequestMarkers;
@@ -1219,6 +1222,10 @@ pub struct StreamJsonStream {
     last_result_text: Mutex<Utf16JsonProjection>,
     structured_output: Mutex<Option<Utf16JsonProjection>>,
     result_metadata: Mutex<StreamJsonResultMetadata>,
+    native_agent_sdk: AtomicBool,
+    native_agent_events: StdMutex<agent_events::AgentEvents>,
+    sdk_sandbox: AtomicBool,
+    sdk_served_by_anthropic: AtomicBool,
     account_routing:
         StdMutex<Vec<lingxi_core::host::provider_accounts::ProviderAccountRoutingEvent>>,
     sdk_held_results: StdMutex<SdkHeldResults>,
@@ -1307,6 +1314,10 @@ impl StreamJsonStream {
             last_result_text: Mutex::new(Utf16JsonProjection::from("")),
             structured_output: Mutex::new(None),
             result_metadata: Mutex::new(StreamJsonResultMetadata::default()),
+            native_agent_sdk: AtomicBool::new(false),
+            native_agent_events: StdMutex::new(agent_events::AgentEvents::default()),
+            sdk_sandbox: AtomicBool::new(false),
+            sdk_served_by_anthropic: AtomicBool::new(false),
             account_routing: StdMutex::new(Vec::new()),
             sdk_held_results: StdMutex::new(SdkHeldResults::default()),
             result_usage_source: std::sync::OnceLock::new(),
@@ -1607,6 +1618,13 @@ impl StreamJsonStream {
         self.enqueue_line(line, is_stream_event);
     }
 
+    fn enqueue_compact_event(&self, mut frame: Value) {
+        if self.output_mode == StreamJsonOutputMode::Ndjson {
+            frame["written_at"] = json!(format!("{:.3}", jiff::Timestamp::now()));
+        }
+        self.enqueue(&frame);
+    }
+
     fn enqueue_projected(&self, frame: &Utf16JsonProjection) {
         let is_stream_event = frame.string_at("/type") == Some("stream_event");
         match serialize_projected_ndjson_line(frame) {
@@ -1825,6 +1843,70 @@ impl StreamJsonStream {
     /// Emit the `system/init` frame. Called once before `run_turn`.
     /// Panics if [`set_init_params`] has not been called yet.
     /// No-op when `suppress_frames` is true.
+    pub(super) fn configure_agent_sdk(&self, active: bool, sandbox: bool, first_party: bool) {
+        self.sdk_sandbox.store(sandbox, Ordering::Release);
+        self.sdk_served_by_anthropic
+            .store(first_party, Ordering::Release);
+        self.native_agent_sdk.store(active, Ordering::Release);
+    }
+
+    fn native_agent_sdk(&self) -> bool {
+        self.native_agent_sdk.load(Ordering::Acquire)
+    }
+
+    pub(super) fn emit_agent_title(&self, session: &str, title: &str) {
+        if self.native_agent_sdk() && !self.suppress_frames {
+            self.enqueue_projected(&project_json_value(&json!({
+                "type":"system", "subtype":"session_title_changed", "title":title,
+                "uuid":uuid::Uuid::new_v4().to_string(), "session_id":session,
+                "written_at":format!("{:.3}", jiff::Timestamp::now())
+            })));
+        }
+    }
+
+    pub(super) fn agent_input_replay(
+        &self,
+        services: &dyn super::host::HeadlessHostServices,
+    ) -> bool {
+        self.native_agent_sdk() && services.explicit_messaging_socket()
+    }
+
+    pub(super) fn emit_peer_command(&self, wake: &PeerWake, session: &str, state: &str) {
+        self.enqueue_projected(&wake.command(session, state));
+    }
+
+    pub(super) fn emit_peer_replay(&self, wake: &PeerWake, session: &str) {
+        self.native_agent_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .peer_origin = Some(wake.origin.clone());
+        self.enqueue_projected(&wake.replay(session));
+    }
+
+    fn agent_origin(&self) -> Option<Utf16JsonProjection> {
+        if !self.native_agent_sdk() {
+            return None;
+        }
+        let events = self
+            .native_agent_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        events.peer_origin.clone().or_else(|| {
+            events.origin.as_ref().map(|run| {
+                project_json_value(
+                    &json!({"kind":"task-notification","producer":"session-task","runId":run}),
+                )
+            })
+        })
+    }
+
+    pub(super) fn begin_agent_query(&self, notification: bool) {
+        self.native_agent_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .begin_query(notification);
+    }
+
     pub async fn emit_init(&self) {
         if self.suppress_frames {
             return;
@@ -1835,7 +1917,49 @@ impl StreamJsonStream {
             .as_ref()
             .expect("set_init_params must be called before emit_init");
         let session_id = self.session_id.lock().await.clone();
-        let frame = build_init_projection(&session_id, &uuid, p);
+        let frame = build_init_projection(&session_id, &uuid, p).and_then(|frame| {
+            if !self.native_agent_sdk() {
+                return Ok(frame);
+            }
+            let socket = lingxi_core::host::uds_inbox::process_socket_path();
+            let mut fields = Vec::new();
+            for entry in frame
+                .object_entries()
+                .ok_or(Utf16JsonProjectionError::ExpectedObject)?
+            {
+                if entry.display_key == "uuid" {
+                    fields.push((
+                        "served_by_anthropic".into(),
+                        project_json_value(&json!(self
+                            .sdk_served_by_anthropic
+                            .load(Ordering::Acquire))),
+                    ));
+                }
+                fields.push((
+                    entry.display_key.to_owned(),
+                    frame.subprojection_property_units(entry.code_units)?,
+                ));
+                if entry.display_key == "uuid" {
+                    fields.push((
+                        "sandbox_enabled".into(),
+                        project_json_value(&json!(self.sdk_sandbox.load(Ordering::Acquire))),
+                    ));
+                }
+                if entry.display_key == "additional_directories" {
+                    if let Some(path) = &socket {
+                        fields.push((
+                            "messaging_socket_path".into(),
+                            path.to_string_lossy().as_ref().into(),
+                        ));
+                    }
+                }
+            }
+            fields.push((
+                "written_at".into(),
+                format!("{:.3}", jiff::Timestamp::now()).into(),
+            ));
+            Utf16JsonProjection::object(fields)
+        });
         drop(params_guard);
         match frame {
             Ok(frame) => self.enqueue_projected(&frame),
@@ -2093,6 +2217,74 @@ impl StreamJsonStream {
         Ok(frame)
     }
 
+    /// Only the SDK view strips private hook-ownership flags. Keep internal
+    /// metadata intact until the orchestrator finishes its hook bookkeeping.
+    fn project_agent_result_frame(
+        tool: &str,
+        frame: &mut Utf16JsonProjection,
+        model_text: &Utf16JsonProjection,
+        result: &Utf16JsonProjection,
+    ) {
+        let delegation = matches!(tool, "Agent" | "Task")
+            && matches!(
+                result.string_at("/status"),
+                Some("completed" | "async_launched")
+            )
+            && result.string_at("/agentId").is_some();
+        let peer = tool == "SendMessage" && result.string_at("/display").is_some();
+        if (!delegation && !peer) || result.get_property("error").is_some() {
+            return;
+        }
+        let block = Utf16JsonProjection::object(vec![
+            ("type".into(), "text".into()),
+            ("text".into(), model_text.clone()),
+        ])
+        .expect("Agent report is a text block");
+        let mut content = frame
+            .subprojection("/message/content/0")
+            .expect("tool result");
+        content
+            .remove_field("is_error")
+            .expect("tool result object");
+        content
+            .set_field(
+                "content",
+                Utf16JsonProjection::array(vec![block]).expect("one report"),
+            )
+            .expect("tool result content");
+        frame
+            .replace_pointer_projection("/message/content/0", content)
+            .expect("SDK tool result");
+        if result.string_at("/status") != Some("completed") {
+            return;
+        }
+
+        let mut data = result.clone();
+        for key in ["subagentHooksFired", "subagentStopHooksOwned"] {
+            data.remove_field(key).expect("Agent result object");
+        }
+        // Use the SDK's existing empty usage defaults for missing counters.
+        // Copy every actual non-null field without narrowing source values.
+        if let Ok(mut source) = data.subprojection("/usage") {
+            if source.object_entries().is_some() {
+                for key in ["server_tool_use", "service_tier", "cache_creation"] {
+                    if source
+                        .get_property(key)
+                        .is_some_and(|value| value.is_null())
+                    {
+                        source.remove_field(key).expect("Agent usage object");
+                    }
+                }
+                let mut usage = project_json_value(&Self::build_query_usage_block(&[]));
+                usage.merge_object_projection(&source).expect("SDK usage");
+                data.set_field("usage", usage).expect("Agent usage");
+            }
+        }
+        frame
+            .replace_pointer_projection("/tool_use_result", data)
+            .expect("SDK result metadata");
+    }
+
     fn enqueue_tool_result_frame(
         &self,
         mut frame: Utf16JsonProjection,
@@ -2249,6 +2441,18 @@ impl StreamJsonStream {
         verbose: bool,
         replay_user_messages: bool,
     ) {
+        let command = compact_command(instructions, command_uuid, command_timestamp, verbose);
+        self.emit_prepared_compact_command(&command, command_uuid, failure, replay_user_messages)
+            .await;
+    }
+
+    pub(super) async fn emit_prepared_compact_command(
+        &self,
+        command: &orchestrator::native_user_message_source::CompactCommand,
+        command_uuid: &str,
+        failure: Option<(&str, bool)>,
+        replay_user_messages: bool,
+    ) {
         if self.suppress_frames {
             return;
         }
@@ -2264,28 +2468,22 @@ impl StreamJsonStream {
                 is_error,
             ));
         } else {
-            let display = if verbose {
-                "Compacted "
-            } else {
-                "Compacted (ctrl+o to see full summary)"
-            };
-            self.enqueue(&Self::build_compact_user_frame(
+            let mut frame = Self::build_compact_user_frame(
                 &session_id,
-                &uuid::Uuid::new_v4().to_string(),
-                &timestamp,
-                &format!("<local-command-stdout>{display}</local-command-stdout>"),
+                &command.output_id.to_string(),
+                &command.output_timestamp,
+                &command.output,
                 false,
-            ));
+            );
+            frame["local_command_run"] = json!({"command":"compact","args":""});
+            self.enqueue(&frame);
         }
         if replay_user_messages {
-            let markup = format!(
-                "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>{instructions}</command-args>"
-            );
             self.enqueue(&Self::build_compact_user_frame(
                 &session_id,
                 command_uuid,
-                command_timestamp,
-                &markup,
+                &command.timestamp,
+                &command.markup,
                 false,
             ));
         }
@@ -2351,7 +2549,7 @@ impl StreamJsonStream {
             )
             .await;
         let mut result = serde_json::Map::new();
-        // 2.1.261's no-model-turn local-command result has its own envelope.
+        // Local commands return a zero-turn envelope with the current queue position.
         result.insert("is_error".into(), json!(false));
         result.insert("duration_api_ms".into(), json!(0));
         result.insert("num_turns".into(), json!(0));
@@ -2368,7 +2566,7 @@ impl StreamJsonStream {
         if let Some(reason) = params.fast_mode_disabled_reason {
             result.insert("fast_mode_disabled_reason".into(), json!(reason));
         }
-        if matches!(command, LocalCommandResult::Goal { .. }) {
+        {
             let stats = frame.get("subagent_stats").cloned().unwrap_or_else(|| {
                 let owner = lingxi_core::host::agent_statistics::AgentSessionStatistics::default();
                 json!(owner.snapshot())
@@ -2384,26 +2582,32 @@ impl StreamJsonStream {
             "result".into(),
             json!(display.string_at("").unwrap_or_default()),
         );
-        if matches!(command, LocalCommandResult::Goal { available: true }) {
-            result.insert("local_command".into(), json!("goal"));
+        match command {
+            LocalCommandResult::Compact => {
+                self.append_result_request_marker_fields(
+                    &mut result,
+                    &["user_message_uuid", "user_message_uuids"],
+                );
+                result.insert("local_command".into(), json!("compact"));
+            }
+            LocalCommandResult::Goal { available: true } => {
+                result.insert("local_command".into(), json!("goal"));
+            }
+            LocalCommandResult::Goal { available: false } => {}
         }
         result.insert("type".into(), json!("result"));
         result.insert("duration_ms".into(), json!(duration_ms));
         result.insert("uuid".into(), frame["uuid"].clone());
-        if matches!(command, LocalCommandResult::Goal { .. }) {
+        result.insert(
+            "queued_turn_count".into(),
+            frame["queued_turn_count"].clone(),
+        );
+        result.insert("result_index".into(), frame["result_index"].clone());
+        if self.output_mode == StreamJsonOutputMode::Ndjson {
             result.insert(
-                "queued_turn_count".into(),
-                frame["queued_turn_count"].clone(),
+                "written_at".into(),
+                json!(format!("{:.3}", jiff::Timestamp::now())),
             );
-            result.insert("result_index".into(), frame["result_index"].clone());
-            if self.output_mode == StreamJsonOutputMode::Ndjson {
-                result.insert(
-                    "written_at".into(),
-                    json!(format!("{:.3}", jiff::Timestamp::now())),
-                );
-            }
-        } else {
-            result.insert("queued_turn_count".into(), json!(0));
         }
         self.enqueue_result_frame(&Value::Object(result), Some(display))
             .await;
@@ -2491,8 +2695,9 @@ impl StreamJsonStream {
         let wire_result = if denial_kind.is_some() && result.get_property("error").is_some() {
             let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
             units.extend(
-                model_text
-                    .string_units("")
+                result
+                    .string_units("/error")
+                    .or_else(|| model_text.string_units(""))
                     .expect("tool-result text is a string"),
             );
             Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
@@ -2540,6 +2745,16 @@ impl StreamJsonStream {
         self.permission_denials.get().is_some()
     }
 
+    fn is_sdk_tool_denial(&self, id: &str) -> bool {
+        !self.native_agent_sdk()
+            || !self
+                .native_agent_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .role_errors
+                .contains(id)
+    }
+
     /// The `permission_denials` array for a `result` frame — oracle schema `LF`:
     /// `{tool_name, tool_use_id, tool_input}` per entry, in denial order.
     async fn permission_denials_value(&self) -> Value {
@@ -2552,6 +2767,7 @@ impl StreamJsonStream {
             cell.lock()
                 .await
                 .iter()
+                .filter(|d| self.is_sdk_tool_denial(&d.tool_use_id))
                 .map(|d| {
                     json!({
                         "tool_name": d.tool_name,
@@ -2569,9 +2785,20 @@ impl StreamJsonStream {
 
     async fn enqueue_result_frame(&self, frame: &Value, result_text: Option<&Utf16JsonProjection>) {
         let mut projection = project_json_value(frame);
+        if frame.get("origin").is_some() {
+            if let Some(origin) = self.agent_origin() {
+                projection
+                    .set_field("origin", origin)
+                    .expect("SDK result origin");
+            }
+        }
         if let Some(cell) = self.permission_denials.get() {
             let denials = cell.lock().await;
-            for (index, denial) in denials.iter().enumerate() {
+            for (index, denial) in denials
+                .iter()
+                .filter(|d| self.is_sdk_tool_denial(&d.tool_use_id))
+                .enumerate()
+            {
                 let path = format!("/permission_denials/{index}/tool_input");
                 if let Err(error) =
                     projection.replace_pointer_projection(&path, denial.tool_input.clone())
@@ -2719,6 +2946,12 @@ impl StreamJsonStream {
                     fields.push((
                         "model_usage_since_last_result".encode_utf16().collect(),
                         usage,
+                    ));
+                }
+                if sdk_interval && self.native_agent_sdk() {
+                    fields.push((
+                        "written_at".encode_utf16().collect(),
+                        format!("{:.3}", jiff::Timestamp::now()).into(),
                     ));
                 }
                 Utf16JsonProjection::object_units(fields)
@@ -3149,6 +3382,12 @@ impl StreamJsonStream {
         if let Some(reason) = fast_mode_disabled_reason {
             obj.insert("fast_mode_disabled_reason".into(), json!(reason));
         }
+        if let Some(origin) = self.agent_origin() {
+            obj.insert(
+                "origin".into(),
+                json_value_from_projection(&origin).unwrap_or(Value::Null),
+            );
+        }
         if let Some(stats) = metadata.subagent_stats.clone() {
             obj.insert("subagent_stats".into(), stats);
         }
@@ -3324,6 +3563,12 @@ impl StreamJsonStream {
         obj.insert("fast_mode_state".into(), json!(fast_mode_state));
         if let Some(reason) = fast_mode_disabled_reason {
             obj.insert("fast_mode_disabled_reason".into(), json!(reason));
+        }
+        if let Some(origin) = self.agent_origin() {
+            obj.insert(
+                "origin".into(),
+                json_value_from_projection(&origin).unwrap_or(Value::Null),
+            );
         }
         if let Some(stats) = metadata.subagent_stats.clone() {
             obj.insert("subagent_stats".into(), stats);
@@ -3762,6 +4007,10 @@ impl OutputStream for StreamJsonStream {
     fn wants_result_usage(&self) -> bool {
         self.output_mode != StreamJsonOutputMode::LastResultText
     }
+    fn wants_native_agent_sdk(&self) -> bool {
+        self.native_agent_sdk()
+    }
+
     fn wants_native_cli_tool_diagnostics(&self) -> bool {
         true
     }
@@ -3776,6 +4025,9 @@ impl OutputStream for StreamJsonStream {
         &self,
         event: &lingxi_core::host::provider_accounts::ProviderAccountRoutingEvent,
     ) {
+        if self.native_agent_sdk() {
+            return;
+        }
         self.account_routing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3826,6 +4078,23 @@ impl OutputStream for StreamJsonStream {
         if self.suppress_frames {
             return;
         }
+        if self.native_agent_sdk() {
+            let session = self.session_id.lock().await.clone();
+            let projected = self
+                .native_agent_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .project(event, &session);
+            if let Some(frames) = projected {
+                for frame in frames {
+                    self.enqueue_projected(&frame);
+                }
+                return;
+            }
+        }
+        if event.string_at("/type") == Some("agent_sdk_row") {
+            return;
+        }
         let mut frame = event.clone();
         let session_id = Utf16JsonProjection::from(self.session_id.lock().await.clone());
         let uuid = Utf16JsonProjection::from(uuid::Uuid::new_v4().to_string());
@@ -3844,7 +4113,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue(&Self::build_compact_status_frame(
+        self.enqueue_compact_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             None,
@@ -3863,7 +4132,7 @@ impl OutputStream for StreamJsonStream {
             self.emit_init().await;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue(&Self::build_compact_boundary_frame(
+        self.enqueue_compact_event(Self::build_compact_boundary_frame(
             &session_id,
             boundary_uuid,
             metadata,
@@ -3875,7 +4144,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue(&Self::build_compact_status_frame(
+        self.enqueue_compact_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             Some(error),
@@ -4066,10 +4335,20 @@ impl OutputStream for StreamJsonStream {
                     let mut value = project_json_value(
                         &json!({"type":"tool_use", "id":provider_id.as_deref().unwrap_or(id.as_str()), "name":name, "input":null}),
                     );
-                    if value
-                        .replace_pointer_projection("/input", input.clone())
-                        .is_err()
+                    let display = if self.native_agent_sdk()
+                        && name == "SendMessage"
+                        && self
+                            .init_params
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_some_and(|params| params.tools.iter().any(|tool| tool == name))
                     {
+                        agent_events::send_message_input(input)
+                    } else {
+                        input.clone()
+                    };
+                    if value.replace_pointer_projection("/input", display).is_err() {
                         self.abort_delivery("invalid accepted tool input");
                         return;
                     }
@@ -4263,9 +4542,10 @@ impl OutputStream for StreamJsonStream {
         if self.suppress_frames {
             return;
         }
-        let frame = self
+        let mut frame = self
             .build_tool_result_frame(_id.as_str(), model_text, result)
             .await;
+        Self::project_agent_result_frame(_tool, &mut frame, model_text, result);
         self.enqueue_tool_result_frame(frame, model_text, result, None, mcp_meta);
     }
 
@@ -4296,7 +4576,7 @@ impl OutputStream for StreamJsonStream {
     async fn emit_tool_result_with_metadata(
         &self,
         id: &lingxi_core::types::ToolUseId,
-        _tool: &str,
+        tool: &str,
         model_text: &Utf16JsonProjection,
         result: &Utf16JsonProjection,
         mcp_meta: Option<&Utf16JsonProjection>,
@@ -4306,6 +4586,20 @@ impl OutputStream for StreamJsonStream {
         if self.suppress_frames {
             return;
         }
+        let grant = metadata
+            .native_agent_grant
+            .as_ref()
+            .filter(|_| self.native_agent_sdk());
+        let denial_kind = if grant.is_some() {
+            self.native_agent_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .role_errors
+                .insert(id.to_string());
+            None
+        } else {
+            denial_kind
+        };
         let mut frame = self
             .build_tool_result_frame_with_denial(id.as_str(), model_text, result, denial_kind, None)
             .await;
@@ -4333,11 +4627,28 @@ impl OutputStream for StreamJsonStream {
                 return;
             }
         }
-        if let Some(decision) = &metadata.permission_decision {
+        if let Some(decision) = grant.or(metadata.permission_decision.as_ref()) {
             let meta = (|| {
+                if tool == "Read"
+                    && decision.string_at("/decision") == Some("accept")
+                    && denial_kind.is_none()
+                    && !result.contains_property("error")
+                {
+                    let mut block = frame.subprojection("/message/content/0")?;
+                    block.remove_field("is_error")?;
+                    frame.replace_pointer_projection("/message/content/0", block)?;
+                }
                 let mut entry = frame
                     .subprojection("/tool_result_meta/0")
                     .unwrap_or_else(|_| project_json_value(&json!({"id":id.as_str()})));
+                if tool == "Read"
+                    && decision.string_at("/decision") == Some("reject")
+                    && decision.string_at("/reason_type") == Some("rule")
+                    && denial_kind == Some("permission-rule")
+                {
+                    entry.remove_field("non_execution_kind")?;
+                    entry.set_field("refused_by", "rule".into())?;
+                }
                 entry.set_field("permission_decision", decision.clone())?;
                 frame.set_field("tool_result_meta", Utf16JsonProjection::array(vec![entry])?)
             })();
@@ -4345,6 +4656,19 @@ impl OutputStream for StreamJsonStream {
                 self.abort_delivery(format!("invalid tool permission metadata: {error}"));
                 return;
             }
+        }
+        Self::project_agent_result_frame(_tool, &mut frame, model_text, result);
+        if self.native_agent_sdk()
+            && matches!(_tool, "Agent" | "Task" | "SendMessage")
+            && result.get_property("error").is_some()
+        {
+            agent_events::project_error(
+                &mut frame,
+                id.as_str(),
+                model_text,
+                result,
+                metadata.native_error.as_ref(),
+            );
         }
         self.enqueue_tool_result_frame(frame, model_text, result, None, mcp_meta);
     }
@@ -4356,6 +4680,9 @@ impl OutputStream for StreamJsonStream {
         elapsed_ms: u64,
     ) {
         if self.suppress_frames {
+            return;
+        }
+        if self.native_agent_sdk() && matches!(tool, "Agent" | "Task" | "SendMessage") {
             return;
         }
         let line = serialize_ndjson_line(&Self::build_tool_heartbeat_frame(id, tool, elapsed_ms));
@@ -6258,6 +6585,10 @@ mod tests {
             total_usd: 0.2,
             ..Default::default()
         };
+        let command: Utf16JsonProjection = "incoming-command".into();
+        stream
+            .begin_request_markers(Some(command.clone()), vec![command], false)
+            .unwrap();
         stream.emit_compact_command_result(&cost, 123, None).await;
         let OutboundMsg::Line(line) = receiver.try_recv().unwrap() else {
             panic!("result frame");
@@ -6266,6 +6597,15 @@ mod tests {
         assert_eq!(frame["subtype"], "success");
         assert_eq!(frame["is_error"], false);
         assert_eq!(frame["result"], "");
+        assert_eq!(frame["local_command"], "compact");
+        assert_eq!(frame["user_message_uuid"], "incoming-command");
+        assert_eq!(frame["user_message_uuids"], json!(["incoming-command"]));
+        assert_eq!(frame["result_index"], 0);
+        assert!(frame["written_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .is_ok());
         assert_eq!(frame["duration_ms"], 123);
         assert_eq!(frame["duration_api_ms"], 0);
         assert_eq!(frame["num_turns"], 0);
@@ -6523,6 +6863,9 @@ mod tests {
             assert_eq!(frames[1]["compact_result"], "success");
             assert_eq!(frames[2]["subtype"], "compact_boundary");
             assert_eq!(frames[2]["uuid"], "persisted-boundary");
+            assert!(frames.iter().all(|frame| frame["written_at"]
+                .as_str()
+                .is_some_and(|time| time.parse::<jiff::Timestamp>().is_ok())));
         }
     }
 
@@ -6625,6 +6968,48 @@ mod tests {
             "blocks should be cleared after boundary"
         );
         assert!(acc.message_id.is_empty(), "message_id should be cleared");
+    }
+
+    #[tokio::test]
+    async fn agent_sdk_frame_preserves_source_and_keeps_hook_ownership_internal() {
+        let stream = StreamJsonStream::new(make_params("sess"), Output::new(tokio::io::sink()));
+        let text = Utf16JsonProjection::parse(r#""report \ud800""#).unwrap();
+        let result = project_json_value(&json!({
+            "agentId":"child", "status":"completed", "resolvedModel":"selected",
+            "subagentHooksFired":true, "subagentStopHooksOwned":true,
+            "usage":{"input_tokens":7,"output_tokens":11,"server_tool_use":null}
+        }));
+        let mut frame = stream
+            .build_tool_result_frame("tool_1", &text, &result)
+            .await;
+        let original = frame.clone();
+        StreamJsonStream::project_agent_result_frame("Read", &mut frame, &text, &result);
+        assert_eq!(frame, original);
+        StreamJsonStream::project_agent_result_frame("Agent", &mut frame, &text, &result);
+        assert_eq!(
+            frame.string_units("/message/content/0/content/0/text"),
+            text.string_units("")
+        );
+        assert!(frame.at_pointer("/message/content/0/is_error").is_none());
+        assert!(frame
+            .at_pointer("/tool_use_result/subagentHooksFired")
+            .is_none());
+        assert!(frame
+            .at_pointer("/tool_use_result/subagentStopHooksOwned")
+            .is_none());
+        assert!(result.at_pointer("/subagentHooksFired").is_some());
+        assert_eq!(
+            frame.number_at("/tool_use_result/usage/input_tokens"),
+            Some(7.0)
+        );
+        assert_eq!(
+            frame.number_at("/tool_use_result/usage/server_tool_use/web_search_requests"),
+            Some(0.0)
+        );
+        assert_eq!(
+            frame.string_at("/tool_use_result/resolvedModel"),
+            Some("selected")
+        );
     }
 
     /// The tool_result `user` frame carries the MODEL-FACING STRING in
@@ -10082,5 +10467,26 @@ mod provider_account_routing_tests {
             )
             .await;
         assert!(next.get("provider_account_routing").is_none());
+    }
+}
+
+pub(super) fn compact_command(
+    instructions: &str,
+    command_uuid: &str,
+    timestamp: &str,
+    verbose: bool,
+) -> orchestrator::native_user_message_source::CompactCommand {
+    let display = if verbose {
+        "Compacted "
+    } else {
+        "Compacted (ctrl+o to see full summary)"
+    };
+    orchestrator::native_user_message_source::CompactCommand {
+        id: uuid::Uuid::parse_str(command_uuid).unwrap_or_else(|_| uuid::Uuid::new_v4()),
+        timestamp: timestamp.into(),
+        markup: format!("<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>{instructions}</command-args>"),
+        output_id: uuid::Uuid::new_v4(),
+        output_timestamp: format!("{:.3}", jiff::Timestamp::now()),
+        output: format!("<local-command-stdout>{display}</local-command-stdout>"),
     }
 }

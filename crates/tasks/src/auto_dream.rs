@@ -1,4 +1,4 @@
-//! Claude Code 2.1.319 automatic memory consolidation.
+//! Claude Code 2.1.347 automatic memory consolidation.
 //!
 //! `IXs` runs at an idle turn boundary. It checks the feature/setting gates,
 //! the last consolidation time, a ten-minute scan throttle and the number of
@@ -105,6 +105,20 @@ pub struct AutoDreamRunContext {
     pub fork_request: Option<Box<SubagentSpawnRequest>>,
     /// Exact provider-facing system blocks, tools and prior message prefix.
     pub fork_wire: Option<Arc<agent::memory_fork::MemoryForkProjection>>,
+}
+
+impl AutoDreamRunContext {
+    /// Use the active project's directories. The template appends the
+    /// separator to the transcript grep command, not the displayed path.
+    pub fn bind_directories(&mut self, memory_dir: Option<&Path>, transcripts: Option<&Path>) {
+        if let Some(directory) = memory_dir {
+            self.prompt_context.memory_directory =
+                memory::memdir::paths::memory_directory_prompt_path(directory);
+        }
+        if let Some(directory) = transcripts.filter(|path| !path.as_os_str().is_empty()) {
+            self.prompt_context.transcript_directory = directory.to_string_lossy().into_owned();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,6 +415,20 @@ struct ActiveDream {
 pub struct AutoDreamUpdate {
     pub summary: String,
     pub paths: Vec<PathBuf>,
+}
+
+impl AutoDreamUpdate {
+    /// Consolidation reports every changed file, including index and prune operations.
+    pub fn from_touched_paths(paths: Vec<PathBuf>) -> Option<Self> {
+        (!paths.is_empty()).then(|| Self {
+            summary: format!(
+                "consolidated {} memory {}",
+                paths.len(),
+                if paths.len() == 1 { "file" } else { "files" }
+            ),
+            paths,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -748,15 +776,8 @@ impl AutoDreamScheduler {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            if !paths.is_empty() {
-                self.updates.lock().await.push(AutoDreamUpdate {
-                    summary: format!(
-                        "consolidated {} memory {}",
-                        paths.len(),
-                        if paths.len() == 1 { "file" } else { "files" }
-                    ),
-                    paths,
-                });
+            if let Some(update) = AutoDreamUpdate::from_touched_paths(paths) {
+                self.updates.lock().await.push(update);
             }
         } else if let Err(error) = self.storage.rollback(memory_dir, &active.lease).await {
             tracing::warn!(%error,"auto-dream rollback failed; next trigger waits for minHours");
@@ -1247,6 +1268,103 @@ mod tests {
             }
         }
         panic!("auto-dream monitor did not settle");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn memory_347_dream_admission_matches_interactive_turns() {
+        let captures: Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/memory_workers_347.json"
+        ))
+        .unwrap();
+        let local = LocalAutoDreamStorage::new(Arc::new(|_| false));
+        for row in captures["records"].as_array().unwrap() {
+            let label = row["name"].as_str().unwrap();
+            let flag = if row["flagsOff"] == true || row["cache"] == false {
+                &Value::Null
+            } else {
+                &row["features"]["tengu_onyx_plover"]
+            };
+            let now = 10 * 24 * 3_600_000_u64;
+            let age_ms = (row["hours"].as_f64().unwrap_or(240.0) * 3_600_000.0) as u64;
+            let dir = tempfile::tempdir().unwrap();
+            let n = row["sessions"].as_u64().unwrap();
+            let seed = |name: &str, age: u64| {
+                std::fs::File::create(dir.path().join(name))
+                    .unwrap()
+                    .set_modified(time((now - age) as f64))
+                    .unwrap();
+            };
+            for i in 0..n {
+                let age = if row["stale"] == true && i + 1 == n {
+                    48 * 3_600_000
+                } else {
+                    15_000 + i * 2_000
+                };
+                seed(
+                    &format!("12345678-1234-4123-8567-{:012}.jsonl", 123456789000 + i),
+                    age,
+                );
+            }
+            const CURRENT: &str = "11111111-1111-4111-8111-111111111111";
+            seed(&format!("{CURRENT}.jsonl"), 0);
+            seed("not-a-session.jsonl", 0);
+            let sessions = local
+                .sessions_touched_since(dir.path(), time((now - age_ms) as f64))
+                .await
+                .unwrap();
+            if let Some(dream) = row["dreams"].get(0) {
+                let expected: HashSet<String> =
+                    serde_json::from_value(dream["ids"].clone()).unwrap();
+                let others: HashSet<_> =
+                    sessions.iter().filter(|s| *s != CURRENT).cloned().collect();
+                assert_eq!(others, expected, "{label}");
+            }
+            let input = serde_json::json!({
+                "now_ms": now, "prior_ms": now - age_ms, "sessions": sessions, "flag": flag,
+                "writes_denied": !row["rule"].is_null(),
+                "lock_held": row["live"] == true && age_ms < LOCK_LIVE_WINDOW_MS as u64
+            });
+            let (scheduler, store, registry, _, clock, mut context) = setup(&input);
+            context.current_session_id = CURRENT.to_string();
+            context.gates.setting = row["setting"].as_bool();
+            context.gates.is_sdk = row["sdk"] == true || row["sdkEntry"] == true;
+            context.gates.auto_memory_enabled = row["enabled"] == true && row["disabled"] != true;
+            for turn in 0..row["prompts"].as_array().unwrap().len() {
+                let expected = row["dreams"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["turn"] == turn);
+                let outcome = scheduler.maybe_schedule(context.clone()).await.unwrap();
+                assert_eq!(
+                    matches!(outcome, AutoDreamScheduleOutcome::Scheduled(_)),
+                    expected,
+                    "{label} turn {turn} {outcome:?}"
+                );
+                if label == "throttle" && turn == 1 {
+                    assert_eq!(outcome, AutoDreamScheduleOutcome::Throttled);
+                }
+                if label == "held" {
+                    assert_eq!(outcome, AutoDreamScheduleOutcome::LockHeld);
+                }
+                if let AutoDreamScheduleOutcome::Scheduled(id) = outcome {
+                    registry
+                        .set_status(&id, TaskStatus::Completed)
+                        .await
+                        .unwrap();
+                    settle_monitor(&scheduler).await;
+                }
+                clock.0.fetch_add(1000, Ordering::SeqCst);
+            }
+            if !row["rule"].is_null() {
+                assert!(!store
+                    .trace
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == "acquire_lock"));
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

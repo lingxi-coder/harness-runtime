@@ -183,6 +183,24 @@ pub(super) fn encode_window_cgimage(
 }
 
 #[cfg(test)]
+pub(super) fn with_fixture_image<T>(png: &[u8], inspect: impl FnOnce(&CGImage) -> T) -> T {
+    autoreleasepool(|_| {
+        let data = CFData::from_buffer(png);
+        let source =
+            unsafe { CGImageSourceCreateWithData(data.as_concrete_TypeRef(), std::ptr::null()) };
+        assert!(!source.is_null());
+        let source = unsafe { CFType::wrap_under_create_rule(source) };
+        let image = unsafe {
+            CGImageSourceCreateImageAtIndex(source.as_concrete_TypeRef(), 0, std::ptr::null())
+        };
+        assert!(!image.is_null());
+        let owner = unsafe { CFType::wrap_under_create_rule(image) };
+        let image = unsafe { &*owner.as_concrete_TypeRef().cast::<CGImage>() };
+        inspect(image)
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn controlled_png(width: u32, height: u32) -> Vec<u8> {
@@ -267,23 +285,7 @@ mod tests {
                 "AppKit JPEG byte mismatch for {}",
                 path.display()
             );
-            let direct = autoreleasepool(|_| {
-                let data = CFData::from_buffer(&png);
-                let source = unsafe {
-                    CGImageSourceCreateWithData(data.as_concrete_TypeRef(), std::ptr::null())
-                };
-                assert!(!source.is_null());
-                let source = unsafe { CFType::wrap_under_create_rule(source) };
-                let image = unsafe {
-                    CGImageSourceCreateImageAtIndex(
-                        source.as_concrete_TypeRef(),
-                        0,
-                        std::ptr::null(),
-                    )
-                };
-                assert!(!image.is_null());
-                let owner = unsafe { CFType::wrap_under_create_rule(image) };
-                let image = unsafe { &*owner.as_concrete_TypeRef().cast::<CGImage>() };
+            let direct = with_fixture_image(&png, |image| {
                 (
                     encode_cgimage(image).unwrap(),
                     encode_window_cgimage(image, 0.75).unwrap(),

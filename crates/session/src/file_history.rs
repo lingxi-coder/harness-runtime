@@ -950,10 +950,29 @@ async fn files_differ(original: std::fs::File, backup: std::fs::File) -> bool {
 
 /// Serialize a [`SnapshotRecord`] as a `file-history-snapshot` JSONL side-map
 /// line (persisted to the session transcript so `/rewind` survives unwind /
-/// `--resume`). Shape mirrors claude-code `recordFileHistorySnapshot`.
+/// `--resume`). This flat form remains the default for non-CLI hosts.
 #[must_use]
 pub fn snapshot_line_json(session_id: &str, record: &SnapshotRecord) -> serde_json::Value {
-    let backups: serde_json::Map<String, serde_json::Value> = record
+    serde_json::json!({
+        "type":"file-history-snapshot","sessionId":session_id,"messageId":record.message_id.to_string(),
+        "trackedFileBackups":backup_fields(record),
+    })
+}
+
+/// Interactive and print transcripts put the checkpoint inside the snapshot
+/// field. Keep the original source authority on every nonempty backup.
+#[must_use]
+pub fn cli_snapshot_line_json(record: &SnapshotRecord, timestamp: &str) -> serde_json::Value {
+    let id = record.message_id.to_string();
+    serde_json::json!({
+        "type":"file-history-snapshot","messageId":id,
+        "snapshot":{"messageId":id,"trackedFileBackups":backup_fields(record),"timestamp":timestamp},
+        "isSnapshotUpdate":false
+    })
+}
+
+fn backup_fields(record: &SnapshotRecord) -> serde_json::Map<String, serde_json::Value> {
+    record
         .tracked_file_backups
         .iter()
         .map(|(path, b)| {
@@ -966,19 +985,14 @@ pub fn snapshot_line_json(session_id: &str, record: &SnapshotRecord) -> serde_js
                 }),
             )
         })
-        .collect();
-    serde_json::json!({
-        "type": "file-history-snapshot",
-        "sessionId": session_id,
-        "messageId": record.message_id.to_string(),
-        "trackedFileBackups": backups,
-    })
+        .collect()
 }
 
 /// Parse persisted `file-history-snapshot` rows, rejecting records without an
 /// unambiguous absolute source path before any file-history operation.
 pub fn parse_snapshot_records(content: &str) -> Result<Vec<SnapshotRecord>, String> {
     let mut out = Vec::new();
+    let mut positions = HashMap::<Uuid, usize>::new();
     // Snapshot rows are a small fraction of a long transcript: parse only the
     // lines that can be one.
     for line in crate::jsonl::reader::lines_naming_types(content, &["file-history-snapshot"]) {
@@ -993,7 +1007,18 @@ pub fn parse_snapshot_records(content: &str) -> Result<Vec<SnapshotRecord>, Stri
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or("file-history checkpoint has an invalid message ID")?;
         let mut backups = BTreeMap::new();
-        let obj = v
+        // Accept both envelopes, but never let a second map or mismatched
+        // inner ID redirect a rewind. Backup authority is checked below for both.
+        let snapshot = if let Some(inner) = v.get("snapshot") {
+            if v.get("trackedFileBackups").is_some() || inner.get("messageId") != v.get("messageId")
+            {
+                return Err("ambiguous file-history checkpoint".into());
+            }
+            inner
+        } else {
+            &v
+        };
+        let obj = snapshot
             .get("trackedFileBackups")
             .and_then(serde_json::Value::as_object)
             .ok_or("file-history checkpoint has invalid tracked files")?;
@@ -1023,10 +1048,22 @@ pub fn parse_snapshot_records(content: &str) -> Result<Vec<SnapshotRecord>, Stri
             validate_backup(path, &backup)?;
             backups.insert(path.clone(), backup);
         }
-        out.push(SnapshotRecord {
+        let record = SnapshotRecord {
             message_id,
             tracked_file_backups: backups,
-        });
+        };
+        // Only replace a checkpoint after checking every backup and its source.
+        if v.get("isSnapshotUpdate")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            if let Some(&index) = positions.get(&message_id) {
+                out[index] = record;
+                continue;
+            }
+        }
+        positions.insert(message_id, out.len());
+        out.push(record);
     }
     Ok(out)
 }
@@ -1557,6 +1594,17 @@ mod tests {
         // Persist the populated record and rebuild a FRESH history from it — the
         // exact path `rewind_from_disk` takes (parse_snapshot_records →
         // restore_from_records → rewind_files).
+        let initial = cli_snapshot_line_json(&turn_start, "2026-01-01T00:00:00.000Z");
+        let mut update = cli_snapshot_line_json(&turn_end, "2026-01-01T00:00:00.000Z");
+        update["isSnapshotUpdate"] = true.into();
+        let cli = format!("{initial}\n{update}\n");
+        let snapshots = parse_snapshot_records(&cli).unwrap();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(
+            snapshots[0].tracked_file_backups,
+            turn_end.tracked_file_backups
+        );
+        assert_eq!(checkpoint_message_ids(&cli).unwrap(), vec![msg]);
         let line = snapshot_line_json("sess-rt", &turn_end);
         let content = format!("{}\n", serde_json::to_string(&line).unwrap());
         let fresh = FileHistory::new(home, "sess-rt".into());
@@ -1760,6 +1808,38 @@ mod tests {
         assert_eq!(outcome.skipped_links, 1);
         assert_eq!(std::fs::read(&path).unwrap(), b"replacement business data");
         assert_eq!(std::fs::read(retired.join("foo")).unwrap(), b"new file");
+    }
+
+    #[test]
+    fn native_cli_checkpoint_has_nested_identity_and_keeps_authority_checks() {
+        let message_id = Uuid::new_v4();
+        let record = SnapshotRecord {
+            message_id,
+            tracked_file_backups: BTreeMap::new(),
+        };
+        let time = "2026-12-16T00:00:00.000Z";
+        let mut row = cli_snapshot_line_json(&record, time);
+        assert_eq!(
+            row.to_string(),
+            format!(
+                r#"{{"type":"file-history-snapshot","messageId":"{message_id}","snapshot":{{"messageId":"{message_id}","trackedFileBackups":{{}},"timestamp":"{time}"}},"isSnapshotUpdate":false}}"#
+            )
+        );
+        assert_eq!(
+            checkpoint_message_ids(&row.to_string()).unwrap(),
+            vec![message_id]
+        );
+        row["trackedFileBackups"] = serde_json::json!({});
+        assert!(parse_snapshot_records(&row.to_string()).is_err());
+        row.as_object_mut()
+            .unwrap()
+            .shift_remove("trackedFileBackups");
+        row["snapshot"]["messageId"] = serde_json::json!(Uuid::new_v4());
+        assert!(parse_snapshot_records(&row.to_string()).is_err());
+        row["snapshot"]["messageId"] = serde_json::json!(message_id);
+        row["snapshot"]["trackedFileBackups"] =
+            serde_json::json!({"/missing-source":{"backupFileName":null,"version":1}});
+        assert!(parse_snapshot_records(&row.to_string()).is_err());
     }
 
     #[test]

@@ -289,7 +289,7 @@ mod tests {
 
     fn ctx_with(messages: Vec<ConversationMessage>) -> ToolUseContext {
         let mut c = ToolUseContext::model_seed("x".into());
-        c.messages = messages;
+        c.messages = messages.into();
         c.assistant_message = Some(asst_calling_endconv());
         c
     }

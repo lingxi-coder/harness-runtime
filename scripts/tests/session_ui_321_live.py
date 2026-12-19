@@ -25,12 +25,14 @@ IDS = {"Alpha": "11111111-1111-4111-8111-111111111111", "Beta": "22222222-2222-4
 ANSI = re.compile(r"\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]")
 
 
-def seed(root: Path, engine: str, sessions=True):
+def seed(root: Path, engine: str, sessions=True, *, fixed_device=None):
     profile(root, engine)
     work = root / "work"
     config = root / "config"
     dotfile = config / (".claude.json" if engine == "native" else ".lingxi.json")
     dump(dotfile, {"hasCompletedOnboarding": True, "customApiKeyResponses": {"approved": [FAKE_KEY[-20:]], "rejected": []}, "projects": {str(work): {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True, "projectOnboardingSeenCount": 1}}})
+    if fixed_device:
+        dump(dotfile, {**json.loads(dotfile.read_bytes()), "userID": fixed_device})
     slug = re.sub(r"[^a-zA-Z0-9]", "-", str(work))
     project = config / "projects" / slug
     if sessions:
@@ -49,13 +51,15 @@ def seed(root: Path, engine: str, sessions=True):
 
 
 class Terminal:
-    def __init__(self, binary: Path, engine: str, root: Path, api: Loopback, cols: int, entry="--resume"):
+    def __init__(self, binary: Path, engine: str, root: Path, api: Loopback, cols: int, entry="--resume", *, args=None):
         self.root = root
         self.events = []
         self.cols = cols
         self.output = (root / "terminal.raw").open("wb")
         env = isolated_env(engine, root / "config", root / "tmp", api.base_url)
         argv = ["--bare", "--model", MODEL, "--system-prompt", "You are a deterministic local session fixture.", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", "", entry]
+        if args is not None:
+            argv = args
         dump(root / "invocation.json", {"binary": str(binary), "argv": argv, "cwd": str(root / "work"), "environment": env, "dimensions": [32, cols], "overrides_HOME": False, "inherits_credentials": False})
         self.child = pexpect.spawn(str(binary), argv, cwd=str(root / "work"), env=env, dimensions=(32, cols), timeout=15)
         self.child.logfile_read = self.output
@@ -109,6 +113,8 @@ t.write(fs.readFileSync(0),()=>{
 });
 """
         module = Path(__file__).resolve().parents[3] / "lingxi-app/apps/electron/node_modules/@xterm/xterm/lib/xterm.js"
+        if os.environ.get("LINGXI_TEST_XTERM"):
+            module = Path(os.environ["LINGXI_TEST_XTERM"]).resolve(strict=True)
         raw = (self.root / "terminal.raw").read_bytes()
         rendered = subprocess.run(["node", "-e", renderer, str(module), str(self.cols)], input=raw, capture_output=True, check=True)
         frame = json.loads(rendered.stdout)
@@ -139,7 +145,8 @@ t.write(fs.readFileSync(0),()=>{
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", choices=("native", "lingxi"), default="native")
-    parser.add_argument("--binary", type=Path, default=Path.home()/".local/share/claude/versions/2.1.321")
+    parser.add_argument("--reference-version", choices=("2.1.321", "2.1.348"), default="2.1.321")
+    parser.add_argument("--binary", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cols", type=int, default=100)
     parser.add_argument("--probe", action="store_true")
@@ -147,9 +154,15 @@ def main():
     parser.add_argument("--setup-fake-account", action="store_true")
     parser.add_argument("--query", default="Alpha")
     args = parser.parse_args()
+    args.output = args.output.resolve()
+    args.binary = (args.binary or Path.home()/".local/share/claude/versions"/args.reference_version).resolve()
     binary_hash = hashlib.sha256(args.binary.read_bytes()).hexdigest()
-    if args.engine == "native" and binary_hash != NATIVE_SHA:
-        raise SystemExit("Native binary differs from the pinned Claude Code 2.1.321 reference")
+    expected = NATIVE_SHA
+    if args.reference_version == "2.1.348":
+        baseline = Path(__file__).resolve().parents[2] / "docs/parity/headless-native-baseline-2.1.348.json"
+        expected = json.loads(baseline.read_text())["binary"]["sha256"]
+    if args.engine == "native" and binary_hash != expected:
+        raise SystemExit(f"Native binary differs from the pinned Claude Code {args.reference_version} reference")
     args.output.mkdir(parents=True, exist_ok=False)
     seeded = args.case not in ("empty-continue", "empty-resume")
     seed(args.output, args.engine, seeded)
@@ -179,7 +192,9 @@ def main():
             initial = term.read(3)
             (args.output / "initial.raw").write_bytes(initial)
             picker = term.snapshot("picker")
-            expected = "Session321 UI Alpha" if seeded else "No conversation found to continue" if case == "empty-continue" else "No conversations found in this project."
+            empty_picker = ("No sessions in this project yet" if args.reference_version == "2.1.348"
+                            else "No conversations found in this project.")
+            expected = "Session321 UI Alpha" if seeded else "No conversation found to continue" if case == "empty-continue" else empty_picker
             ready_deadline = time.monotonic() + 30
             while expected not in picker and term.child.isalive() and time.monotonic() < ready_deadline:
                 term.read(0.5)
@@ -292,7 +307,7 @@ def main():
             transcripts = list((args.output / "config/projects").rglob("*.jsonl"))
             assertions.update(exact_empty_continue_error=picker.strip() == "No conversation found to continue", no_provider_request=not api.requests, no_new_transcript=not transcripts, expected_error_exit=result["exit_code"] == 1 and not result["forced_cleanup"])
         if case == "empty-resume":
-            assertions.update(empty_picker_message="No conversations found in this project." in picker, empty_enter_keeps_picker=empty_after_enter, no_provider_request=not api.requests, no_new_transcript=not list((args.output / "config/projects").rglob("*.jsonl")), expected_cancel_status=result["exit_code"] == 1 and not result["forced_cleanup"])
+            assertions.update(empty_picker_message=empty_picker in picker, empty_enter_keeps_picker=empty_after_enter, no_provider_request=not api.requests, no_new_transcript=not list((args.output / "config/projects").rglob("*.jsonl")), expected_cancel_status=result["exit_code"] == 1 and not result["forced_cleanup"])
         result.update(engine=args.engine, binary_sha256=binary_hash, case=case, columns=args.cols, failure=failure, diagnostic_failure=diagnostic_failure, assertions=assertions, passed=failure is None and all(assertions.values()), requests=len(api.requests), refused_routes=api.refused, scope="Actual PTY process and raw keyboard input with synthetic local sessions and loopback provider; external routes refused by local proxy")
         dump(args.output / "result.json", result)
         print(json.dumps(result))

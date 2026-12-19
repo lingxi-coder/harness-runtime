@@ -60,6 +60,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufR
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+mod catalog_index;
+use catalog_index::CatalogIndex;
+
 /// Resume catalog scope, matching the native picker's current/repository/all
 /// choices. Direct `/add-dir` links are included in the first two scopes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -606,7 +609,7 @@ async fn git_worktree_paths(cwd: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-async fn transcript_windows(path: &Path) -> Option<(String, String)> {
+async fn transcript_windows(path: &Path) -> Option<(String, String, bool)> {
     let mut file = tokio::fs::File::open(path).await.ok()?;
     let metadata = file.metadata().await.ok()?;
     if !metadata.is_file() {
@@ -627,7 +630,7 @@ async fn transcript_windows(path: &Path) -> Option<(String, String)> {
     } else {
         head.clone()
     };
-    Some((head, tail))
+    Some((head, tail, read as u64 == metadata.len()))
 }
 
 fn strict_head_cwd(head: &str) -> Option<String> {
@@ -685,32 +688,45 @@ async fn bucket_transcripts_by_mtime(project_dir: &Path) -> Vec<(PathBuf, System
     files
 }
 
-/// Native Ice/NAt only invoke collision recovery when every scoped row has a
-/// verified foreign cwd. Unknown or malformed head/tail data prevents it.
-async fn buckets_are_foreign(
+#[derive(PartialEq, Eq)]
+enum BucketProbe {
+    LocalOrUnknown,
+    Foreign,
+    // A foreign head can predate a relocation outside the tail window.
+    ForeignHeadOnly,
+}
+
+/// Native Ice/NAt run collision recovery when every scoped lite row looks
+/// foreign. The lite probe alone cannot exclude a long source with a missing
+/// tail marker. Keep that bucket subject to ordinary per-file admission.
+async fn probe_buckets(
     directories: &[PathBuf],
     target_cwds: &[String],
     limit: usize,
-) -> bool {
+) -> BucketProbe {
+    let mut result = BucketProbe::Foreign;
     for directory in directories {
         let mut files = bucket_transcripts_by_mtime(directory).await;
         if limit > 0 {
             files.truncate(limit);
         }
         for (path, _) in files {
-            let Some((head, tail)) = transcript_windows(&path).await else {
-                return false;
+            let Some((head, tail, complete)) = transcript_windows(&path).await else {
+                return BucketProbe::LocalOrUnknown;
             };
-            let recorded = find_last_typed_field(&tail, "relocated", "relocatedCwd")
-                .or_else(|| strict_head_cwd(&head));
+            let relocation = find_last_typed_field(&tail, "relocated", "relocatedCwd");
+            if relocation.is_none() && !complete {
+                result = BucketProbe::ForeignHeadOnly;
+            }
+            let recorded = relocation.or_else(|| strict_head_cwd(&head));
             if recorded.is_none()
                 || transcript_matches_target_dirs(recorded.as_deref(), target_cwds)
             {
-                return false;
+                return BucketProbe::LocalOrUnknown;
             }
         }
     }
-    true
+    result
 }
 
 /// Native FAt/O0e: classify a storage directory by its newest UUID file's
@@ -736,7 +752,7 @@ async fn collision_recovery_directories(
         let Some((newest, _)) = files.first() else {
             continue;
         };
-        let Some((head, tail)) = transcript_windows(newest).await else {
+        let Some((head, tail, _)) = transcript_windows(newest).await else {
             continue;
         };
         let recorded = find_last_typed_field(&tail, "relocated", "relocatedCwd")
@@ -770,7 +786,7 @@ async fn bucket_matches_worktree_root(project_dir: &Path, root: &str) -> bool {
         {
             continue;
         }
-        let Some((head, tail)) = transcript_windows(&entry.path()).await else {
+        let Some((head, tail, _)) = transcript_windows(&entry.path()).await else {
             continue;
         };
         let recorded = find_last_typed_field(&tail, "relocated", "relocatedCwd")
@@ -867,6 +883,7 @@ struct DiscoveryDirectories {
     unfiltered_dirs: Vec<PathBuf>,
     limited_dirs: Vec<PathBuf>,
     has_aliases: bool,
+    verify_scope_before_dedup: bool,
 }
 
 fn push_project_dir(directories: &mut Vec<PathBuf>, path: PathBuf) {
@@ -927,6 +944,7 @@ async fn discover_session_directories(
     let mut unfiltered_dirs = Vec::new();
     let mut limited_dirs = Vec::new();
     let mut has_aliases = false;
+    let mut verify_scope_before_dedup = false;
     if scope == SessionDiscoveryScope::All {
         append_project_dirs_matching(&projects_root, &mut project_dirs, |_| true).await?;
         return Ok(DiscoveryDirectories {
@@ -936,6 +954,7 @@ async fn discover_session_directories(
             unfiltered_dirs,
             limited_dirs,
             has_aliases,
+            verify_scope_before_dedup,
         });
     }
 
@@ -944,12 +963,18 @@ async fn discover_session_directories(
         .iter()
         .filter(|root| canonical_cwd.starts_with(Path::new(root)))
         .max_by_key(|root| Path::new(root).components().count());
-    if scope == SessionDiscoveryScope::Current
-        && ambiguous_project_path(cwd)
-        && buckets_are_foreign(&project_dirs, &target_cwds, limit).await
-    {
-        project_dirs =
-            collision_recovery_directories(lingxi_home, cwd, &project_dirs[0], false).await;
+    if scope == SessionDiscoveryScope::Current && ambiguous_project_path(cwd) {
+        let probe = probe_buckets(&project_dirs, &target_cwds, limit).await;
+        if probe != BucketProbe::LocalOrUnknown {
+            let recovered =
+                collision_recovery_directories(lingxi_home, cwd, &project_dirs[0], false).await;
+            if probe == BucketProbe::Foreign {
+                project_dirs.clear();
+            } else {
+                verify_scope_before_dedup = true;
+            }
+            project_dirs.extend(recovered);
+        }
     }
     if scope == SessionDiscoveryScope::Repository {
         target_cwds.extend(
@@ -984,7 +1009,7 @@ async fn discover_session_directories(
                     })
                     .cloned()
                     .collect::<Vec<_>>();
-                if buckets_are_foreign(&scoped, &target_cwds, 0).await {
+                if probe_buckets(&scoped, &target_cwds, 0).await != BucketProbe::LocalOrUnknown {
                     for recovered in collision_recovery_directories(
                         lingxi_home,
                         &canonicalized_path_string(root),
@@ -1000,7 +1025,8 @@ async fn discover_session_directories(
             }
         } else {
             if ambiguous_project_path(cwd)
-                && buckets_are_foreign(&project_dirs, &[cwd.to_string()], 0).await
+                && probe_buckets(&project_dirs, &[cwd.to_string()], 0).await
+                    != BucketProbe::LocalOrUnknown
             {
                 for recovered in
                     collision_recovery_directories(lingxi_home, cwd, &current_project, false).await
@@ -1093,6 +1119,7 @@ async fn discover_session_directories(
         unfiltered_dirs,
         limited_dirs,
         has_aliases,
+        verify_scope_before_dedup,
     })
 }
 
@@ -1331,7 +1358,7 @@ impl CatalogCacheRevision {
     }
 
     fn digest(text: &str) -> [u8; 32] {
-        use sha2::{Digest, Sha256};
+        use catalog_sha2::{Digest, Sha256};
         Sha256::digest(text.as_bytes()).into()
     }
 
@@ -1388,6 +1415,7 @@ struct CatalogCacheKey {
 
 struct CatalogCacheEntry {
     revision: CatalogCacheRevision,
+    index: Option<Arc<CatalogIndex>>,
     scoped_cwd: Option<String>,
     row: Option<SessionMetadata>,
     last_access: u64,
@@ -1401,6 +1429,7 @@ struct CatalogCache {
     entries: HashMap<CatalogCacheKey, CatalogCacheEntry>,
     recency: std::collections::BTreeMap<u64, CatalogCacheKey>,
     retained_bytes: usize,
+    index_bytes: usize,
     clock: u64,
 }
 
@@ -1452,6 +1481,32 @@ impl CatalogCache {
         if let Some(entry) = self.entries.remove(key) {
             self.recency.remove(&entry.last_access);
             self.retained_bytes -= entry.retained_bytes;
+            self.index_bytes -= entry.index.as_ref().map_or(0, |index| index.bytes());
+        }
+    }
+
+    /// A directory with many large files must not evict all its warm rows
+    /// just to keep append indexes. Reclaim the oldest indexes in batches.
+    fn make_room(&mut self, incoming: usize) {
+        if self.index_bytes == 0 || self.retained_bytes + incoming <= CATALOG_CACHE_BYTES {
+            return;
+        }
+        let target = self.index_bytes / 2;
+        for key in self.recency.values() {
+            let Some(entry) = self.entries.get_mut(key) else {
+                continue;
+            };
+            if let Some(index) = entry.index.take() {
+                let bytes = index.bytes();
+                entry.retained_bytes -= bytes;
+                self.retained_bytes -= bytes;
+                self.index_bytes -= bytes;
+                if self.index_bytes <= target
+                    && self.retained_bytes + incoming <= CATALOG_CACHE_BYTES
+                {
+                    break;
+                }
+            }
         }
     }
 
@@ -1460,8 +1515,16 @@ impl CatalogCache {
         // versions until an unrelated entry-count limit is reached.
         self.remove(&key);
         entry.retained_bytes = catalog_entry_bytes(&key, &entry);
-        if entry.retained_bytes > CATALOG_CACHE_BYTES {
+        if entry.retained_bytes
+            > CATALOG_CACHE_BYTES + entry.index.as_ref().map_or(0, |index| index.bytes())
+        {
             return;
+        }
+        self.make_room(entry.retained_bytes);
+        if self.retained_bytes + entry.retained_bytes > CATALOG_CACHE_BYTES {
+            if let Some(index) = entry.index.take() {
+                entry.retained_bytes -= index.bytes();
+            }
         }
         while self.retained_bytes + entry.retained_bytes > CATALOG_CACHE_BYTES {
             let Some((_, oldest)) = self.recency.first_key_value() else {
@@ -1471,6 +1534,7 @@ impl CatalogCache {
             self.remove(&oldest);
         }
         entry.last_access = self.next_access();
+        self.index_bytes += entry.index.as_ref().map_or(0, |index| index.bytes());
         self.retained_bytes += entry.retained_bytes;
         self.recency.insert(entry.last_access, key.clone());
         self.entries.insert(key, entry);
@@ -1489,7 +1553,8 @@ fn catalog_entry_bytes(key: &CatalogCacheKey, entry: &CatalogCacheEntry) -> usiz
     let mut bytes = 2 * key_bytes
         + std::mem::size_of::<CatalogCacheEntry>()
         + 128
-        + optional_string(&entry.scoped_cwd);
+        + optional_string(&entry.scoped_cwd)
+        + entry.index.as_ref().map_or(0, |index| index.bytes());
     if let Some(row) = &entry.row {
         bytes += row.title.capacity()
             + row.path.capacity()
@@ -1504,6 +1569,25 @@ fn catalog_entry_bytes(key: &CatalogCacheKey, entry: &CatalogCacheEntry) -> usiz
 fn catalog_cache() -> &'static Mutex<CatalogCache> {
     static CACHE: OnceLock<Mutex<CatalogCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(CatalogCache::default()))
+}
+
+tokio::task_local! {
+    static SDK_DISCOVERY: ();
+}
+
+/// Resolve a print/SDK catalog without changing the process environment or
+/// exposing SDK-only rows to concurrent interactive pickers. The resolved
+/// value is part of the catalog cache key and is passed to worker tasks.
+pub async fn with_sdk_discovery<F: std::future::Future>(catalog: F) -> F::Output {
+    SDK_DISCOVERY.scope((), catalog).await
+}
+
+fn sdk_entrypoint() -> bool {
+    SDK_DISCOVERY.try_with(|_| ()).is_ok()
+        || matches!(
+            std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
+            Ok("sdk-cli" | "sdk-ts" | "sdk-py")
+        )
 }
 
 async fn collect_dir(
@@ -1525,11 +1609,7 @@ async fn collect_dir(
         }
     };
 
-    // Process-constant: SDK runtimes do not hide SDK/loop sessions from the picker.
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
 
     while let Some(entry) = entries
         .next_entry()
@@ -1584,8 +1664,8 @@ async fn collect_dir(
         let stem = stem.to_string();
 
         // Cheap first-line hide: sidechain / daemon / SDK sessions can be
-        // skipped without parsing the rest of the JSONL. Survivors still take
-        // the full `read_routed` path (custom titles live at file tail).
+        // skipped without parsing the rest of the JSONL. This guarded read
+        // also gates both unchanged-row and verified-prefix reuse.
         let path_str = path.to_str().unwrap_or("");
         let mut cache_revision = None;
         if !path_str.is_empty() {
@@ -1684,10 +1764,7 @@ async fn collect_cwd_aliases(
     candidates: &mut Vec<CatalogCandidate>,
     only_session: Option<Uuid>,
 ) {
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
     let admitted_paths: HashSet<PathBuf> = candidates
         .iter()
         .map(|candidate| candidate.path.clone())
@@ -1829,10 +1906,8 @@ fn catalog_parallelism() -> usize {
 
 /// Enrich every candidate, several at a time.
 ///
-/// Each row is an independent full parse of one transcript, so a project with
-/// many large sessions lists in roughly the time of its largest files rather
-/// than their sum. Rows and errors keep candidate order, exactly as a
-/// sequential scan would report them.
+/// Cache hits, indexed appends and full parses share one concurrency bound.
+/// Rows and errors keep candidate order, as in a sequential scan.
 async fn enrich_candidates(
     candidates: Vec<CatalogCandidate>,
     fs: &Arc<dyn FileSystem>,
@@ -1970,12 +2045,8 @@ async fn enrich_candidate(
         }
     }
 
-    // Route the file TOLERANTLY ([`read_routed`]) rather than `read_all`:
-    // besides the chain participants (`messages_in_order`, identical to what
-    // `read_all` returned) it yields the Tier-1 metadata side-maps the picker
-    // needs to surface a session's stored title — `summaries` (keyed by
-    // leafUuid), `custom_titles` + `ai_titles` (keyed by sessionId). See
-    // `LoadedTranscript`.
+    // A changed revision still needs an authorized read of the whole source.
+    // A matching prefix digest can save parsing, never grant read access.
     #[cfg(test)]
     optimization_tests::record_catalog_read(&candidate.path);
     #[cfg(test)]
@@ -2030,17 +2101,52 @@ async fn enrich_candidate(
             }
         }
     }
-    let mut scoped_cwd = None;
+    let prior = cache_slot.as_ref().and_then(|(key, revision)| {
+        catalog_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(key)
+            .filter(|previous| previous.revision.source.len < revision.source.len)
+            .and_then(|previous| previous.index.clone())
+    });
+    let cacheable = cache_slot.is_some();
+    let digest = cache_slot.as_ref().and_then(|(_, rev)| rev.complete_digest);
+    // Validate mode across the complete source, including later duplicate
+    // headers. Keep all scanning, hashing and projection on a blocking worker.
+    let parsed = tokio::task::spawn_blocking(move || {
+        let content = read.content;
+        let mode =
+            crate::jsonl::JsonlWriter::fixed_session_mode_from_source(&content, &candidate.stem)
+                .ok()?;
+        let scoped_cwd = scoped_cwd_from_source(&content);
+        let parsed = catalog_index::parse(&content, cacheable, prior.as_deref(), digest);
+        #[cfg(test)]
+        optimization_tests::record_catalog_parse(&candidate.path);
+        Some((candidate, mode, scoped_cwd, parsed))
+    })
+    .await;
+    let (candidate, mode, mut scoped_cwd, parsed) = match parsed {
+        Ok(Some(parsed)) => parsed,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        _ => {
+            *skipped_files += 1;
+            return Ok(None);
+        }
+    };
     let skipped_before = *skipped_files;
-    let result = enrich_candidate_from_content(
+    let mut result = enrich_candidate_from_loaded(
         candidate,
-        read.content,
+        mode,
+        parsed.loaded,
         current_is_sdk_entrypoint,
         target_cwds,
         &mut scoped_cwd,
         skipped_files,
-    )
-    .await?;
+    )?;
+    if let Some(row) = &mut result {
+        row.message_count += parsed.omitted_visible;
+    }
     if let Some((key, revision)) = cache_slot {
         if *skipped_files == skipped_before && revision.still_current(&key, fs).await {
             catalog_cache()
@@ -2050,6 +2156,7 @@ async fn enrich_candidate(
                     key,
                     CatalogCacheEntry {
                         revision,
+                        index: parsed.index.map(Arc::new),
                         scoped_cwd,
                         row: result.clone(),
                         last_access: 0,
@@ -2059,49 +2166,6 @@ async fn enrich_candidate(
         }
     }
     Ok(result)
-}
-
-async fn enrich_candidate_from_content(
-    candidate: CatalogCandidate,
-    content: String,
-    current_is_sdk_entrypoint: bool,
-    target_cwds: &[String],
-    scoped_cwd: &mut Option<String>,
-    skipped_files: &mut usize,
-) -> Result<Option<SessionMetadata>, LoaderError> {
-    *scoped_cwd = scoped_cwd_from_source(&content);
-    let mode = match crate::jsonl::JsonlWriter::fixed_session_mode_from_source(
-        &content,
-        &candidate.stem,
-    ) {
-        Ok(mode) => mode,
-        Err(_) => {
-            *skipped_files += 1;
-            return Ok(None);
-        }
-    };
-    // The parse is the whole cost of a row: keep it off the async workers so
-    // concurrent rows (see `enrich_candidates`) parse on separate threads.
-    #[cfg(test)]
-    optimization_tests::record_catalog_parse(&candidate.path);
-    let loaded = match tokio::task::spawn_blocking(move || route_lines(&content)).await {
-        Ok(loaded) => loaded,
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        Err(_) => {
-            *skipped_files += 1;
-            return Ok(None);
-        }
-    };
-
-    enrich_candidate_from_loaded(
-        candidate,
-        mode,
-        loaded,
-        current_is_sdk_entrypoint,
-        target_cwds,
-        scoped_cwd,
-        skipped_files,
-    )
 }
 
 fn enrich_candidate_from_loaded(
@@ -2138,12 +2202,14 @@ fn enrich_candidate_from_loaded(
 
     // The prefix check is only an early reject. A missing/partial first
     // line must not turn into an implicit allow: re-run the authoritative
-    // cwd extraction after the tolerant full parse.
+    // cwd extraction after routing all relevant records.
     let authoritative_cwd = transcript_workspace_path(&path, &loaded);
-    if !transcript_matches_target_dirs(
-        authoritative_cwd.as_deref().or(scoped_cwd.as_deref()),
-        target_cwds,
-    ) {
+    // Cache the same effective scope used for admission. A relocation can
+    // sit outside both lite windows, even on an unchanged-source cache hit.
+    if authoritative_cwd.is_some() {
+        scoped_cwd.clone_from(&authoritative_cwd);
+    }
+    if !transcript_matches_target_dirs(scoped_cwd.as_deref(), target_cwds) {
         return Ok(None);
     }
 
@@ -2328,6 +2394,28 @@ fn enrich_candidate_from_loaded(
     }))
 }
 
+fn assistant_model(message: &JsonlMessage) -> Option<&str> {
+    if message.message_type != "assistant" {
+        return None;
+    }
+    message.message.string_at("/model").filter(|value| {
+        !value.is_empty()
+            && value.len() <= 256
+            && !value.contains('\0')
+            && !(value.starts_with('<') && value.ends_with('>'))
+    })
+}
+
+fn assistant_profile(message: &JsonlMessage) -> Option<&str> {
+    if message.message_type != "assistant" {
+        return None;
+    }
+    message
+        .extra
+        .get_property("modelProfile")
+        .and_then(JsonValueView::as_str)
+}
+
 /// Recover the same last real assistant model/profile pair used by resume.
 /// Synthetic assistant rows never replace the model; an explicit profile
 /// field remains last-write-wins, including `null` clearing an older profile.
@@ -2347,32 +2435,17 @@ fn persisted_model_ref(
         if !seen.insert(message.uuid.clone()) {
             break;
         }
-        if message.message_type == "assistant" {
-            if model.is_none() {
-                model = message
-                    .message
-                    .string_at("/model")
-                    .filter(|value| {
-                        !value.is_empty()
-                            && value.len() <= 256
-                            && !value.contains('\0')
-                            && !(value.starts_with('<') && value.ends_with('>'))
-                    })
-                    .map(str::to_owned);
+        if model.is_none() {
+            model = assistant_model(message).map(str::to_owned);
+        }
+        if !profile_seen {
+            if let Some(value) = assistant_profile(message) {
+                profile = valid_provider_profile(value).then(|| value.to_owned());
+                profile_seen = true;
             }
-            if !profile_seen {
-                if let Some(value) = message
-                    .extra
-                    .get_property("modelProfile")
-                    .and_then(JsonValueView::as_str)
-                {
-                    profile = valid_provider_profile(value).then(|| value.to_owned());
-                    profile_seen = true;
-                }
-            }
-            if model.is_some() && profile_seen {
-                break;
-            }
+        }
+        if model.is_some() && profile_seen {
+            break;
         }
         let parent = reparent
             .get(message.uuid.as_str())
@@ -2406,8 +2479,8 @@ fn valid_provider_profile(value: &str) -> bool {
 
 /// Cheap first-line hide for the resume picker. Matches the first-message
 /// filters (sidechain / teamName / daemon / SDK entrypoint) when those flags
-/// are already present on line 1. Loop-session detection still needs the
-/// full parse (first genuine user prompt, not necessarily line 1).
+/// are already present on line 1. Loop detection uses the first genuine
+/// user prompt, which can occur much later in the transcript.
 fn first_line_hides_session(line1: &str, current_is_sdk_entrypoint: bool) -> bool {
     if line1.contains("\"isSidechain\":true") || line1.contains("\"isSidechain\": true") {
         return true;
@@ -2985,10 +3058,7 @@ async fn describe_session_source_inner<F: FnOnce()>(
             cache_revision: None,
             alias_capture: None,
         };
-        let current_is_sdk_entrypoint = matches!(
-            std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-            Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-        );
+        let current_is_sdk_entrypoint = sdk_entrypoint();
         let mut skipped = 0;
         let mut scoped_cwd = scoped_cwd_from_source(&content);
         let row = enrich_candidate_from_loaded(
@@ -3057,10 +3127,7 @@ pub async fn find_session_exact_raw_with_diagnostics(
         cache_revision: None,
         alias_capture: None,
     };
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
     let mut skipped_files = 0;
     let sessions = enrich_candidates(
         vec![candidate],
@@ -3168,6 +3235,7 @@ async fn list_recent_sessions_inner_with_diagnostics(
         unfiltered_dirs,
         limited_dirs,
         has_aliases,
+        verify_scope_before_dedup,
     } = discover_session_directories(lingxi_home, cwd, scope, worktree_paths, limit).await?;
     let cache_identity = fs.cache_identity();
     for project_dir in project_dirs {
@@ -3195,9 +3263,10 @@ async fn list_recent_sessions_inner_with_diagnostics(
         .map(|candidate| candidate.path.clone())
         .collect();
     collect_cwd_aliases(&cwd_aliases, fs, &mut candidates, only_session).await;
-    let candidates = if mode.is_some() {
-        // Read each source before choosing a same-UUID winner: a newer Chat
-        // copy must not hide an older Code copy (or vice versa).
+    let dedup_after_filter = mode.is_some() || verify_scope_before_dedup;
+    let candidates = if dedup_after_filter {
+        // A newer copy in a different mode or a possibly foreign bucket
+        // must not shadow a same-UUID source that actually belongs here.
         candidates.sort_by(|left, right| {
             right
                 .file_modified
@@ -3208,10 +3277,7 @@ async fn list_recent_sessions_inner_with_diagnostics(
     } else {
         deduplicate_catalog_candidates(candidates)
     };
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
     let mut rows = enrich_candidates(
         candidates,
         fs,
@@ -3228,6 +3294,8 @@ async fn list_recent_sessions_inner_with_diagnostics(
     let had_rows = !rows.is_empty();
     if let Some(mode) = mode {
         rows.retain(|row| row.mode == mode);
+    }
+    if dedup_after_filter {
         let mut stems = HashSet::new();
         rows.retain(|row| {
             row.path
@@ -7766,6 +7834,48 @@ mod tests {
         .expect("list");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].uuid, main);
+    }
+
+    #[tokio::test]
+    async fn print_discovery_is_scoped_and_does_not_poison_the_picker_cache() {
+        let (temp, home, cwd, dir) = setup();
+        let id = write_session(&dir, &cwd, "print", SystemTime::now(), false, None);
+        let path = dir.join(format!("{id}.jsonl"));
+        let mut rows = String::new();
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            if row["type"] == "user" {
+                row["entrypoint"] = json!("sdk-cli");
+            }
+            rows.push_str(&row.to_string());
+            rows.push('\n');
+        }
+        assert!(rows.contains("sdk-cli"));
+        std::fs::write(&path, rows).unwrap();
+        let fs = make_fs(temp.path());
+        let list = || {
+            list_recent_sessions_in_scope_with_mode(
+                &home,
+                &cwd,
+                SessionDiscoveryScope::Current,
+                1,
+                fs.clone(),
+                Some(SessionMode::Code),
+            )
+        };
+        let default_is_sdk = sdk_entrypoint();
+        let (headless, picker) = tokio::join!(with_sdk_discovery(list()), list());
+        assert_eq!(headless.unwrap().sessions[0].uuid, id);
+        assert_eq!(sdk_entrypoint(), default_is_sdk);
+        if !default_is_sdk {
+            for result in [picker, list().await] {
+                match result {
+                    Ok(catalog) => assert!(catalog.sessions.is_empty()),
+                    Err(LoaderError::EmptyDirectory) => {}
+                    Err(error) => panic!("unexpected catalog error: {error}"),
+                }
+            }
+        }
     }
 
     #[tokio::test]

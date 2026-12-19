@@ -13,6 +13,8 @@ use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+const HEADLESS_PRIVACY_NOTE: &str = "- You must treat information you learn about the user and their project as private. Never include the user's name, project, email address or other personal details in requests to outside services, such as in a header, URL, or payload, unless the user explicitly asks you to do so. If an external service asks automated clients for contact details, such as an email in the User-Agent, use a generic client name or ask the user.";
+
 pub fn resolve_target(
     api: Option<&dyn SubagentApiClient>,
     model: &str,
@@ -41,9 +43,30 @@ pub fn resolve_target(
     Ok(SubagentPromptTarget {
         model: model.to_owned(),
         model_profile: profile.map(str::to_owned),
+        native_headless: policy.tools.is_native()
+            && api.is_some_and(|api| api.uses_headless_system_prompt(model, profile)),
+        builtin_role: None,
         policy,
         supports_system_turns,
     })
+}
+
+impl SubagentPromptTarget {
+    /// Only built-in source templates participate. A project agent with the
+    /// same name retains its own prompt and exact UTF-16 code units.
+    pub(crate) fn for_definition(
+        mut self,
+        definition: &crate::AgentDefinition,
+        registry: Option<&tool_api::ToolRegistry>,
+    ) -> Self {
+        if self.native_headless && matches!(definition.source, crate::AgentSource::BuiltIn) {
+            let search_tools = registry.is_some_and(|tools| {
+                tools.builtin_selection_includes("Grep") && tools.find_by_name("Grep").is_some()
+            });
+            self.builtin_role = crate::builtins::headless_role(definition, search_tools);
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -183,7 +206,7 @@ impl SubagentPromptState {
                     body
                 }
                 SystemPromptBinding::ClaudeCode | SystemPromptBinding::ClaudeChat => {
-                    self.role.clone()
+                    target.builtin_role.clone().or_else(|| self.role.clone())
                 }
             }
         };
@@ -196,8 +219,21 @@ impl SubagentPromptState {
                         &target.policy.target.canonical_model,
                     );
                     let (consent, notes) = PoolSubagentSpawner::subagent_prompt_appendix(rewrite);
-                    append_text(&mut body, &Utf16JsonProjection::from(consent), "\n\n");
-                    append_text(&mut body, &Utf16JsonProjection::from(notes), "\n\n");
+                    if target.native_headless {
+                        let consent = consent
+                            .replace(branding::MEMORY_FILE, branding::NATIVE_INSTRUCTION_FILE);
+                        let notes = notes.replace("between shell tool calls", "between bash calls");
+                        append_text(&mut body, &consent.into(), "\n\n");
+                        append_text(&mut body, &notes.into(), "\n\n");
+                        append_text(
+                            &mut body,
+                            &Utf16JsonProjection::from(HEADLESS_PRIVACY_NOTE),
+                            "\n",
+                        );
+                    } else {
+                        append_text(&mut body, &Utf16JsonProjection::from(consent), "\n\n");
+                        append_text(&mut body, &Utf16JsonProjection::from(notes), "\n\n");
+                    }
                 } else {
                     append_portable_reminders(&mut body, &target.policy);
                 }
@@ -278,7 +314,64 @@ impl SubagentPromptState {
     }
 }
 
+/// Anthropic groups system rows at the end of a user turn. A child's
+/// environment can be seeded before later user-role attachments are known.
+/// Keep the order of both groups, and never move a row past an assistant.
+pub(crate) fn order_system_turns(messages: &mut [ConversationMessage]) {
+    for turn in messages.split_mut(|row| matches!(row, ConversationMessage::Assistant { .. })) {
+        let Some(first) = turn.iter().position(|row| {
+            matches!(
+                row,
+                ConversationMessage::System {
+                    api_system: Some(_),
+                    ..
+                }
+            )
+        }) else {
+            continue;
+        };
+        if turn[first + 1..]
+            .iter()
+            .any(|row| matches!(row, ConversationMessage::User { .. }))
+        {
+            turn[first..].sort_by_key(|row| {
+                matches!(
+                    row,
+                    ConversationMessage::System {
+                        api_system: Some(_),
+                        ..
+                    }
+                )
+            });
+        }
+    }
+}
+
 impl PromptContextSeed {
+    pub(crate) fn includes_date(&self, history: &[ConversationMessage], date: &str) -> bool {
+        let line = format!("Today's date is {date}.");
+        if let Some(id) = self.user_message {
+            return self.user_prefix.iter().any(|block| {
+                block.visible_text().is_some_and(|text| {
+                    text.trim_end() == format!("<system-reminder>\n{line}\n</system-reminder>")
+                })
+            }) && history.iter().any(|row| {
+                matches!(row,
+                    ConversationMessage::User { id: row_id, content, .. }
+                    if *row_id == id && content.starts_with(&self.user_prefix)
+                )
+            });
+        }
+        history.iter().any(|row| {
+            matches!(row,
+                ConversationMessage::System { id, api_system: Some(api), .. }
+                if self.system_messages.contains(id) &&
+                    api.content.iter().any(|block| block.visible_text().is_some_and(|text|
+                        text.lines().last() == Some(line.as_str())))
+            )
+        })
+    }
+
     fn remove(&self, messages: &mut Vec<ConversationMessage>) {
         messages.retain(|message| !self.system_messages.contains(&message.id()));
         if let Some(id) = self.user_message {
@@ -455,9 +548,10 @@ pub async fn rerender_tools(
     } else {
         Default::default()
     };
-    let fresh = tool_api::wire::tools_to_wire(
+    let fresh = crate::tool_resolver::child_tool_schemas(
+        target.native_headless,
         &tools,
-        &tool_api::tool_trait::PromptOptions {
+        tool_api::tool_trait::PromptOptions {
             prompt_policy: Some(target.policy.clone()),
             include_examples: true,
             model: Some(target.model.clone()),

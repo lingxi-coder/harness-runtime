@@ -310,6 +310,7 @@ fn invocation_context_for_tool(
 }
 
 struct AgentStreamAttempt {
+    native_start: Option<Utf16JsonProjection>,
     response: Option<
         Result<
             (
@@ -344,6 +345,7 @@ struct AgentStreamAttempt {
 impl AgentStreamAttempt {
     fn failed(error: LlmError, request_messages: Vec<ConversationMessage>) -> Self {
         Self {
+            native_start: None,
             response: Some(Err((Vec::new(), error))),
             assistant_rows: Vec::new(),
             ordered_rows: Vec::new(),
@@ -359,12 +361,42 @@ impl AgentStreamAttempt {
     }
 }
 
+fn memory_worker_gate<'a>(
+    ctx: &'a SubagentContext,
+    source: &str,
+) -> Option<&'a memory::agent_tools::MemoryAgentToolInvoker> {
+    if ctx.query_source_label.as_deref() != Some(source) {
+        return None;
+    }
+    ctx.tool_invoker
+        .as_ref()?
+        .as_any()
+        .downcast_ref::<memory::agent_tools::MemoryAgentToolInvoker>()
+}
+
+fn extraction_receipt(ctx: &SubagentContext) -> Option<(usize, String)> {
+    use memory::auto_memory_extract::{extraction_write_summary, FILE_EXTRACTION_QUERY_SOURCE};
+    let writes = memory_worker_gate(ctx, FILE_EXTRACTION_QUERY_SOURCE)?.completed_write_paths();
+    (!writes.is_empty()).then(|| (writes.len(), extraction_write_summary(&writes)))
+}
+
+async fn dream_file_review(ctx: &SubagentContext) -> Option<ConversationMessage> {
+    memory_worker_gate(ctx, "auto_dream")?
+        .dream_file_review()
+        .await
+}
+
 fn live_agent_tool_dispatch(ctx: &SubagentContext) -> Option<live_tools::LiveAgentToolDispatch> {
     let invoker = ctx.tool_invoker.clone()?;
+    let memory_results = ctx
+        .memory_fork_wire
+        .as_ref()
+        .and_then(|wire| wire.tool_results.clone());
     let handback = ctx.handback.clone();
     let supplied_mcp_tools = ctx.supplied_mcp_tools.clone();
     Some(std::sync::Arc::new(move |call| {
         let invoker = invoker.clone();
+        let memory_results = memory_results.clone();
         let handback = handback.clone();
         let supplied_mcp_tools = supplied_mcp_tools.clone();
         Box::pin(async move {
@@ -398,6 +430,20 @@ fn live_agent_tool_dispatch(ctx: &SubagentContext) -> Option<live_tools::LiveAge
                         std::sync::Arc::new(tool_api::tool_invoker_impl::SuppliedTool(
                             tool.clone(),
                         )),
+                    )
+                    .await
+            } else if let Some(results) = memory_results {
+                // Apply once before the streaming and completed-only paths split.
+                let result = invoker
+                    .invoke_detailed(&call.name, call.input.clone(), call.context)
+                    .await
+                    .map_err(|error| results.invocation_error(&call.name, error))?;
+                results
+                    .project(
+                        &call.name,
+                        &call.input,
+                        Some(call.provider_id.as_deref().unwrap_or(call.id.as_str())),
+                        result,
                     )
                     .await
             } else {
@@ -1109,7 +1155,32 @@ async fn append_unmatched_stream_tool_results(
     }
 }
 
+fn tool_error_content(
+    ctx: &SubagentContext,
+    name: &str,
+    error: &lingxi_core::host::tool_invoker::ToolInvokerError,
+) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
+    use lingxi_core::host::tool_invoker::ToolInvokerError;
+    if matches!(
+        ctx.query_source_label.as_deref(),
+        Some("extract_memories" | "auto_dream")
+    ) {
+        match error {
+            // The file tool performs Edit precondition checks inside call().
+            ToolInvokerError::InvalidInput(text) if name == "Edit" => {
+                return ToolInvokerError::Validation(text.clone()).model_tool_result_content();
+            }
+            ToolInvokerError::Internal(_) | ToolInvokerError::InvalidInput(_) => {
+                return error.model_facing_message();
+            }
+            _ => {}
+        }
+    }
+    error.model_tool_result_content()
+}
+
 fn live_tool_result_blocks(
+    ctx: &SubagentContext,
     name: &str,
     id: &lingxi_core::types::ToolUseId,
     provider_id: Option<&str>,
@@ -1128,7 +1199,7 @@ fn live_tool_result_blocks(
         Err(lingxi_core::host::tool_invoker::ToolInvokerError::Abort(_)) => None,
         Err(error) => Some(vec![ContentBlock::ToolResult {
             tool_use_id: id.clone(),
-            content: error.model_tool_result_content(),
+            content: tool_error_content(ctx, name, error),
             is_error: Some(true),
             provider_tool_use_id: provider_id.map(str::to_owned),
             content_blocks: None,
@@ -1159,7 +1230,8 @@ async fn publish_live_tool_completion(
         provider_id,
         ..
     } = call;
-    let Some(content) = live_tool_result_blocks(&name, &id, provider_id.as_deref(), result) else {
+    let Some(content) = live_tool_result_blocks(ctx, &name, &id, provider_id.as_deref(), result)
+    else {
         return;
     };
     let tool_use_id = id;
@@ -1278,6 +1350,7 @@ async fn accumulate_agent_stream_live(
 ) -> AgentStreamAttempt {
     use llm_runtime::stream_accumulator::{ResponseAccumulator, ResponseAccumulatorUpdate};
 
+    let mut native_start = None;
     let mut accumulator = ResponseAccumulator::default();
     let mut executor = live_tools::LiveAgentToolExecutor::new(
         lingxi_core::host::tool_use_lifecycle::max_tool_use_concurrency(),
@@ -1368,6 +1441,14 @@ async fn accumulate_agent_stream_live(
                 break;
             }
         };
+        if let HistoryEvent::NativeStreamFrame { event, .. } = &event {
+            if event.string_at("/type").as_deref() == Some("message_start") {
+                native_start = Utf16JsonProjection::parse(event.as_json_source())
+                    .ok()
+                    .and_then(|frame| frame.subprojection("/message").ok());
+            }
+            continue;
+        }
         if let HistoryEvent::MessageStart { response } | HistoryEvent::Completed { response } =
             &event
         {
@@ -1845,6 +1926,7 @@ async fn accumulate_agent_stream_live(
         partial_response = Some(accumulator.partial_snapshot());
     }
     AgentStreamAttempt {
+        native_start,
         response,
         assistant_rows,
         ordered_rows,
@@ -2728,6 +2810,7 @@ fn result_object(
 /// Build the terminal current `Completed.result` object directly in the exact
 /// JSON carrier. The text arrays and joined text retain source UTF-16 units.
 fn build_completed_result(
+    ctx: &SubagentContext,
     history: &[lingxi_core::types::ConversationMessage],
     final_assistant_blocks: &[lingxi_core::types::ContentBlock],
     stop_reason: Option<&str>,
@@ -2736,6 +2819,21 @@ fn build_completed_result(
 ) -> Utf16JsonProjection {
     let live = drop_retracted(history);
     let mut blocks = final_text_blocks(&live, final_assistant_blocks);
+    // The model can repeat the no-op sentinel even after successful writes.
+    // Match only that standalone reply. Preserve raw provider history and
+    // derive both result fields from the same receipts as the parent notice.
+    if ctx.query_source_label.as_deref()
+        == Some(memory::auto_memory_extract::FILE_EXTRACTION_QUERY_SOURCE)
+        && joined_exact_text(&blocks)
+            .display
+            .trim()
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("nothing to save")
+    {
+        if let Some((_, summary)) = extraction_receipt(ctx) {
+            blocks = vec![ExactAgentText::plain(summary)];
+        }
+    }
     if let Some(notice) = local_refusal_notice(&live, serving_model) {
         let mut units = "\u{26A0} ".encode_utf16().collect::<Vec<_>>();
         units.extend(
@@ -4224,6 +4322,15 @@ async fn run_subagent_loop(
     // because their seed is already durable and replayable.
     if ctx.resumed_history.is_none() {
         flush_transcript(transcript.as_ref(), history, &mut transcript_written).await;
+        if !ctx.agent_definition.is_fork() && ctx.agent_spawn_token.is_some() {
+            if let (Some(registry), Some(prompt)) =
+                (&ctx.task_registry, ctx.prompt_messages.first())
+            {
+                if registry.wants_native_agent_rows() {
+                    registry.publish_native_agent_row(agent_id, prompt.id(), false, None);
+                }
+            }
+        }
         for message in &ctx.prompt_messages {
             emit_message(&out_tx, agent_id, message).await;
         }
@@ -4410,7 +4517,46 @@ async fn run_subagent_loop(
         // through by exhausting `max_turns`, which needs the max-turns `Completed`.
         let mut terminated_cleanly = false;
         let mut foreground_parked = false;
+        let mut dream_review_sent = false;
+        let mut reported_write_count = 0;
         'model_turns: for turn_idx in 0..max_turns {
+            // One receipt for a whole batch, after all admitted tools settle.
+            // Never modify the inherited prompt, tool definitions or turn budget.
+            if let Some((count, summary)) = extraction_receipt(&ctx) {
+                if count > reported_write_count {
+                    reported_write_count = count;
+                    let receipt = ConversationMessage::user_meta(
+                        MessageId::new(),
+                        format!("<system-reminder>\nConfirmed memory writes in this pass: {summary}. Do not repeat completed writes. If necessary, finish updating MEMORY.md. When finished, return only this confirmed result: {summary}\n</system-reminder>"),
+                    );
+                    history.push(receipt.clone());
+                    emit_message(&out_tx, agent_id, &receipt).await;
+                }
+            }
+            if let Some(hint) =
+                memory_worker_gate(&ctx, "auto_dream").and_then(|gate| gate.dream_merge_hint())
+            {
+                history.push(hint.clone());
+                emit_message(&out_tx, agent_id, &hint).await;
+            }
+            // A stalled worker needs concrete outstanding work before the
+            // no-progress limit, even when it never reaches an end_turn.
+            if let Some(results) = ctx
+                .memory_fork_wire
+                .as_ref()
+                .and_then(|wire| wire.tool_results.as_ref())
+            {
+                if let Some(reminder) = results.take_denial_notice() {
+                    history.push(reminder.clone());
+                    emit_message(&out_tx, agent_id, &reminder).await;
+                }
+                if results.take_stalled_review() {
+                    if let Some(reminder) = dream_file_review(&ctx).await {
+                        history.push(reminder.clone());
+                        emit_message(&out_tx, agent_id, &reminder).await;
+                    }
+                }
+            }
             loop {
                 drain_peer_messages(
                     &ctx,
@@ -4658,7 +4804,13 @@ async fn run_subagent_loop(
                             model_profile.as_deref(),
                             prompt_mode,
                         )
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| error.to_string())?
+                        .for_definition(
+                            &ctx.agent_definition,
+                            ctx.prompt_state
+                                .as_ref()
+                                .and_then(|s| s.tool_registry.as_deref()),
+                        );
                         if let Some(state) = &ctx.prompt_state {
                             let rendered = state
                                 .render_for_route(&target)
@@ -4731,6 +4883,18 @@ async fn run_subagent_loop(
                     child_attachments
                         .screen(&mut model_snapshot, mod_host.as_ref(), &mod_cwd, agent_id)
                         .await;
+                    // Hooks, preloads, and fresh instructions may have added
+                    // user rows after the child's environment announcement.
+                    // Only reorder the outgoing view, never persisted history.
+                    if prompt_context.prompt_policy.as_ref().is_some_and(|policy| {
+                        use lingxi_core::host::prompt_policy::SystemPromptBinding;
+                        matches!(
+                            policy.system,
+                            SystemPromptBinding::ClaudeCode | SystemPromptBinding::ClaudeChat
+                        )
+                    }) {
+                        crate::prompt_policy::order_system_turns(&mut model_snapshot);
+                    }
                     let messages_for_api = match instruction_request_messages(
                         &model_snapshot,
                         &ctx.instruction_context,
@@ -4757,6 +4921,39 @@ async fn run_subagent_loop(
                             }
                         };
                     let call_opts = crate::api::SubagentApiCallOpts {
+                        agent_request: (ctx.agent_spawn_token.is_some()
+                            && ctx.memory_fork_wire.is_none())
+                        .then(|| {
+                            let fork = ctx.agent_definition.is_fork();
+                            let assignment = if fork {
+                                messages_for_api
+                                    .iter()
+                                    .find(|row| {
+                                        matches!(
+                                            row,
+                                            ConversationMessage::User { is_meta: false, .. }
+                                        )
+                                    })
+                                    .map(ConversationMessage::id)
+                            } else {
+                                ctx.prompt_messages.first().map(ConversationMessage::id)
+                            };
+                            let prefix_blocks = prompt_context
+                                .prompt_state
+                                .as_ref()
+                                .filter(|state| state.seeded_context.user_message == assignment)
+                                .map_or(0, |state| state.seeded_context.user_prefix.len());
+                            llm_runtime::service::AgentRequestOptions {
+                                foreground: !ctx.is_async,
+                                fork,
+                                assignment,
+                                prefix_blocks,
+                                explicit_tools: matches!(
+                                    ctx.agent_definition.tools,
+                                    crate::AgentToolPolicy::Explicit(_)
+                                ),
+                            }
+                        }),
                         wrap_up: wrap_up.clone(),
                         memory_fork_wire: ctx.memory_fork_wire.as_ref().map(|wire| {
                             crate::memory_fork::MemoryForkProjection::rebind_for_route(
@@ -4832,7 +5029,17 @@ async fn run_subagent_loop(
                                 turn_override: refusal_cascade.target_model().map(str::to_owned),
                                 ..Default::default()
                             },
-                            retry_scope.run(open_stream),
+                            llm_runtime::native_stream_capture::scope_requested(
+                                ctx.is_async
+                                    && ctx.agent_spawn_token.is_some()
+                                    && ctx
+                                        .task_registry
+                                        .as_ref()
+                                        .is_some_and(|r| r.wants_native_agent_rows())
+                                    && api_client
+                                        .uses_headless_system_prompt(&current_model, profile),
+                                retry_scope.run(open_stream),
+                            ),
                         ),
                         watchdog,
                         "opening the response stream",
@@ -5361,15 +5568,51 @@ async fn run_subagent_loop(
                         .await;
                             return;
                         }
-                        // CC 2.1.207 subagent api_error_partial recovery. Only
-                        // transient provider failures can return already-produced
-                        // prose; schema-bound runs must keep their structured contract.
-                        let salvaged = translate_response_blocks(&partial_blocks);
-                        match classify_api_termination(&e) {
-                            Some((_error_kind, api_error_text))
-                                if ctx.schema.is_none()
-                                    && !final_text_blocks(history, &salvaged).is_empty() =>
-                            {
+                        // 2.1.347 consumes a provider's HTTP 400 as one terminal
+                        // assistant error in a private memory fork. A failed
+                        // launch, local validation or cancellation must still
+                        // leave the cursor and consolidation clock retryable.
+                        let mut salvaged = translate_response_blocks(&partial_blocks);
+                        let recovered = if ctx.schema.is_some() {
+                            None
+                        } else if ctx.memory_fork_wire.is_some()
+                            && matches!(
+                                ctx.query_source_label.as_deref(),
+                                Some("extract_memories" | "auto_dream")
+                            )
+                            && !had_streamed_assistant_rows
+                            && partial_blocks.is_empty()
+                            && e.provider_error_text().is_some()
+                            && matches!(e.classification_source(), LlmError::InvalidRequest { .. })
+                            && e.http_status() == Some(400)
+                        {
+                            let mut units = "API Error: ".encode_utf16().collect::<Vec<_>>();
+                            units.extend_from_slice(&stream_error_utf16);
+                            salvaged.push(ContentBlock::TextJsUtf16 {
+                                text: String::from_utf16_lossy(&units),
+                                utf16_code_units: units,
+                                citations: None,
+                            });
+                            Some(result_object(
+                                exact_texts_of(&salvaged),
+                                Some("api_error"),
+                                None,
+                            ))
+                        } else {
+                            // Ordinary subagents can only salvage existing prose
+                            // after a classified transient provider failure.
+                            classify_api_termination(&e)
+                                .filter(|_| !final_text_blocks(history, &salvaged).is_empty())
+                                .map(|(_, text)| {
+                                    build_recovered_result(
+                                        history,
+                                        &salvaged,
+                                        &build_cutoff_note(text),
+                                    )
+                                })
+                        };
+                        match recovered {
+                            Some(mut result) => {
                                 if had_streamed_assistant_rows {
                                     if defer_local_work {
                                         accept_deferred_assistant_rows(
@@ -5390,9 +5633,6 @@ async fn run_subagent_loop(
                                     )
                                     .await;
                                 }
-                                let cutoff_note = build_cutoff_note(api_error_text);
-                                let mut result =
-                                    build_recovered_result(history, &salvaged, &cutoff_note);
                                 let handback = finalize_handback_result(&ctx, &mut result).await;
                                 if !salvaged.is_empty() {
                                     if !had_streamed_assistant_rows {
@@ -5596,6 +5836,54 @@ async fn run_subagent_loop(
                     &out_tx,
                 )
                 .await;
+                if let Some(registry) = ctx
+                    .task_registry
+                    .as_ref()
+                    .filter(|r| ctx.agent_spawn_token.is_some() && r.wants_native_agent_rows())
+                {
+                    // Use only accepted rows. A tombstone or a declined retry
+                    // must never become an SDK report or expose provider text.
+                    for row in &assistant_rows {
+                        let message = &row.accepted;
+                        let Some(block) = assistant_content(message).first() else {
+                            continue;
+                        };
+                        let units = match block {
+                            ContentBlock::Text { text, .. } => text.encode_utf16().collect(),
+                            ContentBlock::TextJsUtf16 {
+                                utf16_code_units, ..
+                            } => utf16_code_units.clone(),
+                            _ => continue,
+                        };
+                        let source = pending_attempt
+                            .native_start
+                            .as_ref()
+                            .filter(|start| {
+                                ctx.is_async && start.string_at("/id") == Some(response.id.as_str())
+                            })
+                            .and_then(|start| {
+                                let text = Utf16JsonProjection::root_string(
+                                    String::from_utf16_lossy(&units),
+                                    units,
+                                )
+                                .ok()?;
+                                let content = Utf16JsonProjection::object(vec![
+                                    ("type".into(), "text".into()),
+                                    ("text".into(), text),
+                                ])
+                                .ok()?;
+                                let mut message = start.clone();
+                                message
+                                    .set_field(
+                                        "content",
+                                        Utf16JsonProjection::array(vec![content]).ok()?,
+                                    )
+                                    .ok()?;
+                                Some(message)
+                            });
+                        registry.publish_native_agent_row(agent_id, message.id(), true, source);
+                    }
+                }
                 if let Some(content) = wake_message.take() {
                     let direction = content.to_conversation_message(MessageId::new(), false);
                     history.push(direction.clone());
@@ -5799,6 +6087,15 @@ async fn run_subagent_loop(
                         };
                         match invocation {
                             Ok(invocation) => {
+                                if let Some(wire) = &mut ctx.memory_fork_wire {
+                                    if !invocation.is_error
+                                        && matches!(name.as_str(), "Write" | "Edit")
+                                    {
+                                        crate::memory_fork::MemoryForkProjection::record_index_notices(
+                                            wire, tool_use_id.as_str(), &invocation.new_messages,
+                                        );
+                                    }
+                                }
                                 let result_blocks = (!early_tool_result_ids.contains(tool_use_id))
                                     .then(|| {
                                         successful_live_tool_result_blocks(
@@ -5935,7 +6232,7 @@ async fn run_subagent_loop(
                                 if !early_tool_result_ids.contains(tool_use_id) {
                                     tool_results.push(ContentBlock::ToolResult {
                                         tool_use_id: tool_use_id.clone(),
-                                        content: error.model_tool_result_content(),
+                                        content: tool_error_content(&ctx, name, &error),
                                         is_error: Some(true),
                                         provider_tool_use_id: provider_id.clone(),
                                         content_blocks: None,
@@ -6409,6 +6706,20 @@ async fn run_subagent_loop(
                     && !tool_uses.is_empty()
                     && structured_result.is_none();
                 if !should_continue {
+                    // Reconcile at most once, within the original turn and
+                    // cancellation budgets, after all tool calls have settled.
+                    if !dream_review_sent
+                        && tool_turn_end.is_none()
+                        && stop_reason.as_deref() == Some("end_turn")
+                        && turn_idx + 1 < max_turns
+                    {
+                        if let Some(reminder) = dream_file_review(&ctx).await {
+                            dream_review_sent = true;
+                            history.push(reminder.clone());
+                            emit_message(&out_tx, agent_id, &reminder).await;
+                            continue 'model_turns;
+                        }
+                    }
                     if tool_turn_end.is_none()
                         && !pending_peer_messages.is_empty()
                         && turn_idx + 1 < max_turns
@@ -6556,6 +6867,7 @@ async fn run_subagent_loop(
                     let mut result = match structured_result.take() {
                         Some(structured) => structured,
                         None => build_completed_result(
+                            &ctx,
                             history,
                             &assistant_blocks,
                             stop_reason.as_deref(),
@@ -6701,7 +7013,8 @@ async fn run_subagent_loop(
             // result and carry the reason alongside it, so the reason readers
             // (`tasks::handlers::local_agent::max_turns_reached_from`,
             // `fusion::panel::max_turns_exhausted_detail`) still see it.
-            let mut result = build_completed_result(history, &[], None, &model, Some(max_turns));
+            let mut result =
+                build_completed_result(&ctx, history, &[], None, &model, Some(max_turns));
             let handback = finalize_handback_result(&ctx, &mut result).await;
             foreground_parked = park_foreground_owner(
                 &ctx,
@@ -7661,12 +7974,22 @@ async fn announce_instruction_context(
     let date = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     for attachment in context_attachments(&ctx.instruction_context, &date, "session_start") {
         let id = MessageId::new();
-        let message = render_instruction_attachment(&attachment).map(|text| {
-            let units = text
-                .string_units("")
-                .expect("rendered instruction attachment is a root string");
-            ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&units), units)
-        });
+        // Keep the typed date announcement for replay and observers. On a
+        // fresh child, the environment seed already carries this exact date.
+        let seeded_date = attachment.string_at("/type") == Some("date")
+            && ctx
+                .prompt_state
+                .as_ref()
+                .is_some_and(|state| state.seeded_context.includes_date(history, &date));
+        let message = (!seeded_date)
+            .then(|| render_instruction_attachment(&attachment))
+            .flatten()
+            .map(|text| {
+                let units = text
+                    .string_units("")
+                    .expect("rendered instruction attachment is a root string");
+                ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&units), units)
+            });
         flush_transcript(transcript, history, written).await;
         if let Some(writer) = transcript {
             if *written == history.len()

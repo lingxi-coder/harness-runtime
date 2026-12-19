@@ -623,6 +623,7 @@ impl ConversationOrchestrator {
             .scope(
                 crate::request_context::physical_cache_capture()
                     .unwrap_or_else(|| self.model_runtime.prompt_cache_capture.clone())
+                    .with_session_record(self.record_cli_requests())
                     .scope(future),
             )
             .await

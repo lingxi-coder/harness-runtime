@@ -23,37 +23,25 @@ pub(crate) fn append_desktop_computer_permission_rules(
     {
         return;
     }
-    for (tool_name, enabled) in [
-        (
-            "computer",
-            integration.native_control && integration.computer_policy,
-        ),
-        ("browser", integration.browser_descriptor),
-    ] {
-        if enabled {
-            rules.push(permission::PermissionRule {
-                value: permission::PermissionRuleValue {
-                    tool_name: tool_name.into(),
-                    rule_content: None,
-                    original_rule: None,
-                },
-                behavior: permission::PermissionBehavior::Allow,
-                source: permission::PermissionRuleSource::CliArg,
-            });
-        }
-    }
+    let mut members = Vec::new();
     if integration.native_control && integration.computer_policy {
-        for name in integration.protocol_tool_names {
-            rules.push(permission::PermissionRule {
-                value: permission::PermissionRuleValue {
-                    tool_name: name,
-                    rule_content: None,
-                    original_rule: None,
-                },
-                behavior: permission::PermissionBehavior::Allow,
-                source: permission::PermissionRuleSource::CliArg,
-            });
-        }
+        members.push("computer".to_owned());
+        members.extend(integration.protocol_tool_names);
+    }
+    if integration.browser_descriptor {
+        members.push("browser".to_owned());
+        members.extend(tool_computer_use::browser_protocol_tool_names());
+    }
+    for name in members {
+        rules.push(permission::PermissionRule {
+            value: permission::PermissionRuleValue {
+                tool_name: name,
+                rule_content: None,
+                original_rule: None,
+            },
+            behavior: permission::PermissionBehavior::Allow,
+            source: permission::PermissionRuleSource::CliArg,
+        });
     }
 }
 
@@ -111,6 +99,7 @@ mod tests {
             for name in [
                 "computer",
                 "browser",
+                "mcp__claude-in-chrome__navigate",
                 "mcp__computer-use__request_access",
                 "mcp__computer-use__type",
             ] {
@@ -166,8 +155,16 @@ mod tests {
             },
             false,
         );
-        assert_eq!(rules.len(), 1);
+        let members = tool_computer_use::browser_protocol_tool_names();
+        assert!(members
+            .iter()
+            .any(|name| name == "mcp__claude-in-chrome__navigate"));
+        assert_eq!(rules.len(), 1 + members.len());
         assert_eq!(rules[0].value.tool_name, "browser");
+        assert!(rules[1..]
+            .iter()
+            .map(|rule| &rule.value.tool_name)
+            .eq(&members));
         rules.clear();
         append_desktop_computer_permission_rules(
             &mut rules,
@@ -196,6 +193,7 @@ mod tests {
             for name in [
                 "computer",
                 "browser",
+                "mcp__claude-in-chrome__navigate",
                 "mcp__computer-use__request_access",
                 "mcp__computer-use__type",
             ] {
@@ -222,6 +220,7 @@ mod tests {
                 for name in [
                     "computer",
                     "browser",
+                    "mcp__claude-in-chrome__navigate",
                     "mcp__computer-use__request_access",
                     "mcp__computer-use__type",
                 ] {
@@ -286,6 +285,7 @@ mod tests {
             for name in [
                 "computer",
                 "browser",
+                "mcp__claude-in-chrome__navigate",
                 "mcp__computer-use__request_access",
                 "mcp__computer-use__type",
             ] {

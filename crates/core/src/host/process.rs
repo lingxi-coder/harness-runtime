@@ -139,6 +139,17 @@ pub trait ProcessRunner: Send + Sync {
         Ok(output)
     }
 
+    /// Stream for a status-only consumer. Desktop runners bound line buffers,
+    /// omit captured output and treat an absent timeout as session-length.
+    /// Compatibility runners may still collect output internally.
+    async fn run_streaming_status(
+        &self,
+        cmd: &SandboxedCommand,
+        sink: std::sync::Arc<dyn ProcessStreamSink>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        self.run_streaming(cmd, sink).await
+    }
+
     /// Spawn a sandboxed command as a background process and return a
     /// handle that can later be passed to [`ProcessRunner::kill`].
     ///

@@ -899,12 +899,12 @@ impl Tool for SendMessageTool {
         DESCRIPTION.into()
     }
 
-    async fn prompt(&self, _: &PromptOptions) -> Utf16JsonProjection {
-        tool_api::send_message_contract::prompt(
-            lingxi_core::host::live_sessions::cross_session_messaging_enabled(),
-            lingxi_core::host::env::agent_swarms_enabled(),
-        )
-        .into()
+    async fn prompt(&self, options: &PromptOptions) -> Utf16JsonProjection {
+        tool_api::send_message_contract::prompt_for_options(options).into()
+    }
+
+    fn headless_validation_schema(&self, _: &Utf16JsonProjection) -> &Utf16JsonProjection {
+        tool_api::send_message_contract::headless_validation_schema()
     }
 
     fn coerce_input(&self, input: &Utf16JsonProjection) -> Option<CoercedInput> {
@@ -1305,7 +1305,7 @@ mod tests {
                 custom_system_prompt: None,
                 append_system_prompt: None,
             },
-            messages: vec![],
+            messages: Default::default(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: None,

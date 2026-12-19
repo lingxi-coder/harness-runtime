@@ -2,7 +2,7 @@
 
 use crate::desktop::{BuildError, DesktopConfig, DesktopRuntime, DesktopSessionResumeSnapshot};
 use lingxi_core::host::live_sessions::{LiveSessionDir, SharedSessionWriterLease};
-use lingxi_core::host::{FileSystem, OrchestratorHandle, OutputStream};
+use lingxi_core::host::{FileSystem, OutputStream};
 use session::jsonl::JsonlMessage;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +46,7 @@ pub struct PreparedSession {
     mounted_content: Arc<str>,
     session_id: Uuid,
     fork: bool,
+    fork_prompt: Option<Uuid>,
     messages: Vec<JsonlMessage>,
     entries: Vec<JsonlMessage>,
     preserve_boot_model: bool,
@@ -83,21 +84,22 @@ pub async fn prepare(
             config.session_transcript_path.clone(),
         ),
         SessionStart::Continue { fork } => {
-            let catalog = session::jsonl::loader::list_recent_sessions_in_scope_with_mode(
+            let lookup = session::jsonl::loader::list_recent_sessions_in_scope_with_mode(
                 &config.lingxi_home,
                 &cwd,
                 session::jsonl::loader::SessionDiscoveryScope::Current,
                 1,
                 fs.clone(),
                 config.initial_conversation_mode,
-            )
-            .await
-            .map_err(|error| match error {
-                session::jsonl::loader::LoaderError::EmptyDirectory => {
-                    "No conversation found to continue".to_owned()
-                }
-                other => other.to_string(),
-            })?;
+            );
+            let catalog = session::jsonl::loader::with_sdk_discovery(lookup)
+                .await
+                .map_err(|error| match error {
+                    session::jsonl::loader::LoaderError::EmptyDirectory => {
+                        "No conversation found to continue".to_owned()
+                    }
+                    other => other.to_string(),
+                })?;
             let selected = catalog
                 .sessions
                 .first()
@@ -268,6 +270,7 @@ pub async fn prepare(
             config.session_persistence.then(|| source_lease.clone()),
         )
     };
+    let mut fork_prompt = None;
     let (mounted_content, messages, entries, branch_authority) = if fork {
         let source_cwd = source_cwd
             .map(|path| path.to_string_lossy().into_owned())
@@ -284,9 +287,12 @@ pub async fn prepare(
             mode: config.initial_conversation_mode,
         };
         let (mounted_content, branch_authority): (Arc<str>, _) = if config.session_persistence {
-            let published = session::branch::create_branch_from_captured(options, fs.clone())
-                .await
-                .map_err(|error| format!("could not create branch: {error}"))?;
+            let prompt = Uuid::new_v4();
+            fork_prompt = Some(prompt);
+            let published =
+                session::branch::create_sdk_fork_from_captured(options, fs.clone(), prompt)
+                    .await
+                    .map_err(|error| format!("could not create branch: {error}"))?;
             (published.content.into(), Some(published.authority))
         } else {
             (
@@ -369,6 +375,7 @@ pub async fn prepare(
         mounted_content,
         session_id,
         fork,
+        fork_prompt,
         messages,
         entries,
         preserve_boot_model: config.default_model_explicit
@@ -677,6 +684,9 @@ pub(crate) async fn mount_prepared(
                 &prepared.mounted_content,
             )
             .await?;
+        if let Some(prompt) = prepared.fork_prompt {
+            runtime.orchestrator.reserve_fork_prompt(prompt).await;
+        }
         if !prepared.fork {
             orchestrator::replay_deferred_tools_after_resume(
                 &runtime.orchestrator,
@@ -761,6 +771,7 @@ pub async fn rewind_files(
 mod tests {
     use super::*;
     use lingxi_core::host::session_context::ConversationMode;
+    use lingxi_core::host::OrchestratorHandle;
     use lingxi_core::types::{utf16_json::Utf16JsonProjection, ToolUseId};
 
     #[derive(Clone, Debug, PartialEq, Eq)]

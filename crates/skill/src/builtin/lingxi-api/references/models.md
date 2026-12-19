@@ -1,47 +1,44 @@
-# Models, provider profiles and llm-client
+# Model selection, context and llm-client
 
-LingXi supports multiple provider profiles. A profile identifies the connection,
-authentication strategy and model catalog; a model name by itself is not a
-complete usable connection. Inspect the current host's model/settings entry
-when selection or authentication matters. An installed app does not imply a
-paid API account, working credentials or support for every model modality.
+Use the current session's model picker. Check the selected profile, its
+catalog, allowed models and eligible [accounts](accounts.md). A model label
+alone does not identify a route. Keep the requested provider, model and
+profile when resolving an error or selecting a helper model.
 
-Provider communication belongs to the independent `lingxi-llm-client` Rust
-library: chat, streaming, decisions, embeddings and image operations as enabled
-by the selected provider. Provider-specific file/batch/retrieval APIs can have
-different coverage. Realtime image/audio support is connector-specific. An SDK
-method existing does not make it a tool available to the model.
+## Choose a model
 
-Agent sessions, tool execution, permissions, hooks, compaction and orchestration
-belong to Harness. Host/native credential services supply credentials; App
-pages and generated Local App bundles must not embed or extract them. Bot
-sessions use their own selected settings and grants. An auth failure should be
-handled through the corresponding connection UI/flow, preserving account scope.
+- In the CLI, `/model` lists choices. Where several profiles offer the same
+  ID, use the displayed `profile/model` with `/model`. `--model` selects a
+  model for one launch.
+- The interactive CLI picker saves `model` in user settings. A qualified
+  pick also updates `recentModels` with up to eight entries, newest first.
+  A session switch can succeed even if saving fails.
+- Desktop owns its picker state. Check the existing session separately
+  from the default for a new chat, personal Bot or App Agent. Check actual
+  route support before promising Fast, reasoning effort, media or hosted
+  search. For Decision setup see [Configuration](configuration.md).
 
-For SDK code, inspect the actual Cargo dependency and feature set. Use the
-selected revision's `ChatRequest`, `RequestOptions`, response/stream types and
-provider client documentation. Do not convert LingXi integration examples into
-Anthropic SDK code because an old skill had a Claude name. Provider prices,
-quotas and model catalogs are time-sensitive; this offline guide does not
-maintain them. Use the account/provider source when the user needs current data.
+## Context and tool behavior
 
-Source anchors: llm-client `src/client/{mod,live}.rs`, `src/protocol`,
-`src/providers`; Harness `crates/runtime/src/api.rs` and model/provider commands.
+Automatic compaction uses the active route's input budget. Check the model's
+input limit, reserved output, current context usage and compaction status.
+Generic routes bound the safety buffer for small windows. Native Anthropic
+thresholds are route-specific. Avoid borrowing another provider's limits or
+disabling compaction to work around a mismatch. A summary helps continue
+work within a window. History and long-term memory have separate lifetimes.
 
-In a session, `/model` lists selectable models. `--model` sets the model for
-that launch. The choice is saved as `model` in the user `settings.json`, and
-up to eight recent choices are kept in `recentModels`, newest first. If the
-config directory cannot be found, the choice stays in the current session. A
-managed allowlist can hide models; a normal install has none, so the picker
-shows what the configured providers offer.
+Local ToolSearch selects permitted tools without switching providers.
+Generic routes receive function schemas. Anthropic-native deferred tools and
+references belong only on the matching wire route.
 
-Read the accounts topic for host-global multi-account selection. A model name
-alone is not a usable connection. Logical
-provider profile, account ID and execution binding are different identities.
-A request can select another healthy allowed account at execution/retry time;
-do not infer its route from a display name. Desktop model selection is native
-state; editing a Harness default does not update an existing session's picker.
-Local ToolSearch discovers permitted tools without changing model providers.
-Selected schemas are ordinary functions on generic routes; Anthropic-native
-references/defer_loading apply only to the effective Anthropic wire route.
-SDK support for a provider's hosted search does not mean this host exposes it.
+## SDK work
+
+`lingxi-llm-client` owns requests, streaming, provider adapters and supported
+model operations. Check `ChatRequest`, `RequestOptions` and stream/result
+types at the pinned revision. Hosted services and realtime modalities vary
+by connector. Harness owns sessions, tool execution, hooks, permissions and
+compaction. A library method alone gives no model access to a tool.
+
+Check product `apps/cli/host/src/model_selection.rs`, Harness
+`crates/command-api/src/builtins/model.rs`, `crates/compaction/src/thresholds.rs`,
+`crates/llm-runtime/src` and llm-client `src/{client,protocol,providers}`.

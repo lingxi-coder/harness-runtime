@@ -204,22 +204,37 @@ impl ConversationOrchestrator {
         &self,
         model_id: &str,
         profile: Option<&str>,
-        snapshot: &mut Vec<ConversationMessage>,
+        snapshot: &[ConversationMessage],
         staged: &[(ConversationMessage, Source)],
-    ) -> Option<PromptIngressAttachment> {
+    ) -> Option<(PromptIngressAttachment, Option<ConversationMessage>)> {
         let row =
             self.model_prompt_ingress_attachment_for_snapshot(model_id, profile, snapshot, staged)?;
-        if let Some(message) = self
+        let message = self
             .mod_prompt_attachment(
                 "model",
                 row.message.clone(),
                 serde_json::json!({"kind":"engine"}),
             )
+            .await;
+        Some((row, message))
+    }
+
+    /// Mod calls may share the same input across multiple physical requests.
+    pub(crate) async fn project_model_prompt_ingress_for_request(
+        &self,
+        model: &str,
+        profile: Option<&str>,
+        history: &mut tool_api::context::RequestHistory,
+    ) {
+        if let Some((row, projected)) = self
+            .project_model_prompt_ingress_for_snapshot(model, profile, history, &[])
             .await
         {
-            snapshot.push(message);
+            if let Some(message) = projected {
+                Arc::make_mut(history).push(message);
+            }
+            self.persist_prompt_ingress_reminder(&row).await;
         }
-        Some(row)
     }
 
     fn prompt_ingress_environment_enabled(&self) -> bool {

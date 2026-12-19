@@ -12,14 +12,16 @@ use permission::computer_access::{ComputerAccessRequest, ComputerInteraction, Re
 use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 
-static HELPERS: Lazy<Value> = Lazy::new(|| {
-    serde_json::from_str(include_str!("../fixtures/grants-2.1.325.json"))
-        .expect("pinned grant helper fixture")
+pub(super) const RESTRICTION_NOTE: &str = " Do not attempt to work around this restriction — never use scripting, automation tools, shell commands, or any other method to send clicks or keystrokes to this app.";
+
+static PERMISSIONS: Lazy<Value> = Lazy::new(|| {
+    serde_json::from_str(include_str!("../fixtures/permissions-2.1.347.json"))
+        .expect("pinned Computer Use permissions")
 });
 static LABEL: Lazy<regex::Regex> =
     Lazy::new(|| regex::Regex::new(r#"^[\p{L}\p{N}_ .&'"()+\-–—→⌘⌥⌃⇧]+$"#).unwrap());
 fn constant(name: &str) -> &'static str {
-    HELPERS["constants"][name]
+    PERMISSIONS["constants"][name]
         .as_str()
         .expect("pinned native string")
 }
@@ -32,8 +34,19 @@ fn js_space(c: char) -> bool {
 fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
-fn safe_label(s: &str) -> Option<String> {
-    let mut text = s.trim_matches(js_space).to_owned();
+fn normalized_name(s: &str) -> String {
+    // The native helper limits normalization work on untrusted application names.
+    if s.encode_utf16().take(257).count() <= 256 {
+        s.nfc().collect()
+    } else {
+        s.to_owned()
+    }
+}
+pub(super) fn folded_name(s: &str) -> String {
+    normalized_name(s).to_lowercase()
+}
+pub(super) fn safe_label(s: &str) -> Option<String> {
+    let mut text = normalized_name(s.trim_matches(js_space));
     if text.is_empty() {
         return None;
     }
@@ -48,7 +61,7 @@ fn safe_label(s: &str) -> Option<String> {
     }
     (units(&text) <= 40 && LABEL.is_match(&text)).then_some(text)
 }
-fn safe_id(s: &str) -> Option<&str> {
+pub(super) fn safe_id(s: &str) -> Option<&str> {
     (!s.is_empty()
         && units(s) <= 1024
         && !s.chars().any(|c| {
@@ -85,13 +98,49 @@ fn list_names(apps: &[Value], field: &str) -> String {
         .join(", ")
 }
 fn denied_guidance(apps: &[Value], policy: bool) -> String {
-    let names = list_names(apps, "displayName");
+    let names = apps
+        .iter()
+        .map(|app| format!("\"{}\"", app_label(app)))
+        .collect::<Vec<_>>()
+        .join(", ");
     let one = apps.len() == 1;
-    if policy {
-        format!("{names} {} blocked by policy for computer use. Requests for {} are automatically denied regardless of what the user has approved. There is no Settings override. Inform the user that you cannot access {} and suggest an alternative approach if one exists. Do not try to directly subvert this block regardless of the user's request.",if one{"is"}else{"are"},if one{"this app"}else{"these apps"},if one{"this app"}else{"these apps"})
-    } else {
-        format!("{names} {} in the user's auto-deny list (Settings → Desktop app (General) → Computer Use → Denied apps). Requests for {} are automatically denied. If you need access for this task, ask the user to remove {} from their deny list in Settings — you cannot request this through the tool.",if one{"is"}else{"are"},if one{"this app"}else{"these apps"},if one{"it"}else{"them"})
+    let verb = if one { "is" } else { "are" };
+    let subject = if one { "this app" } else { "these apps" };
+    if !policy {
+        let object = if one { "it" } else { "them" };
+        return format!("{names} {verb} in the user's auto-deny list {}Requests for {subject} are automatically denied. If you need access for this task, ask the user to remove {object} from their deny list in Settings — you cannot request this through the tool.", constant("deniedSettings"));
     }
+    let flagged = |key: &str| {
+        apps.iter()
+            .filter(|app| app[key] == true)
+            .map(|app| format!("\"{}\"", app_label(app)))
+            .collect::<Vec<_>>()
+    };
+    let keyboards = flagged("onScreenKeyboard");
+    let prompts = flagged("systemPrompts");
+    let alternative = if prompts.is_empty() {
+        " and suggest an alternative approach if one exists"
+    } else {
+        ""
+    };
+    let mut message = format!("{names} {verb} blocked by policy for computer use. Requests for {subject} are automatically denied regardless of what the user has approved. There is no Settings override. Inform the user that you cannot access {subject}{alternative}. Do not try to directly subvert this block regardless of the user's request.");
+    if !keyboards.is_empty() {
+        let (predicate, pronoun) = if keyboards.len() == 1 {
+            ("is an on-screen keyboard: its", "it")
+        } else {
+            ("are on-screen keyboards: their", "they")
+        };
+        message.push_str(&format!(" {} {predicate} keys would type into whichever app has keyboard focus, so {pronoun} can never be granted. Use type or key instead.", keyboards.join(", ")));
+    }
+    if !prompts.is_empty() {
+        let verb = if prompts.len() == 1 { "goes" } else { "go" };
+        message.push_str(&format!(
+            " {} {verb} by a system process's name or ID.{}",
+            prompts.join(", "),
+            constant("systemPrompt")
+        ));
+    }
+    message
 }
 fn not_installed_guidance(apps: &[Value], flags: bool) -> String {
     let names = list_names(apps, "requestedName");
@@ -146,7 +195,7 @@ fn distance(a: &str, b: &str, limit: usize) -> Option<usize> {
     (row[b.len()] <= limit).then_some(row[b.len()])
 }
 fn suggestions(query: &str, apps: &[AppInfo]) -> Vec<String> {
-    let query = query.to_lowercase();
+    let query = folded_name(query);
     let q = query.trim_matches(js_space);
     if units(q) < 3 {
         return vec![];
@@ -157,7 +206,7 @@ fn suggestions(query: &str, apps: &[AppInfo]) -> Vec<String> {
         .collect::<Vec<_>>();
     let mut scored = vec![];
     for (order, app) in apps.iter().enumerate() {
-        let name = app.display_name.to_lowercase();
+        let name = folded_name(&app.display_name);
         let diff = units(q).abs_diff(units(&name)).min(50) as i64;
         let score = if name.contains(q) {
             1000 - diff
@@ -238,7 +287,7 @@ fn tier_guidance(apps: &[Value]) -> String {
             .join(", ");
         let one = group.len() == 1;
         output.push(match i {
-    0=>format!("{names} {} — granted at tier \"read\" (visible in screenshots only; no clicks or typing). You can read what's on screen but cannot navigate, click, or type into {}. For browser interaction, use the Claude-in-Chrome MCP (tools named `mcp__claude-in-chrome__*`; load via ToolSearch if deferred).",if one{"is a browser"}else{"are browsers"},if one{"it"}else{"them"}),
+    0=>format!("{names} {} — granted at tier \"read\" (visible in screenshots only; no clicks or typing). You can read what's on screen but cannot navigate, click, or type into {}. {}",if one{"is a browser"}else{"are browsers"},if one{"it"}else{"them"},constant("browserHint")),
     1=>format!("{names} {} granted at tier \"read\" (visible in screenshots only; no clicks or typing). You can read what's on screen but cannot interact. Ask the user to take any actions in {} themselves.",if one{"is"}else{"are"},if one{"this app"}else{"these apps"}),
     2=>format!("{names} {} terminal or IDE capabilities — granted at tier \"click\" (visible + plain left-click only; NO typing, key presses, right-click, modifier-clicks, or drag-drop). You can click buttons and scroll output, but {} integrated terminal and editor are off-limits to keyboard input. Right-click (context-menu Paste) and dragging text onto {} require tier \"full\". For shell commands, use the Bash tool.",if one{"has"}else{"have"},if one{"its"}else{"their"},if one{"it"}else{"them"}),
     _=>format!("{names} {} the Windows desktop shell — granted at tier \"click\" (visible + plain left-click only; NO typing, key presses, right-click, modifier-clicks, or drag-drop). You can click to open folders and items, but typing is blocked: the address bar, Search box, and Run dialog hand typed text to ShellExecute. For shell commands, use the Bash tool.",if one{"is"}else{"are"})});
@@ -246,7 +295,7 @@ fn tier_guidance(apps: &[Value]) -> String {
     if output.is_empty() {
         String::new()
     } else {
-        output.join("\n\n") + constant("U")
+        output.join("\n\n") + RESTRICTION_NOTE
     }
 }
 
@@ -327,17 +376,17 @@ fn list_apps_output(
     host_id: &str,
     locale: &str,
 ) -> Value {
-    let query = input["query"].as_str().map(str::to_lowercase);
+    let query = input["query"].as_str().map(folded_name);
     let running_first = input["running_first"] != false;
     records.retain(|a| {
         let id = a["bundleId"].as_str().unwrap_or("");
         let name = a["displayName"].as_str().unwrap_or("");
-        !denied.contains(id)
+        !app_policy::user_denied(id, denied)
             && !app_policy::blocked(Some(id), name)
             && id != host_id
             && query
                 .as_ref()
-                .is_none_or(|q| id.to_lowercase().contains(q) || name.to_lowercase().contains(q))
+                .is_none_or(|q| id.to_lowercase().contains(q) || folded_name(name).contains(q))
     });
     let collator = list_collator(locale);
     records.sort_by(|a, b| {
@@ -438,6 +487,12 @@ fn add_denials(output: &mut Value, policy: &[Value], user: &[Value]) {
 }
 
 impl ComputerTool {
+    fn add_grant_host(&self, result: &mut Value) {
+        let capabilities = self.protocol_capabilities();
+        result["screenshotFiltering"] = capabilities["screenshotFiltering"].clone();
+        result["hostPlatform"] = capabilities["platform"].clone();
+    }
+
     pub(super) async fn call_grant_protocol(
         &self,
         action: &str,
@@ -521,14 +576,7 @@ impl ComputerTool {
             let policy = self.policy_snapshot()?;
             let denied = policy
                 .as_ref()
-                .map(|(_, policy)| {
-                    policy
-                        .apps
-                        .iter()
-                        .filter(|a| a.permission == "deny")
-                        .map(|a| a.bundle_id.clone())
-                        .collect::<HashSet<_>>()
-                })
+                .map(|(_, policy)| policy.denial_ids())
                 .unwrap_or_default();
             records.retain(|a| !self.is_own_app(a["bundleId"].as_str().unwrap_or("")));
             let output = list_apps_output(
@@ -657,7 +705,10 @@ impl ComputerTool {
             self.check_cancel(&ctx)?;
             self.check_policy_revision(revision.as_deref())?;
         }
-        let policy = self.policy_snapshot()?;
+        let denied_ids = self
+            .policy_snapshot()?
+            .map(|(_, policy)| policy.denial_ids())
+            .unwrap_or_default();
         let at = now_ms();
         let previous = self.protocol_records()?;
         let previous_ids = previous
@@ -678,7 +729,8 @@ impl ComputerTool {
         let mut user_denied = vec![];
         let mut missing = vec![];
         for name in requested {
-            let resolved = if cfg!(target_os = "macos") && name.to_lowercase() == "finder" {
+            let folded = folded_name(&name);
+            let resolved = if cfg!(target_os = "macos") && folded == "finder" {
                 Some(AppInfo {
                     bundle_id: "com.apple.finder".into(),
                     display_name: "Finder".into(),
@@ -691,7 +743,7 @@ impl ComputerTool {
                         let mut selected = None;
                         for app in installed
                             .iter()
-                            .filter(|a| a.display_name.to_lowercase() == name.to_lowercase())
+                            .filter(|a| folded_name(&a.display_name) == folded)
                         {
                             if selected.is_none()
                                 || system_app_ids.contains(&app.bundle_id)
@@ -726,12 +778,20 @@ impl ComputerTool {
                 .map_or(name.as_str(), |a| a.display_name.as_str());
             if self.is_own_app(id) {
                 return Ok(protocol_result::error(
-                    &constant("Xt").replace("Claude", branding::PRODUCT_NAME),
+                    &constant("selfDenied").replace("Claude", branding::PRODUCT_NAME),
                     "self_app_denied",
                 ));
             }
-            if app_policy::blocked(resolved.as_ref().map(|a| a.bundle_id.as_str()), display) {
-                policy_denied.push(json!({"requestedName":name,"displayName":display}));
+            let resolved_id = resolved.as_ref().map(|a| a.bundle_id.as_str());
+            if app_policy::blocked(resolved_id, display) {
+                let mut denial = json!({"requestedName":name,"displayName":display});
+                if app_policy::on_screen_keyboard(resolved_id, display) {
+                    denial["onScreenKeyboard"] = true.into();
+                }
+                if app_policy::system_prompt(resolved_id, display) {
+                    denial["systemPrompts"] = true.into();
+                }
+                policy_denied.push(denial);
                 continue;
             }
             let Some(app) = resolved else {
@@ -739,11 +799,7 @@ impl ComputerTool {
                     .push(json!({"requestedName":name,"didYouMean":suggestions(&name,&installed)}));
                 continue;
             };
-            if policy.as_ref().is_some_and(|(_, p)| {
-                p.apps
-                    .iter()
-                    .any(|a| a.bundle_id == app.bundle_id && a.permission == "deny")
-            }) {
+            if app_policy::user_denied(&app.bundle_id, &denied_ids) {
                 user_denied.push(json!({"requestedName":name,"displayName":app.display_name}));
                 continue;
             }
@@ -766,7 +822,7 @@ impl ComputerTool {
             if teach {
                 output["teachModeActive"] = false.into();
             }
-            output["screenshotFiltering"] = "mask".into();
+            self.add_grant_host(&mut output);
             return Ok(protocol_result::json(output));
         }
         if !teach {
@@ -806,7 +862,10 @@ impl ComputerTool {
                 protocol.warn_turn = turn;
             }
             let mut warnings = vec![];
-            for (category, key) in [("browser", "Lo"), ("terminal", "Oo")] {
+            for (category, key) in [
+                ("browser", "browserWarning"),
+                ("terminal", "terminalWarning"),
+            ] {
                 if candidates.iter().any(|(_, app, _)| {
                     app_policy::category(Some(&app.bundle_id), &app.display_name) == Some(category)
                 }) && protocol.warned.insert(category.into())
@@ -862,13 +921,16 @@ impl ComputerTool {
                         .join(", ")
                 )
             };
-            return Ok(protocol_result::error(&format!("Computer-use access to {names} can't be approved during a scheduled run. To grant it, send a message in this conversation (the approval card will appear), or add {} to the scheduled task's settings. (Retrying returns this same result.){existing}",if candidates.is_empty(){"the flag"}else{"the app"}),"unattended_no_approver"));
+            return Ok(protocol_result::error(
+                &format!("Computer-use access to {names} can't be approved during a scheduled run. {}{existing}", constant("scheduledRetry")),
+                "unattended_no_approver",
+            ));
         }
         if teach && candidates.is_empty() && skip.is_empty() {
             let mut output = json!({"granted":[],"denied":[]});
             add_denials(&mut output, &policy_denied, &user_denied);
             output["teachModeActive"] = false.into();
-            output["screenshotFiltering"] = "mask".into();
+            self.add_grant_host(&mut output);
             return Ok(protocol_result::json(output));
         }
         let needs_dialog = teach
@@ -978,7 +1040,7 @@ impl ComputerTool {
                 .teach_active
                 .into();
         }
-        output["screenshotFiltering"] = "mask".into();
+        self.add_grant_host(&mut output);
         if !teach {
             let preferred = self
                 .protocol
@@ -987,11 +1049,12 @@ impl ComputerTool {
                 .preferred_mode
                 .clone();
             if let Some(mode) = preferred {
-                output["preferredModeGuidance"] = Value::String(if mode == "background" {
-                    "The user prefers BACKGROUND control. Use the app_* tools (app_screenshot, app_click, app_type, etc.) so the user can keep working in other apps while you act on the granted ones. Only fall back to the full-screen tools (screenshot, left_click, etc.) when an app_* call returns 'unsupported' and there is no other path — and expect a separate approval dialog when you do.".into()
+                let key = if mode == "background" {
+                    "background"
                 } else {
-                    "The user prefers FULL-SCREEN control. Use screenshot, left_click, type, etc. (which take over the screen with the glow border). The app_* background tools are still available if you only need to read or make small edits without interrupting the user.".into()
-                });
+                    "fullScreen"
+                };
+                output["preferredModeGuidance"] = constant(key).into();
             }
         }
         if !teach {
@@ -1233,6 +1296,14 @@ mod tests {
         assert_eq!(data["granted"], json!([]));
         assert_eq!(data["denied"], json!([]));
         assert_eq!(
+            data["screenshotFiltering"],
+            tool.protocol_capabilities()["screenshotFiltering"]
+        );
+        assert_eq!(
+            data["hostPlatform"],
+            tool.protocol_capabilities()["platform"]
+        );
+        assert_eq!(
             data["notInstalled"]["apps"][0]["requestedName"],
             "Uninstalled"
         );
@@ -1309,6 +1380,10 @@ mod tests {
             .await
             .unwrap();
         assert!(warning.is_error);
+        assert_eq!(
+            super::super::test_model_text(warning.model_content.as_ref()),
+            Some(constant("browserWarning"))
+        );
         assert!(tool.state.lock().unwrap().allowed_apps.is_empty());
         let allowed = tool
             .call_grant_protocol(
@@ -1321,6 +1396,65 @@ mod tests {
             .unwrap();
         assert!(!allowed.is_error);
         assert_eq!(model_json(&allowed)["granted"][0]["tier"], "read");
+        let data = model_json(&allowed);
+        assert!(data["tierGuidance"].as_str().unwrap().ends_with(&format!(
+            "{}{}",
+            constant("browserHint"),
+            RESTRICTION_NOTE
+        )));
+        assert_eq!(
+            data["hostPlatform"],
+            tool.protocol_capabilities()["platform"]
+        );
+        assert_eq!(
+            data["screenshotFiltering"],
+            tool.protocol_capabilities()["screenshotFiltering"]
+        );
+    }
+
+    #[tokio::test]
+    async fn system_prompts_and_screen_keyboards_are_denied_before_app_selection() {
+        let tool = catalogue_tool(std::sync::Arc::new(super::super::AutoGrantResolver));
+        let result = tool
+            .call_grant_protocol(
+                "request_access",
+                super::super::test_projection(
+                    &json!({"reason":"inspect","apps":["On-Screen Keyboard","SecurityAgent"]}),
+                ),
+                super::super::execution_tests::ctx(),
+                tool_api::test_support::fresh_tx(),
+            )
+            .await
+            .unwrap();
+        let data = model_json(&result);
+        assert_eq!(data["granted"], json!([]));
+        assert_eq!(data["policyDenied"]["apps"][0]["onScreenKeyboard"], true);
+        assert_eq!(data["policyDenied"]["apps"][1]["systemPrompts"], true);
+        let guidance = data["policyDenied"]["guidance"].as_str().unwrap();
+        assert!(guidance.contains("is an on-screen keyboard: its keys would type into"));
+        assert!(guidance.ends_with(constant("systemPrompt")));
+        assert!(data.get("notInstalled").is_none());
+    }
+
+    #[test]
+    fn application_names_use_normalized_display_text_but_keep_original_ids() {
+        let records = vec![
+            json!({"bundleId":"example.e\u{301}","displayName":"Cafe\u{301}","isRunning":true}),
+        ];
+        let result = list_apps_output(
+            records,
+            &json!({"query":"CAFÉ"}),
+            &HashSet::new(),
+            "host",
+            "en-US",
+        );
+        assert_eq!(
+            result,
+            json!({"apps":[{"bundleId":"example.e\u{301}","displayName":"Café","isRunning":true}]})
+        );
+        let guidance = denied_guidance(&[json!({"displayName":"<unsafe>"})], false);
+        assert!(guidance.starts_with("\"(name withheld)\" is in the user's auto-deny list "));
+        assert!(!guidance.contains("<unsafe>"));
     }
     #[tokio::test]
     async fn unavailable_approval_handler_uses_native_error_without_a_grant() {
@@ -1512,8 +1646,11 @@ mod tests {
         assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
     #[test]
-    fn native_325_permission_helpers_match_source_replay() {
-        for case in HELPERS["windowLocations"].as_array().unwrap() {
+    fn permission_helpers_match_legacy_vectors_with_347_guidance() {
+        let helpers: Value =
+            serde_json::from_str(include_str!("../fixtures/grants-2.1.325.json")).unwrap();
+        assert_eq!(RESTRICTION_NOTE, constant("restriction"));
+        for case in helpers["windowLocations"].as_array().unwrap() {
             let displays = case["displays"]
                 .as_array()
                 .unwrap()
@@ -1535,7 +1672,7 @@ mod tests {
                 case["expected"]
             );
         }
-        for case in HELPERS["listApps"].as_array().unwrap() {
+        for case in helpers["listApps"].as_array().unwrap() {
             let actual = list_apps_output(
                 case["apps"].as_array().unwrap().clone(),
                 &case["input"],
@@ -1549,15 +1686,20 @@ mod tests {
                 case["expectedModelText"].as_str().unwrap()
             );
         }
-        for case in HELPERS["labels"].as_array().unwrap() {
+        for case in helpers["labels"].as_array().unwrap() {
+            let expected = if case["input"] == "e\u{301}" {
+                json!("é")
+            } else {
+                case["expected"].clone()
+            };
             assert_eq!(
                 safe_label(case["input"].as_str().unwrap())
                     .map(Value::String)
                     .unwrap_or(Value::Null),
-                case["expected"]
+                expected
             );
         }
-        for case in HELPERS["ids"].as_array().unwrap() {
+        for case in helpers["ids"].as_array().unwrap() {
             assert_eq!(
                 safe_id(case["input"].as_str().unwrap())
                     .map(|s| Value::String(s.into()))
@@ -1565,19 +1707,25 @@ mod tests {
                 case["expected"]
             );
         }
-        for case in HELPERS["tierGuidance"].as_array().unwrap() {
-            assert_eq!(
-                tier_guidance(case["input"].as_array().unwrap()),
-                case["expected"].as_str().unwrap()
-            );
+        for case in helpers["tierGuidance"].as_array().unwrap() {
+            let expected = case["expected"].as_str().unwrap()
+                .replace(helpers["constants"]["U"].as_str().unwrap(), constant("restriction"))
+                .replace("For browser interaction, use the Claude-in-Chrome MCP (tools named `mcp__claude-in-chrome__*`; load via ToolSearch if deferred).", constant("browserHint"));
+            assert_eq!(tier_guidance(case["input"].as_array().unwrap()), expected);
         }
-        for case in HELPERS["denialGuidance"].as_array().unwrap() {
+        for case in helpers["denialGuidance"].as_array().unwrap() {
             let apps = case["apps"].as_array().unwrap();
             if let Some(expected) = case["policyDenied"].as_str() {
                 assert_eq!(denied_guidance(apps, true), expected);
             }
             if let Some(expected) = case["userDenied"].as_str() {
-                assert_eq!(denied_guidance(apps, false), expected);
+                assert_eq!(
+                    denied_guidance(apps, false),
+                    expected.replace(
+                        "(Settings → Desktop app (General) → Computer Use → Denied apps). ",
+                        constant("deniedSettings")
+                    )
+                );
             }
             if let Some(expected) = case["notInstalled"].as_str() {
                 assert_eq!(
@@ -1586,7 +1734,7 @@ mod tests {
                 );
             }
         }
-        for case in HELPERS["suggestions"].as_array().unwrap() {
+        for case in helpers["suggestions"].as_array().unwrap() {
             let installed = case["installed"]
                 .as_array()
                 .unwrap()

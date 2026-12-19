@@ -393,7 +393,14 @@ pub(crate) fn validate_tool_schema_projected(
     tool: &dyn Tool,
     input: &Utf16JsonProjection,
 ) -> Result<(), NativeSchemaError> {
-    let schema = tool.input_validation_schema();
+    validate_tool_schema_against(tool, input, tool.input_validation_schema())
+}
+
+pub(crate) fn validate_tool_schema_against(
+    tool: &dyn Tool,
+    input: &Utf16JsonProjection,
+    schema: &Utf16JsonProjection,
+) -> Result<(), NativeSchemaError> {
     let parsed = tool.parse_native_input(input);
     if let Some(Err(error)) = &parsed {
         return Err(NativeSchemaError {

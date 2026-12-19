@@ -50,8 +50,10 @@ impl sidequery::SideQueryClient for NoopSideQuery {
     }
 }
 
-fn orch_with_memdir(memdir: &std::path::Path) -> ConversationOrchestrator {
-    let prefetch = memory::prefetch::MemoryPrefetch::new(
+pub(super) fn test_memory_prefetch(
+    memdir: &std::path::Path,
+) -> Arc<memory::prefetch::MemoryPrefetch> {
+    Arc::new(memory::prefetch::MemoryPrefetch::new(
         Arc::new(memory::selector::MemorySelector::new(Arc::new(
             NoopSideQuery,
         ))),
@@ -61,7 +63,10 @@ fn orch_with_memdir(memdir: &std::path::Path) -> ConversationOrchestrator {
             session_memdir: memdir.join("session-memory"),
             team_memdir: None,
         },
-    );
+    ))
+}
+
+fn orch_with_memdir(memdir: &std::path::Path) -> ConversationOrchestrator {
     ConversationOrchestrator::new(
         OrchestratorConfig::default(),
         Arc::new(MockApiClient::new(vec![])),
@@ -72,7 +77,72 @@ fn orch_with_memdir(memdir: &std::path::Path) -> ConversationOrchestrator {
         Arc::new(StaticMemoryProvider::with_files(vec![])),
         PathBuf::from("/work/repo"),
     )
-    .with_memory_prefetch(Arc::new(prefetch))
+    .with_memory_prefetch(test_memory_prefetch(memdir))
+}
+
+#[tokio::test]
+async fn native_memory_347_eager_index_matches_full_reminders() {
+    use lingxi_core::host::instruction_announcements::{
+        instructions_delta, render_instruction_attachment,
+    };
+    use lingxi_core::types::utf16_json::Utf16JsonProjection;
+    use sha2::{Digest, Sha256};
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/memory_347.json"
+    ))
+    .unwrap();
+    let corpus = Utf16JsonProjection::parse(include_str!(
+        "../../../../memory/tests/fixtures/memory_storage_2_1_319.json"
+    ))
+    .unwrap();
+    let temp = TempDir::new().unwrap();
+    let index = temp.path().join("MEMORY.md");
+    let target = format!("{}/MEMORY.md", fixture["canonical"].as_str().unwrap());
+    for row in fixture["indices"].as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        let source = &row["source"];
+        let input = if let Some(group) = source["group"].as_str() {
+            let pointer = format!("/{group}/{}", source["i"]);
+            assert_eq!(corpus.string_at(&format!("{pointer}/name")), Some(name));
+            corpus
+                .string_at(&format!("{pointer}/input"))
+                .unwrap()
+                .to_owned()
+        } else if let Some(size) = source["size"].as_u64() {
+            "x".repeat(size as usize)
+        } else {
+            source["text"].as_str().unwrap().to_owned()
+        };
+        std::fs::write(&index, input).unwrap();
+        let orch = orch_with_memdir(temp.path());
+        let context = orch.instruction_context_snapshot().await;
+        assert_eq!(context.auto_memory_directory.as_deref(), Some(temp.path()));
+        let files = context.eager_instructions.as_deref().unwrap();
+        let delta = instructions_delta(files, None, None);
+        let inline = context
+            .user_context_utf8("instructions")
+            .unwrap_or_default();
+        let expected = &row["expected"];
+        if expected.is_null() {
+            assert!(delta.is_none() && inline.is_empty(), "{name}");
+            continue;
+        }
+        let reminder = render_instruction_attachment(&delta.unwrap()).unwrap();
+        let text = reminder.string_at("").unwrap();
+        assert_eq!(
+            text,
+            format!("<system-reminder>\n{inline}\n</system-reminder>"),
+            "{name}"
+        );
+        let portable = text.replace(index.to_str().unwrap(), &target);
+        assert_eq!(portable.len(), expected["bytes"], "{name}");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(portable.as_bytes())),
+            expected["sha256"],
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]

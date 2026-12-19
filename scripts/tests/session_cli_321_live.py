@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run real isolated Claude Code 2.1.321 and LingXi CLI session probes.
+"""Run real isolated Claude Code 2.1.321 or 2.1.348 and LingXi CLI session probes.
 
 The provider is a loopback HTTP/SSE server with scripted responses. All
 configuration and transcripts belong to the requested output directory.
@@ -27,6 +27,8 @@ FAKE_KEY = "sk-ant-api03-fake-local-session-321-only"
 MODEL = "claude-sonnet-4-6"
 SESSION = "11111111-1111-4111-8111-111111111111"
 SECOND = "22222222-2222-4222-8222-222222222222"
+FORK_ID = "55555555-5555-4555-8555-555555555555"
+FIXTURE_DEVICE_ID = hashlib.sha256(b"isolated-session-test-device").hexdigest()
 MISSING = "77777777-7777-4777-8777-777777777777"
 
 
@@ -54,6 +56,8 @@ class Loopback:
         self.requests: list[dict] = []
         self.refused: list[str] = []
         self.message_count = 0
+        self.title_count = 0
+        self.before_read_block = None
         self.lock = threading.Lock()
         owner = self
 
@@ -87,22 +91,30 @@ class Loopback:
                 body = json.loads(raw)
                 with owner.lock:
                     ordinal = len(owner.requests) + 1
-                    owner.requests.append({"path": self.path, "body": body})
+                    owner.requests.append({"path": self.path, "body": body,
+                                           "betas": self.headers.get("anthropic-beta", "")})
                     (owner.root / f"request-{ordinal:03}.json").write_bytes(raw)
                     dump(owner.root / "requests.json", owner.requests)
                 if "count_tokens" in route:
                     self.respond_json(200, {"input_tokens": 2500})
                     return
+                title = "title" in body.get("output_config", {}).get("format", {}).get("schema", {}).get("properties", {})
                 with owner.lock:
-                    owner.message_count += 1
-                    message_id = f"msg_live_{owner.message_count}"
+                    if title:
+                        owner.title_count += 1
+                        message_id = f"msg_title_{owner.title_count}"
+                    else:
+                        owner.message_count += 1
+                        message_id = f"msg_live_{owner.message_count}"
                 messages = body.get("messages", [])
                 last = text_content(messages[-1].get("content", [])) if messages else ""
                 joined = json.dumps(messages)
                 tool_names = [tool.get("name") for tool in body.get("tools", [])]
                 use_tool = "SESSION_TOOL_SEED" in last and "Read" in tool_names and "toolu_live_read" not in joined
                 summary = "CRITICAL: Respond with TEXT ONLY." in joined
-                if summary:
+                if title:
+                    content, stop = [{"type": "text", "text": '{"title":"Local session"}'}], "end_turn"
+                elif summary:
                     content, stop = [{"type": "text", "text": "<analysis>Local scripted summary.</analysis>\n\n<summary>SESSION_COMPACT_RETAINED_MARKER_321</summary>"}], "end_turn"
                 elif use_tool:
                     content = [{"type": "tool_use", "id": "toolu_live_read", "name": "Read", "input": {"file_path": str(owner.work / "marker.txt")}}]
@@ -128,6 +140,13 @@ class Loopback:
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
+                if use_tool and owner.before_read_block is not None:
+                    # Let the client handle message_start before releasing Read.
+                    # Keep every SSE byte identical to the uncoordinated run.
+                    first, boundary, raw = raw.partition(b"\n\n")
+                    self.wfile.write(first + boundary)
+                    self.wfile.flush()
+                    owner.before_read_block(body)
                 self.wfile.write(raw)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -152,13 +171,21 @@ def isolated_env(engine: str, config: Path, tmp: Path, base_url: str) -> dict[st
     env = {"PATH": os.defpath, "TMPDIR": str(tmp), "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "CLAUDE_CONFIG_DIR" if engine == "native" else "LINGXI_CONFIG_DIR": str(config), "ANTHROPIC_API_KEY": FAKE_KEY, "ANTHROPIC_BASE_URL": base_url, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1", "DO_NOT_TRACK": "1", "HTTP_PROXY": base_url, "HTTPS_PROXY": base_url, "ALL_PROXY": base_url, "NO_PROXY": "127.0.0.1,localhost"}
     if engine == "lingxi":
         env["LINGXI_API_BASE_URL"] = base_url
+        env["LINGXI_NATIVE_ANTHROPIC_ENDPOINT"] = base_url
+        env["LINGXI_DATA_DIR"] = str(config)
+        # The CLI only admits a disposable credential store inside TMPDIR.
+        # Both paths must remain absolute after the child changes directory.
+        env["TMPDIR"] = str(config.parent)
     return env
 
 
-def profile(root: Path, engine: str):
+def profile(root: Path, engine: str, *, fixed_identities=False):
     for name in ("config", "tmp", "work", "captures"):
         (root / name).mkdir(parents=True, exist_ok=True)
-    (root / "config" / (".claude.json" if engine == "native" else ".lingxi.json")).write_text(json.dumps({"hasCompletedOnboarding": True}))
+    settings = {"hasCompletedOnboarding": True}
+    if fixed_identities:
+        settings["userID"] = FIXTURE_DEVICE_ID
+    (root / "config" / (".claude.json" if engine == "native" else ".lingxi.json")).write_text(json.dumps(settings))
     (root / "work" / "marker.txt").write_text("SESSION_TOOL_FILE_MARKER_321\n")
 
 
@@ -187,12 +214,12 @@ def snapshot_requests(api: Loopback, begin: int, capture: Path):
 
 
 def setup_lingxi_account(binary: Path, root: Path, api: Loopback, timeout=30, capture_name="account-setup"):
-    """Use the supported account CLI, dummy stdin key, and owned hashed scope."""
+    """Use the supported account CLI, dummy stdin key, and temporary store."""
     target = root / "captures" / capture_name
     target.mkdir()
     command = [str(binary), "--bare", "provider", "accounts", "add", "anthropic", "--name", "SESSION_QA_LOOPBACK_ONLY_321", "--execution-binding", "anthropic", "--api-key-stdin", "--json"]
     env = isolated_env("lingxi", root / "config", root / "tmp", api.base_url)
-    dump(target / "invocation.json", {"argv": command, "cwd": str(root / "work"), "environment": env, "stdin": "fixed synthetic API key only", "scope": "owned nondefault LINGXI_CONFIG_DIR; Broker service names are path-hashed"})
+    dump(target / "invocation.json", {"argv": command, "cwd": str(root / "work"), "environment": env, "stdin": "fixed synthetic API key only", "scope": "owned LINGXI_CONFIG_DIR inside the fixture TMPDIR"})
     process = subprocess.run(command, cwd=root / "work", env=env, input=(FAKE_KEY + "\n").encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     (target / "stdout.json").write_bytes(process.stdout)
     (target / "stderr.txt").write_bytes(process.stderr)
@@ -226,13 +253,13 @@ def remove_lingxi_account(binary: Path, root: Path, api: Loopback, account_id: s
     return result
 
 
-def run_process(binary: Path, engine: str, root: Path, api: Loopback, name: str, flags: list[str], prompt: str | None, tools="", timeout=30, stdin_data: bytes | None = None, output_format="stream-json", verbose=True):
+def run_process(binary: Path, engine: str, root: Path, api: Loopback, name: str, flags: list[str], prompt: str | None, tools="", timeout=30, stdin_data: bytes | None = None, output_format="stream-json", verbose=True, *, allow_tools=True):
     capture = root / "captures" / name
     capture.mkdir()
-    argv = [str(binary), "--bare", "--print", "--output-format", output_format, *(["--verbose"] if verbose else []), "--model", MODEL, "--system-prompt", "You are a deterministic local session fixture.", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", tools, *flags]
+    argv = [str(binary), "--bare", "--print", "--output-format", output_format, *(["--verbose"] if verbose else []), "--model", MODEL, "--permission-mode", "default", "--system-prompt", "You are a deterministic local session fixture.", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", tools, *flags]
     if prompt is not None:
         argv.append(prompt)
-    if tools:
+    if tools and allow_tools:
         argv.extend(["--allowedTools", tools])
     env = isolated_env(engine, root / "config", root / "tmp", api.base_url)
     dump(capture / "invocation.json", {"argv": argv, "cwd": str(root / "work"), "environment": env, "inherits_credentials": False, "overrides_HOME": False})
@@ -407,7 +434,7 @@ def run_compact_stream(binary: Path, engine: str, root: Path, api: Loopback, tim
     sid = "33333333-3333-4333-8333-333333333333"
     target = root / "captures" / "compact-stream"
     target.mkdir()
-    command = [str(binary), "--bare", "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", MODEL, "--session-id", sid, "--system-prompt", "You are a deterministic local session fixture.", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", ""]
+    command = [str(binary), "--bare", "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", MODEL, "--permission-mode", "default", "--session-id", sid, "--system-prompt", "You are a deterministic local session fixture.", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", ""]
     env = isolated_env(engine, root / "config", root / "tmp", api.base_url)
     dump(target / "invocation.json", {"argv": command, "cwd": str(root / "work"), "environment": env})
     process = subprocess.Popen(command, cwd=root / "work", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
@@ -470,8 +497,8 @@ def run_compact_stream(binary: Path, engine: str, root: Path, api: Loopback, tim
     return result
 
 
-def run_engine(binary: Path, engine: str, root: Path, timeout: int, setup_fake_account=False):
-    profile(root, engine)
+def run_engine(binary: Path, engine: str, root: Path, timeout: int, setup_fake_account=False, *, fixed_identities=False):
+    profile(root, engine, fixed_identities=fixed_identities)
     outcomes = []
     account, report = None, None
     with Loopback(root / "provider", root / "work") as api:
@@ -504,7 +531,12 @@ def run_engine(binary: Path, engine: str, root: Path, timeout: int, setup_fake_a
             body = request_with(requests, "SESSION_CONTINUE")
             result["history_contains_resume"] = body is not None and "SESSION_RESUME_UUID" in json.dumps(body["messages"])
             before = source.read_bytes()
-            result, requests = run("fork", ["--resume", SESSION, "--fork-session"], "SESSION_FORK")
+            fork_flags = ["--resume", SESSION, "--fork-session"]
+            if fixed_identities:
+                fork_flags.extend(["--session-id", FORK_ID])
+            result, requests = run("fork", fork_flags, "SESSION_FORK")
+            if fixed_identities:
+                result["requested_fork_id"] = result["session_ids"] == [FORK_ID]
             result["new_session_id"] = bool(result["session_ids"]) and all(sid != SESSION for sid in result["session_ids"])
             result["source_unchanged"] = source.read_bytes() == before
             body = request_with(requests, "SESSION_FORK")
@@ -577,16 +609,32 @@ def run_engine(binary: Path, engine: str, root: Path, timeout: int, setup_fake_a
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", type=Path, default=Path.home() / ".local/share/claude/versions/2.1.321")
+    parser.add_argument("--reference-version", choices=("2.1.321", "2.1.348"), default="2.1.321")
+    parser.add_argument("--native", type=Path)
     parser.add_argument("--lingxi", type=Path, default=Path("/Users/luolingfeng/lingxi/lingxi-app/target/debug/lingxi-cli"))
     parser.add_argument("--engine", choices=("native", "lingxi", "both"), default="both")
     parser.add_argument("--suite", choices=("sessions", "errors", "error-formats"), default="sessions")
-    parser.add_argument("--setup-fake-account", action="store_true", help="Create then remove one dummy-key account through the signed CLI in this owned config scope")
+    parser.add_argument("--setup-fake-account", action="store_true", help="Create then remove one dummy-key account through the CLI in this temporary config scope")
+    parser.add_argument("--fixed-identities", action="store_true",
+                        help="Seed the same synthetic device ID and supply an explicit fork UUID before each run.")
+    parser.add_argument("--same-paths", action="store_true",
+                        help="Run both session lanes at identical absolute paths, archiving each fresh root on exit.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=30)
     args = parser.parse_args()
+    if args.fixed_identities and not args.same_paths:
+        parser.error("--fixed-identities requires --same-paths")
+    if args.same_paths and (args.engine != "both" or args.suite != "sessions"):
+        parser.error("--same-paths requires --suite sessions --engine both")
+    args.output = args.output.resolve()
+    args.lingxi = args.lingxi.resolve()
+    args.native = (args.native or Path.home() / ".local/share/claude/versions" / args.reference_version).resolve()
+    expected_sha = NATIVE_SHA
+    if args.reference_version == "2.1.348":
+        baseline = Path(__file__).resolve().parents[2] / "docs/parity/headless-native-baseline-2.1.348.json"
+        expected_sha = json.loads(baseline.read_text())["binary"]["sha256"]
     assert not args.output.exists(), "Select a new evidence directory"
-    assert hashlib.sha256(args.native.read_bytes()).hexdigest() == NATIVE_SHA, "Native binary identity changed"
+    assert hashlib.sha256(args.native.read_bytes()).hexdigest() == expected_sha, "Native binary identity changed"
     args.output.mkdir(parents=True)
     reports = []
     engines = ["native", "lingxi"] if args.engine == "both" else [args.engine]
@@ -597,9 +645,17 @@ def main():
         elif args.suite == "error-formats":
             reports.append(run_error_format_engine(binary, engine, args.output / engine, args.timeout))
         else:
-            reports.append(run_engine(binary, engine, args.output / engine, args.timeout, args.setup_fake_account))
+            # Disk paths are visible in Read inputs and summary text. Reuse
+            # the path while giving each process a fresh, empty filesystem.
+            root = args.output / ("active" if args.same_paths else engine)
+            root.mkdir()
+            report = run_engine(binary, engine, root, args.timeout, args.setup_fake_account,
+                                fixed_identities=args.fixed_identities)
+            if args.same_paths:
+                root.rename(args.output / engine)
+            reports.append(report)
     comparison = compare_error_bytes(args.output, reports) if args.suite in ("errors", "error-formats") else None
-    dump(args.output / "report.json", {"version": "2.1.321", "suite": args.suite, "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "native_sha256": NATIVE_SHA, "binary_hashes": {engine: hashlib.sha256((args.native if engine == "native" else args.lingxi).read_bytes()).hexdigest() for engine in engines}, "reports": reports, "error_byte_comparison": comparison, "scope": "Real CLI process and owned local filesystem with loopback scripted model. Semantic session assertions plus exact error stderr comparisons; no full request/terminal byte equivalence, UI, live model or remote storage claim."})
+    dump(args.output / "report.json", {"version": args.reference_version, "suite": args.suite, "same_paths": args.same_paths, "fixed_identities": args.fixed_identities, "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "native_sha256": expected_sha, "binary_hashes": {engine: hashlib.sha256((args.native if engine == "native" else args.lingxi).read_bytes()).hexdigest() for engine in engines}, "reports": reports, "error_byte_comparison": comparison, "scope": "Real CLI process and owned local filesystem with loopback scripted model. Semantic session assertions plus exact error stderr comparisons; no full request/terminal byte equivalence, UI, live model or remote storage claim."})
     raise SystemExit(0 if all(report["passed"] for report in reports) and (comparison is None or comparison["parity_passed"]) else 1)
 
 

@@ -621,7 +621,7 @@ pub(crate) const AGENT_MODEL_PARAM_DESCRIPTION: &str = "Optional catalog model I
 const AGENT_MODEL_PROFILE_PARAM_DESCRIPTION: &str = "Optional configured provider profile for the model selection; requires model. Omit it to prefer the parent's profile for an unqualified model, or specify the profile in model as \"profile/model\". Ignored for subagent_type: \"fork\" — forks always inherit the parent model and profile.";
 
 const AGENT_EFFORT_PARAM_DESCRIPTION: &str = "Reasoning effort for this agent. Set this ONLY when the user, or instructions such as LINGXI.md or a skill, explicitly ask that this agent or delegated work run at a specific effort level, never on your own judgment; otherwise omit it and the agent runs at its usual effort.";
-const AGENT_RESERVED_NAME_MESSAGE: &str = "name must not be a reserved name (\"main\", \"team-lead\", \"user\" or \"system\", in any spelling) or have the shape of an agent id — those already address an agent directly";
+const AGENT_RESERVED_NAME_MESSAGE: &str = "name must not be a reserved name (\"main\", \"team-lead\", \"user\" or \"system\", in any spelling) or have the shape of an agent id or a session id — those already address a recipient directly";
 
 fn project_agent_effort_schema(schema: &mut Value, fork_enabled: bool, effort_fixed: bool) {
     let props = schema["properties"]
@@ -669,8 +669,24 @@ fn fork_context_for_launch(
     if !is_fork {
         return None;
     }
-    let mut messages =
-        lingxi_core::host::fork_subagent::build_forked_context(prompt, &ctx.messages);
+    // Streaming dispatch stores the owner of this tool use separately from
+    // the frozen pre-query history. Preserve the actual IDs and inputs of
+    // the whole batch. Other hosts may already include that assistant.
+    let mut messages = match ctx.assistant_message.as_ref() {
+        Some(owner @ lingxi_core::types::ConversationMessage::Assistant { .. })
+            if ctx
+                .messages
+                .last()
+                .is_none_or(|last| last.id() != owner.id()) =>
+        {
+            let mut history = ctx.messages.clone();
+            history.extend(lingxi_core::host::fork_subagent::build_forked_messages(
+                prompt, owner,
+            ));
+            history
+        }
+        _ => lingxi_core::host::fork_subagent::build_forked_context(prompt, &ctx.messages),
+    };
     if let Some(worktree) = worktree {
         messages.push(lingxi_core::types::ConversationMessage::user(
             lingxi_core::types::MessageId::new(),
@@ -1043,6 +1059,86 @@ static AGENT_INPUT_SCHEMA_MODEL: Lazy<Value> = Lazy::new(|| {
     schema
 });
 
+const HEADLESS_AGENT_MODELS: [&str; 4] = ["sonnet", "opus", "haiku", "fable"];
+
+// The native parser accepts unadvertised name/cwd fields. Name refinements
+// are owned by input_validation_issues, including the two errors for "main".
+// Keep the conditional provider-profile schema for host extensions below.
+static HEADLESS_AGENT_VALIDATION: Lazy<Utf16JsonProjection> = Lazy::new(|| {
+    let mut schema = AGENT_INPUT_SCHEMA.clone();
+    schema
+        .as_object_mut()
+        .expect("Agent schema")
+        .remove("allOf");
+    schema["properties"]["model"]["enum"] = json!(HEADLESS_AGENT_MODELS);
+    schema["properties"]["name"]
+        .as_object_mut()
+        .expect("name schema")
+        .remove("pattern");
+    generated_builtin_schema(&schema)
+});
+
+/// Ordered 2.1.347 model presentation. Start with the fields admitted by the
+/// live schema so forced model/effort and background policy cannot be undone.
+/// The full parser still owns named agents, provider profiles and host options.
+fn headless_schema(source: &Utf16JsonProjection) -> Utf16JsonProjection {
+    let mut properties = Utf16JsonProjection::plain(json!({}));
+    for name in [
+        "description",
+        "prompt",
+        "subagent_type",
+        "model",
+        "effort",
+        "run_in_background",
+        "isolation",
+    ] {
+        let Ok(field) = source.subprojection(&format!("/properties/{name}")) else {
+            continue;
+        };
+        let mut ordered = Utf16JsonProjection::plain(json!({"description": ""}));
+        ordered
+            .merge_object_projection(&field)
+            .expect("Agent property");
+        if name == "model" {
+            let description = format!(
+                r#"Optional model override for this agent. Takes precedence over the agent definition's model frontmatter and the configured default subagent model. If omitted, uses the agent definition's model, else the default (inherits from the parent unless a default subagent model is configured). Ignored for subagent_type: "fork" — forks always inherit the parent model. Name a costlier model than your own only when the user, or instructions such as {} or a skill, ask for that model."#,
+                branding::NATIVE_INSTRUCTION_FILE
+            );
+            ordered
+                .set_field("description", description.into())
+                .expect("model description");
+            ordered
+                .set_field(
+                    "enum",
+                    generated_builtin_schema(&json!(HEADLESS_AGENT_MODELS)),
+                )
+                .expect("model choices");
+        } else if name == "effort" {
+            let description = field
+                .string_at("/description")
+                .expect("effort description")
+                .replace(branding::MEMORY_FILE, branding::NATIVE_INSTRUCTION_FILE);
+            ordered
+                .set_field("description", description.into())
+                .expect("effort description");
+        }
+        properties
+            .set_field(name, ordered)
+            .expect("Agent properties");
+    }
+    let mut schema = generated_builtin_schema(&json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "required": AGENT_INPUT_SCHEMA["required"],
+        "additionalProperties": false
+    }));
+    schema
+        .set_field("properties", properties)
+        .expect("Agent object");
+    schema
+}
+
 static AGENT_INPUT_SCHEMA_MODEL_NO_BACKGROUND: Lazy<Value> = Lazy::new(|| {
     let mut schema = AGENT_INPUT_SCHEMA_MODEL.clone();
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
@@ -1376,9 +1472,9 @@ fn async_launch_result(
         "isAsync": true,
         "status": "async_launched",
         "agentId": agent_id_str,
-        "prompt": "",
         "description": "",
         "resolvedModel": resolved_model,
+        "prompt": "",
         "outputFile": launch.output_file,
         "canReadOutputFile": can_read_output_file,
         "canContinueAgent": can_continue_agent,
@@ -3438,6 +3534,13 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
         general_purpose_available: bool,
     ) -> String {
         let lean = tool_api::prompt_uses_lean(options);
+        let headless = options.headless_agent_can_continue.is_some();
+        let can_continue = options.headless_agent_can_continue.unwrap_or(true);
+        let agent_directory = if headless {
+            branding::NATIVE_AGENT_DIRECTORY.to_owned()
+        } else {
+            format!("{}/agents", branding::DOT_DIR)
+        };
         // Catalog placement (binary intro `p`): the 2.1.193 default externalizes
         // the catalog to the orchestrator's `<system-reminder>` attachment, so the
         // description carries only the static pointer line.
@@ -3470,8 +3573,13 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
                     entry.agent_type, entry.when_to_use
                 )
             });
+        let source = if headless && lean {
+            "messages from the system"
+        } else {
+            "<system-reminder> messages"
+        };
         let agent_list_section = format!(
-            "Available agent types are listed in <system-reminder> messages in the conversation.{}",
+            "Available agent types are listed in {source} in the conversation.{}",
             fusion_notice.unwrap_or_default()
         );
 
@@ -3506,6 +3614,17 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
             is_coordinator,
             lingxi_core::host::session_flags::effective_non_interactive_session(),
         );
+
+        // Headless forks can run synchronously. An explicit fork opt-in
+        // forces background execution independently of fork availability.
+        let force_background = if headless {
+            lingxi_core::host::fork_subagent::is_fork_subagent_background_enabled(
+                is_coordinator,
+                true,
+            )
+        } else {
+            is_fork
+        };
 
         // Subagent_type sentence — fork variant (binary `${o?…:…}`).
         //
@@ -3588,7 +3707,9 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
             };
             // Fork addendum (binary `${A}`), after `## When to use`, before the
             // bullets.
-            let fork_addendum = if is_fork {
+            let fork_addendum = if is_fork && !force_background {
+                "\n\nA fork keeps its tool output out of your context. If you are the fork, execute directly — don't re-delegate."
+            } else if is_fork {
                 // Binary `A=i?`\n\nA fork runs…`:""` — DOUBLE leading `\n` (od -c
                 // verified on 2.1.195). 2.1.238 (@292444519) appends the two
                 // "Subagents run in the background" / "Never fabricate…"
@@ -3597,16 +3718,18 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
             } else {
                 ""
             };
-            // SendMessage bullet — fork qualifier (binary `${i?' (except …)':""}`).
-            let send_message_bullet = if is_fork {
-                format!(
-                    "- Use SendMessage with the agent's ID or name to continue a previously spawned agent with its context intact; a new {AGENT_TOOL_NAME} call starts fresh (except subagent_type: \"fork\", which inherits your context)."
-                )
+            let continuation = if can_continue {
+                "Use SendMessage with the agent's ID or name to continue a previously spawned agent with its context intact; a new"
             } else {
-                format!(
-                    "- Use SendMessage with the agent's ID or name to continue a previously spawned agent with its context intact; a new {AGENT_TOOL_NAME} call starts fresh."
-                )
+                "A previously spawned agent cannot be continued from here; every"
             };
+            let qualifier = if is_fork {
+                r#" (except subagent_type: "fork", which inherits your context)"#
+            } else {
+                ""
+            };
+            let send_message_bullet =
+                format!("- {continuation} {AGENT_TOOL_NAME} call starts fresh{qualifier}.");
             // Binary: `…re-delegate.`:""}\n\n- The agent's final message…\n- Use…`
             // — DOUBLE `\n` before the FIRST bullet, SINGLE `\n` between subsequent
             // bullets (od -c verified on 2.1.195).
@@ -3626,14 +3749,7 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
             } else {
                 "- The agent's final message is returned to you as the tool result; it is not shown to the user — relay what matters."
             };
-            // BACKGROUND bullet — binary `w = u&&!i ? (o ? <SHORT> : <LONG>) : ""`
-            // where `o` is the fork FEATURE flag (`z1e()`) and `i = o && forkAvailable`
-            // is the port's `is_fork`. The port has no separate `o`, so the
-            // `o=true && i=false` SHORT arm ("Subagents run in the background; …",
-            // no `run_in_background: false` sentence) is UNMODELED — unreachable
-            // while `is_fork` implies the feature is on. `u=false` OR `is_fork`
-            // ⇒ the bullet is dropped entirely, not shortened.
-            let background_bullet = if async_agents_available && !is_fork {
+            let background_bullet = if async_agents_available && !force_background {
                 "\n- Subagents run in the background by default; you'll be notified when one completes. Pass `run_in_background: false` only when your very next action depends on the result and nothing else could usefully happen while it runs — otherwise background it so the user can interject. Never fabricate or predict a pending agent's results — the notification is never something you write yourself; if the user asks before it arrives, say it's still running."
             } else {
                 ""
@@ -3642,7 +3758,7 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
                 "{intro}{when_to_use}{fork_addendum}\n\n\
 {final_report_bullet}\n\
 {send_message_bullet}\n\
-- Each agent type's model, reasoning effort, and tools come from its definition (`.lingxi/agents/*.md` frontmatter or SDK `agents`).\n\
+- Each agent type's model, reasoning effort, and tools come from its definition (`{agent_directory}/*.md` frontmatter or SDK `agents`).\n\
 - `isolation: \"worktree\"` gives the agent its own git worktree (auto-cleaned if unchanged).{background_bullet}"
             );
         }
@@ -3662,6 +3778,8 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
         // tool" — which is the truthful hint for the port's own tool set.
         let when_not_to_use = if is_fork {
             ""
+        } else if headless {
+            "\n## When not to use\n\nIf the target is already known, use the direct tool: Read for a known path, `grep` via the Bash tool for a specific symbol or string. Reserve this tool for open-ended questions that span the codebase, or tasks that match an available agent type.\n"
         } else {
             "\n## When not to use\n\nIf the target is already known, use the direct tool: Read for a known path, the Grep tool for a specific symbol or string. Reserve this tool for open-ended questions that span the codebase, or tasks that match an available agent type.\n"
         };
@@ -3674,15 +3792,13 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
         };
 
         // `${u&&!o?…:""}` — the background / foreground-vs-background pair.
-        // `o` is the fork FEATURE flag; the port has no separate `o` (see the
-        // SHORT-arm note above), so `is_fork` stands in for both `o` and `i`.
-        let background_notes = if async_agents_available && !is_fork {
+        let background_notes = if async_agents_available && !force_background {
             "\n- Agents run in the background by default. When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.\n- **Foreground vs background**: Pass `run_in_background: false` only when your very next action depends on the agent's result and nothing else could usefully happen while it runs — e.g., a research agent whose finding gates the edit you're about to make. Otherwise let it run in the background (the default) — this includes fire-and-forget work, independent investigations, and anything where the user might hand you something else in the meantime. Wanting the result \"next\" is not enough on its own."
         } else {
             ""
         };
         // `${u&&!i?…:""}` — the "Don't race" bullet.
-        let dont_race_note = if async_agents_available && !is_fork {
+        let dont_race_note = if async_agents_available && !force_background {
             "\n- **Don't race**: after launching a background agent, you know nothing about its results. Never fabricate or predict them in any format — not as prose, summary, or structured output. The completion notification arrives in a later turn; it is never something you write yourself. If the user asks before it lands, say the agent is still running — give status, not a guess."
         } else {
             ""
@@ -3704,9 +3820,19 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
         };
         // `a` — the fork-only `## When to fork` section (binary `a=i?…:""`).
         let when_to_fork = if is_fork {
-            "\n\n## When to fork\n\nFork yourself (pass `subagent_type: \"fork\"`) when the intermediate tool output isn't worth keeping in your context. The criterion is qualitative — \"will I need this output again\" — not task size. Fork open-ended questions. If research can be broken into independent questions, launch parallel forks in one message. A fork beats a fresh subagent for this — it inherits context and shares your cache.\n\nForks are cheap because they share your prompt cache.\n\n**Don't peek.** The tool result includes an `output_file` path — do not Read or tail it. You get a completion notification; trust it. Reading the transcript mid-flight pulls the fork's tool noise into your context, which defeats the point of forking.\n\n**Don't race.** After launching, you know nothing about what the fork found. Never fabricate or predict fork results in any format — not as prose, summary, or structured output. The notification arrives as a user-role message in a later turn; it is never something you write yourself. If the user asks a follow-up before the notification lands, tell them the fork is still running — give status, not a guess.\n\n**Writing a fork prompt.** Since the fork inherits your context, the prompt is a *directive* — what to do, not what the situation is. Be specific about scope: what's in, what's out, what another agent is handling. Don't re-explain background.\n"
+            let peek = if headless {
+                "A background fork's tool result includes an `output_file` path — do not Read or tail it. It sends a completion notification"
+            } else {
+                "The tool result includes an `output_file` path — do not Read or tail it. You get a completion notification"
+            };
+            let race = if headless {
+                "After launching a background fork, you know nothing about what it found."
+            } else {
+                "After launching, you know nothing about what the fork found."
+            };
+            format!("\n\n## When to fork\n\nFork yourself (pass `subagent_type: \"fork\"`) when the intermediate tool output isn't worth keeping in your context. The criterion is qualitative — \"will I need this output again\" — not task size. Fork open-ended questions. If research can be broken into independent questions, launch parallel forks in one message. A fork beats a fresh subagent for this — it inherits context and shares your cache.\n\nForks are cheap because they share your prompt cache.\n\n**Don't peek.** {peek}; trust it. Reading the transcript mid-flight pulls the fork's tool noise into your context, which defeats the point of forking.\n\n**Don't race.** {race} Never fabricate or predict fork results in any format — not as prose, summary, or structured output. The notification arrives as a user-role message in a later turn; it is never something you write yourself. If the user asks a follow-up before the notification lands, tell them the fork is still running — give status, not a guess.\n\n**Writing a fork prompt.** Since the fork inherits your context, the prompt is a *directive* — what to do, not what the situation is. Be specific about scope: what's in, what's out, what another agent is handling. Don't re-explain background.\n")
         } else {
-            ""
+            String::new()
         };
         // `l` — the UNCONDITIONAL `## Writing the prompt` section.
         let writing_the_prompt = format!(
@@ -3740,6 +3866,12 @@ If more agents are genuinely needed, ask the user to raise {MAX_SUBAGENTS_PER_SE
             "; the `model` parameter here overrides the definition for this one call"
         };
 
+        let flag = if headless {
+            "feature flag"
+        } else {
+            "GrowthBook gate"
+        };
+        let audit_prompt = EXAMPLE_SHIP_AUDIT_PROMPT.replace("GrowthBook gate", flag);
         // `d` — the code-reviewer example, shared by both `Example usage:` blocks.
         let code_reviewer_example = format!(
             "<example>\n\
@@ -3766,14 +3898,14 @@ user: \"What's left on this branch before we can ship?\"\n\
 assistant: <thinking>A survey question across git state, tests, and config. I'll delegate it and ask for a short report so the raw command output stays out of my context.</thinking>\n\
 {AGENT_TOOL_NAME}({{\n  \
 description: \"Branch ship-readiness audit\",\n  \
-prompt: \"{EXAMPLE_SHIP_AUDIT_PROMPT}\"\n\
+prompt: \"{audit_prompt}\"\n\
 }})\n\
 assistant: Ship-readiness audit running in the background.\n\
 <commentary>\n\
 The prompt is self-contained: it states the goal, lists what to check, and caps the response length. The agent runs in the background (the default), so the turn ends here — nothing about its findings is known yet. The report arrives in a SEPARATE turn, as a completion notification from outside; it is never something you write yourself.\n\
 </commentary>\n\
 [later turn — notification arrives as user message]\n\
-assistant: Audit's back. Three blockers: no tests for the new prompt path, GrowthBook gate wired but not in build_flags.yaml, and one uncommitted file.\n\
+assistant: Audit's back. Three blockers: no tests for the new prompt path, {flag} wired but not in build_flags.yaml, and one uncommitted file.\n\
 </example>\n\n\
 <example>\n\
 user: \"so is the gate wired up or not\"\n\
@@ -3790,7 +3922,7 @@ user: \"What's left on this branch before we can ship?\"\n\
 assistant: <thinking>A survey question across git state, tests, and config. I'll delegate it and ask for a short report so the raw command output stays out of my context.</thinking>\n\
 {AGENT_TOOL_NAME}({{\n  \
 description: \"Branch ship-readiness audit\",\n  \
-prompt: \"{EXAMPLE_SHIP_AUDIT_PROMPT}\"\n\
+prompt: \"{audit_prompt}\"\n\
 }})\n\
 <commentary>\n\
 The prompt is self-contained: it states the goal, lists what to check, and caps the response length. The agent's report comes back as the tool result; relay the findings to the user.\n\
@@ -3809,14 +3941,14 @@ assistant: <thinking>Forking this — it's a survey question. I want the punch l
 subagent_type: \"fork\",\n  \
 name: \"ship-audit\",\n  \
 description: \"Branch ship-readiness audit\",\n  \
-prompt: \"{EXAMPLE_SHIP_AUDIT_PROMPT}\"\n\
+prompt: \"{audit_prompt}\"\n\
 }})\n\
 assistant: Ship-readiness audit running.\n\
 <commentary>\n\
 Turn ends here. The coordinator knows nothing about the findings yet. What follows is a SEPARATE turn — the notification arrives from outside, as a user-role message. It is not something the coordinator writes.\n\
 </commentary>\n\
 [later turn — notification arrives as user message]\n\
-assistant: Audit's back. Three blockers: no tests for the new prompt path, GrowthBook gate wired but not in build_flags.yaml, and one uncommitted file.\n\
+assistant: Audit's back. Three blockers: no tests for the new prompt path, {flag} wired but not in build_flags.yaml, and one uncommitted file.\n\
 </example>\n\n\
 <example>\n\
 user: \"so is the gate wired up or not\"\n\
@@ -3843,6 +3975,12 @@ prompt: \"{EXAMPLE_MIGRATION_REVIEW_PROMPT}\"\n\
             format!("Example usage:\n\n{general_purpose_example}{code_reviewer_example}")
         };
 
+        let continuation = if can_continue {
+            "To continue a previously spawned agent, use SendMessage with the agent's ID or name as the `to` field — that resumes it with full context. A new"
+        } else {
+            "A previously spawned agent cannot be continued from here. Every"
+        };
+
         // Binary tail: `${_}\n${v}\n## Usage notes\n\n- …${k}${C}${a}${l}\n\n${i?c:f}`.
         // `k` (remote CCR isolation, gate `qJn()`/`tengu_neapolitan`) is EXCLUDED
         // (remote/cloud surface); `C` (the in-process-SDK `kae()` / teammate
@@ -3853,8 +3991,8 @@ prompt: \"{EXAMPLE_MIGRATION_REVIEW_PROMPT}\"\n\
 - Always include a short description summarizing what the agent will do\n\
 - {final_report_note}\n\
 - Trust but verify: an agent's summary describes what it intended to do, not necessarily what it did. When an agent writes or edits code, check the actual changes before reporting the work as done.{background_notes}{dont_race_note}\n\
-- To continue a previously spawned agent, use SendMessage with the agent's ID or name as the `to` field — that resumes it with full context. A new {AGENT_TOOL_NAME} call starts a fresh agent with no memory of prior runs{fork_memory_qualifier}, so the prompt must be self-contained.\n\
-- Each agent type's model, reasoning effort, and tool access are set in its definition (`.lingxi/agents/*.md` frontmatter, or the SDK `agents` option){model_override_clause}.\n\
+- {continuation} {AGENT_TOOL_NAME} call starts a fresh agent with no memory of prior runs{fork_memory_qualifier}, so the prompt must be self-contained.\n\
+- Each agent type's model, reasoning effort, and tool access are set in its definition (`{agent_directory}/*.md` frontmatter, or the SDK `agents` option){model_override_clause}.\n\
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since a fresh agent is not aware of the user's intent{proactive_notes}\n\
 - With `isolation: \"worktree\"`, the worktree is automatically cleaned up if the agent makes no changes; otherwise the path and branch are returned in the result.{when_to_fork}{writing_the_prompt}\n\n\
 {examples}"
@@ -4425,6 +4563,9 @@ impl Tool for AgentTool {
     fn name(&self) -> &str {
         AGENT_TOOL_NAME
     }
+    fn aliases(&self) -> &[&str] {
+        &["Task"]
+    }
     fn search_hint(&self) -> Option<Utf16JsonProjection> {
         // claude `searchHint: 'delegate work to a subagent'` (AgentTool.tsx:227).
         Some("delegate work to a subagent".into())
@@ -4467,6 +4608,21 @@ impl Tool for AgentTool {
         input.string_at("/subagent_type")?;
         None
     }
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        if !bare
+            && tool_api::prompt_uses_native(options)
+            && !self.is_coordinator_mode()
+            && !self.fusion_surface().enabled
+        {
+            definition.input_schema = headless_schema(&definition.input_schema);
+        }
+    }
+
     fn input_schema(&self) -> &Utf16JsonProjection {
         // claude advertises `yJp().omit({cwd:!0})` — the model-facing schema
         // never exposes `cwd` (set internally by isolation / explicit override).
@@ -4513,6 +4669,21 @@ impl Tool for AgentTool {
             generated_builtin_schema(&schema)
         })
     }
+    fn headless_validation_schema(&self, input: &Utf16JsonProjection) -> &Utf16JsonProjection {
+        if self.is_coordinator_mode()
+            || self.fusion_surface().enabled
+            || input.get_property("model_profile").is_some()
+            || input
+                .string_at("/model")
+                .is_some_and(|model| model.contains('/'))
+            || subagent_model_forced()
+        {
+            self.input_validation_schema()
+        } else {
+            &HEADLESS_AGENT_VALIDATION
+        }
+    }
+
     fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
         ToolInputRepairMetadata::Known {
             schema: ToolInputRepairSchema::Advertised,
@@ -6819,6 +6990,7 @@ Use /mcp to configure and authenticate the required MCP servers.",
                 // is DEFERRED pending the deeper `llm_runtime::ExecutionUsage` extension
                 // (see SubagentUsage doc); the key SHAPE matches now.
                 let usage_data = generated_builtin_result(&json!({
+                    "output_tokens_details": {"thinking_tokens": usage.reasoning_output_tokens},
                     "input_tokens": usage.input_tokens,
                     "output_tokens": usage.output_tokens,
                     "cache_creation_input_tokens": usage.cache_creation_input_tokens,
@@ -6832,15 +7004,17 @@ Use /mcp to configure and authenticate the required MCP servers.",
                     "prompt": "",
                     "agentId": agent_id_str,
                     "agentType": effective_type,
-                    "content": [],
-                    "totalToolUseCount": total_tool_use_count,
-                    "totalDurationMs": total_duration_ms,
-                    "totalTokens": total_tokens,
-                    "usage": {},
-                    "canContinueAgent": caller_has_tool(&ctx, "SendMessage"),
                     "harnessNoteCount": harness_note_count,
                     "harnessTailCount": 0,
+                    "adviceNotes": [],
                     "harnessSectionHash": harness_section_hash,
+                    "content": [],
+                    "resolvedModel": selected.resolved_model,
+                    "totalDurationMs": total_duration_ms,
+                    "totalTokens": total_tokens,
+                    "totalToolUseCount": total_tool_use_count,
+                    "usage": {},
+                    "canContinueAgent": caller_has_tool(&ctx, "SendMessage"),
                     // Internal hook ownership markers consumed by the
                     // orchestrator chokepoint; model content stays unchanged.
                     "subagentHooksFired": true,

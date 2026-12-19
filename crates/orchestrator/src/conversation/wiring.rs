@@ -1068,7 +1068,10 @@ impl ConversationOrchestrator {
         &self,
         name: &str,
     ) -> Option<std::sync::Arc<dyn tool_api::tool_trait::Tool>> {
-        self.lookup_tool(name, false)
+        // In the native SDK a tool-wide SendMessage deny removes the target
+        // from the active catalog. Reject it before coercion or dispatch.
+        let enforce_catalog = name == "SendMessage" && self.output.wants_native_agent_sdk();
+        self.lookup_tool(name, enforce_catalog)
     }
 
     /// Resolve `$.tool.call` against the live Native-equivalent active tool
@@ -1110,6 +1113,7 @@ impl ConversationOrchestrator {
         }
         let ctx = self.tool_static_context();
         if !tool.is_enabled(&ctx)
+            || !tool.is_advertised(&ctx)
             || (honor_pool_deny && self.is_tool_pool_denied(tool.as_ref()))
             || (self.is_coordinator_mode_enabled() && !self.is_coordinator_pool_tool(tool.as_ref()))
         {
@@ -1576,10 +1580,15 @@ impl ConversationOrchestrator {
     /// Names from the same ordered, filtered catalog used by model requests.
     /// Headless initialization must not advertise disabled registered tools.
     pub async fn advertised_tool_names(&self) -> Vec<String> {
-        self.filtered_available_tools()
-            .await
+        let tools = self.filtered_available_tools().await;
+        let legacy_agent_name = tools.iter().any(|tool| tool.name() == "Agent")
+            && self.uses_headless_agent_catalog().await;
+        tools
             .into_iter()
-            .map(|tool| tool.name().to_owned())
+            .map(|tool| match tool.name() {
+                "Agent" if legacy_agent_name => "Task".to_owned(),
+                name => name.to_owned(),
+            })
             .collect()
     }
 

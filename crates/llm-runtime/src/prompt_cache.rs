@@ -1,7 +1,10 @@
 //! Request-local cache diagnostics over finalized provider bodies.
 //!
 //! This observes an already prepared request; it never encodes or changes one.
-//! Only hashes, tool names, and character counts survive the observation.
+//! Cache diagnostics retain fingerprints and recognized settings only. The
+//! optional CLI transcript recorder is a separate, single-consumer slot.
+mod session_record;
+pub use session_record::{SessionRecord, SessionRecording};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -30,6 +33,8 @@ pub struct RequestSnapshot {
     pub model: Fingerprint,
     pub cache_policy: Fingerprint,
     pub ttl_1h: bool,
+    /// Only bounded, non-content facts needed by the transcript writer.
+    pub session_settings: SessionRequestSettings,
     pub betas: Fingerprint,
     pub effort: Fingerprint,
     pub fast_mode: bool,
@@ -41,9 +46,23 @@ pub struct RequestSnapshot {
     pub messages: Vec<Fingerprint>,
 }
 
+/// Settings from the finalized request, independent of the response model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionRequestSettings {
+    /// Correlate blocks from the same physical classifier dispatch. This
+    /// opaque ID conveys neither a decision nor any classifier context.
+    pub server_classifier: Option<uuid::Uuid>,
+    /// Cache duration requested, absent when the request has no cache markers.
+    pub cache: Option<&'static str>,
+    /// Recognized effort names only. Do not retain arbitrary provider data.
+    pub effort: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct CapturedRequest {
     snapshot: Option<RequestSnapshot>,
+    pending_record: Option<SessionRecord>,
+    accepted_record: Option<SessionRecord>,
     request_anchor_at_ms: Option<u64>,
     // Separate from the Anthropic TTL ledger: Responses diagnostics must not
     // change idle compaction or pretend that an OpenAI cache has a 5m TTL.
@@ -60,13 +79,27 @@ pub(crate) struct OpenAiPrefixSnapshot {
 /// One owner per main conversation, explicitly scoped around each API call.
 /// Sharing an `ApiService` with side queries cannot overwrite this capture.
 #[derive(Debug, Clone, Default)]
-pub struct RequestCapture(Arc<Mutex<CapturedRequest>>);
+pub struct RequestCapture(Arc<Mutex<CapturedRequest>>, SessionRecording);
 
 tokio::task_local! {
     static CAPTURE: RequestCapture;
 }
 
 impl RequestCapture {
+    /// Enable transcript recording for this main CLI call only.
+    pub fn with_session_record(mut self, mode: SessionRecording) -> Self {
+        self.1 = mode;
+        self
+    }
+
+    pub fn take_session_record(&self) -> Option<SessionRecord> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accepted_record
+            .take()
+    }
+
     pub async fn scope<F: std::future::Future>(&self, future: F) -> F::Output {
         let anchor_at_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
         self.scope_at(anchor_at_ms, future).await
@@ -74,18 +107,23 @@ impl RequestCapture {
 
     async fn scope_at<F: std::future::Future>(&self, anchor_at_ms: u64, future: F) -> F::Output {
         // A separate slot for the in-flight call also isolates nested scopes.
-        let request = Self(Arc::new(Mutex::new(CapturedRequest {
-            snapshot: None,
-            request_anchor_at_ms: Some(anchor_at_ms),
-            // Publish physical evidence at dispatch even if this future is
-            // later cancelled. Nested captures retain their own baseline.
-            openai_prefix: self
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .openai_prefix
-                .clone(),
-        })));
+        let request = Self(
+            Arc::new(Mutex::new(CapturedRequest {
+                snapshot: None,
+                pending_record: None,
+                accepted_record: None,
+                request_anchor_at_ms: Some(anchor_at_ms),
+                // Publish physical evidence at dispatch even if this future is
+                // later cancelled. Nested captures retain their own baseline.
+                openai_prefix: self
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .openai_prefix
+                    .clone(),
+            })),
+            self.1,
+        );
         let output = CAPTURE.scope(request.clone(), Box::pin(future)).await;
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) =
             request.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -98,6 +136,16 @@ impl RequestCapture {
             .unwrap_or_else(|e| e.into_inner())
             .snapshot
             .take()
+    }
+
+    /// Read the accepted dispatch without consuming the cache accounting slot.
+    pub fn session_settings(&self) -> Option<SessionRequestSettings> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot
+            .as_ref()
+            .map(|s| s.session_settings)
     }
 
     fn request_anchor_at_ms(&self) -> Option<u64> {
@@ -118,6 +166,22 @@ pub(crate) fn snapshot_prepared(prepared: &crate::PreparedLlmCall) -> Option<Req
                 | crate::ProtocolFamily::FoundryClaude
         ))
     .then(|| {
+        let _ = CAPTURE.try_with(|capture| {
+            if capture.1 != SessionRecording::Off
+                && prepared.route.protocol == crate::ProtocolFamily::AnthropicMessages
+            {
+                let record = SessionRecord::from_request(&prepared.provider_request, capture.1);
+                tracing::debug!(
+                    captured = record.is_some(),
+                    "prepared bare CLI request journal"
+                );
+                capture
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending_record = record;
+            }
+        });
         inherit_request_anchor(RequestSnapshot::from_request(
             &prepared.provider_request,
             &prepared.route.resolved_route.request_model,
@@ -192,7 +256,9 @@ pub(crate) fn observe_snapshot(mut snapshot: Option<RequestSnapshot>) {
         if let Some(snapshot) = snapshot.as_mut() {
             snapshot.at_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
         }
-        capture.0.lock().unwrap_or_else(|e| e.into_inner()).snapshot = snapshot;
+        let mut state = capture.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.accepted_record = state.pending_record.take().filter(|_| snapshot.is_some());
+        state.snapshot = snapshot;
     });
 }
 
@@ -384,6 +450,7 @@ impl RequestSnapshot {
             ),
             cache_policy: unused,
             ttl_1h: false,
+            session_settings: SessionRequestSettings::default(),
             betas: unused,
             effort: unused,
             fast_mode: false,
@@ -487,6 +554,17 @@ impl RequestSnapshot {
             ),
             cache_policy: fingerprint(&controls),
             ttl_1h,
+            session_settings: SessionRequestSettings {
+                server_classifier: (body.string_at("/safeguards/0/type").as_deref()
+                    == Some("dangerous_tool_use"))
+                .then(uuid::Uuid::new_v4),
+                cache: (!controls.is_empty()).then_some(if ttl_1h { "1h" } else { "5m" }),
+                effort: body.string_at("/output_config/effort").and_then(|value| {
+                    ["low", "medium", "high", "xhigh", "max"]
+                        .into_iter()
+                        .find(|level| *level == value)
+                }),
+            },
             betas: fingerprint(&betas),
             effort: fingerprint(
                 &body
@@ -642,6 +720,26 @@ mod tests {
         assert_eq!(first.messages, next.messages[..1]);
         assert_eq!(first.cache_policy, next.cache_policy);
         assert_eq!(first.system_chars, 2);
+    }
+
+    #[test]
+    fn transcript_settings_come_from_sent_controls_and_keep_the_ledger_intact() {
+        let input = request(
+            r#"{"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral","ttl":"1h"}}],"output_config":{"effort":"high"}}"#,
+        );
+        let snapshot = RequestSnapshot::from_request(&input, "model");
+        let capture = RequestCapture::default();
+        capture.0.lock().unwrap().snapshot = Some(snapshot.clone());
+        let settings = capture.session_settings().unwrap();
+        assert_eq!(settings.cache, Some("1h"));
+        assert_eq!(settings.effort, Some("high"));
+        assert_eq!(capture.take(), Some(snapshot));
+        assert_eq!(capture.session_settings(), None);
+        let input = request(r#"{"output_config":{"effort":"unknown provider data"}}"#);
+        assert_eq!(
+            RequestSnapshot::from_request(&input, "model").session_settings,
+            SessionRequestSettings::default()
+        );
     }
 
     #[test]

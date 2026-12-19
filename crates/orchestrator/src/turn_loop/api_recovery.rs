@@ -50,7 +50,7 @@ pub(crate) enum PtlCallOutcome {
         response: Box<HistoryResponse>,
         /// The exact successful physical request's messages. Recovery can
         /// rewrite or compact them; tools must not reread later session state.
-        request_history: Vec<ConversationMessage>,
+        request_history: tool_api::context::RequestHistory,
     },
     /// The PTL retry budget + reactive-compact fallback were all exhausted.
     /// End the turn with terminal reason `"prompt_too_long"` (the REACTIVE
@@ -98,7 +98,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
     skip_global_cache_for_system_prompt: bool,
     model: &str,
     profile: Option<&str>,
-    mut history_snapshot: Vec<ConversationMessage>,
+    mut history_snapshot: tool_api::context::RequestHistory,
     outgoing_history_rewriter: Option<Arc<dyn crate::conversation::OutgoingHistoryRewriter>>,
     tools: Vec<lingxi_core::host::SourceToolWireDefinition>,
     max_tokens_override: Option<u32>,
@@ -149,7 +149,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
             }
         }};
     }
-    crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+    crate::prompt::async_hook_response::retain_current_request_reminders(
         &mut history_snapshot,
         &mut turn_reminders,
         guarded_async_hook_reminders,
@@ -177,7 +177,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
         .await
         .last_compact_failure_detail = None;
 
-    crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+    crate::prompt::async_hook_response::retain_current_request_reminders(
         &mut history_snapshot,
         &mut turn_reminders,
         guarded_async_hook_reminders,
@@ -311,7 +311,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
         })?;
     }
     let mut output_observation = orch.capture_main_output().await?;
-    crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+    crate::prompt::async_hook_response::retain_current_request_reminders(
         &mut history_snapshot,
         &mut turn_reminders,
         guarded_async_hook_reminders,
@@ -323,7 +323,9 @@ pub(crate) async fn call_api_with_ptl_recovery(
         model,
         profile,
         system.cloned(),
-        history_snapshot,
+        // The provider owns and normalizes its input. Keep the exact
+        // immutable view for the successful response and tool dispatch.
+        history_snapshot.to_vec(),
         tools.clone(),
     );
     request.opts.native_anthropic_request_context = native_anthropic_request_context.clone();
@@ -339,11 +341,6 @@ pub(crate) async fn call_api_with_ptl_recovery(
         hint_params,
         orch.config.fallback_model.as_deref(),
     );
-    crate::prompt::async_hook_response::retain_current_async_hook_reminders(
-        &mut request.messages,
-        &mut turn_reminders,
-        guarded_async_hook_reminders,
-    );
     request.opts.typed_attachment_ids = orch.typed_attachment_ids_for_snapshot(&request.messages);
     request.opts.task_deliveries = orch.task_deliveries_for_snapshot(&request.messages).await;
     request.opts.scalar_user_content_ids = orch
@@ -358,7 +355,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
         guarded_async_hook_reminders,
         side_cancel,
     );
-    let request_history = request.messages.clone();
+    let request_history = history_snapshot;
     let first = match prior_context_error {
         Some(error) => Err(error),
         None => {
@@ -409,9 +406,8 @@ pub(crate) async fn call_api_with_ptl_recovery(
             // 400 were the same `LlmError`.
             if let Some(c) = hint_controller.as_mut() {
                 let facts = compaction::context_hint::HttpErrorFacts::from_error(&other);
-                // Re-snapshot rather than clone the history up front: the
-                // snapshot was moved into the call, and every other recovery
-                // path here rebuilds the same way.
+                // Apply edits to the session history before projecting
+                // request-only context again for the retry.
                 let raw_history = {
                     let s = orch.session.lock().await;
                     s.model_context_history()
@@ -437,7 +433,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
                     let retry_raw = edits.messages.clone();
                     {
                         let mut s = orch.session.lock().await;
-                        s.replace_model_context_history(edits.messages.clone());
+                        s.replace_model_context_history(edits.messages);
                     }
                     orch.expect_prompt_cache_rebuild().await;
                     let mut retry = orch
@@ -509,7 +505,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
                         guarded_async_hook_reminders,
                         side_cancel,
                     );
-                    let request_history = request.messages.clone();
+                    let request_history = Arc::new(request.messages.clone());
                     let retry_result =
                         side_request!(orch
                             .scope_main_request(crate::native_computer::call_model(orch, request)));
@@ -619,7 +615,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
                     guarded_async_hook_reminders,
                     side_cancel,
                 );
-                let request_history = request.messages.clone();
+                let request_history = Arc::new(request.messages.clone());
                 let retry_result = side_request!(
                     orch.scope_main_request(crate::native_computer::call_model(orch, request))
                 );
@@ -960,7 +956,7 @@ pub(crate) async fn call_api_with_ptl_recovery(
                     guarded_async_hook_reminders,
                     side_cancel,
                 );
-                let request_history = request.messages.clone();
+                let request_history = Arc::new(request.messages.clone());
                 let retry_result = side_request!(
                     orch.scope_main_request(crate::native_computer::call_model(orch, request))
                 );

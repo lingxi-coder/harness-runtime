@@ -1,44 +1,42 @@
 # SDK and protocol ownership
 
-Choose the interface for the caller before writing an integration:
+Identify the caller, host and dependency revision first. In the product
+checkout use `Cargo.lock` and `scripts/lib/runtime_source.py` to locate the
+actual Harness, llm-client and Mobile Linux sources. A neighboring checkout
+can be on a different revision. Check exported symbols, enabled features
+and a matching example before giving imports or signatures.
 
-| Caller / goal | Maintained boundary |
+## Embedding a Rust Agent
+
+The Cargo package is `harness-runtime`. With the `engine` feature its public
+API includes `Harness`, `HarnessBuilder`, `SessionService` and `LifecycleService`.
+
+- If the host already implements both services, use
+  `HarnessBuilder::new(session, lifecycle).build()`. The builder wraps the
+  supplied services. Runtime startup remains the host's responsibility.
+- With the `desktop` feature, the re-exported async
+  `build_harness(config, output, permissions)` assembles Desktop services
+  from `DesktopConfig`, `Arc<dyn OutputStream>` and `Arc<dyn PermissionGate>`.
+- Use `harness.session()` to get a handle. `run(input, cancel).await` takes
+  `RunInput` and a `CancellationToken`. Handle events, questions, permission
+  decisions and the returned turn outcome. Stop admitting work, finish
+  outstanding turns and inspect `harness.shutdown().await`.
+
+Verify against `crates/runtime/{Cargo.toml,src/lib.rs,src/api.rs,src/desktop/sdk.rs}`.
+
+## Other callers
+
+| Need | Contract to inspect |
 | --- | --- |
-| Rust host running an Agent | Harness `HarnessBuilder`, host services and session APIs |
-| Client communicating with a model | `lingxi-llm-client` request/provider interfaces |
-| Native mobile command execution | Mobile Linux API and Android/iOS platform wrappers |
-| Product UI talking to its runtime | Product Bridge protocol / native FFI |
-| Local App requesting Agent work | Pinned official AG-UI App Agent profile and host grants |
-| Agent invoking Desktop App operations | App-owned MCP lifecycle and its discovered tool schema |
-| Agent invoking tools in a supported Mobile App page | Optional WebMCP page tool contract and host bridge |
-| External tool/service integration | MCP |
-| Reusable instructions/resources | Agent Skills |
-| Bot-to-Bot work in a Bot-capable host | Scoped Bot MCP router and durable task state |
+| Model requests and streaming | [Models](models.md) and the pinned `lingxi-llm-client` provider interfaces |
+| Native product client | Harness `crates/client/src/protocol` with product `packages/bridge-client` or `packages/mobile-ffi` |
+| Guest process on Mobile | [Mobile Linux](mobile-linux.md) and its platform wrappers |
+| Local App requesting Agent work | [Local Apps](local-app.md), official AG-UI 1.0 profile, native grants and `crates/local-app/src/v2/agent/protocol.rs` |
+| Agent calling app operations | Desktop app-owned MCP or optional Mobile WebMCP |
+| Connected service or reusable instructions | MCP for tools, Agent Skills for instructions and resources |
+| Data integration | [Datasets](datasets.md), versioned Data service contract and typed resource references |
+| Inter-Bot work | [Bot router](bots.md) for local tasks, published delegation rules for team Bots |
 
-Read the selected revision's facade/schema and a matching compiled example.
-Native-only/private product protocols are not general remote APIs or model
-tools. Public source declarations alone do not resolve feature/platform cfg,
-re-exports, authorization, lifecycle or actual tool registration.
-
-The host assembles services, credentials, permission/question resolvers, event
-consumption and shutdown. Keep resource ownership explicit. AG-UI events do
-not grant App tools or general host administration. MCP tools and Skill prompt
-expansion do not substitute for the model transport library.
-
-For a developer checkout, resolve immutable Cargo pins with the product's
-`scripts/lib/runtime_source.py` or locked metadata; do not inspect an adjacent
-SDK checkout and assume it is the dependency in use. Compare the running app's
-version with source/package evidence before diagnosing version-specific behavior.
-Use compiler-generated Rustdoc or exact source for imports, signatures and
-examples; avoid inventing another HTTP/Python/npm SDK from a Rust type name.
-
-Source anchors: Harness `crates/runtime/src/api.rs`, `crates/client/src/protocol`,
-`crates/local-app/src/v2/agent/protocol.rs`; product `packages/bridge-client`,
-`packages/mobile-ffi` and its technical documentation.
-
-HarnessBuilder wraps supplied SessionService/LifecycleService implementations;
-it does not bootstrap a runtime. Desktop Rust hosts can use the runtime crate's
-re-exported desktop SDK build_harness(DesktopConfig, OutputStream,
-PermissionGate), which assembles the runtime before creating the facade. Check
-crates/runtime/src/desktop/sdk.rs and the current Cargo crate name/features for
-imports. Consume events, permissions and shutdown through the owning services.
+Bridge and native FFI are host interfaces. Their presence in source does
+not make them public network endpoints or grant a model the corresponding
+tools. Keep credential capture, trusted approval and lifecycle with the host.

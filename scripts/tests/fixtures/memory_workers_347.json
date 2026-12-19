@@ -1,0 +1,2689 @@
+{
+  "version": "2.1.347",
+  "binarySha256": "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57",
+  "directory": "/fixture/memory",
+  "transcripts": "/fixture/transcripts",
+  "epoch": 1700000000000,
+  "records": [
+    {
+      "name": "stock",
+      "model": "claude-sonnet-4-6",
+      "features": {},
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "standard",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "lean",
+      "model": "claude-opus-5",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "custom",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "off",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": true,
+      "enabled": false,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "off-env",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": true,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "sdk",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": true,
+      "enabled": true,
+      "disabled": false,
+      "sdk": true,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "interactive-sdk",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": true,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "two-words",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "One two"
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "three-words",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "This is useful"
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "cjk",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "请务必记住我喜欢深色风格"
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "cursor",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "ok",
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 1,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "cadence",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_bramble_lintel": 2
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now.",
+        "I usually use short command names."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 1,
+          "count": 4,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "bd1bfb11a8e85e86fa8339bc3ad0e4e1e20fcfd8ca1d8def569271a50be6b74c"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "main-write",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "main-write",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "main-read",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "main-read",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 4,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "bd1bfb11a8e85e86fa8339bc3ad0e4e1e20fcfd8ca1d8def569271a50be6b74c"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "inventory",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [
+        [
+          "alpha.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 0\n---\nbody"
+        ],
+        [
+          "β beta.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 1\n---\nbody"
+        ],
+        [
+          ".hidden.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 2\n---\nbody"
+        ],
+        [
+          ".hidden/sub.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 3\n---\nbody"
+        ],
+        [
+          "x/.hidden.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 4\n---\nbody"
+        ],
+        [
+          "AGENTS.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 5\n---\nbody"
+        ],
+        [
+          "nested/MEMORY.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 6\n---\nbody"
+        ],
+        [
+          "MEMORY.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 7\n---\nbody"
+        ],
+        [
+          "upper.MD",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 8\n---\nbody"
+        ],
+        [
+          "plain.txt",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 9\n---\nbody"
+        ],
+        [
+          "a/b/c/d/e/topic.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 10\n---\nbody"
+        ],
+        [
+          "sessions/x.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 11\n---\nbody"
+        ],
+        [
+          "sessions/sub/y.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 12\n---\nbody"
+        ],
+        [
+          "agents/note.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 13\n---\nbody"
+        ],
+        [
+          "skills/foo.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 14\n---\nbody"
+        ],
+        [
+          "team/t.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 15\n---\nbody"
+        ],
+        [
+          "inner/sessions/x.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 16\n---\nbody"
+        ],
+        [
+          "node_modules/info.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 17\n---\nbody"
+        ],
+        [
+          "session-memory/ok.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 18\n---\nbody"
+        ]
+      ],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 2287,
+            "sha256": "0a476a236d0160e165d563554a781fd31549a35600aaff80e3e6b250c8431d17"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "metadata",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [
+        [
+          "entry0.md",
+          "---\ntype: user\ndescription: Foo\n---\nBody"
+        ],
+        [
+          "entry1.md",
+          "---\nmetadata:\n  type: user\ntype: feedback\ndescription: new\n---\nBody"
+        ],
+        [
+          "entry2.md",
+          "---\nname: title-only\n---\nBody"
+        ],
+        [
+          "entry3.md",
+          "---\ntype: invalid\ndescription: false\n---\nBody"
+        ],
+        [
+          "entry4.md",
+          "---\ntype: feedback\ndescription: \"a\\nb\"\n---\nBody"
+        ],
+        [
+          "entry5.md",
+          "---\ntype: project\ndescription: \"  a&b <file>  \"\n---\nBody"
+        ],
+        [
+          "entry6.md",
+          "---\ntype: project\ndescription: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n---\nBody"
+        ],
+        [
+          "entry7.md",
+          "---\ntype: project\ndescription: one\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n\n---\nBody"
+        ]
+      ],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 2310,
+            "sha256": "36d6f80baca56e0e66b6e370f07153be9fb3e9ebb890d4775d3676395af16761"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "top-200",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 222,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 8742,
+            "sha256": "b1ff56c9e566213edbe40fa49c9b96afdc5b1e3c26bc67a4d392ef04e8832e34"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "deny-write",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "rule": [
+        "deny",
+        "Write"
+      ],
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "ask-write",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "rule": [
+        "ask",
+        "Write"
+      ],
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "deny-edit",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "rule": [
+        "deny",
+        "Edit"
+      ],
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "dream-off",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": false,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "no-rollout",
+      "model": "claude-sonnet-4-6",
+      "features": {},
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": true,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "available",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "available": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": true,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "available-off",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "available": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "invalid",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": "true",
+          "available": 1
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": true,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "four-sessions",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 4,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "old-session",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 36,
+      "live": false,
+      "sessions": 5,
+      "stale": true,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "one-session",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minSessions": 1
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 1,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000"
+          ],
+          "native": {
+            "bytes": 4375,
+            "sha256": "3aa0d33a6f79b786ec1c5193a4dc446f2dc8a1a99b31dd29120392a14fa65cf5"
+          },
+          "host": {
+            "bytes": 4375,
+            "sha256": "4ddb3fd1093a28024ecf331f383f1aa3e7ec1094e6f59fc033d8d0abb4f68950"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "throttle",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 3,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "recent",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 23,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "expired",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 25,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "held",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minHours": 0.01
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 0.5,
+      "live": true,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "abandoned",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minHours": 0.01
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 0.5,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "expired-live",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minHours": 0.01
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 1.1,
+      "live": true,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "extract-cap",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [
+        [
+          "file.md",
+          "Read me"
+        ]
+      ],
+      "mass": 0,
+      "action": "cap",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1657,
+            "sha256": "a63060f0c571aaca473432c0af355861fc4207b50aed9b9f95dd9cb250b5b82d"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "requests": 5
+    },
+    {
+      "name": "dream-cap",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [
+        [
+          "file.md",
+          "Read me"
+        ]
+      ],
+      "mass": 0,
+      "action": "cap",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [],
+      "requests": 50
+    },
+    {
+      "name": "extract-deny",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "deny",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "denial": "only Read, Grep, Glob, read-only Bash, and Edit/Write within /fixture/memory/ are allowed"
+    },
+    {
+      "name": "dream-deny",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "deny",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [],
+      "denial": "only Read, Grep, Glob, read-only Bash, and Edit/Write within /fixture/memory/ are allowed"
+    },
+    {
+      "name": "shell-deny",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "shell-deny",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "denial": "Only read-only shell commands and rm (no flags except -f) of .md files under /fixture/memory/ (not protected subdirectories like .git or agents) are permitted in this context (ls, find, grep, cat, stat, wc, head, tail, and similar)"
+    },
+    {
+      "name": "background-deny",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "background-deny",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "denial": "run_in_background is not available to the memory agent — run the command in the foreground."
+    },
+    {
+      "name": "extract-notice",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "topic",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        },
+        {
+          "turn": 1,
+          "count": 2,
+          "prompt": {
+            "bytes": 1659,
+            "sha256": "43482de521aff04001e359e43925276cb81373ba23cac223db4e7b554e1ec2a2"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [
+        {
+          "role": "user",
+          "text": "<system-reminder>\nBackground memory extraction updated your memory directory: saved 1 memory\nFiles changed: /fixture/memory/a&lt;1&gt;&b.md\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request.\n</system-reminder>\n"
+        }
+      ]
+    },
+    {
+      "name": "extract-index",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "index",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        },
+        {
+          "turn": 1,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [
+        {
+          "role": "user",
+          "text": "<system-reminder>\nBackground memory extraction updated your memory directory: updated the memory index\nFiles changed: /fixture/memory/MEMORY.md\nYour loaded copy of /fixture/memory/MEMORY.md is now stale relative to disk — Read it again if you need current contents.\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request.\n</system-reminder>\n"
+        }
+      ]
+    },
+    {
+      "name": "extract-mixed",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "mixed",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        },
+        {
+          "turn": 1,
+          "count": 2,
+          "prompt": {
+            "bytes": 1659,
+            "sha256": "43482de521aff04001e359e43925276cb81373ba23cac223db4e7b554e1ec2a2"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [
+        {
+          "role": "user",
+          "text": "<system-reminder>\nBackground memory extraction updated your memory directory: saved 1 memory\nFiles changed: /fixture/memory/MEMORY.md, /fixture/memory/a&lt;1&gt;&b.md\nYour loaded copy of /fixture/memory/MEMORY.md is now stale relative to disk — Read it again if you need current contents.\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request.\n</system-reminder>\n"
+        }
+      ]
+    },
+    {
+      "name": "dream-notice",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "mixed",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [
+        {
+          "role": "user",
+          "text": "<system-reminder>\nBackground memory consolidation updated your memory directory: consolidated 2 memory files\nFiles changed: /fixture/memory/MEMORY.md, /fixture/memory/a&lt;1&gt;&b.md\nYour loaded copy of /fixture/memory/MEMORY.md is now stale relative to disk — Read it again if you need current contents.\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request.\n</system-reminder>\n"
+        }
+      ]
+    },
+    {
+      "name": "dream-prune",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [
+        [
+          "file.md",
+          "Read me"
+        ]
+      ],
+      "mass": 0,
+      "action": "prune",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [
+        {
+          "role": "user",
+          "text": "<system-reminder>\nBackground memory consolidation updated your memory directory: consolidated 1 memory file\nFiles changed: /fixture/memory/file.md\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request.\n</system-reminder>\n"
+        }
+      ]
+    },
+    {
+      "name": "lean-extract-notice",
+      "model": "claude-opus-5",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "topic",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        },
+        {
+          "turn": 1,
+          "count": 2,
+          "prompt": {
+            "bytes": 1659,
+            "sha256": "43482de521aff04001e359e43925276cb81373ba23cac223db4e7b554e1ec2a2"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [
+        {
+          "role": "system",
+          "text": "Background memory extraction updated your memory directory: saved 1 memory\nFiles changed: /fixture/memory/a&lt;1&gt;&b.md\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."
+        }
+      ]
+    },
+    {
+      "name": "lean-dream-notice",
+      "model": "claude-opus-5",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "topic",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [
+        {
+          "role": "system",
+          "text": "Background memory consolidation updated your memory directory: consolidated 1 memory file\nFiles changed: /fixture/memory/a&lt;1&gt;&b.md\nThis is ambient context — do not narrate it to the user unless they ask or it is directly relevant to their request."
+        }
+      ]
+    },
+    {
+      "name": "extract-over",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "over",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "indexNotice": {
+        "role": "user",
+        "text": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: Error: this write left the memory index at MEMORY.md at 201 lines, over its 200-line read limit. The write succeeded, but everything past the limit is silently dropped each time the index is loaded — entries at the end are already invisible to readers. Rewrite it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>"
+      }
+    },
+    {
+      "name": "dream-near",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "near",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [],
+      "indexNotice": {
+        "role": "user",
+        "text": "\n\n<system-reminder>\nPostToolUse:Write hook additional context: The memory index at MEMORY.md is 160 lines, approaching the 200-line read limit. Compact it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries.\n</system-reminder>"
+      }
+    },
+    {
+      "name": "lean-extract-near",
+      "model": "claude-opus-5",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "near",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "indexNotice": {
+        "role": "system",
+        "text": "PostToolUse:Write hook additional context: The memory index at MEMORY.md is 160 lines, approaching the 200-line read limit. Compact it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries."
+      }
+    },
+    {
+      "name": "lean-dream-over",
+      "model": "claude-opus-5",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "over",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [],
+      "indexNotice": {
+        "role": "system",
+        "text": "PostToolUse:Write hook additional context: Error: this write left the memory index at MEMORY.md at 201 lines, over its 200-line read limit. The write succeeded, but everything past the limit is silently dropped each time the index is loaded — entries at the end are already invisible to readers. Rewrite it to under 140 lines now: keep one line per entry, move detail into topic files, and merge or drop stale entries."
+      }
+    },
+    {
+      "name": "cache-off",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": false,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "flags-off",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": true,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "legacy-cache",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": true,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "cache-no-stamp",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true,
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "truthy-object",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "truthy-string",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": "false"
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "falsy-number",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": 0
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "zero-threshold",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minSessions": 0
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 1,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "fractional",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minSessions": 1.5
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 1,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [],
+      "reminders": []
+    },
+    {
+      "name": "fractional-pass",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true,
+          "minSessions": 1.5
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 2,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [],
+      "mass": 0,
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4414,
+            "sha256": "35cc60df023c1d3d07ef0c12d5ab10f151e7339f0a4af54719b67aa9e50ea273"
+          },
+          "host": {
+            "bytes": 4414,
+            "sha256": "ba4d666498f7a8c208812675a4f8517457b8a67e2ab6341816a16ebb4643c3bc"
+          }
+        }
+      ],
+      "reminders": []
+    },
+    {
+      "name": "extract-api-error",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_passport_quail": true
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "api-error",
+      "extraction": [
+        {
+          "turn": 0,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        },
+        {
+          "turn": 1,
+          "count": 2,
+          "prompt": {
+            "bytes": 1499,
+            "sha256": "33a64f7d058834e2a6742e0d011689c68a861600e6c10adea09c5b577e2d5255"
+          }
+        }
+      ],
+      "dreams": [],
+      "reminders": [],
+      "apiErrorTurns": 2
+    },
+    {
+      "name": "dream-api-error",
+      "model": "claude-sonnet-4-6",
+      "features": {
+        "tengu_onyx_plover": {
+          "enabled": true
+        }
+      },
+      "cache": true,
+      "flagsOff": false,
+      "legacy": false,
+      "setting": null,
+      "enabled": true,
+      "disabled": false,
+      "sdk": false,
+      "sdkEntry": false,
+      "hours": 36,
+      "live": false,
+      "sessions": 5,
+      "stale": false,
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [],
+      "mass": 0,
+      "action": "api-error",
+      "extraction": [],
+      "dreams": [
+        {
+          "turn": 0,
+          "ids": [
+            "12345678-1234-4123-8567-123456789000",
+            "12345678-1234-4123-8567-123456789002",
+            "12345678-1234-4123-8567-123456789004",
+            "12345678-1234-4123-8567-123456789003",
+            "12345678-1234-4123-8567-123456789001"
+          ],
+          "native": {
+            "bytes": 4531,
+            "sha256": "4fe2eaedd80830bf681f77a6f5cc5485f09ebe4055e8bb96f993d2d16c69498b"
+          },
+          "host": {
+            "bytes": 4531,
+            "sha256": "763796df7665f66a18d349ad324708cdd02dd85cc7c6240417f5586672c5129b"
+          }
+        }
+      ],
+      "reminders": [],
+      "apiErrorTurns": 1
+    }
+  ]
+}

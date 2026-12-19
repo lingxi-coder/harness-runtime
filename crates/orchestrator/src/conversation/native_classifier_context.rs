@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "cli_provenance.rs"]
+mod cli_provenance;
+pub(crate) use cli_provenance::CliInputs;
+
 const GIT_COMMAND_TIMEOUT: Duration = Duration::from_millis(300);
 const GIT_STATUS_MAX_BYTES: usize = 1024 * 1024;
 const NATIVE_CLASSIFIER_CONTEXT_BUDGET_BYTES: usize = 128_000;
@@ -203,9 +207,28 @@ pub(crate) struct PlanClassifierFollowup {
     prior: Vec<(Arc<PlanClassifierAttempt>, Vec<String>)>,
     refused_calls: Vec<String>,
     skip_bash_prescreen: bool,
+    /// Present only for the interactive CLI, never for a bridge or side query.
+    cli_exclusions: Option<Vec<&'static str>>,
+    cli_provenance: cli_provenance::Provenance,
 }
 
 impl PlanClassifierFollowup {
+    /// 2.1.348 enumerates the built-in names in registration order, including
+    /// optional tools unavailable on this machine. The live registry remains
+    /// the authority for --tools, its aliases and the default selection.
+    pub(crate) fn with_cli_selection(&mut self, tools: &tool_api::registry::ToolRegistry) {
+        self.cli_exclusions = Some(
+            include_str!("cli_tool_names_348.txt")
+                .lines()
+                .filter(|name| !tools.builtin_selection_includes(name))
+                .collect(),
+        );
+    }
+
+    pub(crate) fn with_cli_inputs(&mut self, inputs: &CliInputs, messages: &[ConversationMessage]) {
+        self.cli_provenance = inputs.project(messages);
+    }
+
     fn prior_turn_context(&self, base_bytes: usize) -> Option<String> {
         let mut count = self.prior.len();
         if count == 0 {
@@ -255,7 +278,7 @@ pub(crate) async fn request_context(
         inline_tools_feature_gate,
         ..NativeAnthropicRequestContext::default()
     };
-    let Some(snapshot) = snapshot else {
+    let Some(mut snapshot) = snapshot else {
         return Some(request_context);
     };
     request_context.afk_mode = afk_mode_admitted(
@@ -271,6 +294,23 @@ pub(crate) async fn request_context(
         && server_classifier_enabled
         && classifier_session_admitted(&snapshot)
     {
+        if let Some(names) = &followup.cli_exclusions {
+            // Only the owned copy going to the classifier is enriched.
+            // Preserve all existing user, organization and gate rules.
+            for &name in names {
+                if !snapshot.deny_rules.iter().any(|rule| {
+                    rule.source == "toolsNarrowing" && rule.rule.string_at("") == Some(name)
+                }) {
+                    snapshot.deny_rules.push(PermissionPolicyRuleFact {
+                        rule: string_projection(name),
+                        source: "toolsNarrowing".into(),
+                        canonical: None,
+                        root: None,
+                        pattern: None,
+                    });
+                }
+            }
+        }
         request_context.server_classifier = server_classifier_context(&snapshot, followup).await;
     }
     Some(request_context)
@@ -328,9 +368,12 @@ async fn server_classifier_context(
             git.user_email.as_deref(),
         )
     };
-    let context = classifier_projection(&snapshot, auto_mode, cwd, identity)?;
+    let mut context = classifier_projection(snapshot, auto_mode, cwd, identity)?;
     let git = git.value.unwrap_or_else(|| pending_git_state_value(cwd));
-    let source = if snapshot.permission_mode == "plan" {
+    let source = if snapshot.permission_mode == "plan" || followup.cli_exclusions.is_some() {
+        context
+            .replace_pointer_projection("/platform", string_projection(std::env::consts::OS))
+            .ok()?;
         plan_classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?
     } else {
         classifier_safeguard_payload(context, git)
@@ -923,9 +966,19 @@ fn plan_classifier_wire_context(
     };
     let separator = if fields.is_empty() { "" } else { "," };
     let prefix = format!(r#"{{"v":1{separator}{fields},"git_state":{git}"#);
-    let prior = followup.prior_turn_context(prefix.len() + classifier_facts.len() + 1)?;
+    let (reminders, provenance) = followup.cli_provenance.wire_fields();
+    let fixed = prefix.len() + classifier_facts.len() + refused_calls.len() + 1;
+    // Preserve the classifier and refusal facts even when a long interactive
+    // history would exhaust the context budget.
+    let (reminders, provenance) =
+        if fixed + reminders.len() + provenance.len() <= PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES {
+            (reminders, provenance)
+        } else {
+            (String::new(), String::new())
+        };
+    let prior = followup.prior_turn_context(fixed + reminders.len() + provenance.len())?;
     Some(format!(
-        "{prefix}{prior}{classifier_facts}{refused_calls}}}"
+        "{prefix}{prior}{reminders}{classifier_facts}{provenance}{refused_calls}}}"
     ))
 }
 
@@ -1543,6 +1596,7 @@ mod tests {
             prior: vec![(attempt, vec!["toolu_first".into(), "toolu_second".into()])],
             refused_calls: vec!["toolu_second".into()],
             skip_bash_prescreen: true,
+            ..Default::default()
         };
         let actual = plan_classifier_wire_context(
             Utf16JsonProjection::parse(r#"{"permission_mode":"plan"}"#).unwrap(),
@@ -1555,6 +1609,54 @@ mod tests {
             actual,
             r#"{"v":1,"permission_mode":"plan","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"},"refused_calls":["toolu_second"]}"#,
         );
+    }
+
+    #[tokio::test]
+    async fn interactive_auto_reports_the_live_tool_selection_and_preserves_denies() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut snapshot = admitted_plan_snapshot(temp.path(), temp.path());
+        snapshot.permission_mode = "auto".to_owned();
+        snapshot.classifier_host_capabilities.diskless = true;
+        snapshot.deny_rules.push(PermissionPolicyRuleFact {
+            rule: string_projection("Read(./private)"),
+            source: "cliArg".into(),
+            canonical: None,
+            root: None,
+            pattern: None,
+        });
+        let mut tools = tool_api::registry::ToolRegistry::new();
+        tools.set_restricted_builtin_filter(Some(&["Read".to_owned()]));
+        let mut followup = PlanClassifierFollowup::default();
+        followup.with_cli_selection(&tools);
+        let result = request_context(
+            Some(snapshot),
+            true,
+            false,
+            false,
+            false,
+            "repl_main_thread",
+            &followup,
+        )
+        .await
+        .unwrap();
+        let payload = result.server_classifier.unwrap();
+        let body =
+            Utf16JsonProjection::parse(payload.classifier_context().as_json_source()).unwrap();
+        assert_eq!(body.number_at("/v"), Some(1.0));
+        assert_eq!(body.string_at("/permission_mode"), Some("auto"));
+        assert_eq!(body.string_at("/platform"), Some(std::env::consts::OS));
+        assert_eq!(
+            body.string_units("/rules/allow/0/rule").unwrap().to_vec(),
+            vec![0xd800u16]
+        );
+        let deny = body.subprojection("/rules/deny").unwrap();
+        assert_eq!(deny.string_at("/0/rule"), Some("Read(./private)"));
+        assert_eq!(deny.string_at("/1/source"), Some("toolsNarrowing"));
+        assert_eq!(deny.array_len(""), Some(91));
+        assert!((0..91).all(|i| deny.string_at(&format!("/{i}/rule")) != Some("Read")));
+        tools.set_restricted_builtin_filter(Some(&["default".to_owned()]));
+        followup.with_cli_selection(&tools);
+        assert!(followup.cli_exclusions.unwrap().is_empty());
     }
 
     #[tokio::test]

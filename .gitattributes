@@ -1,3 +1,6 @@
 # Captured protocol fixtures are byte-level evidence; preserve their line endings.
 *.raw -text -diff
 *.raw.* -text -diff
+crates/tools/computer-use/fixtures/*2.1.347.json text eol=lf
+crates/orchestrator/src/prompt/*_347.txt text eol=lf
+crates/orchestrator/tests/fixtures/instructions-2.1.347/*.json text eol=lf

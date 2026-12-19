@@ -1470,10 +1470,10 @@ mod tests {
     // ========================================================================
 
     /// The platform wrapper prefix `wrap_with_sandbox` emits, so the assertions
-    /// below stay host-agnostic: `sandbox-exec -f` on macOS, `bwrap ` elsewhere.
+    /// below stay host-agnostic: `sandbox-exec -p` on macOS, `bwrap ` elsewhere.
     fn sandbox_wrap_prefix() -> &'static str {
         if cfg!(target_os = "macos") {
-            "sandbox-exec -f"
+            "sandbox-exec -p"
         } else {
             "bwrap "
         }

@@ -81,6 +81,17 @@ pub(crate) struct RouteEntry {
 }
 
 impl RouteEntry {
+    fn matches_native_endpoint(&self, request: &LlmRequest) -> bool {
+        request
+            .execution
+            .native_anthropic_base_url_fingerprint
+            .as_deref()
+            .is_some_and(|fingerprint| {
+                fingerprint
+                    == lingxi_llm_client::files::provider_file_endpoint_fingerprint(&self.base_url)
+            })
+    }
+
     fn effective_protocol(&self, route: &crate::registry::ResolvedRoute) -> ProtocolFamily {
         lingxi_llm_client::providers::github_copilot::responses_protocol_override(
             &route.profile_name,
@@ -1007,14 +1018,7 @@ impl ModelRuntime {
         {
             return Ok(None);
         }
-        let admitted = request
-            .execution
-            .native_anthropic_base_url_fingerprint
-            .as_deref()
-            .is_some_and(|fingerprint| {
-                fingerprint
-                    == lingxi_llm_client::files::provider_file_endpoint_fingerprint(&entry.base_url)
-            })
+        let admitted = entry.matches_native_endpoint(request)
             && route.provider_id == ProviderId::AnthropicFirstParty
             && entry.protocol == ProtocolFamily::AnthropicMessages;
         Ok(crate::model::effort::prepare(
@@ -1055,7 +1059,7 @@ impl ModelRuntime {
             &route.provider_id,
             &entry.profile,
             &route.request_model,
-            false,
+            entry.matches_native_endpoint(request),
         ))
     }
 
@@ -2328,14 +2332,7 @@ impl ModelRuntime {
             .routes
             .get(&resolved_route.profile_name)
             .ok_or(LlmError::ModelUnavailable)?;
-        let native_route_admitted = request
-            .execution
-            .native_anthropic_base_url_fingerprint
-            .as_deref()
-            .is_some_and(|fingerprint| {
-                fingerprint
-                    == lingxi_llm_client::files::provider_file_endpoint_fingerprint(&entry.base_url)
-            })
+        let native_route_admitted = entry.matches_native_endpoint(request)
             && resolved_route.provider_id == ProviderId::AnthropicFirstParty
             && effective_protocol == ProtocolFamily::AnthropicMessages;
         // Select effort from the current request/environment before the first
@@ -2731,6 +2728,11 @@ impl ModelRuntime {
                     caching_enabled,
                     policy,
                 );
+            } else if native_route_admitted && request.execution.sdk_manual_compaction {
+                lingxi_llm_client::providers::anthropic::system_prompt::apply_skip_cache_write_breakpoint(
+                    &mut request_for_encoding.input,
+                    caching_enabled,
+                );
             } else if !request.execution.classifier_system_blocks
                 && !(headless_messages
                     && caching_enabled
@@ -2939,9 +2941,10 @@ impl ModelRuntime {
             ),
             plain_text_message_content_indices: {
                 let mut indices = source_scalar_user_content_indices(request);
-                // The final nonempty row remains block-shaped even with
-                // prompt caching disabled. Empty effort rows do not count.
-                if headless_messages {
+                // Streaming forks use main request policy. Only a real
+                // main-loop turn forces the last user message into blocks.
+                // The SDK summary instruction retains its scalar source.
+                if headless_messages && !request.execution.sdk_manual_compaction {
                     if let Some(last) = request
                         .input
                         .messages
@@ -2957,6 +2960,7 @@ impl ModelRuntime {
             extra_body,
             effort_policy,
             anthropic_context_management: request.execution.anthropic_context_management.clone(),
+            headless_agent: request.execution.headless_agent,
             native_thinking_display: request.execution.native_thinking_display.clone(),
             fast_mode_allowed,
             route: Route {
@@ -3779,6 +3783,7 @@ pub struct PreparedLlmCall {
     pub(crate) fast_mode_allowed: bool,
     pub(crate) anthropic_context_management:
         Option<lingxi_llm_client::providers::anthropic::request_policy::AnthropicContextManagement>,
+    pub(crate) headless_agent: Option<crate::service::AgentRequestOptions>,
     pub(crate) native_thinking_display:
         Option<lingxi_llm_client::providers::anthropic::thinking_display::ThinkingDisplayPolicy>,
     pub(crate) effort_policy:

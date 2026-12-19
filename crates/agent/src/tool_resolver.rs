@@ -478,6 +478,42 @@ pub async fn resolve_subagent_tools_with_handback_and_policy(
     ),
     ToolResolutionError,
 > {
+    resolve_subagent_tools_for_route(
+        registry,
+        agent_def,
+        deny_context,
+        child_selection,
+        prompt_policy,
+        false,
+        depth,
+        coordinator_mode,
+        agent_mcp_tools,
+        supplied,
+        handback_gates,
+    )
+    .await
+}
+
+pub(crate) async fn resolve_subagent_tools_for_route(
+    registry: &tool_api::ToolRegistry,
+    agent_def: &AgentDefinition,
+    deny_context: &lingxi_core::host::permission_gate::NativeMcpDenyContext,
+    child_selection: Option<&ResolvedModelSelection>,
+    prompt_policy: Option<Arc<lingxi_core::host::prompt_policy::ResolvedPromptPolicy>>,
+    native_headless: bool,
+    depth: u32,
+    coordinator_mode: bool,
+    agent_mcp_tools: &[Arc<dyn Tool>],
+    supplied: Option<&Arc<dyn Tool>>,
+    handback_gates: HandbackToolGates,
+) -> Result<
+    (
+        Vec<lingxi_core::host::SourceToolWireDefinition>,
+        Vec<String>,
+        bool,
+    ),
+    ToolResolutionError,
+> {
     use tool_api::tool_trait::{PromptOptions, ToolStaticContext};
 
     let parent_tools = registry.available_tools(&ToolStaticContext::default());
@@ -530,9 +566,10 @@ pub async fn resolve_subagent_tools_with_handback_and_policy(
     } else {
         tool_api::tool_trait::BashPrecommitSkills::default()
     };
-    let schemas = tool_api::wire::tools_to_wire(
+    let schemas = child_tool_schemas(
+        native_headless,
         &resolved,
-        &PromptOptions {
+        PromptOptions {
             include_examples: true,
             session_id: None,
             is_scheduled_turn: false,
@@ -547,10 +584,31 @@ pub async fn resolve_subagent_tools_with_handback_and_policy(
             bare: false,
             resumed_bash_domains: None,
             headless_git_instructions: None,
+            headless_agent_can_continue: None,
         },
     )
     .await;
     Ok((schemas, allowed, handback_enabled))
+}
+
+/// Project only admitted tools. Both the initial child request and a later
+/// reroute must derive continuation from the child's own selected tool pool.
+pub(crate) async fn child_tool_schemas(
+    native_headless: bool,
+    tools: &[Arc<dyn Tool>],
+    mut options: tool_api::tool_trait::PromptOptions,
+) -> Vec<lingxi_core::host::SourceToolWireDefinition> {
+    if native_headless {
+        options.headless_agent_can_continue =
+            Some(tools.iter().any(|tool| tool.name() == "SendMessage"));
+    }
+    let mut wire = tool_api::wire::tools_to_wire(tools, &options).await;
+    if native_headless {
+        for (tool, definition) in tools.iter().zip(&mut wire) {
+            tool.project_headless_wire(false, &options, definition);
+        }
+    }
+    wire
 }
 
 /// Add the tool capabilities every in-process teammate receives regardless of

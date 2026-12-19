@@ -919,6 +919,18 @@ pub(crate) fn verbose_with_budget(
     headless_git: Option<bool>,
     budget: u64,
 ) -> Utf16JsonProjection {
+    verbose_with_budget(
+        sandbox,
+        precommit_suggestion,
+        BASH_BACKGROUND_DEFAULT_TIMEOUT_MS,
+    )
+}
+
+pub(crate) fn verbose_with_budget(
+    sandbox: &SandboxRuntimeConfig,
+    precommit_suggestion: &str,
+    budget: u64,
+) -> Utf16JsonProjection {
     let attribution = attribution_texts();
     let sandbox_text = sandbox_section(sandbox);
     let markers = AttributionMarkers::choose(&[precommit_suggestion, &sandbox_text]);
@@ -1179,6 +1191,20 @@ pub(crate) fn concise_with_budget(
     precommit_suggestion: &str,
     native: bool,
     headless_git: Option<bool>,
+    budget: u64,
+) -> Utf16JsonProjection {
+    concise_with_budget(
+        sandbox,
+        precommit_suggestion,
+        native,
+        BASH_BACKGROUND_DEFAULT_TIMEOUT_MS,
+    )
+}
+
+pub(crate) fn concise_with_budget(
+    sandbox: &SandboxRuntimeConfig,
+    precommit_suggestion: &str,
+    native: bool,
     budget: u64,
 ) -> Utf16JsonProjection {
     let attribution = if native {

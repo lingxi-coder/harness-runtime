@@ -40,7 +40,7 @@ use crate::matcher::{filter_network_request_with_ask_decision, AskFn};
 use crate::mitm_ca::MitmCa;
 use crate::parent_proxy::{
     connect_via_parent_proxy, proxy_auth_header, select_parent_proxy_url,
-    should_bypass_parent_proxy, strip_hop_by_hop, ResolvedParentProxy,
+    should_bypass_parent_proxy, strip_transport_headers, ResolvedParentProxy,
 };
 use crate::request_filter::{decide_and_respond, FilterOutcome, FilterRequestFn};
 use crate::tls_terminate::{peek_client_hello, terminate_via_route, TlsTarget};
@@ -456,15 +456,18 @@ async fn handle_plain(req: Request<Incoming>, options: &Arc<ProxyOptions>) -> Re
 
     let method = req.method().clone();
 
-    // strip_hop_by_hop on the request headers + set Host to the parsed authority.
-    let in_headers: Vec<(String, String)> = req
+    // strip_transport_headers on the request headers + set Host to the parsed authority.
+    let in_headers: Vec<(String, http::HeaderValue)> = req
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .map(|(k, v)| (k.as_str().to_string(), v.clone()))
         .collect();
-    let mut fwd_headers = strip_hop_by_hop(&in_headers);
+    let mut fwd_headers = strip_transport_headers(&in_headers);
     fwd_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("host"));
-    fwd_headers.push(("host".to_string(), host_header.clone()));
+    let Ok(header) = http::HeaderValue::from_str(&host_header) else {
+        return bad_gateway();
+    };
+    fwd_headers.push(("host".to_string(), header));
 
     // P6: getMitmSocketPath routing seam here — when MITM is wired, route plain
     // HTTP through the MITM unix socket before the parent/direct branch below.
@@ -515,7 +518,7 @@ async fn forward_direct(
     port: u16,
     method: &Method,
     path_and_query: &str,
-    fwd_headers: Vec<(String, String)>,
+    fwd_headers: Vec<(String, http::HeaderValue)>,
     body: ProxyBody,
 ) -> Response<ProxyBody> {
     let Ok(stream) = dial_direct(hostname, port).await else {
@@ -531,7 +534,7 @@ async fn forward_via_parent(
     parent_url: &url::Url,
     method: &Method,
     abs_url: &str,
-    mut fwd_headers: Vec<(String, String)>,
+    mut fwd_headers: Vec<(String, http::HeaderValue)>,
     body: ProxyBody,
 ) -> Response<ProxyBody> {
     let parent_host = crate::host::strip_brackets(parent_url.host_str().unwrap_or(""));
@@ -543,7 +546,10 @@ async fn forward_via_parent(
             80
         });
     if let Some(auth) = proxy_auth_header(parent_url) {
-        fwd_headers.push(("proxy-authorization".to_string(), auth));
+        let Ok(header) = http::HeaderValue::from_str(&auth) else {
+            return bad_gateway();
+        };
+        fwd_headers.push(("proxy-authorization".to_string(), header));
     }
     let Ok(stream) = dial_direct(&parent_host, parent_port).await else {
         return bad_gateway();
@@ -572,7 +578,7 @@ async fn send_upstream(
     stream: impl crate::parent_proxy::TunnelTransport + 'static,
     method: &Method,
     request_target: &str,
-    fwd_headers: Vec<(String, String)>,
+    fwd_headers: Vec<(String, http::HeaderValue)>,
     body: ProxyBody,
 ) -> Response<ProxyBody> {
     let io = TokioIo::new(stream);
@@ -601,12 +607,12 @@ async fn send_upstream(
 
     // Relay: status + hop-by-hop-stripped response headers + streamed body.
     let (parts, body) = resp.into_parts();
-    let resp_headers: Vec<(String, String)> = parts
+    let resp_headers: Vec<(String, http::HeaderValue)> = parts
         .headers
         .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .map(|(k, v)| (k.as_str().to_string(), v.clone()))
         .collect();
-    let stripped = strip_hop_by_hop(&resp_headers);
+    let stripped = strip_transport_headers(&resp_headers);
 
     let mut out = Response::builder().status(parts.status);
     for (k, v) in stripped {

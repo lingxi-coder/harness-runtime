@@ -2258,7 +2258,7 @@ mod tests {
             _tx: ToolProgressSender,
         ) -> Result<ToolCallResult, ToolError> {
             let captured = CapturedW1Context {
-                messages: ctx.messages.clone(),
+                messages: ctx.messages.to_vec(),
                 assistant_message: ctx.assistant_message.clone(),
                 same_turn_tool_uses: ctx.same_turn_tool_uses.clone(),
                 tool_use_id: ctx.tool_use_id.clone(),
@@ -2297,7 +2297,7 @@ mod tests {
             let context_modifier = self.return_context_layer.then(|| {
                 let expected = captured;
                 Box::new(move |mut context: ToolUseContext| {
-                    assert_eq!(context.messages, expected.messages);
+                    assert_eq!(*context.messages, expected.messages);
                     assert!(context.assistant_message.is_none());
                     assert!(context.same_turn_tool_uses.is_empty());
                     assert!(context.tool_use_id.is_none());

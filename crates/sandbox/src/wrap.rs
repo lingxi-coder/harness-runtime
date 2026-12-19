@@ -7,8 +7,8 @@
 //!   concern at the `platforms/posix/src/sandbox.rs` layer (Task 17); this
 //!   builder just emits the `bwrap` argv that establishes a netns. See
 //!   `TODO(M2-followup)` notes inline.
-//! - macOS: write an SBPL profile to a tempfile, return
-//!   `sandbox-exec -f <profile> <command>`.
+//! - macOS: pass an inline SBPL profile, return
+//!   `sandbox-exec -p <profile> <command>`.
 //! - Windows / WSL1: return [`SandboxWrapError::Unsupported`] (handled by the
 //!   refusal path before this dispatcher runs).
 
@@ -40,8 +40,7 @@ pub enum SandboxWrapError {
 /// `/bin/sh -c` runner.
 ///
 /// # Errors
-/// Returns [`SandboxWrapError::SbplWrite`] when the macOS path cannot persist
-/// the SBPL profile tempfile. The Linux / WSL2 path is infallible. Windows /
+/// Unsupported platforms return an error. Windows and
 /// WSL1 should be handled by the refusal pipeline upstream — see
 /// [`crate::dependency_check::sandbox_unavailable_reason`].
 pub fn wrap_with_sandbox(
@@ -199,15 +198,18 @@ fn wrap_macos_sbpl(
     // Derive a per-command log tag (claude-code `R0d`/`generateLogTag`) so the
     // `log stream` violation monitor can correlate this run's denials — matching
     // claude-code semantics (and what the live `sandbox-runtime` runner already
-    // does). The profile content is now byte-identical to claude-code's k0d; only
-    // the invocation form stays Generator-A-shaped (`sandbox-exec -f <tempfile>`).
+    // does). Use the same profile as the desktop runner and
+    // pass the profile inline so no temporary file outlives the command.
     let log_tag = sandbox_runtime::macos::generate_log_tag(command);
     let profile = generate_sbpl_profile_at(policy, &log_tag, cwd);
-    let profile_path = write_sbpl_tempfile(&profile)?;
-    let quoted = shell_escape_single(command);
-    Ok(format!(
-        "sandbox-exec -f {profile_path} /bin/sh -c {quoted}",
-    ))
+    Ok(join_shell_args([
+        "sandbox-exec",
+        "-p",
+        &profile,
+        "/bin/sh",
+        "-c",
+        command,
+    ]))
 }
 
 /// Generate the macOS SBPL profile, byte-identical to claude-code's profile
@@ -319,7 +321,7 @@ fn build_write_config(policy: &SandboxRuntimeConfig) -> Option<WriteConfig> {
 /// ONLY for a wildcard-all policy; a specific allow-list (or empty) restricts —
 /// a non-wildcard list must never silently grant full egress.
 ///
-/// NOTE: the legacy `sandbox-exec -f` path has no filtering proxy, so a specific
+/// NOTE: the legacy `sandbox-exec -p` path has no filtering proxy, so a specific
 /// allow-list yields the restricted branch (no general egress) rather than
 /// proxy-enforced domain filtering — the proxy model lives in the
 /// `sandbox-runtime` live runner. This is the safe (more-restrictive) direction.
@@ -338,24 +340,6 @@ fn opt_slice(v: &[String]) -> Option<&[String]> {
     }
 }
 
-fn write_sbpl_tempfile(profile: &str) -> Result<String, SandboxWrapError> {
-    use std::io::Write;
-    let mut f = tempfile::Builder::new()
-        .prefix("lingxi-sandbox-")
-        .suffix(".sb")
-        .tempfile()
-        .map_err(|e| SandboxWrapError::SbplWrite(e.to_string()))?;
-    f.write_all(profile.as_bytes())
-        .map_err(|e| SandboxWrapError::SbplWrite(e.to_string()))?;
-    // Persist: the tempfile must outlive this function so `sandbox-exec -f`
-    // can read it. The OS will clean it up at reboot; for long-lived
-    // processes the platform layer is responsible for explicit unlink.
-    let (_file, path) = f
-        .keep()
-        .map_err(|e| SandboxWrapError::SbplWrite(e.error.to_string()))?;
-    Ok(path.to_string_lossy().into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{generate_sbpl_profile, generate_sbpl_profile_with, wrap_linux_bwrap};
@@ -365,6 +349,26 @@ mod tests {
     // mapping controls. The exhaustive per-rule byte-pinning lives in
     // `sandbox-runtime`'s `macos` tests; these prove SandboxRuntimeConfig maps
     // onto the k0d builder faithfully. All use a fixed log tag for determinism.
+
+    #[test]
+    #[cfg(unix)]
+    fn legacy_macos_profile_is_inline_and_preserves_arguments() {
+        let cmd = super::wrap_macos_sbpl(
+            "echo 'ok'",
+            &SandboxRuntimeConfig::default(),
+            Some("/tmp/a b"),
+        )
+        .unwrap();
+        assert!(cmd.starts_with("sandbox-exec -p "));
+        let out = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("set -- {cmd}; printf '%s\\n' \"$1\" \"$2\" \"$4\" \"$5\" \"$6\""),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"sandbox-exec\n-p\n/bin/sh\n-c\necho 'ok'\n");
+    }
 
     #[test]
     fn sbpl_header_block_is_byte_exact() {

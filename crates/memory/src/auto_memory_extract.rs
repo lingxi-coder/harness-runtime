@@ -1,4 +1,4 @@
-//! Claude Code 2.1.319 local-file post-turn memory extraction protocol.
+//! Claude Code 2.1.347 local-file post-turn memory extraction protocol.
 //!
 //! This is a tool-executing fork that maintains the ordinary memory directory.
 //! The older `session_memory` module is a distinct LingXi document-extraction

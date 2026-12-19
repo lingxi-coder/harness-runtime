@@ -136,7 +136,15 @@ fn subagent_prompt_context_for_target_date(
         model: model_id.to_owned(),
         model_marketing_name: marketing_name_for_model(model_id).map(str::to_owned),
         knowledge_cutoff: knowledge_cutoff_for_model(model_id).map(str::to_owned),
-        shell: shell.to_owned(),
+        shell: if target.native_headless && shell == "unknown" {
+            Path::new(lingxi_core::host::shell_support::resolve_shell_path())
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(shell)
+                .to_owned()
+        } else {
+            shell.to_owned()
+        },
         os_version: os_version.to_owned(),
         git_status: is_git_repo.then(Default::default),
         in_worktree,
@@ -154,6 +162,9 @@ fn subagent_prompt_context_for_target_date(
             additional_dirs,
         ),
     ];
+    if target.native_headless {
+        additional_context[0].push_str(crate::prompt::env_block::HEADLESS_CURL_GUIDANCE);
+    }
     if matches!(
         target.policy.system,
         lingxi_core::host::prompt_policy::SystemPromptBinding::ClaudeCode

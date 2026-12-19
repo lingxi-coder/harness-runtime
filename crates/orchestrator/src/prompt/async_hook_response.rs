@@ -66,6 +66,9 @@ pub fn request_dispatch_admission(
     messages: &[lingxi_core::types::ConversationMessage],
     guards: &[(lingxi_core::types::MessageId, Arc<dyn HookPublicationGuard>)],
 ) -> Option<llm_runtime::RequestDispatchAdmission> {
+    if guards.is_empty() {
+        return None;
+    }
     let message_ids = messages
         .iter()
         .map(|message| message.id())
@@ -113,17 +116,40 @@ pub fn retain_current_async_hook_reminders(
     turn_reminders: &mut Vec<lingxi_core::types::ConversationMessage>,
     guards: &mut Vec<(lingxi_core::types::MessageId, Arc<dyn HookPublicationGuard>)>,
 ) {
+    let stale = prune_stale_reminders(turn_reminders, guards);
+    if !stale.is_empty() {
+        messages.retain(|message| !stale.contains(&message.id()));
+    }
+}
+
+/// The scheduler or a frozen retry can still own the previous generation.
+/// Only detach when a revoked row actually occurs in this request.
+pub(crate) fn retain_current_request_reminders(
+    messages: &mut tool_api::context::RequestHistory,
+    turn_reminders: &mut Vec<lingxi_core::types::ConversationMessage>,
+    guards: &mut Vec<(lingxi_core::types::MessageId, Arc<dyn HookPublicationGuard>)>,
+) -> std::collections::HashSet<lingxi_core::types::MessageId> {
+    let stale = prune_stale_reminders(turn_reminders, guards);
+    if !stale.is_empty() && messages.iter().any(|message| stale.contains(&message.id())) {
+        Arc::make_mut(messages).retain(|message| !stale.contains(&message.id()));
+    }
+    stale
+}
+
+fn prune_stale_reminders(
+    turn_reminders: &mut Vec<lingxi_core::types::ConversationMessage>,
+    guards: &mut Vec<(lingxi_core::types::MessageId, Arc<dyn HookPublicationGuard>)>,
+) -> std::collections::HashSet<lingxi_core::types::MessageId> {
     let stale: std::collections::HashSet<_> = guards
         .iter()
         .filter(|(_, guard)| !guard.is_current())
         .map(|(id, _)| *id)
         .collect();
-    if stale.is_empty() {
-        return;
+    if !stale.is_empty() {
+        turn_reminders.retain(|message| !stale.contains(&message.id()));
+        guards.retain(|(id, _)| !stale.contains(id));
     }
-    messages.retain(|message| !stale.contains(&message.id()));
-    turn_reminders.retain(|message| !stale.contains(&message.id()));
-    guards.retain(|(id, guard)| !stale.contains(id) && guard.is_current());
+    stale
 }
 
 /// Supplies the response texts of `async` (non-blocking) hooks that completed

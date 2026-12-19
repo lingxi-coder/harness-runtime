@@ -1486,6 +1486,26 @@ impl ConversationOrchestrator {
         .await
     }
 
+    /// Start an idle SDK turn for an admitted socket message. Keep the peer
+    /// row synthetic and retain the command's UUID in history and JSONL.
+    pub async fn run_admitted_peer_turn(
+        &self,
+        id: MessageId,
+        text: &Utf16JsonProjection,
+        cancel: CancellationToken,
+    ) -> Result<TurnOutcome, OrchestratorError> {
+        self.cancel_idle_compaction();
+        let Some(turn_guard) = self.lock_turn_unless_cancelled(&cancel).await else {
+            return Ok(TurnOutcome::Cancelled);
+        };
+        let row =
+            user_message_from_projection(id, text, true, Vec::new(), self.is_persistent_app_chat());
+        self.session.lock().await.history.push(row.clone());
+        self.persist_message_to_jsonl(&row).await;
+        self.run_meta_rewake_under_gate_with_cancel(Some(cancel), &turn_guard)
+            .await
+    }
+
     /// Start a model turn solely to deliver completed async-hook responses.
     ///
     /// No synthetic human prompt is added to history or JSONL. The completed

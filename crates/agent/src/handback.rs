@@ -344,22 +344,15 @@ impl Tool for SubagentHandbackTool {
         let Some(message_units) = input.string_units("/message") else {
             return Err(ToolError::InvalidInput("message must be a string".into()));
         };
-        let text_units = lingxi_core::host::subagent_output_guard::sanitize_utf16(
+        let report = lingxi_core::host::subagent_output_guard::sanitize_utf16(
             &message_units,
             lingxi_core::host::subagent_output_guard::SanitizeOptions {
                 prepend_marker: false,
                 ..Default::default()
             },
-        )
-        .sanitized;
-        let mut inbox_units = lingxi_core::host::subagent_output_guard::sanitize_utf16(
-            &message_units,
-            lingxi_core::host::subagent_output_guard::SanitizeOptions {
-                prepend_marker: true,
-                ..Default::default()
-            },
-        )
-        .sanitized;
+        );
+        let mut inbox_units = report.with_warning();
+        let text_units = report.sanitized;
         if let Some(output) = &self.0.report_output {
             if let Some(pointer) = output
                 .substitute_utf16(&inbox_units, ctx.tool_use_id.as_ref().map(|id| id.as_str()))

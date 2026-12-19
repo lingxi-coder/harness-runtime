@@ -1,5 +1,9 @@
-//! App policy verified against the hash-pinned Claude Code 2.1.325 oracle.
+//! Computer Use app policy. See computer_use_permissions_347_oracle.mjs for
+//! the supported host profile and the separate literal and behavior checks.
 use super::permission_model::AppTier;
+use once_cell::sync::Lazy;
+use regex::Regex;
+use std::collections::HashSet;
 
 const BROWSER_IDS: &[&str] = &[
     "com.apple.Safari",
@@ -21,6 +25,7 @@ const BROWSER_IDS: &[&str] = &[
     "net.mullvad.mullvadbrowser",
     "org.mozilla.floorp",
     "org.chromium.Thorium",
+    "org.qutebrowser.qutebrowser",
     "org.chromium.Chromium",
     "com.brave.Browser",
     "com.brave.Browser.beta",
@@ -38,6 +43,8 @@ const BROWSER_IDS: &[&str] = &[
     "com.openai.atlas",
     "com.sigmaos.sigmaos.macos",
     "com.kagi.kagimacOS",
+    "com.talon-sec.Work",
+    "io.island.Island",
 ];
 
 const TERMINAL_IDS: &[&str] = &[
@@ -45,6 +52,7 @@ const TERMINAL_IDS: &[&str] = &[
     "com.googlecode.iterm2",
     "dev.warp.Warp-Stable",
     "dev.warp.Warp-Beta",
+    "dev.warp.Warp-Preview",
     "com.github.wez.wezterm",
     "org.alacritty",
     "io.alacritty",
@@ -53,11 +61,20 @@ const TERMINAL_IDS: &[&str] = &[
     "com.mitchellh.ghostty",
     "org.tabby",
     "com.termius-dmg.mac",
+    "dev.commandline.waveterm",
+    "com.cmuxterm.app",
+    "com.cmuxterm.app.nightly",
+    "com.cmuxterm.app.rc",
     "com.microsoft.VSCode",
     "com.microsoft.VSCodeInsiders",
     "com.vscodium",
     "com.todesktop.230313mzl4w4u92",
     "com.exafunction.windsurf",
+    "com.exafunction.windsurfNext",
+    "dev.kiro.desktop",
+    "com.trae.app",
+    "cn.trae.app",
+    "com.google.antigravity-ide",
     "dev.zed.Zed",
     "dev.zed.Zed-Preview",
     "com.jetbrains.intellij",
@@ -71,23 +88,42 @@ const TERMINAL_IDS: &[&str] = &[
     "com.jetbrains.PhpStorm",
     "com.jetbrains.datagrip",
     "com.jetbrains.rider",
+    "com.jetbrains.rider-EAP",
     "com.jetbrains.AppCode",
     "com.jetbrains.rustrover",
     "com.jetbrains.fleet",
+    "Fleet.app",
     "com.google.android.studio",
     "com.axosoft.gitkraken",
     "com.sublimetext.4",
     "com.sublimetext.3",
     "org.vim.MacVim",
     "com.neovim.neovim",
+    "com.neovide.neovide",
     "org.gnu.Emacs",
     "com.apple.dt.Xcode",
     "org.eclipse.platform.ide",
     "org.netbeans.ide",
     "com.microsoft.visual-studio",
+    "org.R-project.R",
     "com.apple.ScriptEditor2",
     "com.apple.Automator",
     "com.apple.shortcuts",
+    "com.latenightsw.ScriptDebugger8",
+    "com.latenightsw.ScriptDebugger7",
+    "com.latenightsw.ScriptDebugger6",
+    "com.latenightsw.ScriptDebugger5",
+    "com.latenightsw.ScriptDebugger",
+    "com.raphaelamorim.rio",
+    "org.contourterminal.Contour",
+    "com.stairways.keyboardmaestro.editor",
+    "com.stairways.keyboardmaestro.engine",
+    "org.hammerspoon.Hammerspoon",
+    "com.hegenberg.BetterTouchTool",
+    "com.hegenberg.bettertouchtool-setapp",
+    "com.hegenberg.BetterTouchTool-setapp",
+    "org.pqrs.Karabiner-Elements.Settings",
+    "org.pqrs.Karabiner-Elements.Preferences",
 ];
 
 const TRADING_IDS: &[&str] = &[
@@ -180,7 +216,74 @@ const BLOCKED_NAMES: &[&str] = &[
     "nytimes",
 ];
 
-const BLOCKED_EXES: &[&str] = &["plex.exe", "plexamp.exe", "plex htpc.exe"];
+const BLOCKED_EXES: &[&str] = &[
+    "plex.exe",
+    "plexamp.exe",
+    "plex htpc.exe",
+    "plexmediaplayer",
+    "plexamp",
+    "plex-htpc",
+    "plex-desktop",
+    "plexdesktop",
+    "plexhtpc",
+];
+
+const KEYBOARD_IDS: &[&str] = &[
+    "com.apple.inputmethod.assistivecontrol",
+    "com.apple.assistivecontrol",
+];
+
+const KEYBOARD_EXES: &[&str] = &[
+    "osk.exe",
+    "tabtip.exe",
+    "textinputhost.exe",
+    "windowsinternal.composableshell.experiences.textinput.inputapp.exe",
+];
+
+const THIRD_PARTY_KEYBOARD_EXES: &[&str] =
+    &["ckeyboard.exe", "hvk.exe", "freevk.exe", "click-n-type.exe"];
+
+const KEYBOARD_LINUX_EXES: &[&str] = &[
+    "onboard",
+    "florence",
+    "xvkbd",
+    "matchbox-keyboard",
+    "kvkbd",
+    "maliit-keyboard",
+    "squeekboard",
+    "wvkbd-mobintl",
+];
+
+const KEYBOARD_COMPACT_NAMES: &[&str] = &[
+    "onscreenkeyboard",
+    "accessibilitykeyboard",
+    "keyboardviewer",
+];
+
+const KEYBOARD_NAMES: &[&str] = &["assistive control", "assistivecontrol"];
+
+const SYSTEM_PROMPT_IDS: &[&str] = &[
+    "com.apple.usernotificationcenter",
+    "com.apple.coreservices.uiagent",
+    "com.apple.securityagent",
+    "com.apple.localauthentication.uiagent",
+    "com.apple.corelocationagent",
+    "com.apple.accessibility.universalaccessauthwarn",
+    "com.apple.vncguestrequest",
+    "com.apple.ssinvitationagent",
+    "com.apple.followupui",
+    "com.apple.iouiagent",
+    "com.apple.notificationcenterui",
+];
+
+const SYSTEM_PROMPT_NAMES: &[&str] = &[
+    "usernotificationcenter",
+    "coreservicesuiagent",
+    "securityagent",
+    "coreautha",
+    "corelocationagent",
+    "universalaccessauthwarn",
+];
 
 const BROWSER_WINDOWS_IDS: &[&str] = &[
     "Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe!MSEDGE",
@@ -195,6 +298,7 @@ const TERMINAL_WINDOWS_IDS: &[&str] = &[
     "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
     "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe!App",
     "Microsoft.PowerShell_8wekyb3d8bbwe!App",
+    "Microsoft.CommandPalette_8wekyb3d8bbwe!App",
 ];
 
 const BROWSER_EXES: &[&str] = &[
@@ -204,7 +308,14 @@ const BROWSER_EXES: &[&str] = &[
     "brave.exe",
     "opera.exe",
     "vivaldi.exe",
+    "chrome_proxy.exe",
+    "msedge_proxy.exe",
+    "vivaldi_proxy.exe",
     "chromium.exe",
+    "thorium.exe",
+    "qutebrowser.exe",
+    "palemoon.exe",
+    "midori.exe",
     "arc.exe",
     "duckduckgo.exe",
     "zen.exe",
@@ -213,6 +324,9 @@ const BROWSER_EXES: &[&str] = &[
     "mullvadbrowser.exe",
     "floorp.exe",
     "comet.exe",
+    "prismaaccessbrowser.exe",
+    "prismabrowser.exe",
+    "island.exe",
 ];
 
 const TERMINAL_EXES: &[&str] = &[
@@ -235,6 +349,12 @@ const TERMINAL_EXES: &[&str] = &[
     "cursor.exe",
     "vscodium.exe",
     "windsurf.exe",
+    "devin.exe",
+    "devin - next.exe",
+    "kiro.exe",
+    "trae.exe",
+    "trae cn.exe",
+    "antigravity ide.exe",
     "sublime_text.exe",
     "devenv.exe",
     "gitkraken.exe",
@@ -244,6 +364,36 @@ const TERMINAL_EXES: &[&str] = &[
     "goland64.exe",
     "clion64.exe",
     "rider64.exe",
+    "fleet.exe",
+    "rgui.exe",
+    "rterm.exe",
+    "r.exe",
+    "wsl.exe",
+    "bash.exe",
+    "conhost.exe",
+    "openconsole.exe",
+    "rio.exe",
+    "contour.exe",
+    "wave.exe",
+    "pterm.exe",
+    "putty.exe",
+    "puttytel.exe",
+    "mobaxterm.exe",
+    "mintty.exe",
+    "ttermpro.exe",
+    "securecrt.exe",
+    "xshell.exe",
+    "mremoteng.exe",
+    "mlterm.exe",
+    "gvim.exe",
+    "neovide.exe",
+    "notepad++.exe",
+    "autohotkey.exe",
+    "autohotkey32.exe",
+    "autohotkey64.exe",
+    "autohotkeyu32.exe",
+    "autohotkeyu64.exe",
+    "regedit.exe",
 ];
 
 const SHELL_EXES: &[&str] = &[
@@ -254,6 +404,9 @@ const SHELL_EXES: &[&str] = &[
     "startmenuexperiencehost.exe",
     "shellexperiencehost.exe",
     "taskmgr.exe",
+    "powertoys.powerlauncher.exe",
+    "powerlauncher.exe",
+    "microsoft.cmdpal.ui.exe",
 ];
 
 const TRADING_EXES: &[&str] = &[
@@ -265,6 +418,151 @@ const TRADING_EXES: &[&str] = &[
     "ledger live.exe",
     "trezor suite.exe",
 ];
+
+const BROWSER_LINUX_EXES: &[&str] = &[
+    "firefox",
+    "firefox-bin",
+    "firefox-esr",
+    "chrome",
+    "google-chrome",
+    "chromium",
+    "chromium-browser",
+    "brave",
+    "msedge",
+    "microsoft-edge",
+    "opera",
+    "vivaldi-bin",
+    "librewolf",
+    "zen",
+    "zen-bin",
+    "epiphany",
+    "falkon",
+    "konqueror",
+    "vivaldi",
+    "browser",
+    "edge",
+    "librewolf-community",
+    "floorp",
+    "waterfox",
+    "mullvadbrowser",
+    "torbrowser-launcher",
+    "ungoogled_chromium",
+    "thorium",
+    "palemoon",
+    "midori",
+    "qutebrowser",
+    "nyxt",
+];
+
+const TERMINAL_LINUX_EXES: &[&str] = &[
+    "gnome-terminal-server",
+    "kgx",
+    "ptyxis",
+    "konsole",
+    "yakuake",
+    "xfce4-terminal",
+    "mate-terminal",
+    "lxterminal",
+    "qterminal",
+    "terminator",
+    "tilix",
+    "guake",
+    "tilda",
+    "xterm",
+    "uxterm",
+    "rxvt",
+    "urxvt",
+    "urxvtd",
+    "st",
+    "alacritty",
+    "kitty",
+    "wezterm-gui",
+    "foot",
+    "ghostty",
+    "warp",
+    "hyper",
+    "tabby",
+    "waveterm",
+    "zed",
+    "dolphin",
+    "kate",
+    "emacs",
+    "gvim",
+    "vim.gtk3",
+    "neovide",
+    "geany",
+    "code",
+    "code-insiders",
+    "codium",
+    "cursor",
+    "windsurf",
+    "devin",
+    "devin-desktop",
+    "devin-desktop-next",
+    "kiro",
+    "trae",
+    "trae-cn",
+    "antigravity-ide",
+    "sublime_text",
+    "idea",
+    "pycharm",
+    "webstorm",
+    "goland",
+    "clion",
+    "rider",
+    "rider.sh",
+    "fleet",
+    "rustrover",
+    "qtcreator",
+    "kdevelop",
+    "rstudio",
+    "matlab",
+    "gitkraken",
+    "putty",
+    "puttytel",
+    "intellij-idea-community",
+    "intellij-idea-ultimate",
+    "pycharm-community",
+    "pycharm-professional",
+    "phpstorm",
+    "sublime-text",
+    "three",
+    "code-oss",
+    "builder",
+    "blackbox",
+    "wezterm",
+    "org.gnome.console",
+    "octave",
+    "octave-gui",
+    "gnome-builder",
+    "spyder",
+    "spyder3",
+    "idle",
+    "idle3",
+    "idle-python",
+    "thonny",
+    "jupyter-qtconsole",
+    "sakura",
+    "terminology",
+    "roxterm",
+    "cool-retro-term",
+    "contour",
+    "rio",
+    "autokey-gtk",
+    "autokey-qt",
+    "gnome-session-properties",
+    "mate-session-properties",
+    "xfce4-session-settings",
+    "lxqt-config-session",
+    "dconf-editor",
+    "deepin-terminal",
+    "io.elementary.terminal",
+    "mlterm",
+    "zutty",
+    "pterm",
+];
+
+const TRADING_LINUX_EXES: &[&str] = &["tradingview", "tws"];
 
 const BROWSER_NAMES: &[&str] = &[
     "safari",
@@ -289,6 +587,12 @@ const BROWSER_NAMES: &[&str] = &[
     "atlas browser",
     "sigmaos",
     "dia browser",
+    "browser operator",
+    "browseroperator",
+    "prisma access browser",
+    "prisma browser",
+    "island browser",
+    "island enterprise browser",
 ];
 
 const TERMINAL_NAMES: &[&str] = &[
@@ -300,8 +604,19 @@ const TERMINAL_NAMES: &[&str] = &[
     "ghostty",
     "tabby",
     "termius",
+    "autohotkey",
     "script editor",
     "automator",
+    "script debugger",
+    "keyboard maestro",
+    "hammerspoon",
+    "bettertouchtool",
+    "karabiner-elements",
+    "powertoys",
+    "powerlauncher",
+    "command palette",
+    "commandpalette",
+    "cmdpal",
     "powershell",
     "cmd.exe",
     "command prompt",
@@ -327,8 +642,14 @@ const TERMINAL_NAMES: &[&str] = &[
     "appcode",
     "rustrover",
     "fleet",
+    "fleetcode",
+    "fleet code",
+    "fleetdeck",
+    "fleet deck",
+    "fleetify",
     "android studio",
     "sublime text",
+    "notepad++",
     "macvim",
     "neovim",
     "emacs",
@@ -402,9 +723,105 @@ fn executable(id: &str) -> String {
     id.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase()
 }
 
+// Native IDs may also be executable paths, versioned names or package launchers.
+fn executable_aliases<'a>(id: &str, exe: &'a str) -> impl Iterator<Item = &'a str> {
+    static VERSION: Lazy<Regex> = Lazy::new(|| Regex::new(r"[-.]?[0-9]+(?:\.[0-9]+)*$").unwrap());
+    let unversioned = VERSION.find(exe).map(|m| &exe[..m.start()]);
+    let path = id.to_ascii_lowercase();
+    let package = if path.starts_with("/snap/bin/") {
+        exe.split_once('.').map(|(name, _)| name)
+    } else if path.contains("/exports/bin/") {
+        exe.rsplit_once('.').map(|(_, name)| name)
+    } else {
+        None
+    };
+    [Some(exe), unversioned, package].into_iter().flatten()
+}
+
+/// Aliases apply only to explicit denials. Positive grants always retain their
+/// original, exact bundle ID, including path and case.
+pub(super) fn denial_ids<'a>(ids: impl Iterator<Item = &'a str>) -> HashSet<String> {
+    let mut denied = HashSet::new();
+    for id in ids {
+        let normalized = id.to_lowercase().replace('\\', "/");
+        let trimmed = normalized.trim_matches(js_space);
+        if trimmed != normalized && !trimmed.is_empty() {
+            denied.insert(trimmed.to_owned());
+        }
+        denied.insert(normalized);
+    }
+    denied
+}
+
+pub(super) fn user_denied(id: &str, denied: &HashSet<String>) -> bool {
+    if denied.is_empty() {
+        return false;
+    }
+    let normalized = id.to_lowercase().replace('\\', "/");
+    if denied.contains(&normalized) {
+        return true;
+    }
+    let Some((_, exe)) = normalized.rsplit_once('/') else {
+        return false;
+    };
+    if executable_aliases(&normalized, exe).any(|alias| !alias.is_empty() && denied.contains(alias))
+    {
+        return true;
+    }
+    let mut stem = exe.strip_suffix(".exe").unwrap_or(exe);
+    while !stem.is_empty() {
+        if denied.contains(stem) {
+            return true;
+        }
+        let name = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+        if name == stem {
+            break;
+        }
+        stem = name.strip_suffix(['-', '.']).unwrap_or(name);
+    }
+    false
+}
+
+pub(super) fn on_screen_keyboard(id: Option<&str>, name: &str) -> bool {
+    let name = name.to_lowercase();
+    if let Some(id) = id {
+        let exe = executable(id);
+        if KEYBOARD_IDS.contains(&id.to_lowercase().as_str())
+            || KEYBOARD_EXES.contains(&exe.as_str())
+            || THIRD_PARTY_KEYBOARD_EXES.contains(&exe.as_str())
+            || executable_aliases(id, &exe).any(|alias| KEYBOARD_LINUX_EXES.contains(&alias))
+        {
+            return true;
+        }
+    } else if KEYBOARD_IDS.contains(&name.as_str())
+        || KEYBOARD_EXES
+            .iter()
+            .any(|exe| *exe == name || exe.strip_suffix(".exe") == Some(name.as_str()))
+    {
+        return true;
+    }
+    let compact: String = name.chars().filter(|&c| c != '-' && !js_space(c)).collect();
+    KEYBOARD_NAMES.contains(&name.as_str())
+        || KEYBOARD_COMPACT_NAMES
+            .iter()
+            .any(|fragment| compact.contains(fragment))
+}
+
+pub(super) fn system_prompt(id: Option<&str>, name: &str) -> bool {
+    let key = id.unwrap_or(name).to_lowercase();
+    SYSTEM_PROMPT_IDS.contains(&key.as_str())
+        || id.is_none() && SYSTEM_PROMPT_NAMES.contains(&key.as_str())
+}
+
 pub fn category(id: Option<&str>, name: &str) -> Option<&'static str> {
     if let Some(id) = id {
-        if BROWSER_IDS.contains(&id) || BROWSER_WINDOWS_IDS.contains(&id) {
+        if BROWSER_IDS.iter().any(|browser| {
+            id == *browser
+                || id
+                    .strip_prefix(*browser)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        }) || BROWSER_WINDOWS_IDS.contains(&id)
+        {
             return Some("browser");
         }
         if TERMINAL_IDS.contains(&id) || TERMINAL_WINDOWS_IDS.contains(&id) {
@@ -426,6 +843,17 @@ pub fn category(id: Option<&str>, name: &str) -> Option<&'static str> {
         if SHELL_EXES.contains(&exe.as_str()) {
             return Some("shell");
         }
+        for alias in executable_aliases(id, &exe) {
+            if BROWSER_LINUX_EXES.contains(&alias) {
+                return Some("browser");
+            }
+            if TERMINAL_LINUX_EXES.contains(&alias) {
+                return Some("terminal");
+            }
+            if TRADING_LINUX_EXES.contains(&alias) {
+                return Some("trading");
+            }
+        }
     }
     let name = name.to_lowercase();
     for (words, category) in [
@@ -441,6 +869,9 @@ pub fn category(id: Option<&str>, name: &str) -> Option<&'static str> {
 }
 
 pub fn maximum_tier(id: Option<&str>, name: &str) -> AppTier {
+    if id.is_some_and(|id| id.starts_with("com.anthropic.claudefordesktop.artifact-app.")) {
+        return AppTier::Read;
+    }
     match category(id, name) {
         Some("browser" | "trading") => AppTier::Read,
         Some("terminal" | "shell") => AppTier::Click,
@@ -448,21 +879,28 @@ pub fn maximum_tier(id: Option<&str>, name: &str) -> AppTier {
     }
 }
 
+fn js_space(c: char) -> bool {
+    // ECMAScript \s excludes NEXT LINE, unlike Rust's Unicode White_Space.
+    c.is_whitespace() && c != '\u{85}' || c == '\u{feff}'
+}
+
 pub fn blocked(id: Option<&str>, name: &str) -> bool {
+    static DUET: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?i)claude ?duet(?:_[0-9.]+_|[^\\/]*$)").unwrap());
+    if on_screen_keyboard(id, name) || system_prompt(id, name) {
+        return true;
+    }
     if let Some(id) = id {
         if id.starts_with('<')
             || BLOCKED_IDS.contains(&id)
-            || BLOCKED_EXES.contains(&executable(id).as_str())
+            || executable_aliases(id, &executable(id)).any(|alias| BLOCKED_EXES.contains(&alias))
+            || DUET.is_match(id)
         {
             return true;
         }
     }
     let name = name.to_lowercase();
-    let compact: String = name
-        .chars()
-        // ECMAScript \s excludes NEXT LINE, unlike Rust's Unicode White_Space.
-        .filter(|c| !(c.is_whitespace() && *c != '\u{85}' || *c == '\u{feff}'))
-        .collect();
+    let compact: String = name.chars().filter(|&c| !js_space(c)).collect();
     BLOCKED_NAMES.iter().any(|word| {
         name.contains(word)
             || word.contains(' ')
@@ -474,6 +912,52 @@ pub fn blocked(id: Option<&str>, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn versioned_apps_and_browser_helpers_inherit_restricted_tiers() {
+        for id in [
+            "com.google.Chrome.app.fghijk",
+            "org.qutebrowser.qutebrowser",
+            "/usr/bin/firefox-127.2",
+            "/snap/bin/chromium.launcher",
+            "/var/lib/flatpak/exports/bin/org.example.epiphany",
+            r"C:\Program Files\Browser\CHROME_PROXY.EXE",
+            "com.anthropic.claudefordesktop.artifact-app.example",
+        ] {
+            assert_eq!(maximum_tier(Some(id), "Example"), AppTier::Read, "{id}");
+        }
+        for id in [
+            "dev.kiro.desktop",
+            "com.cmuxterm.app.nightly",
+            "org.hammerspoon.Hammerspoon",
+            "/usr/bin/gnome-terminal-server",
+            "wsl.exe",
+            "powerlauncher.exe",
+        ] {
+            assert_eq!(maximum_tier(Some(id), "Example"), AppTier::Click, "{id}");
+        }
+        assert_eq!(
+            maximum_tier(Some("com.google.ChromeOther"), "Example"),
+            AppTier::Full
+        );
+    }
+
+    #[test]
+    fn keyboard_and_permission_dialog_owners_are_not_grantable() {
+        for id in [
+            "com.apple.inputmethod.AssistiveControl",
+            r"C:\Windows\system32\OSK.EXE",
+            "/usr/bin/onboard",
+            "com.apple.SecurityAgent",
+            "com.apple.CoreServices.UIAgent",
+        ] {
+            assert!(blocked(Some(id), "Example"), "{id}");
+        }
+        assert!(blocked(None, "Accessibility Keyboard"));
+        assert!(blocked(None, "CoreServicesUIAgent"));
+        assert!(!blocked(Some("org.example.other"), "SecurityAgent"));
+        assert!(!blocked(Some("org.example.notes"), "Keyboard shortcuts"));
+    }
+
     #[test]
     fn reference_classification_cases() {
         let fixture: serde_json::Value =

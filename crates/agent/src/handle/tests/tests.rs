@@ -3492,6 +3492,68 @@ async fn resolve_definition_unknown_defaults_to_general_purpose() {
 }
 
 #[tokio::test]
+async fn named_role_memory_uses_live_parent_context_without_changing_the_definition() {
+    use lingxi_core::host::instructions::{AgentMemoryContext, InstructionContext};
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("agent-memory").join("reviewer");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("MEMORY.md"), "scoped note").unwrap();
+    let def = AgentDefinition {
+        agent_type: "reviewer".into(),
+        system_prompt: Some("role source".into()),
+        memory: Some(lingxi_core::types::WritableScope::User),
+        ..agent_def(AgentToolPolicy::Explicit(vec!["Read".into()]))
+    };
+    let pool = Arc::new(StateMachinePool::new(
+        Arc::new(MockRuntimeSpawner::default()),
+        4,
+    ));
+    let spawner = test_spawner(pool).with_agent_catalog(Arc::new(RwLock::new(vec![def])));
+    for (active, override_role) in [(true, false), (false, false), (true, true)] {
+        let mut request = minimal_spawn_request("review");
+        request.subagent_type = "reviewer".into();
+        request.system_prompt_override = override_role.then(|| "override".into());
+        request.instruction_context = Some(InstructionContext {
+            agent_memory: active.then(|| AgentMemoryContext {
+                config_home: Some(temp.path().to_owned()),
+                project_root: temp.path().to_owned(),
+                protocol: "# auto memory\n\n{memory_path}\n\n",
+            }),
+            ..Default::default()
+        });
+        let (ctx, _) = spawner
+            .build_subagent_context(&request, dummy_inherit(), false)
+            .await
+            .unwrap();
+        let rendered = ctx
+            .rendered_system_prompt
+            .as_ref()
+            .unwrap()
+            .string_at("")
+            .unwrap();
+        assert_eq!(
+            rendered.matches("scoped note").count(),
+            usize::from(active && !override_role)
+        );
+        assert_eq!(ctx.agent_definition.memory.is_some(), active);
+        let source = ctx
+            .agent_definition
+            .system_prompt
+            .as_ref()
+            .unwrap()
+            .string_at("");
+        assert_eq!(
+            source,
+            Some(if override_role {
+                "override"
+            } else {
+                "role source"
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn resolve_definition_catalog_overrides_builtin() {
     let runtime = Arc::new(MockRuntimeSpawner::default());
     let pool = Arc::new(StateMachinePool::new(runtime, 4));
@@ -5135,7 +5197,7 @@ async fn agent_listing_surfaces_builtins_with_tools_description() {
     // Explore: Except([Agent, Artifact, ExitPlanMode, Edit, Write, NotebookEdit]).
     assert_eq!(
         by["Explore"].tools_description,
-        "All tools except Agent, Artifact, ExitPlanMode, Edit, Write, NotebookEdit"
+        "All tools except Agent, Artifact, ArtifactComments, ArtifactData, ArtifactCheck, ExitPlanMode, Edit, Write, NotebookEdit"
     );
     // statusline-setup: Explicit([Read, Edit]).
     assert_eq!(by["statusline-setup"].tools_description, "Read, Edit");

@@ -255,7 +255,15 @@ async fn handshake(
 /// Handle one accepted SOCKS5 client: greeting, request parse, the pre-connect
 /// allowlist gate (`is_valid_host` THEN `filter_network_request`, BOTH before any
 /// dial — the security boundary), then dial + opaque tunnel.
-async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::io::Result<()> {
+async fn handle_connection(client: TcpStream, opts: &SocksOptions) -> std::io::Result<()> {
+    handle_with_timeout(client, opts, crate::dial::CONNECT_TIMEOUT).await
+}
+
+async fn handle_with_timeout(
+    mut client: TcpStream,
+    opts: &SocksOptions,
+    connect_timeout: std::time::Duration,
+) -> std::io::Result<()> {
     let Some((encoded_command, host, port)) = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         handshake(&mut client, opts),
@@ -298,9 +306,12 @@ async fn handle_connection(mut client: TcpStream, opts: &SocksOptions) -> std::i
         }
     });
     let upstream: std::io::Result<Box<dyn TunnelLike>> = match parent_url {
-        Some(url) => connect_via_parent_proxy(url, &host, port)
-            .await
-            .map(|t| Box::new(t) as Box<dyn TunnelLike>),
+        Some(url) => {
+            tokio::time::timeout(connect_timeout, connect_via_parent_proxy(url, &host, port))
+                .await
+                .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+                .map(|t| Box::new(t) as Box<dyn TunnelLike>)
+        }
         None => dial_direct(&host, port)
             .await
             .map(|s| Box::new(s) as Box<dyn TunnelLike>),
@@ -592,6 +603,46 @@ mod tests {
         c.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"dn");
         assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stalled_parent_returns_failure_and_finishes_handler() {
+        let parent = TokioListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = ResolvedParentProxy {
+            http_url: None,
+            https_url: Some(
+                url::Url::parse(&format!("http://{}", parent.local_addr().unwrap())).unwrap(),
+            ),
+            no_proxy: Default::default(),
+        };
+        let opts = SocksOptions::with_static_config(
+            NetworkConfig {
+                allowed_domains: vec!["example.org".into()],
+                ..Default::default()
+            },
+            Some(Arc::new(proxy)),
+            None,
+        );
+        let local = TokioListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(local.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = local.accept().await.unwrap();
+        let handler = tokio::spawn(async move {
+            handle_with_timeout(server, &opts, std::time::Duration::from_millis(200)).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let reply =
+                socks_handshake_and_request(&mut client, &req_domain(b"example.org", 443)).await;
+            assert_eq!(reply[1], REP_HOST_UNREACHABLE);
+            handler.await.unwrap().unwrap();
+            let (mut conn, _) = parent.accept().await.unwrap();
+            let mut request = Vec::new();
+            conn.read_to_end(&mut request).await.unwrap();
+            assert!(request.starts_with(b"CONNECT example.org:443 "));
+        })
+        .await
+        .unwrap();
     }
 
     /// LIVE update_config proof on a RUNNING SOCKS proxy: deny-all (empty

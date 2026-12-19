@@ -60,12 +60,49 @@ use std::path::{Path, PathBuf};
 /// high value matching `parse_agent_markdown`'s custom-agent default.
 pub const BUILTIN_AGENT_MAX_TURNS: u32 = 100;
 
+/// Render the trusted built-in role for the selected native headless route.
+/// A modified definition, even with the same name, is left intact.
+pub(crate) fn headless_role(
+    definition: &AgentDefinition,
+    search_tools: bool,
+) -> Option<lingxi_core::types::utf16_json::Utf16JsonProjection> {
+    let (source, host) = match definition.agent_type.as_str() {
+        "general-purpose" => (
+            GENERAL_PURPOSE_PROMPT,
+            branding::NATIVE_AGENT_HOST_DESCRIPTION,
+        ),
+        "Explore" => (EXPLORE_PROMPT, branding::NATIVE_AGENT_HOST_DESCRIPTION),
+        "Plan" => (PLAN_PROMPT, branding::NATIVE_AGENT_HOST),
+        _ => return None,
+    };
+    if definition.system_prompt.as_ref()?.string_at("")? != source {
+        return None;
+    }
+    let mut role = source
+        .replacen(branding::PRODUCT_NAME, host, 1)
+        .replace("the registered shell tool", "Bash");
+    if !search_tools && definition.agent_type != "general-purpose" {
+        role = role
+            .replace("Use Glob for", "Use `find` via Bash for")
+            .replace("Use Grep for", "Use `grep` via Bash for")
+            .replace(
+                "using Glob, Grep, and Read",
+                "using `find`, `grep`, and Read",
+            )
+            .replace("git diff, find, cat", "git diff, find, grep, cat");
+    }
+    Some(role.into())
+}
+
 /// Tools the read-only built-ins (Explore, Plan) must NOT have,
 /// mirroring claude-code's `disallowedTools` for those agents.
 fn read_only_disallowed() -> Vec<String> {
     [
         "Agent",
         "Artifact",
+        "ArtifactComments",
+        "ArtifactData",
+        "ArtifactCheck",
         "ExitPlanMode",
         "Edit",
         "Write",

@@ -235,6 +235,7 @@ mod tests {
             model: [0; 32],
             cache_policy: [0; 32],
             ttl_1h: false,
+            session_settings: Default::default(),
             betas: [0; 32],
             effort: [0; 32],
             fast_mode: false,

@@ -2903,6 +2903,25 @@ impl PermissionPolicy {
                             RulePatternMatch::NoMatch
                         }
                     }) {
+                        // Read inside an allowed working directory already has mode
+                        // permission. A scoped CLI grant adds no authority there.
+                        // Keep whole-tool grants and out-of-tree grants attributed
+                        // to their rules. This only labels an existing allow.
+                        if tool_name == "Read"
+                            && rule.source == PermissionRuleSource::CliArg
+                            && rule.value.rule_content.is_some()
+                            && self.roots.as_ref().is_some_and(|roots| {
+                                input_path_for_tool(tool_name, input, roots).is_some_and(|path| {
+                                    path_in_allowed_working_path(
+                                        Path::new(path.as_ref()),
+                                        &self.all_working_dirs(roots),
+                                        roots,
+                                    )
+                                })
+                            })
+                        {
+                            return allow_with_mode(mode);
+                        }
                         return allow_with_rule(rule);
                     }
                 }
@@ -5598,6 +5617,18 @@ fn deny_with_rule_content(
             Utf16JsonProjection::from(format!(
                 "Permission to use {tool_name} with command {} has been denied.",
                 cmd.trim()
+            ))
+        })
+    } else if tool_name == "Agent"
+        && rule.value.rule_content_text().is_some()
+        && rule.value.rule_content_text() == input.string_at("/subagent_type")
+    {
+        // The early policy denial carries the same source as Agent's own
+        // type check. Keep the matched rule and its original precedence.
+        rule.value.rule_content_text().map(|kind| {
+            let source = rule.source.lingxi_settings_source();
+            Utf16JsonProjection::from(format!(
+                "Agent type '{kind}' has been denied by permission rule 'Agent({kind})' from {source}."
             ))
         })
     } else {

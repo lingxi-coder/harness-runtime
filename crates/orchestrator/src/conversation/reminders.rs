@@ -1645,9 +1645,14 @@ impl ConversationOrchestrator {
         // into one envelope also folded two provenance headers into one.
         use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
 
-        let rendered_rows = crate::prompt::task_notification::render_reminder_sources_in_turn(
+        let agent_output_visible = !self.config.print
+            || self.find_dispatchable_tool("Read").is_some()
+            || self.find_dispatchable_tool("Bash").is_some();
+        let rendered_rows = crate::prompt::task_notification::render_reminder_sources_for_tools(
             &notifications,
             in_human_turn,
+            telemetry::push_notifications_enabled(),
+            agent_output_visible,
         );
         let mut rows = Vec::with_capacity(rendered_rows.len());
         for (notification, (prompt, rendered)) in notifications.into_iter().zip(rendered_rows) {
@@ -2482,13 +2487,19 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
         // `agent.offer` filters only this model-facing projection. The
         // catalog itself remains untouched for explicit Agent dispatch.
         let mut candidates = agent::agent_listing_candidates(&defs);
-        if self.tools.native_headless_defaults() {
-            for entry in &mut candidates {
-                if entry.source == "built-in" && entry.listing.tools_description == "All tools" {
-                    entry.listing.tools_description = "*".into();
-                }
+        if self.uses_headless_agent_catalog().await {
+            let mut denied = self.perms.agent_deny_content_types().await;
+            let context = self.perms.native_mcp_deny_context().await;
+            if permission::native_deny_context_matches_tool_name(&context, "Agent") {
+                return None;
             }
-            candidates.sort_by_cached_key(|entry| entry.listing.agent_type.to_lowercase());
+            denied.extend(agent::tools_denied_agent_types_in_pool(
+                &defs,
+                &context,
+                Some(self.tools.as_ref()),
+            ));
+            candidates.retain(|entry| !denied.contains(&entry.listing.agent_type));
+            agent::order_headless_candidates(&mut candidates);
         }
         let mod_host = if let Some(registry) = &self.lifecycle_runtime.hook_registry {
             registry.read().await.mod_host()

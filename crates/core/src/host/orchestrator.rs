@@ -4579,6 +4579,11 @@ pub trait OutputStream: Send + Sync {
         false
     }
 
+    /// Only the CLI's selected native stream projects Agent task and error rows.
+    fn wants_native_agent_sdk(&self) -> bool {
+        false
+    }
+
     /// Bind the session accounting source for SDK usage-since-result stamps.
     fn set_result_usage_source(
         &self,
@@ -5575,6 +5580,11 @@ mod orchestrator_test;
 pub struct ToolResultFrameMetadata {
     pub row_id: Option<crate::types::MessageId>,
     pub timestamp: Option<String>,
+    /// An explicit tool-level grant that coexists with a denied Agent role.
+    /// Never authorizes execution or replaces the gate's decision.
+    pub native_agent_grant: Option<crate::types::utf16_json::Utf16JsonProjection>,
+    /// Original accepted error string, separate from the host's structured data.
+    pub native_error: Option<crate::types::utf16_json::Utf16JsonProjection>,
     pub permission_decision: Option<crate::types::utf16_json::Utf16JsonProjection>,
 }
 

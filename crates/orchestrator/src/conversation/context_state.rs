@@ -393,12 +393,23 @@ impl ConversationOrchestrator {
                     HandleError::ActionFailed(format!("persist fixed session mode: {error}"))
                 })?;
             if let Some(mode) = &self.coordinator_mode {
-                writer
-                    .persist_coordinator_mode(mode.is_enabled())
-                    .await
-                    .map_err(|error| {
-                        HandleError::ActionFailed(format!("persist coordinator mode: {error}"))
-                    })?;
+                // An empty bare REPL publishes its ordinary display mode
+                // between the explicit labels and the first permission row.
+                // Never defer the immutable owner above, an active
+                // coordinator, or an existing conversation's restoration.
+                let enabled = mode.is_enabled();
+                let fresh_repl = !enabled
+                    && self.config.bare
+                    && self.config.interactive_session
+                    && self.session.lock().await.history.is_empty();
+                if !fresh_repl {
+                    writer
+                        .persist_coordinator_mode(enabled)
+                        .await
+                        .map_err(|error| {
+                            HandleError::ActionFailed(format!("persist coordinator mode: {error}"))
+                        })?;
+                }
             }
         }
         self.restore_conversation_profile_state_locked(expected, instruction_epoch)

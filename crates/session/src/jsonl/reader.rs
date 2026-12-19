@@ -5,7 +5,7 @@
 //! we extract (`sessionId`, `cwd`, `type`) live on line 1.
 
 use crate::jsonl::exact_json::{Utf16Overrides, PRIVATE_UTF16_KEY};
-use crate::jsonl::schema::JsonlMessage;
+use crate::jsonl::schema::{JsonlMessage, MessageRead};
 use lingxi_core::host::{FileSystem, FsError};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use serde_json::Value;
@@ -849,6 +849,16 @@ fn trim_native_json_whitespace(value: &str) -> &str {
 /// [`route_lines`] over some of a transcript's lines: each line exactly as
 /// [`str::lines`] yields it from the BOM-stripped body, in file order.
 pub(crate) fn route_line_seq<'a>(lines: impl IntoIterator<Item = &'a str>) -> LoadedTranscript {
+    route_observed_lines(lines, MessageRead::Replay, |_, _| {})
+}
+
+/// The catalog records source positions in this same pass. Message callbacks
+/// correspond one-to-one with accepted physical rows, never malformed ones.
+pub(super) fn route_observed_lines<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    purpose: MessageRead,
+    mut observe: impl FnMut(&'a str, &str),
+) -> LoadedTranscript {
     let mut out = LoadedTranscript::default();
     for line in lines {
         let line = trim_native_json_whitespace(line);
@@ -871,22 +881,29 @@ pub(crate) fn route_line_seq<'a>(lines: impl IntoIterator<Item = &'a str>) -> Lo
         }
         let ty = row.string_at("/type").unwrap_or("");
         if is_transcript_message_type(ty) {
-            let Ok(mut msg) = JsonlMessage::from_projection(&row) else {
+            let Ok(mut msg) = JsonlMessage::from_projection_for(&row, purpose) else {
                 out.malformed_line_count += 1;
                 continue;
             };
-            // A lone surrogate in UTF-8 JSON must come from a \u escape.
-            // Ordinary messages can skip walking the tree for the pointer index.
-            let overrides = if line.contains(r"\u") {
-                collect_utf16_overrides(&row).0
-            } else {
-                Utf16Overrides::new()
-            };
-            if overrides.is_empty() {
-                out.utf16_by_uuid.remove(&msg.uuid);
-            } else {
-                crate::jsonl::exact_json::set_message_utf16_overrides(&mut msg, overrides.clone());
-                out.utf16_by_uuid.insert(msg.uuid.clone(), overrides);
+            // The message retains exact UTF-16 strings. Only replay needs the
+            // separate pointer index used to serialize the original row.
+            if purpose == MessageRead::Replay {
+                // A lone surrogate in UTF-8 JSON must come from a \u escape.
+                // Ordinary messages can skip walking the tree for the pointer index.
+                let overrides = if line.contains(r"\u") {
+                    collect_utf16_overrides(&row).0
+                } else {
+                    Utf16Overrides::new()
+                };
+                if overrides.is_empty() {
+                    out.utf16_by_uuid.remove(&msg.uuid);
+                } else {
+                    crate::jsonl::exact_json::set_message_utf16_overrides(
+                        &mut msg,
+                        overrides.clone(),
+                    );
+                    out.utf16_by_uuid.insert(msg.uuid.clone(), overrides);
+                }
             }
             let clears_context_collapse = msg.message_type == "system"
                 && msg.extra.string_at("/subtype") == Some("compact_boundary");
@@ -907,6 +924,7 @@ pub(crate) fn route_line_seq<'a>(lines: impl IntoIterator<Item = &'a str>) -> Lo
                 out.last_prompt_explicit = false;
                 out.last_prompt_was_explicit = false;
             }
+            observe(line, ty);
             out.push_message(msg);
             if clears_context_collapse {
                 out.context_collapse_commits.clear();
@@ -915,6 +933,7 @@ pub(crate) fn route_line_seq<'a>(lines: impl IntoIterator<Item = &'a str>) -> Lo
             continue;
         }
 
+        observe(line, ty);
         // Content replacements can contain source strings that Rust String
         // cannot represent. Keep each replacement in the flat source carrier.
         if ty == "content-replacement" {

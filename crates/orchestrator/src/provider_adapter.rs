@@ -632,6 +632,12 @@ impl OrchestratorApiClient for ProviderApiAdapter {
         self.service.uses_headless_system_prompt(model, profile)
     }
 
+    fn session_title_client(&self) -> Option<std::sync::Arc<dyn sidequery::SideQueryClient>> {
+        Some(std::sync::Arc::new(
+            sidequery::ProviderSideQueryClient::from_service(self.service.clone()),
+        ))
+    }
+
     fn uses_headless_announcement_row(&self, model: &str, profile: Option<&str>) -> bool {
         self.service.uses_headless_announcement_row(model, profile)
     }
@@ -1529,6 +1535,10 @@ fn provider_label(profile_name: &str) -> &str {
 /// Subagent API seam — forwards every owned request field to the provider service.
 #[async_trait]
 impl agent::SubagentApiClient for ProviderApiAdapter {
+    fn uses_headless_system_prompt(&self, model: &str, profile: Option<&str>) -> bool {
+        self.service.uses_headless_system_prompt(model, profile)
+    }
+
     fn prompt_target(
         &self,
         model: &str,
@@ -1638,7 +1648,7 @@ impl agent::SubagentApiClient for ProviderApiAdapter {
         self.service
             .with_subagent_wrap_up(
                 request.opts.wrap_up,
-                self.service.stream_with_attempt_opts(
+                self.service.stream_agent_with_attempt_opts(
                     &request.model,
                     request.profile.as_deref(),
                     request.system.as_ref(),
@@ -1649,6 +1659,7 @@ impl agent::SubagentApiClient for ProviderApiAdapter {
                     request.opts.max_output_tokens,
                     request.opts.query_source_label.as_deref(),
                     request.opts.model_attempt,
+                    request.opts.agent_request,
                 ),
             )
             .await
@@ -4029,6 +4040,7 @@ mod tests {
             ConversationMessage::user(MessageId::new(), "Memory fork directive".into()),
         ];
         let wire = Arc::new(agent::memory_fork::MemoryForkProjection {
+            tool_results: None,
             tool_invoker: None,
             system_prompt_input: Some(system.clone()),
             tools: vec![source_tool.clone()],
@@ -4233,6 +4245,7 @@ mod tests {
                 forced_tool: None,
                 effort: None,
                 opts: agent::api::SubagentApiCallOpts {
+                    agent_request: None,
                     wrap_up: None,
                     memory_fork_wire: None,
                     max_output_tokens: Some(777),
@@ -4268,6 +4281,7 @@ mod tests {
                 forced_tool: Some("StructuredOutput".into()),
                 effort: None,
                 opts: agent::api::SubagentApiCallOpts {
+                    agent_request: None,
                     wrap_up: None,
                     memory_fork_wire: None,
                     max_output_tokens: Some(321),
@@ -4367,6 +4381,7 @@ mod tests {
                     forced_tool: forced_tool.map(str::to_string),
                     effort: None,
                     opts: agent::api::SubagentApiCallOpts {
+                        agent_request: None,
                         wrap_up: None,
                         memory_fork_wire: None,
                         max_output_tokens: Some(ceiling),

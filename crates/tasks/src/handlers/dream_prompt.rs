@@ -1,4 +1,4 @@
-//! Exact Claude Code 2.1.319 dream prompt, with the owning product's branding.
+//! Claude Code 2.1.347 still uses the local .319 body with the host's branding.
 
 use crate::task_trait::DreamPromptContext;
 

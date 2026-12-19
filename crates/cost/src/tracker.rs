@@ -323,6 +323,7 @@ impl CostResponseReceipt {
 #[derive(Clone)]
 pub struct CostSessionScope {
     tracker: Arc<CostTracker>,
+    include_in_query: bool,
 }
 
 /// Fully validated session authority awaiting one synchronous activation.
@@ -382,6 +383,7 @@ impl PreparedCostSession {
         drop(hydration_bookkeeping);
 
         CostSessionScope {
+            include_in_query: true,
             tracker: Arc::new(CostTracker {
                 _retention_pin: Some(retention_pin),
                 ledger,
@@ -454,7 +456,16 @@ impl CostSessionScope {
         let authority = tracker.selected_entry();
         Self {
             tracker: tracker.scoped(authority.session_id),
+            include_in_query: true,
         }
+    }
+
+    /// Child usage is charged and included in model and interval totals.
+    /// Native SDK query usage describes only the caller's own requests.
+    #[must_use]
+    pub fn for_subagent(mut self) -> Self {
+        self.include_in_query = false;
+        self
     }
 
     /// Check that a production durable scope is hydrated and writable before
@@ -543,6 +554,7 @@ impl CostSessionScope {
                 break slot;
             }
         };
+        let include_in_query = self.include_in_query;
         let worker_slot = slot.clone();
         let mutation_id = slot.mutation_id.clone();
         let durability_turn = match durability_turn {
@@ -578,6 +590,7 @@ impl CostSessionScope {
                         response_pricing,
                         measurement,
                         response.account,
+                        include_in_query,
                         durability_turn,
                     )
                     .await
@@ -680,6 +693,7 @@ impl SessionEntry {
         state: &mut CostState,
         next: CostState,
         track_result_usage: bool,
+        include_in_query: bool,
         catalog: &PricingCatalog,
     ) {
         if !track_result_usage {
@@ -690,7 +704,8 @@ impl SessionEntry {
             .result_usage
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        ledger.record_transition(
+        ledger.record_scoped_transition(
+            include_in_query,
             state.total_nano_usd,
             next.total_nano_usd,
             &state.per_model_usage,
@@ -1880,6 +1895,7 @@ impl CostTracker {
         response_pricing: CostResponsePricing,
         measurement: CostResponseMeasurement,
         account: Option<AccountUsageAttribution>,
+        include_in_query: bool,
         mut durability_turn: Option<CostDurabilityTurn>,
     ) -> CostResponseSettlement {
         // A complete frozen USD quote from the physical call is authoritative
@@ -2022,6 +2038,7 @@ impl CostTracker {
                             self.ledger
                                 .result_usage_enabled
                                 .load(std::sync::atomic::Ordering::Acquire),
+                            include_in_query,
                             &self.catalog,
                         );
                         Transfer::Durable {
@@ -2039,6 +2056,7 @@ impl CostTracker {
                         self.ledger
                             .result_usage_enabled
                             .load(std::sync::atomic::Ordering::Acquire),
+                        include_in_query,
                         &self.catalog,
                     );
                     Transfer::Ephemeral(staged)

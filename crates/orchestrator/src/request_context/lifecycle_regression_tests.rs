@@ -1726,7 +1726,7 @@ async fn check_steering_refreshes_live_mcp_catalog(path: ModelCallPath) {
                     .count(),
                 1
             );
-            for row in &initial.snapshot {
+            for row in initial.snapshot.iter() {
                 if prepared
                     .snapshot
                     .iter()

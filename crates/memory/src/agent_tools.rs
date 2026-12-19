@@ -1,5 +1,7 @@
 //! Shared headless tool boundary for native file-memory extraction and dreaming.
 
+mod dream;
+
 use async_trait::async_trait;
 use lingxi_core::host::tool_invoker::{
     SubagentInvocationContext, ToolInvocationContextState, ToolInvocationResult, ToolInvoker,
@@ -414,6 +416,7 @@ pub struct MemoryAgentToolInvoker {
     next_call: AtomicU64,
     writes: Mutex<Vec<(u64, PathBuf)>>,
     touched: Mutex<Vec<(u64, PathBuf)>>,
+    dream: Option<dream::Review>,
 }
 
 impl MemoryAgentToolInvoker {
@@ -433,6 +436,7 @@ impl MemoryAgentToolInvoker {
             next_call: AtomicU64::new(0),
             writes: Mutex::new(Vec::new()),
             touched: Mutex::new(Vec::new()),
+            dream: None,
         }
     }
 
@@ -474,16 +478,45 @@ impl MemoryAgentToolInvoker {
         ordered_paths(&self.touched)
     }
 
+    // Private forks do not pass through the foreground post-tool dispatcher.
+    // Emit the same typed advisory after the actual successful mutation.
+    async fn index_notice(
+        &self,
+        name: &str,
+        id: &str,
+    ) -> Option<lingxi_core::types::ConversationMessage> {
+        let root = self.mutation_root.clone()?;
+        let notice = lingxi_core::host::memory_tool_scope::run_memory_blocking(move || {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            root.open_index()
+                .ok()?
+                .take(crate::MAX_MEMORY_FILE_SIZE as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() > crate::MAX_MEMORY_FILE_SIZE {
+                return None;
+            }
+            crate::memory_index_cap_notice(&String::from_utf8_lossy(&bytes))
+        })
+        .await
+        .ok()??;
+        Some(lingxi_core::types::ConversationMessage::user_meta(
+            lingxi_core::types::MessageId::new(),
+            format!("<system-reminder>\nPostToolUse:{name} hook additional context: {}\n</system-reminder>", notice.text),
+        ).with_origin(crate::index_cap::index_notice_origin(id)))
+    }
+
     fn validate(
         &self,
         name: &str,
         mut input: Utf16JsonProjection,
         cwd: Option<&Path>,
     ) -> Result<(Utf16JsonProjection, Option<PathBuf>, Vec<PathBuf>), ToolInvokerError> {
-        let denied = |message: String| ToolInvokerError::Internal(message.into());
+        let denied = |message: String| ToolInvokerError::Denied(message.into());
         let allowed_message = || {
             let message = crate::auto_memory_extract::memory_tool_denial(
-                &self.memory_dir.to_string_lossy(),
+                &crate::memdir::paths::memory_directory_prompt_path(&self.memory_dir),
                 self.shell.is_posix(),
             );
             if self.shell == MemoryAgentShell::Mobile {
@@ -529,7 +562,7 @@ impl MemoryAgentToolInvoker {
                 } else {
                     removal_paths(command, &self.memory_dir, cwd, powershell).ok_or_else(|| {
                         denied(crate::auto_memory_extract::memory_shell_denial(
-                            &self.memory_dir.to_string_lossy(),
+                            &crate::memdir::paths::memory_directory_prompt_path(&self.memory_dir),
                             !powershell,
                         ))
                     })?
@@ -646,9 +679,26 @@ impl ToolInvoker for MemoryAgentToolInvoker {
             None
         };
         let sequence = self.next_call.fetch_add(1, Ordering::Relaxed);
+        if mutation_root.is_some() {
+            self.capture_dream_inventory().await;
+            if let Some(issue) = self.dream.as_ref().and_then(|review| {
+                review.check_merge_target(
+                    &self.memory_dir,
+                    written_path.as_deref(),
+                    input.string_at("/content"),
+                    &removed_paths,
+                )
+            }) {
+                return Err(ToolInvokerError::InvalidInput(issue.into()));
+            }
+        }
         ctx.is_non_interactive_session = true;
         ctx.can_show_permission_prompts = false;
-        let result = lingxi_core::host::memory_tool_scope::with_memory_tool_scope_and_removals(
+        let index_call = written_path
+            .as_ref()
+            .filter(|path| path.strip_prefix(&self.memory_dir).ok() == Some(Path::new("MEMORY.md")))
+            .and_then(|_| ctx.tool_use_id.clone());
+        let mut result = lingxi_core::host::memory_tool_scope::with_memory_tool_scope_and_removals(
             name.to_owned(),
             input.clone(),
             self.memory_dir.clone(),
@@ -661,6 +711,12 @@ impl ToolInvoker for MemoryAgentToolInvoker {
         )
         .await?;
         if !result.is_error {
+            if let Some(review) = &self.dream {
+                review.observe(&self.memory_dir, name, &result.data);
+                if let Some(path) = &written_path {
+                    review.note_write(&self.memory_dir, path);
+                }
+            }
             if let Some(path) = written_path {
                 self.writes
                     .lock()
@@ -675,6 +731,14 @@ impl ToolInvoker for MemoryAgentToolInvoker {
                 .lock()
                 .unwrap_or_else(poisoned)
                 .extend(removed_paths.into_iter().map(|path| (sequence, path)));
+            if let Some(id) = index_call {
+                if let Some(notice) = self.index_notice(name, &id).await {
+                    result.new_messages.push(notice);
+                }
+                if let Some(issues) = self.dream_index_issues().await {
+                    result.new_messages.push(self.dream_review_message(&issues));
+                }
+            }
         }
         Ok(result)
     }

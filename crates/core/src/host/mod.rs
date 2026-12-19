@@ -148,6 +148,7 @@ pub use fusion_strategy::{
     resolve_fusion_strategy, FusionSettingsLayer, FusionStrategyError, FusionStrategyRef,
     FusionStrategySelection,
 };
+mod guard_pattern;
 pub mod handback;
 pub mod handback_wire;
 pub mod http;

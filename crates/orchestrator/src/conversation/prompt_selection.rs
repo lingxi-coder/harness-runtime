@@ -141,7 +141,7 @@ pub(crate) struct ReselectedPromptComponents {
     pub(crate) available_tool_names:
         Option<Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>>,
     pub(crate) skip_global_cache: bool,
-    pub(crate) request_history: Option<Vec<lingxi_core::types::ConversationMessage>>,
+    pub(crate) request_history: tool_api::context::RequestHistory,
     pub(crate) reminders: super::PreparedReminders,
 }
 
@@ -216,10 +216,9 @@ impl ConversationOrchestrator {
                                 .rerender_prompt_reminders(&previous.reminders, &policy, &tools)
                                 .await;
                             let mut request_history = previous.request_history;
-                            if let Some(history) = &mut request_history {
-                                previous.reminders.reproject(history, &reminders);
-                                self.project_dynamic_memory_context(history).await;
-                            }
+                            let history = Arc::make_mut(&mut request_history);
+                            previous.reminders.reproject(history, &reminders);
+                            self.project_dynamic_memory_context(history).await;
                             if matches!(system, Some(SystemPromptInput::SourceVector { .. })) {
                                 self.record_prompt_snapshot_if_needed(system.as_ref(), &tools)
                                     .await;

@@ -54,14 +54,15 @@ fn minimal_assembly_no_memory_no_tools_no_footer() {
 
 #[test]
 fn memory_section_emitted_when_memory_dir_set() {
-    // The standard Claude profile receives the complete 2.1.319 auto-memory
+    // The standard Claude profile receives the complete 2.1.347 auto-memory
     // protocol when the memory feature is active.
     let mut c = ctx_minimal();
     c.memory_dir = Some(PathBuf::from("/home/u/.lingxi/memdir"));
     let out = assemble_system_prompt(&c);
-    assert!(out.contains(
-        "# auto memory\n\nYou have a persistent, file-based memory system at `/home/u/.lingxi/memdir`. This directory already exists \u{2014} write to it directly with the Write tool"
-    ));
+    assert!(out.contains(&format!(
+        "# auto memory\n\nYou have a persistent, file-based memory system at `/home/u/.lingxi/memdir{}`. This directory already exists \u{2014} write to it directly with the Write tool",
+        std::path::MAIN_SEPARATOR,
+    )));
     assert!(out.contains("`MEMORY.md` is always loaded into your conversation context"));
     assert!(out.contains("Anything already documented in LINGXI.md files."));
     // The 2.1.319 dynamic order is session guidance → memory → environment →

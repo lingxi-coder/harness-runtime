@@ -1917,6 +1917,22 @@ pub trait TaskRegistryHandle: Send + Sync {
         ))
     }
 
+    /// True only for the process CLI sending native Agent SDK frames.
+    fn wants_native_agent_rows(&self) -> bool {
+        false
+    }
+
+    /// One admitted child row. The registry correlates the actual transcript
+    /// UUID with the live task. Never infer identity from generated text.
+    fn publish_native_agent_row(
+        &self,
+        _agent_id: crate::types::AgentId,
+        _message_id: crate::types::MessageId,
+        _assistant: bool,
+        _message: Option<Utf16JsonProjection>,
+    ) {
+    }
+
     /// Remove a finished foreground agent; preserve rows already backgrounded.
     async fn unregister_foreground_agent(&self, _task_id: &str) {}
 

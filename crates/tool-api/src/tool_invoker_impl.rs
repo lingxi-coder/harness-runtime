@@ -192,7 +192,7 @@ impl ToolInvoker for RegistryToolInvoker {
                 custom_system_prompt: None,
                 append_system_prompt: None,
             },
-            messages: vec![],
+            messages: Default::default(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: None,
@@ -476,7 +476,7 @@ impl RegistryToolInvoker {
                     custom_system_prompt: None,
                     append_system_prompt: None,
                 },
-                messages: Vec::new(),
+                messages: Default::default(),
                 tool_use_id: None,
                 assistant_message_id: None,
                 trusted_session_profile: None,
@@ -525,7 +525,7 @@ impl RegistryToolInvoker {
         tool_use_ctx.options.session_interactive = ctx.session_interactive;
         tool_use_ctx.options.prompt_policy = ctx.prompt_policy.clone();
         tool_use_ctx.options.is_non_interactive_session = ctx.is_non_interactive_session;
-        tool_use_ctx.messages = ctx.current_history.clone();
+        tool_use_ctx.messages = Arc::new(ctx.current_history);
         tool_use_ctx.available_tool_names = ctx.available_tool_names.clone();
         tool_use_ctx.assistant_message = ctx.assistant_message.clone();
         tool_use_ctx.same_turn_tool_uses = ctx.same_turn_tool_uses.clone();
@@ -1800,7 +1800,7 @@ mod tests {
                 ctx.assistant_message_id,
                 ctx.origin_session_id,
                 ctx.tool_execution_policy,
-                ctx.messages,
+                ctx.messages.to_vec(),
                 ctx.fork_parent_system_prompt,
                 ctx.instruction_context,
                 ctx.assistant_message,
@@ -2348,12 +2348,12 @@ mod tests {
     #[test]
     fn nested_context_refresh_omits_replaced_history_but_keeps_tool_state() {
         let mut original = ToolUseContext::model_seed("model".into());
-        original
-            .messages
-            .push(lingxi_core::types::ConversationMessage::user_meta(
+        Arc::make_mut(&mut original.messages).push(
+            lingxi_core::types::ConversationMessage::user_meta(
                 lingxi_core::types::MessageId::new(),
                 "history".repeat(1000),
-            ));
+            ),
+        );
         original.assistant_message = original.messages.first().cloned();
         original
             .same_turn_tool_uses

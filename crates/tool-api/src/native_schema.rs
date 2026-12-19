@@ -7,6 +7,37 @@
 #![allow(missing_docs)]
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 
+/// Compiled once per trusted builtin descriptor for calls embedded in a
+/// composite input. The outer tool's schema cannot validate member arguments.
+/// Keep this separate from the wire projection and never compile caller data.
+pub struct BuiltinMemberSchema {
+    schemas: boon::Schemas,
+    index: boon::SchemaIndex,
+}
+
+impl BuiltinMemberSchema {
+    pub fn compile(source: &Utf16JsonProjection) -> Result<Self, String> {
+        const URL: &str = "mem://builtin-member-schema";
+        let raw = source.to_json_string().map_err(|e| e.to_string())?;
+        let schema = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let mut schemas = boon::Schemas::new();
+        let mut compiler = boon::Compiler::new();
+        compiler
+            .add_resource(URL, schema)
+            .map_err(|e| e.to_string())?;
+        let index = compiler
+            .compile(URL, &mut schemas)
+            .map_err(|e| e.to_string())?;
+        Ok(Self { schemas, index })
+    }
+
+    pub fn validate(&self, input: &serde_json::Value) -> Result<(), String> {
+        self.schemas
+            .validate(input, self.index)
+            .map_err(|e| e.to_string())
+    }
+}
+
 #[derive(Debug)]
 pub struct NativeSchemaError {
     /// Human-readable formatted issue text as an exact root-string projection.

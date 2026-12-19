@@ -19,6 +19,48 @@
 mod cli {
     use std::process::Command;
 
+    #[test]
+    fn unsupported_control_channel_is_reported_before_launch() {
+        let output = srt()
+            .args(["--control-fd", "4", "-c", "echo unexpected"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--control-fd is unsupported"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminate_wrapper_stops_its_group() {
+        use nix::{
+            sys::signal::{kill, Signal},
+            unistd::Pid,
+        };
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        let mut child = srt()
+            .args(["-c", "echo $$; exec sleep 20"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let worker = Pid::from_raw(line.trim().parse().unwrap());
+        kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+        let _ = child.wait().unwrap();
+        for _ in 0..100 {
+            if kill(worker, None) == Err(nix::errno::Errno::ESRCH) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("command still running after wrapper shutdown");
+    }
+
     fn srt() -> Command {
         Command::new(env!("CARGO_BIN_EXE_srt"))
     }

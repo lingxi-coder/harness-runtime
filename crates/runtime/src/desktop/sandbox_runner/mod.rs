@@ -324,6 +324,8 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         let root = cwd_s.to_owned();
         // The blocking worker owns all acquired resources. Cancellation drops
         // its result even when the caller no longer awaits the worker.
+        let active = std::sync::Arc::new(());
+        let caller = std::sync::Arc::downgrade(&active);
         let (wrapped, mut command_scope) = tokio::task::spawn_blocking(move || {
             let mut lease = Execution::default();
             // Temporarily pin existing destinations while inspecting the FS.
@@ -333,13 +335,27 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
                 let mut owners = OWNERS
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let cwd = Path::new(&root);
                 for (path, count) in owners.iter_mut() {
+                    let related = |other: &Path| path.starts_with(other) || other.starts_with(path);
+                    if !related(cwd)
+                        && !rt
+                            .filesystem
+                            .deny_write
+                            .iter()
+                            .chain(&rt.filesystem.allow_write)
+                            .any(|entry| related(&cwd.join(entry)))
+                    {
+                        continue;
+                    }
                     *count += 1;
                     pending.paths.push(path.clone());
                 }
             }
             let (wrapped, mut mounts) = m
-                .wrap_with_sandbox(&actual, shell.as_deref(), Some(&rt), &root)
+                .wrap_with_cancellation(&actual, shell.as_deref(), Some(&rt), &root, &|| {
+                    caller.strong_count() == 0
+                })
                 .map_err(map_err)?;
             if cfg!(target_os = "linux") {
                 let mut counts = OWNERS
@@ -370,6 +386,7 @@ impl tool_api::SandboxRunner for SandboxRuntimeRunner {
         .map_err(|err| {
             SandboxWrapError::Unsupported(format!("sandbox preparation failed: {err}"))
         })??;
+        drop(active);
         let mut execution = self
             .resources
             .lock()

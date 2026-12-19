@@ -51,6 +51,27 @@ use llm_runtime::{
 };
 use std::sync::Arc;
 
+tokio::task_local! {
+    static SDK_MANUAL_SOURCES: Option<std::collections::HashSet<lingxi_core::types::MessageId>>;
+}
+
+/// Bind the source shapes of the selected SDK history for this command alone.
+/// Ordinary, reactive and concurrent requests do not inherit this scope.
+pub async fn with_sdk_manual_sources<F: std::future::Future>(
+    sources: Option<std::collections::HashSet<lingxi_core::types::MessageId>>,
+    future: F,
+) -> F::Output {
+    SDK_MANUAL_SOURCES.scope(sources, future).await
+}
+
+/// True only for a manual SDK fork with explicit source information.
+#[must_use]
+pub fn has_sdk_manual_sources() -> bool {
+    SDK_MANUAL_SOURCES
+        .try_with(Option::is_some)
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 #[path = "dispatch_admission_tests.rs"]
 mod dispatch_admission_tests;
@@ -666,6 +687,10 @@ impl ProviderSideQueryClient {
                     let native_prompt_context = request.native_prompt_context.clone();
                     let system_prompt = request.system_prompt.clone();
                     let model_source = request.model_source.clone();
+                    let summary_id = request
+                        .messages
+                        .last()
+                        .map(lingxi_core::types::ConversationMessage::id);
                     let mut canonical = service.build_side_query_request_with_thinking(
                         &request.model,
                         request.profile.as_deref(),
@@ -708,6 +733,13 @@ impl ProviderSideQueryClient {
                         .execution
                         .set_request_dispatch_admission(admission);
                     canonical.execution.fork_point_message_id = options.fork_point_message_id;
+                    if compaction {
+                        if let Ok(Some(mut scalar)) = SDK_MANUAL_SOURCES.try_with(Clone::clone) {
+                            scalar.extend(summary_id);
+                            canonical.execution.scalar_user_content_ids = scalar;
+                            canonical.execution.sdk_manual_compaction = true;
+                        }
+                    }
                     let explicit_system_blocks = options.system_blocks.is_some();
                     if let Some(system_blocks) = options.system_blocks {
                         // The utility caller supplied its complete system wire shape.
@@ -1052,7 +1084,8 @@ impl SideQueryClient for ProviderSideQueryClient {
                                 request.messages,
                                 request.schema,
                                 request.max_tokens,
-                                None,
+                                (query_source == "session_title")
+                                    .then(|| serde_json::json!("medium")),
                                 None,
                                 temperature,
                                 Some(query_source.as_str()),
@@ -1060,6 +1093,13 @@ impl SideQueryClient for ProviderSideQueryClient {
                             .map_err(map_structured_llm_error)?;
                         canonical.execution.enable_prompt_caching = Some(false);
                         canonical.execution.model_attempt = request.model_attempt;
+                        if query_source == "session_title" {
+                            // This is a streamed Messages call with CLI envelope
+                            // ordering. Keep it off the main conversation lease.
+                            canonical.execution.anthropic_request_kind = Default::default();
+                            canonical.execution.isolated_query = true;
+                            canonical.execution.side_query_max_retries = Some(0);
+                        }
                         if canonical.stream {
                             let stream = service
                                 .stream_request(canonical)
@@ -2820,6 +2860,37 @@ mod tests {
             service
         };
         ProviderSideQueryClient::from_service(Arc::new(service))
+    }
+
+    #[tokio::test]
+    async fn native_session_title_is_a_separate_structured_stream() {
+        let transport = Arc::new(StreamStubTransport::text_response(
+            r#"{"title":"Local session"}"#,
+        ));
+        let model = "claude-haiku-5-5";
+        let client =
+            structured_session_client_for_model(transport.clone(), None, false, true, model);
+        let mut request = strict_req();
+        request.model = model.into();
+        request.query_source = QuerySource::Custom("session_title".into());
+        request.temperature = None;
+        request.max_tokens = None;
+        request.schema = serde_json::json!({"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false});
+        let result = client
+            .query_json_schema(request)
+            .await
+            .expect("title response");
+        assert_eq!(result.value["title"], "Local session");
+        let requests = transport.received_bodies.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = &requests[0];
+        assert_eq!(body["max_tokens"], 128_000);
+        assert_eq!(
+            body["output_config"]["format"]["schema"]["required"][0],
+            "title"
+        );
+        assert_eq!(body["output_config"]["effort"], "medium");
+        assert!(body.get("thinking").is_none());
     }
 
     /// Parent structured-output settings must not leak into an independent

@@ -2537,7 +2537,8 @@ mod tests {
         );
         assert!(matches!(
             p.authorize("Agent", &source_json!({ "subagent_type": "Explore" })),
-            PermissionResult::Deny { .. }
+            PermissionResult::Deny { explanation: Some(text), .. }
+                if text.string_at("") == Some("Agent type 'Explore' has been denied by permission rule 'Agent(Explore)' from projectSettings.")
         ));
         // A different agent type is NOT denied (Agent is AllowByDefault → the
         // gate would auto-allow; the parity point here is that it is NOT a deny).

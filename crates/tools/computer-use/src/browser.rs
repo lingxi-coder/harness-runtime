@@ -26,6 +26,8 @@ use tool_api::{
 
 use super::{ComputerAccessResolver, ComputerTool};
 
+pub(super) mod protocol;
+
 const MAX_MESSAGE_BYTES: usize = 12 * 1024 * 1024;
 const ACTIONS: &[&str] = &[
     "status",
@@ -277,7 +279,13 @@ impl BrowserTool {
         input: &Utf16JsonProjection,
         ctx: &ToolUseContext,
     ) -> Result<ToolCallResult, ToolError> {
-        let mut body = Self::input(input)?;
+        let result = self.request(Self::input(input)?, ctx).await?;
+        Self::portable_result(result)
+    }
+
+    /// Both wire protocols send only their validated arguments through this
+    /// owner. Per-site approval is requested and consumed once per operation.
+    async fn request(&self, mut body: Value, ctx: &ToolUseContext) -> Result<Value, ToolError> {
         // Identity comes only from trusted invocation state, never model JSON.
         use sha2::{Digest, Sha256};
         let owner = ComputerTool::owner(ctx).await;
@@ -348,32 +356,40 @@ impl BrowserTool {
                 error.chars().take(2048).collect::<String>().into(),
             ));
         }
-        let mut result = response
-            .get("result")
-            .cloned()
+        response
+            .get_mut("result")
+            .map(Value::take)
+            .ok_or_else(host_unavailable)
+    }
+
+    fn process_image(image: &Value) -> Result<(Value, (u32, u32)), ToolError> {
+        let encoded = image
+            .get("data")
+            .and_then(Value::as_str)
             .ok_or_else(host_unavailable)?;
+        if image.get("mimeType").and_then(Value::as_str) != Some("image/png") {
+            return Err(host_unavailable());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| host_unavailable())?;
+        // Validate/resize native image bytes through the shared model budget.
+        // Browser input stays in CSS viewport coordinates, independently of
+        // the capture's device scale or model-image downsampling.
+        let original_size = bytes.len();
+        let processed =
+            tool_api::util::image_budget::process_image(bytes).map_err(ToolError::Internal)?;
+        let mut file = json!({"base64":processed.base64,"type":processed.media_type,"originalSize":original_size});
+        if let Some((ow, oh, dw, dh)) = processed.resized {
+            file["dimensions"] = json!({"originalWidth":ow,"originalHeight":oh,"displayWidth":dw,"displayHeight":dh});
+        }
+        Ok((file, processed.dimensions))
+    }
+
+    fn portable_result(mut result: Value) -> Result<ToolCallResult, ToolError> {
         if let Some(image) = result.get("image") {
-            let encoded = image
-                .get("data")
-                .and_then(Value::as_str)
-                .ok_or_else(host_unavailable)?;
-            if image.get("mimeType").and_then(Value::as_str) != Some("image/png") {
-                return Err(host_unavailable());
-            }
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .map_err(|_| host_unavailable())?;
-            // Validate/resize native image bytes through the shared model budget.
-            // Browser input stays in CSS viewport coordinates, independently of
-            // the capture's device scale or model-image downsampling.
-            let original_size = bytes.len();
-            let processed =
-                tool_api::util::image_budget::process_image(bytes).map_err(ToolError::Internal)?;
-            let mapping = coordinate_mapping(&result["viewport"], processed.dimensions)?;
-            let mut file = json!({"base64":processed.base64,"type":processed.media_type,"originalSize":original_size});
-            if let Some((ow, oh, dw, dh)) = processed.resized {
-                file["dimensions"] = json!({"originalWidth":ow,"originalHeight":oh,"displayWidth":dw,"displayHeight":dh});
-            }
+            let (file, dimensions) = Self::process_image(image)?;
+            let mapping = coordinate_mapping(&result["viewport"], dimensions)?;
             result
                 .as_object_mut()
                 .ok_or_else(host_unavailable)?
@@ -413,6 +429,9 @@ impl Tool for BrowserTool {
     }
     fn is_enabled(&self, _: &ToolStaticContext) -> bool {
         true
+    }
+    fn is_advertised(&self, ctx: &ToolStaticContext) -> bool {
+        !protocol::native_browser(ctx)
     }
     fn is_concurrency_safe(&self, _: &Utf16JsonProjection) -> bool {
         false

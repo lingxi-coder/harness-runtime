@@ -1,11 +1,13 @@
 //! In-process MCP facade over the single trusted Computer Use session owner.
 //!
-//! Each advertised descriptor is retained from the hash-pinned 2.1.325 oracle.
+//! The 2.1.347 catalog pairs verified native literals with the earlier JS
+//! builder's schema layout. See computer_use_protocol_347_oracle.mjs.
 //! Registering a wrapper never creates a second allowlist, lock or frame cache.
 use super::ComputerTool;
 use async_trait::async_trait;
 use lingxi_core::types::{utf16_json::Utf16JsonProjection, McpConnectionId};
 use once_cell::sync::Lazy;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -21,20 +23,40 @@ use tool_api::{
 };
 
 const SERVER: &str = "computer-use";
-const NATIVE_SHA256: &str = "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2";
-static CATALOG: Lazy<Value> = Lazy::new(|| {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/protocol-2.1.325.json"))
-        .expect("reviewed protocol fixture is valid JSON");
-    assert_eq!(fixture["binarySha256"], NATIVE_SHA256);
+const NATIVE_SHA256: &str = "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57";
+const CATALOG_SHA256: &str = "0060e6f2b806742f819f1d17e1e37e23c68198ca27b884b08186d2aec7dfd8e7";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Catalog {
+    binary_sha256: String,
+    descriptor_corpus: Vec<String>,
+    cases: Vec<Profile>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    capabilities: Value,
+    ids: Vec<usize>,
+    #[cfg(test)]
+    tools_json_sha256: String,
+}
+
+static CATALOG: Lazy<Catalog> = Lazy::new(|| {
+    let bytes = include_bytes!("../fixtures/protocol-2.1.347.json");
+    assert_eq!(fingerprint(bytes), CATALOG_SHA256);
+    let fixture: Catalog = serde_json::from_slice(bytes).expect("reviewed Computer Use catalog");
+    assert_eq!(fixture.binary_sha256, NATIVE_SHA256);
     fixture
 });
 static MCP_OBJECT_INPUT: Lazy<Utf16JsonProjection> =
     Lazy::new(|| Utf16JsonProjection::parse(r#"{"type":"object"}"#).expect("literal schema"));
 static OWNER_RESTRICTIVE_ALIASES: Lazy<Vec<String>> = Lazy::new(|| vec!["computer".into()]);
 
-#[derive(Clone)]
 struct Descriptor {
-    raw: String,
+    #[cfg(test)]
+    raw: &'static str,
     action: String,
     schema: Utf16JsonProjection,
     description: Utf16JsonProjection,
@@ -45,31 +67,16 @@ fn fingerprint(value: &[u8]) -> String {
     format!("{:x}", Sha256::digest(value))
 }
 
-/// Select only a capability profile actually established by the host. An
-/// unsupported profile yields no tools rather than borrowing stronger claims.
-fn descriptors(capabilities: &Value) -> Vec<Descriptor> {
-    let Some(case) = CATALOG["cases"].as_array().and_then(|cases| {
-        cases.iter().find(|case| {
-            &case["capabilities"] == capabilities
-                && case["coordinateMode"] == "pixels"
-                && case["installedApps"].as_array().is_some_and(Vec::is_empty)
-        })
-    }) else {
-        return Vec::new();
-    };
-    case["descriptorSha256"]
-        .as_array()
-        .expect("fixture descriptor references")
+// A descriptor shared by several capability profiles is parsed only once.
+static DESCRIPTORS: Lazy<Vec<Descriptor>> = Lazy::new(|| {
+    CATALOG
+        .descriptor_corpus
         .iter()
-        .map(|reference| {
-            let expected = reference.as_str().expect("descriptor digest");
-            let raw = CATALOG["descriptorCorpus"][expected]
-                .as_str()
-                .expect("fixture descriptor source");
-            assert_eq!(fingerprint(raw.as_bytes()), expected);
+        .map(|raw| {
             let source = Utf16JsonProjection::parse(raw).expect("native descriptor JSON");
             Descriptor {
-                raw: raw.to_owned(),
+                #[cfg(test)]
+                raw,
                 action: source
                     .string_at("/name")
                     .expect("native tool name")
@@ -80,10 +87,22 @@ fn descriptors(capabilities: &Value) -> Vec<Descriptor> {
                 description: source
                     .subprojection("/description")
                     .expect("native description"),
-                fingerprint: expected.to_owned(),
+                fingerprint: fingerprint(raw.as_bytes()),
             }
         })
         .collect()
+});
+
+/// Unknown host capabilities fail closed. Never borrow a stronger profile.
+fn descriptors(capabilities: &Value) -> Vec<&'static Descriptor> {
+    let Some(profile) = CATALOG
+        .cases
+        .iter()
+        .find(|case| &case.capabilities == capabilities)
+    else {
+        return Vec::new();
+    };
+    profile.ids.iter().map(|&id| &DESCRIPTORS[id]).collect()
 }
 
 pub(super) fn tool_names(capabilities: &Value) -> Vec<String> {
@@ -133,7 +152,7 @@ pub(super) fn register(registry: &mut ToolRegistry, owner: Arc<ComputerTool>) {
 
 struct ProtocolTool {
     name: String,
-    descriptor: Descriptor,
+    descriptor: &'static Descriptor,
     owner: Arc<ComputerTool>,
     capabilities: Value,
     identity: tool_api::McpToolIdentity,
@@ -211,6 +230,7 @@ impl Tool for ProtocolTool {
                 | "wait"
                 | "app_list_windows"
                 | "app_screenshot"
+                | "app_zoom"
                 | "app_ax_find"
         )
     }
@@ -247,37 +267,48 @@ impl Tool for ProtocolTool {
 mod tests {
     use super::*;
     #[test]
-    fn every_reviewed_descriptor_profile_preserves_order_and_exact_native_bytes() {
-        for case in CATALOG["cases"].as_array().unwrap() {
-            if case["coordinateMode"] != "pixels"
-                || !case["installedApps"].as_array().unwrap().is_empty()
-            {
-                continue;
-            }
-            let selected = descriptors(&case["capabilities"]);
-            let names = selected
-                .iter()
-                .map(|d| d.action.as_str())
-                .collect::<Vec<_>>();
-            let expected = case["toolNames"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|name| name.as_str().unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(names, expected, "{}", case["name"]);
+    fn every_reviewed_descriptor_profile_preserves_order_and_exact_bytes() {
+        assert_eq!(CATALOG.cases.len(), 36);
+        assert_eq!(DESCRIPTORS.len(), 76);
+        for case in &CATALOG.cases {
+            let selected = descriptors(&case.capabilities);
             let bytes = format!(
                 "[{}]",
-                selected
-                    .iter()
-                    .map(|d| d.raw.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
+                selected.iter().map(|d| d.raw).collect::<Vec<_>>().join(",")
             );
             assert_eq!(
                 fingerprint(bytes.as_bytes()),
-                case["toolsJsonSha256"].as_str().unwrap()
+                case.tools_json_sha256,
+                "{}",
+                case.capabilities
             );
+        }
+    }
+
+    #[test]
+    fn profiles_match_host_actions_and_image_coordinates() {
+        for case in &CATALOG.cases {
+            let caps = &case.capabilities;
+            let selected = descriptors(caps);
+            let has = |name: &str| selected.iter().any(|d| d.action == name);
+            let background = caps["appScoped"].is_object();
+            let raw = caps["appScoped"]["supportsRawInput"] == true;
+            assert_eq!(has("app_zoom"), background);
+            assert_eq!(has("app_focus"), background && caps["platform"] == "darwin");
+            assert_eq!(has("app_drag"), raw);
+            assert_eq!(has("app_bring_to_current_space"), raw);
+            assert!(!has("request_teach_access") && !has("teach_step") && !has("teach_batch"));
+            let screenshot = selected.iter().find(|d| d.action == "screenshot").unwrap();
+            assert_eq!(
+                screenshot.schema.at_pointer("/properties/scale").is_some(),
+                caps["adaptiveResolution"] == true
+            );
+            let click = selected.iter().find(|d| d.action == "left_click").unwrap();
+            assert!(click
+                .schema
+                .string_at("/properties/coordinate/description")
+                .unwrap()
+                .contains("never in the reduced image's own pixels"));
         }
     }
     /// Exercises production registration, visibility and wire projection, then
@@ -358,6 +389,7 @@ mod tests {
             .unwrap();
         let body = JsonPayload::parse(std::str::from_utf8(&encoded.body).unwrap()).unwrap();
         for (index, descriptor) in expected.iter().enumerate() {
+            let original = JsonPayload::parse(descriptor.raw).unwrap();
             assert_eq!(
                 body.raw_source_at(&format!("/tools/{index}/name")).unwrap(),
                 serde_json::to_string(&format!("mcp__computer-use__{}", descriptor.action))
@@ -366,12 +398,12 @@ mod tests {
             assert_eq!(
                 body.raw_source_at(&format!("/tools/{index}/description"))
                     .unwrap(),
-                descriptor.description.to_json_string().unwrap()
+                original.raw_source_at("/description").unwrap()
             );
             assert_eq!(
                 body.raw_source_at(&format!("/tools/{index}/input_schema"))
                     .unwrap(),
-                descriptor.schema.to_json_string().unwrap()
+                original.raw_source_at("/inputSchema").unwrap()
             );
         }
     }

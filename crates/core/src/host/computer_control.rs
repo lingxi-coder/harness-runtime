@@ -37,6 +37,37 @@ pub fn canonical_computer_key(key: &str) -> String {
     }
 }
 
+/// The display and window protocols both size the physical source image using
+/// 28 px tiles and a 1568 px / 1568 token budget, before request-specific scale.
+#[must_use]
+pub fn computer_image_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let tiles = |w: u32, h: u32| u64::from(w.div_ceil(28)) * u64::from(h.div_ceil(28));
+    if width == 0 || height == 0 {
+        return (width, height);
+    }
+    if width <= 1568 && height <= 1568 && tiles(width, height) <= 1568 {
+        return (width, height);
+    }
+    if height > width {
+        let (w, h) = computer_image_dimensions(height, width);
+        return (h, w);
+    }
+    let ratio = f64::from(width) / f64::from(height);
+    let (mut low, mut high) = (1, width);
+    loop {
+        if low + 1 == high {
+            return (low, ((f64::from(low) / ratio).round() as u32).max(1));
+        }
+        let mid = low + (high - low) / 2;
+        let h = ((f64::from(mid) / ratio).round() as u32).max(1);
+        if mid <= 1568 && tiles(mid, h) <= 1568 {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+}
+
 /// A captured screen image (PNG-encoded) plus its pixel dimensions. Reused for
 /// both `screenshot` (full display) and `zoom` (region capture) — parity with
 /// upstream's shared `ScreenshotResult` shape.

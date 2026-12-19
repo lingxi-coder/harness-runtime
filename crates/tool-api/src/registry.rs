@@ -464,7 +464,7 @@ impl ToolRegistry {
                 search_hint: t.search_hint(),
             })
             .collect();
-        self.refresh_tool_search_policy();
+        self.refresh_tool_search_policy(&ctx);
         self.tool_search_view.set_entries(entries);
     }
 
@@ -486,6 +486,21 @@ impl ToolRegistry {
         search_wire: &[lingxi_core::host::SourceToolWireDefinition],
         definition_wire: &[lingxi_core::host::SourceToolWireDefinition],
     ) {
+        self.refresh_tool_search_view_for_context(
+            &ToolStaticContext::default(),
+            search_wire,
+            definition_wire,
+        );
+    }
+
+    /// Keep the deferred catalog on the same physical model route as the
+    /// request. A fallback can use different tools from the owning session.
+    pub fn refresh_tool_search_view_for_context(
+        &self,
+        ctx: &ToolStaticContext,
+        search_wire: &[lingxi_core::host::SourceToolWireDefinition],
+        definition_wire: &[lingxi_core::host::SourceToolWireDefinition],
+    ) {
         let search: std::collections::HashMap<_, _> = search_wire
             .iter()
             .map(|entry| (entry.name.as_str(), entry))
@@ -494,9 +509,8 @@ impl ToolRegistry {
             .iter()
             .map(|entry| (entry.name.as_str(), entry))
             .collect();
-        let ctx = ToolStaticContext::default();
         let entries: Vec<_> = self
-            .available_tools(&ctx)
+            .available_tools(ctx)
             .iter()
             .filter(|tool| {
                 search.contains_key(tool.name())
@@ -516,20 +530,20 @@ impl ToolRegistry {
             .iter()
             .filter_map(|entry| definitions.get(entry.name.as_str()).copied().cloned())
             .collect();
-        self.refresh_tool_search_policy();
+        self.refresh_tool_search_policy(ctx);
         self.tool_search_view.set_snapshot(ToolSearchSnapshot {
             entries,
             definitions,
         });
     }
 
-    fn refresh_tool_search_policy(&self) {
+    fn refresh_tool_search_policy(&self, ctx: &ToolStaticContext) {
         let Some(lease) = &self.session_tool_lease else {
             return;
         };
         let lease = lease.clone();
         let identities: std::collections::HashMap<String, Option<crate::McpToolIdentity>> = self
-            .available_tools(&ToolStaticContext::default())
+            .available_tools(ctx)
             .iter()
             .map(|tool| (tool.name().to_string(), tool.mcp_tool_identity().cloned()))
             .collect();
@@ -629,7 +643,7 @@ impl ToolRegistry {
         let mut builtins: Vec<Arc<dyn Tool>> = self
             .builtin
             .iter()
-            .filter(|t| self.builtin_allowed(t.name()) && t.is_enabled(ctx))
+            .filter(|t| self.builtin_allowed(t.name()) && t.is_enabled(ctx) && t.is_advertised(ctx))
             .cloned()
             .collect();
         builtins.sort_by(|a, b| locale_cmp(a.name(), b.name()));
@@ -639,7 +653,8 @@ impl ToolRegistry {
         dynamic.extend(
             self.unambiguous_mcp_tools()
                 .into_iter()
-                .filter(|tool| tool.computer_control_owner().is_none() || tool.is_enabled(ctx)),
+                .filter(|tool| tool.computer_control_owner().is_none() || tool.is_enabled(ctx))
+                .filter(|tool| tool.is_advertised(ctx)),
         );
         for (_plugin, ts) in self
             .mod_tools

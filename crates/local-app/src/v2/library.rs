@@ -12,13 +12,13 @@ use std::{
 };
 use uuid::Uuid;
 
+mod run_log;
 #[cfg(target_vendor = "apple")]
 mod source_identity;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RELEASE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
-const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2619,31 +2619,29 @@ impl AppLibrary {
         }
         Ok(())
     }
+    fn log_directory(&self, app_id: &str, run_id: &str) -> Result<PathBuf, AppError> {
+        self.get(app_id)?;
+        let path = self.run_path(app_id, run_id)?;
+        let run: AppRun = read_json(&checked_file(
+            &self.app_path(app_id)?,
+            &format!("runs/{run_id}/run.json"),
+        )?)?;
+        if run.app_id != app_id || run.run_id != run_id {
+            return Err(AppError::Invalid("run identity mismatch".into()));
+        }
+        Ok(path)
+    }
     /// Append run output, retaining only the latest bounded log bytes.
     pub fn append_log(&self, app_id: &str, run_id: &str, text: &str) -> Result<(), AppError> {
         let _lock = self.lock()?;
-        self.get(app_id)?;
-        let path = self.run_path(app_id, run_id)?;
-        let _: AppRun = read_json(&path.join("run.json"))?;
-        let log = path.join("output.log");
-        let mut old = if log.exists() { bytes(&log)? } else { vec![] };
-        old.extend_from_slice(text.as_bytes());
-        if old.len() as u64 > MAX_LOG_BYTES {
-            old.drain(..old.len() - MAX_LOG_BYTES as usize);
-        }
-        atomic_bytes(&log, &old)
+        run_log::append(&self.log_directory(app_id, run_id)?, text.as_bytes())
     }
     /// Read a run log with lossy UTF-8 decoding, or an empty string if no log exists.
     pub fn logs(&self, app_id: &str, run_id: &str) -> Result<String, AppError> {
-        self.get(app_id)?;
-        let path = self.run_path(app_id, run_id)?;
-        let _: AppRun = read_json(&path.join("run.json"))?;
-        let log = path.join("output.log");
-        Ok(if log.exists() {
-            String::from_utf8_lossy(&bytes(&log)?).into()
-        } else {
-            String::new()
-        })
+        // The cursor and data must come from the same append, including across processes.
+        let _lock = self.lock()?;
+        let data = run_log::read(&self.log_directory(app_id, run_id)?)?;
+        Ok(String::from_utf8_lossy(&data).into_owned())
     }
     /// Only called after successfully acquiring the exclusive runtime lease.
     fn recover_interrupted_runs(&self) -> Result<usize, AppError> {

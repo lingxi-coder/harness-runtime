@@ -88,6 +88,23 @@ pub trait HeadlessHostServices: Send + Sync {
         None
     }
 
+    /// The process CLI can request the native SDK event contract. Embedded
+    /// hosts keep their independent routing events and tool heartbeats.
+    fn native_agent_sdk(&self) -> bool {
+        false
+    }
+
+    /// Optional explicit CLI title, independent of the auto-assigned peer name.
+    fn agent_session_title(&self) -> Option<&str> {
+        None
+    }
+
+    /// An explicit messaging socket requests a replay acknowledgement for
+    /// each SDK input, even without the separate replay switch.
+    fn explicit_messaging_socket(&self) -> bool {
+        false
+    }
+
     /// Opt in to an OS-backed staging lane for a real local workspace. Hosts
     /// with a virtual FileSystem leave this absent and supply the service
     /// above. `session_cwd` has already been resolved by the embedding.
@@ -106,6 +123,31 @@ pub(super) fn mcp_staged_store_for_session(
                 as std::sync::Arc<dyn super::McpStagedFileStore>
         })
     })
+}
+
+/// Select CLI request formatting without changing permission transport,
+/// model, provider, account selection or the interactive query source.
+pub fn configure_interactive_request_state(
+    config: &mut crate::desktop::DesktopConfig,
+    thinking_display: Option<String>,
+) {
+    let mut ua = llm_runtime::model::user_agent::UserAgentEnv::from_process_env();
+    ua.user_type = Some("external".into());
+    if ua.entrypoint.as_deref().is_none_or(str::is_empty) {
+        ua.entrypoint = Some("cli".into());
+    }
+    config.composition = Some(crate::desktop::DesktopSessionComposition::InteractiveCli);
+    config.user_agent_environment = Some(ua);
+    config.anthropic_compatible_version = Some(super::CLAUDE_CODE_REFERENCE_VERSION.into());
+    config.native_thinking_display = Some(
+        lingxi_llm_client::providers::anthropic::thinking_display::ThinkingDisplayPolicy {
+            explicit: thinking_display,
+            omit_default: false,
+        },
+    );
+    if let Some(metadata) = &mut config.anthropic_client_metadata {
+        metadata.runtime_version = "v26.12.1".into();
+    }
 }
 
 /// Freeze request identity and UA from this embedding's environment overlay.
@@ -406,7 +448,7 @@ mod tests {
                 ua,
                 config.anthropic_compatible_version.as_deref().unwrap()
             ),
-            "claude-cli/2.1.347 (external, sdk-cli, agent-sdk/fixture, client-app/embedding)"
+            "claude-cli/2.1.348 (external, sdk-cli, agent-sdk/fixture, client-app/embedding)"
         );
         let identity = config.request_identity.unwrap();
         assert_eq!(
@@ -505,7 +547,7 @@ mod tests {
                 config.user_agent_environment.as_ref().unwrap(),
                 super::super::CLAUDE_CODE_REFERENCE_VERSION
             ),
-            "claude-cli/2.1.347 (external, sdk-cli)"
+            "claude-cli/2.1.348 (external, sdk-cli)"
         );
     }
     #[test]

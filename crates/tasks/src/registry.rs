@@ -1952,6 +1952,42 @@ impl TaskRegistry {
         self.get(&id).await.is_some_and(|state| state.is_parked())
     }
 
+    /// Enable child transcript identities on an SDK-owned session.
+    pub fn set_native_agent_rows(&self, enabled: bool) {
+        self.tasks
+            .native_agent_rows
+            .store(enabled, Ordering::Release);
+    }
+
+    pub(crate) fn native_agent_rows(&self) -> bool {
+        self.tasks.native_agent_rows.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn publish_native_agent_row(
+        &self,
+        agent_id: lingxi_core::types::AgentId,
+        message_id: lingxi_core::types::MessageId,
+        assistant: bool,
+        message: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    ) {
+        if !self.native_agent_rows() {
+            return;
+        }
+        use lingxi_core::types::utf16_json::Utf16JsonProjection as Json;
+        let mut event = Json::plain(serde_json::json!({
+            "type": "agent_sdk_row",
+            "agent_id": agent_id.as_uuid().to_string(),
+            "uuid": message_id.as_uuid().to_string(),
+            "role": if assistant {"assistant"} else {"user"},
+        }));
+        if let Some(message) = message {
+            event
+                .set_field("message", message)
+                .expect("child event object");
+        }
+        self.tasks.emit(event);
+    }
+
     /// `mln`: a foreground completion is consumed directly by the caller.
     pub async fn unregister_foreground_agent(&self, task_id: &str) {
         let _report_transaction = self.handback_transactions.lock().await;
@@ -1967,6 +2003,26 @@ impl TaskRegistry {
         }
         if !matches!(map.get(&id), Some(TaskState::LocalAgent(agent)) if !agent.is_backgrounded) {
             return;
+        }
+        // The caller consumes foreground results directly. Publish the
+        // terminal SDK transition under the same lock as removal, without
+        // exposing a completed row to the background notification drain.
+        // A withdrawal without a report (or after a stop) is just cleanup.
+        if let Some(TaskState::LocalAgent(agent)) = map.get_mut(&id) {
+            if !agent.base.status.is_terminal() && agent.outcome.killed_by.is_none() {
+                let status = if agent.error.is_some() {
+                    Some(TaskStatus::Failed)
+                } else if agent.outcome.result.is_some() && agent.outcome.usage.is_some() {
+                    Some(TaskStatus::Completed)
+                } else {
+                    None
+                };
+                if let Some(status) = status {
+                    agent.base.status = status;
+                    agent.base.end_time = Some(SystemTime::now());
+                    map.checkpoint();
+                }
+            }
         }
         let output = map
             .remove(&id)
@@ -3801,6 +3857,11 @@ impl TaskRegistry {
         };
         if agent.outcome.killed_by.is_some() {
             return;
+        }
+        // A completed turn may keep its runner for SendMessage. The
+        // admission token counts this launch once, including at shutdown.
+        if let Some(token) = self.agent_spawn_token(&task_id) {
+            token.completed();
         }
         agent.is_parked = true;
         agent.base.status = TaskStatus::Completed;
@@ -7171,6 +7232,65 @@ mod registry_api_test {
             )
             .await;
         assert!(matches!(result, Err(TaskError::Unsupported)));
+    }
+
+    #[tokio::test]
+    async fn foreground_agent_publishes_terminal_events_once_before_withdrawal() {
+        use lingxi_core::host::task_registry::{
+            AgentRunUsage, AgentTerminalOutcome, ForegroundAgentRegistration,
+        };
+        let (_dir, _fs, registry) = make_registry();
+        let mut events = registry.subscribe_task_lifecycle();
+        let state = registry
+            .register_foreground_agent(ForegroundAgentRegistration {
+                agent_id: lingxi_core::types::AgentId::new(),
+                agent_type: "general-purpose".into(),
+                description: "delegate".into(),
+                prompt: "work".into(),
+                tool_use_id: Some("call".into()),
+                creator_agent_id: None,
+                creator_teammate_name: None,
+                creator_team_name: None,
+                agent_spawn_provenance: Default::default(),
+            })
+            .await
+            .unwrap();
+        let id = &state.base().id;
+        assert_eq!(
+            events.try_recv().unwrap().string_at("/subtype"),
+            Some("task_started")
+        );
+        registry
+            .set_agent_outcome(
+                id,
+                AgentTerminalOutcome {
+                    result: Some("complete".into()),
+                    usage: Some(AgentRunUsage {
+                        subagent_tokens: 29,
+                        tool_uses: 1,
+                        duration_ms: 73,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await;
+        registry.unregister_foreground_agent(id).await;
+        registry.unregister_foreground_agent(id).await;
+        assert!(registry.get(id).await.is_none());
+        let update = events.try_recv().unwrap();
+        assert_eq!(update.string_at("/subtype"), Some("task_updated"));
+        assert_eq!(update.string_at("/patch/status"), Some("completed"));
+        assert!(update.number_at("/patch/end_time").is_some());
+        let receipt = events.try_recv().unwrap();
+        assert_eq!(receipt.string_at("/subtype"), Some("task_notification"));
+        assert_eq!(receipt.string_at("/summary"), Some("complete"));
+        assert_eq!(receipt.string_at("/tool_use_id"), Some("call"));
+        assert_eq!(receipt.number_at("/usage/total_tokens"), Some(29.0));
+        assert_eq!(
+            events.try_recv().unwrap().string_at("/type"),
+            Some("task_feature")
+        );
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]

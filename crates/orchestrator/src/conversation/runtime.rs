@@ -277,6 +277,10 @@ pub(crate) struct TranscriptStore {
     pub(crate) tool_use_results: Mutex<
         std::collections::HashMap<String, lingxi_core::types::utf16_json::Utf16JsonProjection>,
     >,
+    /// Accepted tool permission provenance awaiting its one result row.
+    pub(crate) session_permissions: Mutex<
+        std::collections::HashMap<String, lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    >,
     /// `tool_use_id` → claude's message-level `mcpMeta`, a TOP-LEVEL sibling of
     /// `toolUseResult` (never nested inside it). On the main chain
     /// `Uks(agentId, meta)` (2.1.220 BIN off **232969604**) returns the MCP
@@ -386,6 +390,7 @@ impl TranscriptStore {
             permission_denials: std::sync::Arc::new(Mutex::new(Vec::new())),
             tool_frames: Mutex::new(None),
             tool_use_results: Mutex::new(std::collections::HashMap::new()),
+            session_permissions: Mutex::new(std::collections::HashMap::new()),
             tool_use_mcp_meta: Mutex::new(std::collections::HashMap::new()),
             pending_tool_result_turn_end: Mutex::new(std::collections::HashMap::new()),
             pending_end_conversation_requests: Mutex::new(std::collections::HashMap::new()),
@@ -433,6 +438,7 @@ impl TranscriptStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
         *self.tool_frames.lock().await = None;
         self.tool_use_results.lock().await.clear();
+        self.session_permissions.lock().await.clear();
         self.tool_use_mcp_meta.lock().await.clear();
         self.pending_tool_result_turn_end.lock().await.clear();
         self.pending_end_conversation_requests.lock().await.clear();
@@ -983,6 +989,15 @@ impl ConversationOrchestrator {
             }
             _ => None,
         };
+        if failed == Some(false)
+            && self.config.interactive_session
+            && self.uses_native_session_rows().await
+        {
+            if let Some(timing) = self.active_turn_timing_capture() {
+                self.persist_interactive_duration(timing.elapsed_ms_at(std::time::Instant::now()))
+                    .await;
+            }
+        }
         if let (Some(failed), Some(writer)) = (failed, self.session_transcript_writer()) {
             let (session, logical) = {
                 let state = self.session.lock().await;
@@ -1077,6 +1092,13 @@ pub(crate) struct PromptRuntime {
     /// carrier) and reuses it for the turn's `tool_result` `user` lines; non-`user`
     /// lines never read it. `None` until the first user prompt is persisted.
     pub(crate) current_prompt_id: Mutex<Option<String>>,
+    /// Last admitted SDK prompt on the selected chain. This is transcript
+    /// attribution only, independent of model-step and compaction counters.
+    pub(crate) sdk_position: std::sync::Mutex<super::transcript_impl::SdkPosition>,
+    /// Only bound by the interactive CLI. None inside the cell requests
+    /// automatic naming when the selected route supports it.
+    pub(crate) cli_session_name: std::sync::OnceLock<Option<String>>,
+    pub(crate) cli_title_task: std::sync::Mutex<Option<tokio_util::task::AbortOnDropHandle<()>>>,
     /// Reserved by cold-fork replay for the next admitted user prompt.
     pub(crate) pending_prompt_id: Mutex<Option<String>>,
     pub(crate) remote_ui_host:
@@ -1439,6 +1461,9 @@ impl PromptRuntime {
             mod_tool_descriptions: Mutex::new(ModToolDescribeCache::default()),
             mod_command_descriptions: Arc::new(Mutex::new(ModCommandDescribeCache::default())),
             current_prompt_id: Mutex::new(None),
+            sdk_position: Default::default(),
+            cli_session_name: Default::default(),
+            cli_title_task: Default::default(),
             pending_prompt_id: Mutex::new(None),
             remote_ui_host: std::sync::RwLock::new(None),
             output_style_registry: None,
@@ -1639,6 +1664,10 @@ impl PromptRuntime {
         self.invalidate_mod_tool_descriptions().await;
         self.invalidate_mod_command_descriptions().await;
         *self.current_prompt_id.lock().await = None;
+        *self
+            .sdk_position
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
         *self.pending_prompt_id.lock().await = None;
         self.silent_turn_reminder_marks
             .lock()

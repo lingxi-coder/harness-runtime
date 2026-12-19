@@ -2396,6 +2396,30 @@ fn headless_compatibility_follows_the_selected_provider_even_with_identical_mode
     }
 }
 
+#[test]
+fn effort_display_requires_the_same_endpoint_as_dispatch() {
+    let model = "claude-sonnet-4-6";
+    let endpoint = "http://configured-anthropic-base.test";
+    let adapter = make_adapter_for_protocol_with_transport(
+        ProtocolFamily::AnthropicMessages,
+        ProviderId::AnthropicFirstParty,
+        endpoint,
+        "native",
+        model,
+        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+    );
+    assert!(adapter
+        .effort_command_snapshot(model, None)
+        .unwrap()
+        .is_none());
+    let adapter = adapter.with_native_anthropic_endpoint(endpoint);
+    let snapshot = adapter
+        .effort_command_snapshot(model, None)
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.capabilities.supported);
+}
+
 #[tokio::test]
 async fn headless_admission_preserves_native_effort_context_and_text_display_with_base_override() {
     let _display_env = CacheEnvRestore::clear(&[branding::THINKING_DISPLAY_UPDATES_ENV]);

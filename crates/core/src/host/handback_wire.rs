@@ -1,9 +1,9 @@
 //! Native .286 `Aue`/`wXe`: agent-message framing with JSON-aware escaping.
 
+use super::guard_pattern::{CandidateRegex, ScanError, ScanResult, WITHHELD};
 use super::instruction_memory_sanitize::{
     compile_native_tag_pattern, js_trim, native_tag_opener_offsets,
 };
-use fancy_regex::Regex;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -13,28 +13,33 @@ struct NativeFixture {
     pattern: String,
 }
 
-static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+static PATTERNS: LazyLock<ScanResult<[CandidateRegex; 1]>> = LazyLock::new(|| {
     let fixture: NativeFixture = serde_json::from_str(include_str!(
         "../../tests/fixtures/handback_wire_2_1_286.json"
     ))
-    .expect("pinned peer-envelope fixture");
-    vec![compile_native_tag_pattern(&fixture.pattern)]
+    .map_err(|_| ScanError)?;
+    Ok([compile_native_tag_pattern(&fixture.pattern)?])
 });
 
 /// The Peer origin keeps the original framed body; only its model-facing value
 /// gets this wrapper. Sender identity is host metadata rather than report text.
 #[must_use]
 pub fn render_agent_message(sender: &str, body: &str) -> String {
+    format!(
+        "{}{}\n</agent-message>",
+        message_opener(sender),
+        neutralize_peer_frames(body)
+    )
+}
+
+fn message_opener(sender: &str) -> String {
     let sender = sender
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;");
-    format!(
-        "<agent-message from=\"{sender}\">\n{}\n</agent-message>",
-        neutralize_peer_frames(body)
-    )
+    format!("<agent-message from=\"{sender}\">\n")
 }
 
 /// Preserve native string slicing even when its preview ends in an unmatched
@@ -42,6 +47,13 @@ pub fn render_agent_message(sender: &str, body: &str) -> String {
 /// every original replacement character keeps its original UTF-16 unit.
 #[must_use]
 pub fn neutralize_peer_frames_utf16(body: &[u16]) -> Vec<u16> {
+    neutralize_utf16_with_patterns(body, &PATTERNS)
+}
+
+fn neutralize_utf16_with_patterns(
+    body: &[u16],
+    patterns: &ScanResult<[CandidateRegex; 1]>,
+) -> Vec<u16> {
     let lossy = String::from_utf16_lossy(body);
     let mut replacement_units =
         char::decode_utf16(body.iter().copied()).filter_map(|decoded| match decoded {
@@ -49,7 +61,9 @@ pub fn neutralize_peer_frames_utf16(body: &[u16]) -> Vec<u16> {
             Err(error) => Some(error.unpaired_surrogate()),
             _ => None,
         });
-    let neutralized = neutralize_peer_frames(&lossy);
+    let Ok(neutralized) = scan_peer_frames(&lossy, patterns) else {
+        return WITHHELD.encode_utf16().collect();
+    };
     let mut exact = Vec::new();
     for character in neutralized.chars() {
         if character == '\u{fffd}' {
@@ -70,15 +84,9 @@ pub fn neutralize_peer_frames_utf16(body: &[u16]) -> Vec<u16> {
 #[must_use]
 pub fn render_agent_message_utf16(sender: &str, body: &[u16]) -> Vec<u16> {
     let exact = neutralize_peer_frames_utf16(body);
-    // The empty body supplies only the escaped sender and two wrapper lines.
-    let wrapper = render_agent_message(sender, "");
-    let split = wrapper
-        .strip_suffix("\n</agent-message>")
-        .expect("agent-message closing line")
-        .len();
-    let mut result: Vec<u16> = wrapper[..split].encode_utf16().collect();
+    let mut result: Vec<u16> = message_opener(sender).encode_utf16().collect();
     result.extend(exact);
-    result.extend(wrapper[split..].encode_utf16());
+    result.extend("\n</agent-message>".encode_utf16());
     result
 }
 
@@ -211,17 +219,22 @@ fn decoded_string(
 /// strings receive two backslashes so decoding cannot reintroduce a boundary.
 #[must_use]
 pub fn neutralize_peer_frames(text: &str) -> String {
-    let raw = native_tag_opener_offsets(text, &PATTERNS);
+    scan_peer_frames(text, &PATTERNS).unwrap_or_else(|_| WITHHELD.to_owned())
+}
+
+fn scan_peer_frames(text: &str, patterns: &ScanResult<[CandidateRegex; 1]>) -> ScanResult<String> {
+    let patterns = patterns.as_ref().map_err(|_| ScanError)?;
+    let raw = native_tag_opener_offsets(text, patterns)?;
     if !json_like(text) {
         let mut result = String::new();
         let mut copied = 0;
         for start in raw {
             result.push_str(&text[copied..start]);
             result.push_str("<\\");
-            copied = start + text[start..].chars().next().expect("opener").len_utf8();
+            copied = start + text[start..].chars().next().ok_or(ScanError)?.len_utf8();
         }
         result.push_str(&text[copied..]);
-        return result;
+        return Ok(result);
     }
     let mut replacements = BTreeMap::new();
     for start in raw {
@@ -229,7 +242,7 @@ pub fn neutralize_peer_frames(text: &str) -> String {
             start,
             DecodedPosition {
                 start,
-                end: start + text[start..].chars().next().expect("opener").len_utf8(),
+                end: start + text[start..].chars().next().ok_or(ScanError)?.len_utf8(),
                 keeps_opener: text.as_bytes()[start] == b'<',
             },
         );
@@ -240,8 +253,8 @@ pub fn neutralize_peer_frames(text: &str) -> String {
         let close = closing_quote(text, opener);
         let end = close.unwrap_or(text.len());
         let (decoded, mut positions) = decoded_string(text, opener + 1, end);
-        for offset in native_tag_opener_offsets(&decoded, &PATTERNS) {
-            let position = positions.remove(&offset).expect("decoded opener position");
+        for offset in native_tag_opener_offsets(&decoded, patterns)? {
+            let position = positions.remove(&offset).ok_or(ScanError)?;
             replacements.insert(position.start, position);
         }
         match close {
@@ -267,12 +280,34 @@ pub fn neutralize_peer_frames(text: &str) -> String {
         copied = position.end;
     }
     result.push_str(&text[copied..]);
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_or_decoded_match_errors_withhold_the_entire_peer_message() {
+        let patterns = Ok([CandidateRegex::zero_budget()]);
+        for body in [
+            "prefix !x !y suffix",
+            r#"{"value":"\u0021y","more":"suffix"}"#,
+        ] {
+            assert!(scan_peer_frames(body, &patterns).is_err());
+            let units = body.encode_utf16().collect::<Vec<_>>();
+            assert_eq!(
+                neutralize_utf16_with_patterns(&units, &patterns),
+                WITHHELD.encode_utf16().collect::<Vec<_>>()
+            );
+        }
+        let mut units = vec![0xd800, 0xfffd];
+        units.extend("!y unchecked".encode_utf16());
+        assert_eq!(
+            neutralize_utf16_with_patterns(&units, &patterns),
+            WITHHELD.encode_utf16().collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn handback_wire_matches_actual_native_peer_renderer_and_json_neutralizer() {

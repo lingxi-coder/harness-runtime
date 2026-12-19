@@ -15,6 +15,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 thiserror.workspace = true
 sha2 = "0.10"
+# SHA-256 with native ARM acceleration for whole-transcript catalog checks.
+catalog-sha2 = { package = "sha2", version = "0.11" }
 async-trait.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "sync", "rt"] }
 tracing.workspace = true

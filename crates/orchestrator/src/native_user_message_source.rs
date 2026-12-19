@@ -7,6 +7,22 @@ use std::future::Future;
 
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
+/// Local /compact command identity shared by the transcript and SDK replay.
+pub struct CompactCommand {
+    /// Frame UUID supplied by the SDK or allocated by the host.
+    pub id: uuid::Uuid,
+    /// When the command was received.
+    pub timestamp: String,
+    /// Command markup shown by replay-user-messages.
+    pub markup: String,
+    /// Message identity for the local output.
+    pub output_id: uuid::Uuid,
+    /// Timestamp assigned when the command completes.
+    pub output_timestamp: String,
+    /// Local command output as rendered by the host.
+    pub output: String,
+}
+
 /// Optional Native fields stamped only by an ingress that knows their source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeUserMessageSource {
@@ -18,6 +34,8 @@ pub struct NativeUserMessageSource {
 
 tokio::task_local! {
     static NATIVE_USER_MESSAGE_SOURCE: NativeUserMessageSource;
+    static SDK_SENT_AT: i64;
+    static SDK_INPUT_ID: Option<lingxi_core::types::MessageId>;
     static QUEUED_TURN_AUTHORITY: bool;
 }
 
@@ -43,7 +61,30 @@ pub async fn with_source<F: Future>(source: NativeUserMessageSource, future: F) 
 /// Scope the known Native `promptSource:"sdk"` value without supplying a
 /// user origin. Used only by noninteractive SDK/headless ingress adapters.
 pub async fn with_sdk_source<F: Future>(future: F) -> F::Output {
-    with_source(sdk(), future).await
+    SDK_SENT_AT
+        .scope(
+            jiff::Timestamp::now().as_millisecond(),
+            with_source(sdk(), future),
+        )
+        .await
+}
+
+/// Preserve caller-owned SDK frame identity separately from IDs generated
+/// for local correlation when a plain print prompt is submitted.
+pub async fn with_sdk_frame<F: Future>(
+    id: Option<lingxi_core::types::MessageId>,
+    future: F,
+) -> F::Output {
+    SDK_INPUT_ID.scope(id, with_sdk_source(future)).await
+}
+
+pub(crate) fn sdk_attribution_id() -> Option<lingxi_core::types::MessageId> {
+    SDK_INPUT_ID.try_with(|id| *id).ok().flatten()
+}
+
+/// Host ingress time, independent of the later transcript append timestamp.
+pub(crate) fn sdk_sent_at() -> Option<i64> {
+    SDK_SENT_AT.try_with(|time| *time).ok()
 }
 
 /// Read the current explicit Native source, if the ingress supplied one.

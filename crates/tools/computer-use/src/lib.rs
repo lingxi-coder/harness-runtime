@@ -6,9 +6,8 @@
 //! (`platform-macos-computer-control`) on desktop, or a mobile `UniFFI` impl.
 //! Pure-Rust dispatch.
 //!
-//! LingXi exposes a combined `computer` action adapter. App classification and
-//! key capability checks are verified against the pinned Claude Code 2.1.325
-//! helpers; this is not an identical MCP tool schema or native implementation.
+//! Separate model-facing MCP tools share the host's Computer Use and browser
+//! adapters. The browser also retains its portable tool for other model routes.
 //! Requests use a dedicated `ComputerAccessResolver` even in generic tool bypass
 //! modes. The Desktop host's device policy is rechecked before effects, between
 //! batch operations and before publishing a new observation. Policy revisions
@@ -1554,7 +1553,7 @@ impl ComputerTool {
     }
 
     /// Clipboard and system shortcuts require independent opt-in grants.
-    /// The classifier is differential-tested against the pinned 2.1.310 helper.
+    /// The classifier is checked by the versioned permission oracle.
     fn enforce_system_shortcut_grant(&self, chord: &str) -> Result<(), ToolError> {
         let (read, write) = key_policy::clipboard_flags(chord);
         if read {
@@ -2671,13 +2670,19 @@ pub fn protocol_tool_names_for_host(
     ))
 }
 
+/// Explicit names for the same in-process browser tools registered below.
+#[must_use]
+pub fn browser_protocol_tool_names() -> Vec<String> {
+    browser::protocol::tool_names()
+}
+
 /// Register the `computer` tool against `reg`, denying every
 /// `request_access` call (no live UI to ask). Composition roots with a live
 /// TUI should call [`register_all_with_access_resolver`] instead.
 pub fn register_all(reg: &mut tool_api::ToolRegistry, ctx: tool_api::BuiltinToolContext) {
     use std::sync::Arc;
     if let Some(browser) = browser::BrowserTool::from_environment(Arc::new(DenyAllResolver)) {
-        reg.register_builtin(Arc::new(browser));
+        browser::protocol::register(reg, Arc::new(browser));
     }
     let mut computer = ComputerTool::new(ctx);
     computer.advertise_combined = false;
@@ -2696,7 +2701,7 @@ pub fn register_all_with_access_resolver(
 ) {
     use std::sync::Arc;
     if let Some(browser) = browser::BrowserTool::from_environment(access_resolver.clone()) {
-        reg.register_builtin(Arc::new(browser));
+        browser::protocol::register(reg, Arc::new(browser));
     }
     let mut computer = ComputerTool::with_access_resolver(ctx, access_resolver);
     computer.advertise_combined = false;

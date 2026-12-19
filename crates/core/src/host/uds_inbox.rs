@@ -1052,6 +1052,7 @@ fn attribute_user_message(
         msg_id,
         from_addr: receipt_addr,
         from_mode,
+        verified_peer_pid: Some(peer_pid),
         mod_screened: false,
     })
 }
@@ -1296,6 +1297,18 @@ fn lookup_peer_key(sock: &Path) -> Option<InboxPeerKey> {
     None
 }
 
+/// An explicitly named socket may live outside the default socket directory.
+/// Require the private-directory check and the discovered session's published
+/// key before attempting a wakeup at that address.
+#[must_use]
+pub fn registered_session_socket(sock: &Path, session_id: &str) -> bool {
+    is_inbox_sock_path(sock)
+        && lookup_peer_key(sock).is_some_and(|key| {
+            key.session_id.as_deref() == Some(session_id)
+                && key.peer_token.is_some_and(|token| !token.is_empty())
+        })
+}
+
 /// Next unannounced held message for the TUI dialog.
 #[must_use]
 pub fn next_unannounced_held() -> Option<HeldPeer> {
@@ -1439,6 +1452,27 @@ pub fn take_accepted_peer_reminders(mid_turn: bool) -> Vec<Utf16JsonProjection> 
         .iter()
         .map(|msg| crate::host::live_sessions::peer_message_reminder(msg, mid_turn))
         .collect()
+}
+
+/// Take one live, already admitted SDK wake. File fallback, pending Mod
+/// decisions, held messages and notices remain on their ordinary paths.
+#[must_use]
+pub fn take_verified_peer_wake(session: &str) -> Option<PeerMessage> {
+    let state = inbox();
+    if state.bound_session_id.as_deref() != Some(session) {
+        return None;
+    }
+    let mut queue = state.accepted.lock().unwrap_or_else(|e| e.into_inner());
+    let message = queue.front()?;
+    if message.verified_peer_pid.is_some()
+        && message.mod_screened
+        && message.from_addr.is_some()
+        && message.msg_id.is_some()
+    {
+        queue.pop_front()
+    } else {
+        None
+    }
 }
 
 /// Preserve the authenticated peer payload until the host has screened its
@@ -1652,6 +1686,23 @@ pub fn send_peer_message(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn file_or_wire_input_cannot_assert_a_verified_sender_or_an_admission() {
+        let message = PeerMessage {
+            verified_peer_pid: Some(44),
+            mod_screened: true,
+            ..PeerMessage::default()
+        };
+        let mut value = serde_json::to_value(&message).unwrap();
+        assert!(value.get("verifiedPeerPid").is_none());
+        assert!(value.get("modScreened").is_none());
+        value["verifiedPeerPid"] = json!(44);
+        value["modScreened"] = json!(true);
+        let decoded: PeerMessage = serde_json::from_value(value).unwrap();
+        assert!(decoded.verified_peer_pid.is_none());
+        assert!(!decoded.mod_screened);
+    }
 
     fn source_text(text: &str) -> Utf16JsonProjection {
         text.into()

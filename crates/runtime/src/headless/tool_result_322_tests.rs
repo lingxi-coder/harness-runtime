@@ -179,6 +179,7 @@ async fn accepted_permission_fact_uses_native_322_tool_result_envelope() {
                 row_id: Some(lingxi_core::types::MessageId::nil()),
                 timestamp: Some("2026-11-10T00:00:00.000Z".into()),
                 permission_decision: Some(permission),
+                ..Default::default()
             },
         )
         .await;

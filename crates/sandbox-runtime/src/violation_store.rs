@@ -87,6 +87,8 @@ struct Inner {
     /// one (closures aren't comparable, so a `Set`-by-identity needs an id).
     listeners: Vec<(u64, Listener)>,
     next_listener_id: u64,
+    pending: std::collections::VecDeque<(Vec<Listener>, Vec<Violation>)>,
+    dispatching: bool,
 }
 
 /// In-memory tail for sandbox violations (`SandboxViolationStore`).
@@ -128,19 +130,13 @@ impl SandboxViolationStore {
     /// `addViolation`: push, bump `total_count`, truncate to the last
     /// `MAX_SIZE`, then notify all listeners with the full tail.
     pub fn add_violation(&self, violation: Violation) {
-        let snapshot = {
-            let mut inner = self.lock();
-            if inner.violations.len() == MAX_SIZE {
-                inner.violations.pop_front();
-            }
-            inner.violations.push_back(violation);
-            inner.total_count += 1;
-            if inner.listeners.is_empty() {
-                return;
-            }
-            inner.violations.iter().cloned().collect::<Vec<_>>()
-        };
-        self.notify(&snapshot);
+        let mut inner = self.lock();
+        if inner.violations.len() == MAX_SIZE {
+            inner.violations.pop_front();
+        }
+        inner.violations.push_back(violation);
+        inner.total_count += 1;
+        self.enqueue(inner, None);
     }
 
     /// `getViolations(limit)`: the whole tail (`None`) or its last `limit`
@@ -196,38 +192,57 @@ impl SandboxViolationStore {
     /// `clear`: empty the retained violations but KEEP `total_count`, then
     /// notify (with the now-empty tail).
     pub fn clear(&self) {
-        {
-            let mut inner = self.lock();
-            inner.violations.clear();
-            // Don't reset total_count when clearing.
-        }
-        self.notify(&[]);
+        let mut inner = self.lock();
+        inner.violations.clear();
+        self.enqueue(inner, None);
     }
 
-    /// `subscribe`: register `listener`, immediately invoke it with the current
-    /// tail, and return an [`Unsubscribe`] handle. Subsequent mutations call it
-    /// with the full tail until unsubscribed.
+    /// Register and deliver the current tail in mutation order.
     pub fn subscribe<F>(&self, listener: F) -> Unsubscribe<'_>
     where
         F: Fn(&[Violation]) + Send + Sync + 'static,
     {
         let listener: Listener = std::sync::Arc::new(listener);
-        let (id, snapshot) = {
-            let mut inner = self.lock();
-            let id = inner.next_listener_id;
-            inner.next_listener_id += 1;
-            inner.listeners.push((id, listener.clone()));
-            (id, inner.violations.iter().cloned().collect::<Vec<_>>())
-        };
-        listener(&snapshot);
+        let mut inner = self.lock();
+        let id = inner.next_listener_id;
+        inner.next_listener_id += 1;
+        inner.listeners.push((id, listener.clone()));
+        self.enqueue(inner, Some(listener));
         Unsubscribe { store: self, id }
     }
 
-    /// `notifyListeners`: invoke every listener with the supplied tail.
-    fn notify(&self, violations: &[Violation]) {
-        let listeners = self.lock().listeners.clone();
-        for (_, l) in listeners {
-            l(violations);
+    // Snapshot listeners and data under the same lock. A reentrant mutation
+    // appends work for the active dispatcher instead of overtaking it.
+    fn enqueue(&self, mut inner: std::sync::MutexGuard<'_, Inner>, single: Option<Listener>) {
+        if inner.listeners.is_empty() {
+            return;
+        }
+        let recipients = single.map_or_else(
+            || inner.listeners.iter().map(|(_, f)| f.clone()).collect(),
+            |f| vec![f],
+        );
+        let tail = inner.violations.iter().cloned().collect();
+        inner.pending.push_back((recipients, tail));
+        if inner.dispatching {
+            return;
+        }
+        inner.dispatching = true;
+        drop(inner);
+        loop {
+            let mut guard = self.lock();
+            let Some((listeners, tail)) = guard.pending.pop_front() else {
+                guard.dispatching = false;
+                return;
+            };
+            drop(guard);
+            for listener in listeners {
+                if let Err(payload) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(&tail)))
+                {
+                    self.lock().dispatching = false;
+                    std::panic::resume_unwind(payload);
+                }
+            }
         }
     }
 }
@@ -266,6 +281,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nested_clear_is_delivered_after_add() {
+        let store = Arc::new(SandboxViolationStore::new());
+        let w = Arc::downgrade(&store);
+        let _a = store.subscribe(move |tail| {
+            if !tail.is_empty() {
+                w.upgrade().unwrap().clear()
+            }
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let out = seen.clone();
+        let _b = store.subscribe(move |tail| out.lock().unwrap().push(tail.len()));
+        store.add_violation(v("test"));
+        assert_eq!(*seen.lock().unwrap(), [0, 1, 0]);
+    }
     #[test]
     fn listeners_can_read_the_store() {
         let store = Arc::new(SandboxViolationStore::new());

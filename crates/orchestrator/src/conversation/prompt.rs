@@ -624,6 +624,28 @@ impl ConversationOrchestrator {
         disallowed_tools: Vec<String>,
         model_override: Option<(String, Option<String>)>,
     ) {
+        self.set_main_thread_agent_with_memory(
+            agent_type,
+            system_prompt,
+            tool_policy,
+            disallowed_tools,
+            model_override,
+            None,
+        )
+        .await;
+    }
+
+    /// Install the declared scope together with the role so resume and
+    /// settings changes can resolve it against the current session's roots.
+    pub async fn set_main_thread_agent_with_memory(
+        &self,
+        agent_type: String,
+        system_prompt: Option<Utf16JsonProjection>,
+        tool_policy: agent::AgentToolPolicy,
+        disallowed_tools: Vec<String>,
+        model_override: Option<(String, Option<String>)>,
+        memory: Option<lingxi_core::types::WritableScope>,
+    ) {
         if let Some((model, profile)) = model_override {
             {
                 let mut s = self.session.lock().await;
@@ -635,6 +657,7 @@ impl ConversationOrchestrator {
         *self.lifecycle_runtime.main_thread_agent.write().await = Some(MainThreadAgentState {
             agent_type,
             system_prompt,
+            memory,
             tool_policy,
             disallowed_tools,
         });
@@ -796,12 +819,13 @@ impl ConversationOrchestrator {
                             Some(&selection.model_resolution_context),
                         ));
                 }
-                self.set_main_thread_agent(
+                self.set_main_thread_agent_with_memory(
                     definition.agent_type,
                     definition.system_prompt,
                     definition.tools,
                     definition.disallowed_tools,
                     None,
+                    definition.memory,
                 )
                 .await;
                 if hooks_trusted {
@@ -1040,22 +1064,24 @@ impl ConversationOrchestrator {
         let custom = coordinator
             .as_ref()
             .or(self.config.system_prompt_override.as_ref());
-        let bare_prompt =
-            if record_pending_snapshot && custom.is_none() && self.config.bare && self.config.print
-            {
-                let (model, profile) = self.current_prompt_route().await;
-                self.api
-                    .uses_headless_system_prompt(&model, profile.as_deref())
-                    .then(|| {
-                        Utf16JsonProjection::from(format!(
-                            "CWD: {}\nDate: {}",
-                            self.session_cwd.cwd().display(),
-                            crate::prompt::env_meta::current_date_string(),
-                        ))
-                    })
-            } else {
-                None
-            };
+        let bare_prompt = if record_pending_snapshot
+            && custom.is_none()
+            && self.config.bare
+            && (self.config.print || self.config.interactive_session)
+        {
+            let (model, profile) = self.current_prompt_route().await;
+            self.api
+                .uses_headless_system_prompt(&model, profile.as_deref())
+                .then(|| {
+                    Utf16JsonProjection::from(format!(
+                        "CWD: {}\nDate: {}",
+                        self.session_cwd.cwd().display(),
+                        crate::prompt::env_meta::current_date_string(),
+                    ))
+                })
+        } else {
+            None
+        };
         if let Some(custom) = custom.or(bare_prompt.as_ref()) {
             if record_pending_snapshot {
                 crate::request_context::set_pending_prompt_source_vector(None);
@@ -1295,16 +1321,27 @@ impl ConversationOrchestrator {
                 self.append_dynamic_system_context(&mut prompt.text).await;
             return Ok(prompt);
         }
-        let main_thread_prompt = self
-            .lifecycle_runtime
-            .main_thread_agent
-            .read()
-            .await
-            .as_ref()
-            .and_then(|agent| agent.system_prompt.clone());
+        let main_thread_prompt = {
+            let guard = self.lifecycle_runtime.main_thread_agent.read().await;
+            guard.as_ref().and_then(|agent| {
+                Some((
+                    agent.system_prompt.clone()?,
+                    agent.memory,
+                    agent.agent_type.clone(),
+                ))
+            })
+        };
         let is_default_prompt = main_thread_prompt.is_none();
         let mut prompt = match main_thread_prompt {
-            Some(source) => {
+            Some((source, scope, name)) => {
+                let source = match scope
+                    .and_then(|scope| self.active_agent_memory().map(|context| (scope, context)))
+                {
+                    Some((scope, context)) => {
+                        agent::persistent_memory::append(source, context, name, scope).await
+                    }
+                    None => source,
+                };
                 let text = source
                     .string_at("")
                     .expect("main-thread agent prompt must be a JSON string")
@@ -3374,6 +3411,7 @@ impl ConversationOrchestrator {
     pub(crate) fn session_plan_file_path(&self, session_id: &SessionId) -> String {
         if let Some(plan_files) = self.config.plan_files.as_ref() {
             if let Some(path) = plan_files.plan_file(None) {
+                self.note_cli_plan_path();
                 return path.to_string_lossy().into_owned();
             }
         }

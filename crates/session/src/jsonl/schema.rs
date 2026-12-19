@@ -242,10 +242,36 @@ pub struct JsonlMessage {
     pub extra: Utf16JsonProjection,
 }
 
+/// Local display time of a completed CLI turn. Cold replay always uses
+/// its stored timestamp. Malformed dates never fall back to the current time.
+#[must_use]
+pub fn cli_turn_time(timestamp: Option<&str>) -> Option<String> {
+    let stamp = match timestamp {
+        Some(value) => value.parse::<jiff::Timestamp>().ok()?,
+        None => jiff::Timestamp::now(),
+    };
+    let local = stamp.to_zoned_datetime(jiff::tz::TimeZone::system());
+    Some(local.strftime("%-I:%M %p").to_string())
+}
+
+/// Catalog rows are read-only. Only replay needs serialization bookkeeping.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MessageRead {
+    Replay,
+    Catalog,
+}
+
 impl JsonlMessage {
     /// Parse a complete raw JSONL row into its typed scalar fields and flat
     /// exact payload projections. No member is materialized as Value.
     pub fn from_projection(row: &Utf16JsonProjection) -> Result<Self, String> {
+        Self::from_projection_for(row, MessageRead::Replay)
+    }
+
+    pub(super) fn from_projection_for(
+        row: &Utf16JsonProjection,
+        purpose: MessageRead,
+    ) -> Result<Self, String> {
         let string_field = |key: &str| -> Result<String, String> {
             row.get_property(key)
                 .and_then(|value| value.as_str())
@@ -342,7 +368,9 @@ impl JsonlMessage {
             if entry.code_units == source_order_key_units || entry.code_units == utf16_key_units {
                 continue;
             }
-            source_key_order.push(entry.code_units.to_vec());
+            if purpose == MessageRead::Replay {
+                source_key_order.push(entry.code_units.to_vec());
+            }
             if known_units.iter().any(|key| key == entry.code_units) {
                 continue;
             }
@@ -384,7 +412,9 @@ impl JsonlMessage {
             extra: Utf16JsonProjection::object_units(extra_fields)
                 .map_err(|error| format!("invalid JSONL extra object: {error}"))?,
         };
-        set_message_source_key_order(&mut message, source_key_order);
+        if purpose == MessageRead::Replay {
+            set_message_source_key_order(&mut message, source_key_order);
+        }
         Ok(message)
     }
 }
@@ -485,7 +515,23 @@ const SCHEDULED_FIRE_HEAD: &[&str] = &[
     "foldedUuids",
 ];
 
+// 2.1.348 assigns these fields in the message factories, before the
+// session trailer. Only consume them on their owning row type.
+const ASSISTANT_REQUEST_FIELDS: &[&str] = &[
+    "toolInputStreamMs",
+    "serverClassifierRequest",
+    "apiBlockIndex",
+    "requestRef",
+    "requestedModel",
+    "promptCacheRequested",
+];
+
 const USER_HEAD_EXTRA: &[&str] = &[
+    "sentAtMs",
+    "rowSource",
+    "turnPromptId",
+    "turnPosition",
+    "turnAttributionKey",
     "isVisibleInTranscriptOnly",
     "isCompactSummary",
     "turnCompanion",
@@ -533,6 +579,8 @@ const TOOL_RESULT_HEAD_EXTRA: &[&str] = &[
     "mcpMeta",
     "toolEndsTurn",
     "sourceToolAssistantUUID",
+    "toolResultScreened",
+    "permissionDecision",
     "permissionMode",
 ];
 
@@ -586,11 +634,26 @@ impl Serialize for JsonlMessage {
         let is_system = self.message_type == "system";
         let is_attachment = self.message_type == "attachment";
         let is_api_error = self.extra.contains_property("isApiErrorMessage");
+        let has_request =
+            is_assistant && !is_api_error && self.extra.contains_property("requestRef");
+        let is_summary = is_user && self.extra.contains_property("isCompactSummary");
+        // Local command output and harness caveats are constructed with
+        // rowSource already present. Prompt fields are assigned later.
+        let early_source = is_user
+            && !self.extra.contains_property("sentAtMs")
+            && !self.extra.contains_property("turnAttributionKey")
+            && !self.extra.contains_property("promptSource");
         let subtype = self.extra.string_at("/subtype");
         let is_scheduled_fire = is_system && subtype == Some("scheduled_task_fire");
         let is_model_fallback = is_system && subtype == Some("model_fallback");
         let is_refusal_fallback = is_system && subtype == Some("model_refusal_fallback");
         let is_compact_boundary = is_system && subtype == Some("compact_boundary");
+        let is_turn_duration = is_system
+            && subtype == Some("turn_duration")
+            && self
+                .message
+                .at_pointer("")
+                .is_some_and(|value| value.is_null());
 
         push_projection(
             &mut fields,
@@ -645,6 +708,9 @@ impl Serialize for JsonlMessage {
             }
             push_extra_projection(&mut fields, &self.extra, "isVisibleInTranscriptOnly");
             push_extra_projection(&mut fields, &self.extra, "isCompactSummary");
+            if early_source {
+                push_extra_projection(&mut fields, &self.extra, "rowSource");
+            }
             push_projection(&mut fields, "uuid", string_projection(&self.uuid));
             push_projection(&mut fields, "timestamp", string_projection(&self.timestamp));
             // Native 2.1.295 writes the safety-refusal response id on its
@@ -670,11 +736,17 @@ impl Serialize for JsonlMessage {
         } else if is_assistant {
             push_projection(&mut fields, "message", self.message.clone());
             push_extra_projection(&mut fields, &self.extra, "requestId");
+            if has_request {
+                for key in ASSISTANT_REQUEST_FIELDS {
+                    push_extra_projection(&mut fields, &self.extra, key);
+                }
+            }
             push_projection(&mut fields, "type", string_projection(&self.message_type));
             push_projection(&mut fields, "uuid", string_projection(&self.uuid));
             push_projection(&mut fields, "timestamp", string_projection(&self.timestamp));
             push_extra_projection(&mut fields, &self.extra, "effort");
             push_extra_projection(&mut fields, &self.extra, "perTurnEffort");
+            push_extra_projection(&mut fields, &self.extra, "madeBy");
             push_extra_projection(&mut fields, &self.extra, "supersedesUuids");
         } else if is_attachment {
             if let Some(projection) = &self.attachment_projection {
@@ -709,6 +781,14 @@ impl Serialize for JsonlMessage {
             for key in &SCHEDULED_FIRE_HEAD[3..] {
                 push_extra_projection(&mut fields, &self.extra, key);
             }
+        } else if is_turn_duration {
+            push_projection(&mut fields, "type", string_projection(&self.message_type));
+            for key in ["subtype", "durationMs", "messageCount"] {
+                push_extra_projection(&mut fields, &self.extra, key);
+            }
+            push_projection(&mut fields, "timestamp", string_projection(&self.timestamp));
+            push_projection(&mut fields, "uuid", string_projection(&self.uuid));
+            push_extra_projection(&mut fields, &self.extra, "isMeta");
         } else if is_compact_boundary {
             push_projection(&mut fields, "type", string_projection(&self.message_type));
             for key in ["subtype", "content", "isMeta"] {
@@ -750,6 +830,25 @@ impl Serialize for JsonlMessage {
             push_extra_projection(&mut fields, &self.extra, key);
         }
 
+        if is_user {
+            if is_summary {
+                push_extra_projection(&mut fields, &self.extra, "turnPosition");
+            }
+            push_extra_projection(&mut fields, &self.extra, "sentAtMs");
+            if !early_source {
+                push_extra_projection(&mut fields, &self.extra, "rowSource");
+            }
+            if let Some(origin) = &self.turn_origin_projection {
+                push_projection(&mut fields, "turnOrigin", origin.clone());
+            }
+            push_extra_projection(&mut fields, &self.extra, "turnPromptId");
+            if !is_summary {
+                push_extra_projection(&mut fields, &self.extra, "turnPosition");
+            }
+            push_extra_projection(&mut fields, &self.extra, "turnAttributionKey");
+        }
+
+        push_extra_projection(&mut fields, &self.extra, "session_id");
         if let Some(value) = extra_projection(&self.extra, SESSION_KIND_KEY) {
             push_projection(&mut fields, SESSION_KIND_KEY, value);
         }
@@ -805,12 +904,18 @@ impl Serialize for JsonlMessage {
                     || (is_scheduled_fire && SCHEDULED_FIRE_HEAD.contains(&key.as_str()))
                     || (is_model_fallback && MODEL_FALLBACK_HEAD.contains(&key.as_str()))
                     || (is_refusal_fallback && REFUSAL_FALLBACK_HEAD.contains(&key.as_str()))
+                    || key == "session_id"
+                    || (is_turn_duration
+                        && matches!(key.as_str(), "subtype" | "durationMs" | "messageCount"))
                     || (is_compact_boundary && BOUNDARY_HEAD_EXTRA.contains(&key.as_str()))
                     || (is_attachment
                         && ["attachment", "rendered", "renderedRole"].contains(&key.as_str()))
                     || TOOL_RESULT_HEAD_EXTRA.contains(&key.as_str())
                     || key == "origin"
-                    || (is_assistant && !is_api_error && key == "supersedesUuids")
+                    || (has_request && ASSISTANT_REQUEST_FIELDS.contains(&key.as_str()))
+                    || (is_assistant
+                        && !is_api_error
+                        && matches!(key.as_str(), "madeBy" | "supersedesUuids"))
                 {
                     continue;
                 }
@@ -823,8 +928,10 @@ impl Serialize for JsonlMessage {
                 push_projection(&mut fields, "attachment", projection.clone());
             }
         }
-        if let Some(projection) = &self.turn_origin_projection {
-            push_projection(&mut fields, "turnOrigin", projection.clone());
+        if !is_user {
+            if let Some(projection) = &self.turn_origin_projection {
+                push_projection(&mut fields, "turnOrigin", projection.clone());
+            }
         }
 
         if let Some(source_order) = source_order {

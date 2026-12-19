@@ -1403,6 +1403,8 @@ pub(crate) struct ToolResultFramePublication {
     pub(crate) result: Utf16JsonProjection,
     pub(crate) denial_kind: Option<String>,
     pub(crate) permission_decision: Option<Utf16JsonProjection>,
+    /// The transcript carries ruleSource, while the SDK frame omits it.
+    pub(crate) permission_rule_source: Option<String>,
 }
 
 /// Result side channels staged by W1 and committed only when Native's Tn path
@@ -1464,6 +1466,7 @@ impl ToolResultPublication {
                 result,
                 denial_kind: None,
                 permission_decision: None,
+                permission_rule_source: None,
             }),
         }
     }
@@ -1485,6 +1488,10 @@ impl ToolResultPublication {
         }
         if let Some(denial_kind) = &self.denial_kind {
             orch.record_tool_denial_kind(&self.tool_use_id, denial_kind)
+                .await;
+        }
+        if let Some(frame) = &self.frame {
+            orch.record_session_permission(&self.tool_use_id, frame)
                 .await;
         }
         if let Some(result) = &self.tool_use_result {
@@ -2451,7 +2458,7 @@ impl hooks::mods::ModSessionContext for ConversationOrchestrator {
                 custom_system_prompt: self.config.system_prompt_override.clone(),
                 append_system_prompt: None,
             },
-            messages,
+            messages: messages.into(),
             tool_use_id: None,
             assistant_message_id: None,
             trusted_session_profile: Some(self.conversation_profile().await),
@@ -3920,7 +3927,7 @@ pub(crate) async fn dispatch_tool_uses_tracked_deferred(
 #[derive(Debug, Clone)]
 pub(crate) struct ToolUseDispatchFacts {
     pub(crate) native_query_depth: u32,
-    pub(crate) query_history: std::sync::Arc<[ConversationMessage]>,
+    pub(crate) query_history: tool_api::context::RequestHistory,
     pub(crate) assistant_message: ConversationMessage,
     pub(crate) same_turn_tool_uses: Vec<ContentBlock>,
     pub(crate) native_auto_classifier_verdict:
@@ -4061,8 +4068,8 @@ mod dispatch_facts_tests {
         ));
         assert_eq!(first.same_turn_tool_uses.len(), 0);
         assert_eq!(second.same_turn_tool_uses.len(), 1);
-        let mut physical_context_messages = first.query_history.to_vec();
-        physical_context_messages.push(ConversationMessage::user(
+        let mut physical_context_messages = first.query_history;
+        std::sync::Arc::make_mut(&mut physical_context_messages).push(ConversationMessage::user(
             MessageId::new(),
             "consent".into(),
         ));
@@ -4494,8 +4501,9 @@ fn main_thread_fork_effort(orch: &ConversationOrchestrator) -> Option<serde_json
 
 pub(crate) async fn streaming_tool_context_base(
     orch: &ConversationOrchestrator,
-    messages: Vec<ConversationMessage>,
+    messages: impl Into<tool_api::context::RequestHistory>,
 ) -> ToolUseContext {
+    let messages = messages.into();
     let prompt_policy = orch.current_prompt_policy().await.ok();
     let (main_loop_model, model_profile) = match prompt_policy.as_ref() {
         Some(policy) => (
@@ -4688,8 +4696,8 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
             Some(room) => Some(room.clone()),
             None => {
                 let messages = match dispatch_facts.as_ref() {
-                    Some(facts) => facts.query_history.to_vec(),
-                    None => orch.session.lock().await.model_context_history(),
+                    Some(facts) => facts.query_history.clone(),
+                    None => orch.session.lock().await.model_context_history().into(),
                 };
                 read_context_room_for_query(orch, &model, profile.as_deref(), &messages).await
             }
@@ -5360,6 +5368,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     result: frame_result,
                     denial_kind: None,
                     permission_decision: None,
+                    permission_rule_source: None,
                 }),
             };
             publish_or_defer_tool_result(
@@ -5411,6 +5420,22 @@ pub(super) fn main_tool_result_content_blocks(
         });
     }
     let blocks = match name {
+        "Agent" | "Task" | "SendMessage"
+            if (name == "SendMessage" && data.string_at("/display").is_some())
+                || (name != "SendMessage"
+                    && matches!(
+                        data.string_at("/status"),
+                        Some("completed" | "async_launched")
+                    )) =>
+        {
+            // Delegations and native peer receipts use a single text
+            // block. Keep the source units, including lone surrogates.
+            Some(vec![Utf16JsonProjection::object(vec![
+                ("type".into(), "text".into()),
+                ("text".into(), model_text.clone()),
+            ])
+            .expect("Agent result text block")])
+        }
         "ToolSearch" => source_tool_search_reference_blocks(data),
         "Read" if inline_pdf_is_injected => None,
         "Read" | "computer" => {
@@ -5950,6 +5975,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             continue;
         };
 
+        // Legacy Task calls use the same rules and hooks as Agent. Resolve
+        // the alias only after registry lookup, keeping the assistant's
+        // original call unchanged in history and streamed output.
+        let canonical;
+        let name = if name == "Task" && tool_handle.name() == "Agent" {
+            canonical = tool_handle.name().to_owned();
+            &canonical
+        } else {
+            name
+        };
+
         // BASH-18 `coerceInput` seam (claude-code 2.1.238 BIN off **294282716**,
         // the top of `checkPermissionsAndCallTool`):
         //
@@ -5976,8 +6012,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // Only an explicitly associated current-call carrier is admitted here.
         // Match the actual tool-call route, including a captured streaming
         // context. Keep the original assistant block intact for history/replay.
-        let headless_resource =
-            if tool_mcp::mcp_tool::headless_resource_schema(tool_handle.name()).is_some() {
+        let resource_helper =
+            tool_mcp::mcp_tool::headless_resource_schema(tool_handle.name()).is_some();
+        let headless_tool =
+            if resource_helper || matches!(tool_handle.name(), "Agent" | "SendMessage") {
                 let (model, profile) = match inherited_context.as_ref() {
                     Some(ctx) => (
                         ctx.options.main_loop_model.clone(),
@@ -5989,6 +6027,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             } else {
                 false
             };
+        let headless_resource = headless_tool && resource_helper;
         let resource_input = if headless_resource {
             tool_mcp::mcp_tool::headless_resource_input(tool_handle.name(), input)
         } else {
@@ -6014,7 +6053,26 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // malformed tool schema is treated as PASS (logged) — see
         // [`crate::schema_validation::validate_tool_input_schema`].
         if let Err(schema_error) = shape_check.and_then(|_| {
-            crate::schema_validation::validate_tool_schema_projected(tool_handle.as_ref(), input)
+            // A configured model ID or alias remains a valid host selection
+            // even when the reference schema advertises only family names.
+            // The spawner still owns actual profile and route admission.
+            let catalog_model = headless_tool
+                && tool_handle.name() == "Agent"
+                && input
+                    .string_at("/model")
+                    .is_some_and(|model| orch.api.available_models().iter().any(|id| id == model));
+            if headless_tool && !catalog_model {
+                crate::schema_validation::validate_tool_schema_against(
+                    tool_handle.as_ref(),
+                    input,
+                    tool_handle.headless_validation_schema(input),
+                )
+            } else {
+                crate::schema_validation::validate_tool_schema_projected(
+                    tool_handle.as_ref(),
+                    input,
+                )
+            }
         }) {
             let detail = &schema_error.display;
             tool_handle
@@ -6063,17 +6121,14 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // Build the per-call physical context from the frozen request history,
         // then overlay call identity/siblings/cancellation on the actor's fixed
         // shared base. Context modifiers are folded only over that shared base.
-        let messages = {
-            let session = orch.session.lock().await;
-            tool_dispatch_facts.as_ref().map_or_else(
-                || session.model_context_history(),
-                |facts| facts.query_history.to_vec(),
-            )
+        let messages = match &tool_dispatch_facts {
+            Some(facts) => facts.query_history.clone(),
+            None => orch.session.lock().await.model_context_history().into(),
         };
         let mut ctx = streaming_tool_context_base(orch, messages).await;
         ctx.options.read_context_room = read_context_room.clone();
         if let Some(consent) = permission_consent.as_ref() {
-            ctx.messages
+            std::sync::Arc::make_mut(&mut ctx.messages)
                 .push(ConversationMessage::user(MessageId::new(), consent.clone()));
         }
         ctx.tool_use_id = Some(tool_use_id.clone());
@@ -6788,6 +6843,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         //   mode/classifier/…/no reason→ "config"
         let mut decision_otel_source: &'static str = "config";
         let mut permission_decision = None;
+        let mut permission_rule_source = None;
         let mod_changed_tool_check_decision;
         let decision = if let Some(forced) = forced_decision {
             // `oVo` wraps the ordinary permission evaluator with `LPr` even
@@ -7134,10 +7190,41 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     } else {
                         rule_decision_otel_source(rule_source.as_deref(), true)
                     };
-                    if rule_source.is_some() && !mod_changed_decision {
-                        permission_decision = Some(Utf16JsonProjection::plain(serde_json::json!({
-                            "decision":"accept", "source":decision_otel_source, "reason_type":"rule"
-                        })));
+                    if !mod_changed_decision {
+                        use lingxi_core::host::permission_gate::{
+                            PermissionToolCheckReason as Reason,
+                            PermissionToolCheckResult as ResultFact,
+                        };
+                        // A default read permission is backed by the actual policy
+                        // evaluation. A missing rule alone does not prove a mode allow.
+                        let mode_read = name == "Read"
+                            && normal_tool_check_evaluation
+                                .as_ref()
+                                .is_some_and(|evaluation| {
+                                    matches!(
+                                        &evaluation.result,
+                                        ResultFact::Allow {
+                                            reason: Reason::PermissionMode { .. },
+                                            ..
+                                        } | ResultFact::Ask {
+                                            reason: Reason::PermissionMode { .. },
+                                            ..
+                                        }
+                                    )
+                                });
+                        if rule_source.is_some() || mode_read {
+                            let reason = if rule_source.is_some() {
+                                "rule"
+                            } else {
+                                "mode"
+                            };
+                            permission_rule_source = rule_source;
+                            permission_decision = Some(Utf16JsonProjection::plain(
+                                serde_json::json!({
+                                    "decision":"accept", "source":decision_otel_source, "reason_type":reason
+                                }),
+                            ));
+                        }
                     }
                     PermissionDecision::Allow
                 }
@@ -7155,6 +7242,9 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     } else {
                         rule_decision_otel_source(rule_source.as_deref(), false)
                     };
+                    if !mod_changed_decision {
+                        permission_rule_source = rule_source.clone();
+                    }
                     let mut fact =
                         serde_json::json!({"decision":"reject", "source":decision_otel_source});
                     if let Some(reason_type) = &decision_reason_type {
@@ -7616,6 +7706,23 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         match decision {
             PermissionDecision::Allow => {}
             PermissionDecision::Deny { reason } => {
+                // 2.1.348 reports a CLI Read rule rejection as a tool error.
+                // Only the model-facing block carries the wrapper. Keep the
+                // denial in the gate and the plain reason in toolUseResult.
+                let (reason, model_reason) = if name == "Read"
+                    && permission_rule_source.as_deref() == Some("cliArg")
+                    && denial_kind == "permission-rule"
+                    && orch.uses_native_session_rows().await
+                {
+                    let text = Utf16JsonProjection::from(
+                        "File is in a directory that is denied by your permission settings.",
+                    );
+                    let wrapped =
+                        source_text_with(Some(&text), "<tool_use_error>", "</tool_use_error>");
+                    (text, wrapped)
+                } else {
+                    (reason.clone(), reason)
+                };
                 // Push the deny error `tool_result`. The PermissionDenied hook,
                 // when applicable, already fired on the classifier-deny branch
                 // above — claude-code fires it only for auto-mode classifier
@@ -7627,7 +7734,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 // "Permission denied: " prefix.
                 let result_block = ContentBlock::ToolResult {
                     tool_use_id: tool_use_id.clone(),
-                    content: reason.clone().into(),
+                    content: model_reason.clone().into(),
                     is_error: Some(true),
                     provider_tool_use_id: provider_id.clone(),
                     content_blocks: None,
@@ -7650,7 +7757,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 let mut publication = ToolResultPublication::frame_only(
                     tool_use_id,
                     name,
-                    &reason,
+                    &model_reason,
                     source_error_payload(reason.clone()),
                 );
                 publication.denial_kind = Some(denial_kind.to_owned());
@@ -7659,6 +7766,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 if let Some(frame) = publication.frame.as_mut() {
                     frame.denial_kind = Some(denial_kind.to_owned());
                     frame.permission_decision = permission_decision;
+                    frame.permission_rule_source = permission_rule_source;
                 }
                 publish_or_defer_tool_result(
                     orch,
@@ -7804,6 +7912,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let heartbeat_id = tool_use_id.clone();
         let heartbeat_tool = name.to_string();
         let _heartbeat_cancel = cancel.clone();
+        // A CLI owns its terminal and print stream. Direct debug writes
+        // would scroll the active screen underneath the renderer.
+        #[cfg(debug_assertions)]
+        let print_diagnostics = !orch.config.interactive_session && !orch.config.print;
         let heartbeat_done = event_tasks_done.clone();
         let heartbeat_started = std::time::Instant::now();
         if !suppress_virtual_output {
@@ -7823,15 +7935,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         #[allow(clippy::cast_possible_truncation)]
                         let elapsed_ms = heartbeat_started.elapsed().as_millis() as u64;
                         #[cfg(debug_assertions)]
-                        eprintln!(
-                            "[turn-diagnostic] tool heartbeat id={} name={} elapsed_ms={} cancelled={}",
-                            heartbeat_id.as_str(),
-                            heartbeat_tool,
-                            elapsed_ms,
-                            _heartbeat_cancel
-                                .as_ref()
-                                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-                        );
+                        if print_diagnostics {
+                            eprintln!(
+                                "[turn-diagnostic] tool heartbeat id={} name={} elapsed_ms={} cancelled={}",
+                                heartbeat_id.as_str(),
+                                heartbeat_tool,
+                                elapsed_ms,
+                                _heartbeat_cancel
+                                    .as_ref()
+                                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                            );
+                        }
                         let publication = heartbeat_output
                             .emit_tool_heartbeat(&heartbeat_id, &heartbeat_tool, elapsed_ms);
                         let current = if let Some(fence) = heartbeat_fence.as_ref() {
@@ -7854,15 +7968,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // `duration_ms` (claude-code 2.1.195).
         let tool_started = std::time::Instant::now();
         #[cfg(debug_assertions)]
-        eprintln!(
-            "[turn-diagnostic] tool call started id={} name={} cancel_present={} cancelled={}",
-            tool_use_id.as_str(),
-            name,
-            ctx.cancel.is_some(),
-            ctx.cancel
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-        );
+        if print_diagnostics {
+            eprintln!(
+                "[turn-diagnostic] tool call started id={} name={} cancel_present={} cancelled={}",
+                tool_use_id.as_str(),
+                name,
+                ctx.cancel.is_some(),
+                ctx.cancel
+                    .as_ref()
+                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+            );
+        }
         // `InterruptBehavior::Cancel` is a dispatcher contract, not merely a
         // suggestion that every tool implementation must remember to honor.
         // Some network-backed tools (notably client-side WebSearch) await an
@@ -7877,10 +7993,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let (execution_record, tool_outcome, end_conversation_request) = {
             // Hooks and approval may rewrite parameters after the initial
             // gates. Validate the exact input that is about to execute.
-            let final_validation = match crate::schema_validation::validate_tool_schema_projected(
-                tool_handle.as_ref(),
-                &effective_input,
-            ) {
+            // The subscription-only form omits message. Apply the same
+            // parser to the post-hook input as to the original call.
+            let validated = if headless_tool && tool_handle.name() == "SendMessage" {
+                crate::schema_validation::validate_tool_schema_against(
+                    tool_handle.as_ref(),
+                    &effective_input,
+                    tool_handle.headless_validation_schema(&effective_input),
+                )
+            } else {
+                crate::schema_validation::validate_tool_schema_projected(
+                    tool_handle.as_ref(),
+                    &effective_input,
+                )
+            };
+            let final_validation = match validated {
                 Err(error) => Err(tool_api::ToolError::InvalidInput(source_text_with(
                     Some(&error.display),
                     "InputValidationError: ",
@@ -8030,13 +8157,15 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             }
         };
         #[cfg(debug_assertions)]
-        eprintln!(
-            "[turn-diagnostic] tool call returned id={} name={} elapsed_ms={} outcome={}",
-            tool_use_id.as_str(),
-            name,
-            tool_started.elapsed().as_millis(),
-            if tool_outcome.is_ok() { "ok" } else { "error" }
-        );
+        if print_diagnostics {
+            eprintln!(
+                "[turn-diagnostic] tool call returned id={} name={} elapsed_ms={} outcome={}",
+                tool_use_id.as_str(),
+                name,
+                tool_started.elapsed().as_millis(),
+                if tool_outcome.is_ok() { "ok" } else { "error" }
+            );
+        }
         event_tasks_done.cancel();
         // Drain buffered progress and stop the heartbeat before publishing the
         // terminal tool result. The JoinSet aborts both tasks automatically if
@@ -8325,6 +8454,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         if let Some(frame) = publication.frame.as_mut() {
             frame.denial_kind = denial_kind;
             frame.permission_decision = permission_decision;
+            frame.permission_rule_source = permission_rule_source;
         }
         publish_or_defer_tool_result(
             orch,
@@ -8409,9 +8539,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         #[allow(clippy::cast_possible_truncation)]
         let post_dur_ms = post_started.elapsed().as_millis() as u64;
         let mut post_additional_contexts = post_agg.additional_contexts.clone();
-        if let Some(notice) =
-            memdir_index_notice_for_tool(orch, name, &effective_input, is_error).await
-        {
+        let index_notice =
+            memdir_index_notice_for_tool(orch, name, &effective_input, is_error).await;
+        let has_index_notice = index_notice.is_some();
+        if let Some(notice) = index_notice {
             if let Some(bus) = orch.model_runtime.analytics_bus.as_ref() {
                 let mut metadata = telemetry::LogEventMetadata::new();
                 metadata.insert(
@@ -8591,11 +8722,16 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             );
             // `user_meta`: the rendering is `zr({isMeta:true})` and is
             // ephemeral — the attachment line above is the on-disk record.
-            let message = ConversationMessage::user_meta_js_utf16(
+            let mut message = ConversationMessage::user_meta_js_utf16(
                 MessageId::new(),
                 wrapped.display,
                 wrapped.utf16_code_units,
             );
+            if has_index_notice {
+                message = message.with_origin(crate::prompt::memory_update::index_notice_origin(
+                    tool_use_id.as_str(),
+                ));
+            }
             register_mod_persisted_attachment_if_visible(
                 orch,
                 &message,

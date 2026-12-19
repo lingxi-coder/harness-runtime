@@ -34,7 +34,7 @@ pub struct AutoMemorySnapshot {
     /// Current model/profile, exact parent prompt/prefix and host policy.
     /// The extraction directive is appended by the handle, never by the caller.
     pub request: SubagentSpawnRequest,
-    /// Complete main-conversation model history for cursor/prose/write gates.
+    /// Main conversation rows for cursor/prose/write gates, excluding typed attachments.
     pub history: Vec<ConversationMessage>,
     /// Handle epoch captured before snapshot assembly.
     pub generation: u64,
@@ -585,59 +585,62 @@ fn scan_memory_inventory(
     root: &Path,
     identity: &lingxi_core::host::rooted_fs::RootIdentity,
 ) -> String {
-    let mut directories = vec![root.to_path_buf()];
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return String::new();
+    };
+    let mut directories = vec![entries.flatten()];
     let mut files = BTreeMap::new();
     let mut next_ordinal = 0usize;
-    while let Some(directory) = directories.pop() {
-        let Ok(entries) = std::fs::read_dir(directory) else {
+    // Preserve directory enumeration order across tied mtimes. Native
+    // descends at the directory entry, before visiting the next sibling.
+    while let Some(entries) = directories.last_mut() {
+        let Some(entry) = entries.next() else {
+            directories.pop();
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if kind.is_dir() {
-                if resolve_memory_markdown_path(
-                    root,
-                    path.join("probe.md").to_str().unwrap_or_default(),
-                    None,
-                )
-                .is_some()
-                {
-                    directories.push(path);
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else {
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            // The .347 inventory enumerates readable topic metadata,
+            // including agents/ and skills/. Mutation admission is separate.
+            // sessions/ is reserved only at the top of the store.
+            if name != "sessions" || directories.len() != 1 {
+                if let Ok(children) = std::fs::read_dir(&path) {
+                    directories.push(children.flatten());
                 }
-                continue;
             }
-            if !kind.is_file() || entry.file_name() == "MEMORY.md" {
-                continue;
-            }
-            if resolve_memory_markdown_path(root, path.to_str().unwrap_or_default(), None).is_none()
-            {
-                continue;
-            }
-            let Ok(relative) = path.strip_prefix(root) else {
-                continue;
-            };
-            // A later tie cannot displace an earlier entry. Only successful
-            // reads establish the cutoff, so a newer unreadable file costs no slot.
-            let oldest_retained = if files.len() == MEMORY_INVENTORY_LIMIT {
-                files.keys().next_back().map(|(Reverse(mtime), _)| *mtime)
-            } else {
-                None
-            };
-            let Some((modified, frontmatter)) =
-                read_inventory_file(root, relative, identity, oldest_retained)
-            else {
-                continue;
-            };
-            if oldest_retained.is_some() {
-                files.pop_last();
-            }
-            let filename = relative.to_string_lossy().replace('\\', "/");
-            files.insert((Reverse(modified), next_ordinal), (filename, frontmatter));
-            next_ordinal += 1;
+            continue;
         }
+        if !kind.is_file() || name == "MEMORY.md" || !name.ends_with(".md") {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        // A later tie cannot displace an earlier entry. Only successful
+        // reads establish the cutoff, so a newer unreadable file costs no slot.
+        let oldest_retained = if files.len() == MEMORY_INVENTORY_LIMIT {
+            files.keys().next_back().map(|(Reverse(mtime), _)| *mtime)
+        } else {
+            None
+        };
+        let Some((modified, frontmatter)) =
+            read_inventory_file(root, relative, identity, oldest_retained)
+        else {
+            continue;
+        };
+        if oldest_retained.is_some() {
+            files.pop_last();
+        }
+        let filename = relative.to_string_lossy().replace('\\', "/");
+        files.insert((Reverse(modified), next_ordinal), (filename, frontmatter));
+        next_ordinal += 1;
     }
     files
         .into_iter()
@@ -889,6 +892,10 @@ mod tests {
     }
     fn user(text: &str) -> ConversationMessage {
         ConversationMessage::user(MessageId::new(), text.into())
+    }
+
+    mod native_347 {
+        include!("tests/memory_workers_347.rs");
     }
 
     #[tokio::test]
@@ -1237,20 +1244,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inventory_uses_native_topic_shape_and_excludes_index_and_protected_subtrees() {
+    async fn inventory_lists_metadata_without_granting_writes_to_protected_subtrees() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("MEMORY.md"), "index").unwrap();
         std::fs::write(directory.path().join("feedback.md"), "---\nname: checks\ndescription: Prefer focused checks\nmetadata:\n  type: feedback\n---\nAvoid broad reruns.\n").unwrap();
         std::fs::create_dir(directory.path().join("agents")).unwrap();
-        std::fs::write(directory.path().join("agents/private.md"), "private").unwrap();
+        let topic = directory.path().join("agents/topic.md");
+        std::fs::write(&topic, "private body").unwrap();
         let inventory = existing_memory_files(directory.path()).await;
-        assert!(
-            inventory.starts_with("- [feedback] feedback.md ("),
-            "{inventory}"
-        );
-        assert!(inventory.ends_with(": Prefer focused checks"));
+        assert!(inventory
+            .lines()
+            .any(|row| row.starts_with("- [feedback] feedback.md (")
+                && row.ends_with(": Prefer focused checks")));
         assert!(!inventory.contains("MEMORY.md"));
-        assert!(!inventory.contains("private.md"));
+        assert!(inventory.contains("agents/topic.md"));
+        assert!(!inventory.contains("private body"));
+        assert!(
+            resolve_memory_markdown_path(directory.path(), topic.to_str().unwrap(), None).is_none()
+        );
     }
 
     #[test]
@@ -1266,8 +1277,17 @@ mod tests {
                 .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
                 .unwrap();
         };
-        // The scanner finishes the files in a directory before it descends.
-        // These ties arrive in a fixed order independent of read_dir ordering.
+        // Derive the first equal-time entry from this filesystem's enumeration.
+        let expected_first = |dir: &Path, leaf: &str, next: &str| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .find_map(|entry| {
+                    let name = entry.file_name();
+                    (name == leaf || name == next).then_some(name == leaf)
+                })
+                .unwrap()
+        };
         for index in 0..MEMORY_INVENTORY_LIMIT - 2 {
             create(&root.join(format!("retained-{index}.md")), 200);
         }
@@ -1289,7 +1309,14 @@ mod tests {
         assert!(rows[1..rows.len() - 1]
             .iter()
             .all(|row| row.starts_with("- retained-")));
-        assert!(rows.last().unwrap().starts_with("- early.md ("));
+        let first = if expected_first(&root, "early.md", "later") {
+            "early.md"
+        } else if expected_first(&later, "middle.md", "last") {
+            "later/middle.md"
+        } else {
+            "later/last/late.md"
+        };
+        assert!(rows.last().unwrap().starts_with(&format!("- {first} (")));
     }
 
     #[test]

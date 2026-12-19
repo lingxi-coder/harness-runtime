@@ -454,18 +454,8 @@ impl ConversationOrchestrator {
         self.record_prompt_suggestion_event(event).await;
     }
 
-    fn suggestion_global_config_path(&self) -> Option<std::path::PathBuf> {
-        let home = self.config_home.as_ref()?;
-        if migrations::global_config::lingxi_config_home().as_ref() == Some(home) {
-            migrations::global_config::global_config_path()
-        } else {
-            // A custom/mobile config home must never consult the desktop user's ambient config.
-            Some(home.join(branding::GLOBAL_CONFIG_FILE))
-        }
-    }
-
     async fn suggestion_backoff(&self) -> (f64, bool) {
-        let path = self.suggestion_global_config_path();
+        let path = self.session_global_config_path();
         if let Some(path) = path
             .clone()
             .filter(|_| !self.suggestion_state().first_start_initialized)
@@ -532,7 +522,7 @@ impl ConversationOrchestrator {
 
     async fn persist_suggestion_streak(&self, value: f64) -> bool {
         self.suggestion_state().fallback_streak = value;
-        let Some(path) = self.suggestion_global_config_path() else {
+        let Some(path) = self.session_global_config_path() else {
             return true;
         };
         let result = tokio::task::spawn_blocking(move || {

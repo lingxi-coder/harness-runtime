@@ -122,7 +122,7 @@ async fn raw_stream(
         tools: vec![],
         available_tool_names: Some(vec![]),
         skip_global_cache: false,
-        request_history: Some(vec![]),
+        request_history: Default::default(),
         reminders: Default::default(),
     };
     mod_turn_step_stream(
@@ -140,7 +140,6 @@ async fn raw_stream(
         None,
         None,
         None,
-        vec![],
         cancel,
         None,
         vec![],

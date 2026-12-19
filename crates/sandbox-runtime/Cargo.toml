@@ -9,7 +9,7 @@ license.workspace = true
 # The `srt` CLI binary. Off by default so the library (and downstream crates
 # such as `engine-mobile`) never pull `clap` into their dependency graph.
 default = ["proxy"]
-cli = ["dep:clap", "proxy"]
+cli = ["dep:clap", "proxy", "tokio/process", "tokio/signal", "dep:nix"]
 # Policy-only consumers use the profile, path, and host helpers.
 proxy = [
     "dep:bytes",
@@ -59,8 +59,12 @@ url = "2.5"
 webpki-roots = { version = "1", optional = true }
 which.workspace = true
 
-[dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.27", default-features = false, features = ["signal", "process", "term"], optional = true }
+
+[dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 x509-parser = "0.16"
 

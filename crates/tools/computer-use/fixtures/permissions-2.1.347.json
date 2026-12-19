@@ -1,0 +1,114 @@
+{
+  "version": "2.1.347",
+  "nativeSha256": "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57",
+  "constants": {
+    "browserHint": "To navigate, click or type on a website, use this session's browser tools (load via ToolSearch if deferred).",
+    "browserWarning": "You requested access to a browser. It is rare for this to be required: browser applications can only ever be granted in 'read' mode, so you cannot use them to interact with websites — you can only see what is already on screen. Only request browser access if the user specifically wants you to see exactly what they are looking at. To navigate, click or type on a website, use this session's browser tools (load via ToolSearch if deferred). If you genuinely need this restricted access, call request_access again right now, in THIS SAME turn — do not stop to reply to the user first. This is a one-time confirmation that only lasts for the current turn: if you respond to the user and retry in a later turn, you will get this same message again (it is not a permanent block). The user still approves the grant in the dialog that the retry brings up.",
+    "terminalWarning": "You requested access to a terminal or IDE. It is rare for this to be required: these applications can only ever be granted in 'click' mode — you can see them and left-click, but you cannot type, press keys, or paste into them. To run shell commands, use the Bash tool instead. If you genuinely need this restricted access, call request_access again right now, in THIS SAME turn — do not stop to reply to the user first. This is a one-time confirmation that only lasts for the current turn: if you respond to the user and retry in a later turn, you will get this same message again (it is not a permanent block). The user still approves the grant in the dialog that the retry brings up.",
+    "selfDenied": "You requested access to Claude's own application. Claude cannot be granted control of its own window: doing so would let you operate Claude's own interface and change your own permissions, settings, and allowed behaviors. This can never be granted — do not request it again. To operate a different application, request access to that application by name instead.",
+    "restriction": " Do not attempt to work around this restriction — never use scripting, automation tools, shell commands, or any other method to send clicks or keystrokes to this app.",
+    "deniedSettings": "(Settings → Capabilities or System → Computer use → Denied apps). ",
+    "systemPrompt": " That is a macOS process that shows pop-ups such as permission requests, which only the user can answer. If one is open, tell the user which step brought it up, ask them to answer it on this computer, then go on. A script that presses it would be answering for the user.",
+    "scheduledRetry": "The user can send a message in this conversation, and you can then ask again so the approval card can appear. If that's refused the same way, as it can be in the Code tab, the user has to start a new session and approve there. These approvals can't be saved on a scheduled task, so its later runs won't have them. (Retrying now returns this same result.)",
+    "background": "The user prefers BACKGROUND control. Use the app_* tools (app_screenshot, app_click, app_type, etc.) so the user can keep working in other apps while you act on the granted ones. An app_* answer says what to do where the background cannot do a step.",
+    "fullScreen": "The user prefers FULL-SCREEN control. Use screenshot, left_click, type, etc. (which take over the screen with the glow border). The app_* background tools are still available if you only need to read or make small edits without interrupting the user."
+  },
+  "chordCases": [
+    [
+      "key",
+      "ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+q",
+      "A chord may name at most 8 keys, counting modifiers and repeated names; this one names 9. Send one key (with its modifiers) per call."
+    ],
+    [
+      "key",
+      "cmd+a+b",
+      "\"cmd+a+b\" presses more than one key in a single action, which is not allowed. Send one key (with its modifiers) per call, each checked on its own; use `repeat` for repeated presses and `type` for text."
+    ],
+    [
+      "key",
+      "shift+left+right",
+      null
+    ],
+    [
+      "key",
+      "left+delete",
+      "\"left+delete\" presses more than one key in a single action, which is not allowed. Send one key (with its modifiers) per call, each checked on its own; use `repeat` for repeated presses and `type` for text."
+    ],
+    [
+      "hold_key",
+      "ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+q",
+      "A chord may name at most 8 keys, counting modifiers and repeated names; this one names 9. Hold one key (with its modifiers) per call."
+    ],
+    [
+      "hold_key",
+      "cmd+a+b",
+      "\"cmd+a+b\" presses more than one key in a single action, which is not allowed. Hold one key (with its modifiers) per call."
+    ],
+    [
+      "hold_key",
+      "shift+left+right",
+      null
+    ],
+    [
+      "hold_key",
+      "left+delete",
+      "\"left+delete\" presses more than one key in a single action, which is not allowed. Hold one key (with its modifiers) per call."
+    ],
+    [
+      "click",
+      "ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+ctrl+q",
+      "A chord may name at most 8 keys, counting modifiers and repeated names; this one names 9. Press each key with its own `key` action, then click."
+    ],
+    [
+      "click",
+      "cmd+a+b",
+      "A click may hold modifier keys and at most one other key; \"cmd+a+b\" has 2 other keys. Press each with its own `key` action, then click."
+    ],
+    [
+      "click",
+      "shift+left+right",
+      "A click may hold modifier keys and at most one other key; \"shift+left+right\" has 2 other keys. Press each with its own `key` action, then click."
+    ],
+    [
+      "click",
+      "left+delete",
+      "A click may hold modifier keys and at most one other key; \"left+delete\" has 2 other keys. Press each with its own `key` action, then click."
+    ]
+  ],
+  "supporting337KeyChanges": {
+    "darwinSystem": [
+      "cmd+v",
+      "cmd+᠎v᠎",
+      "cmd+​v​"
+    ],
+    "win32System": [
+      "cmd+v",
+      "cmd+᠎v᠎",
+      "cmd+​v​",
+      "meta+tab",
+      "tab+meta",
+      "meta+insert",
+      "insert+meta",
+      "super+tab",
+      "tab+super",
+      "super+insert",
+      "insert+super",
+      "command+tab",
+      "tab+command",
+      "command+insert",
+      "insert+command",
+      "cmd+tab",
+      "tab+cmd",
+      "cmd+insert",
+      "insert+cmd",
+      "windows+tab",
+      "tab+windows",
+      "windows+insert",
+      "insert+windows",
+      "win+tab",
+      "tab+win",
+      "win+insert",
+      "insert+win"
+    ]
+  }
+}

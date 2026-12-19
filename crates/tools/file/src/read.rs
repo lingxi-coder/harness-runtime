@@ -1453,11 +1453,12 @@ fn text_read_projection(
     file: &serde_json::Value,
     units: &[u16],
     not_text: Option<crate::file_meta::NotText>,
+    memory_age_days: Option<u64>,
 ) -> (Utf16JsonProjection, Utf16JsonProjection) {
     let mut data = crate::generated_result(&json!({ "type": "text", "file": file }));
     data.set_string_units("/file/content", units)
         .expect("text content field");
-    let mut model = map_read_result_text(&data).expect("text read result");
+    let mut model = numbered_text_result(&data, memory_age_days).expect("text read result");
     if let Some(kind) = not_text {
         let mut model_units = model.string_units("").expect("model text");
         model_units.extend("\n\n".encode_utf16());
@@ -1469,28 +1470,40 @@ fn text_read_projection(
     (data, model)
 }
 
+fn numbered_text_result(
+    data: &Utf16JsonProjection,
+    memory_age_days: Option<u64>,
+) -> Option<Utf16JsonProjection> {
+    let content = data.subprojection("/file/content").ok()?;
+    let start = crate::unsigned_integer_at(data, "/file/startLine")?;
+    let total = crate::unsigned_integer_at(data, "/file/totalLines")?;
+    let count = crate::unsigned_integer_at(data, "/file/numLines")?;
+    let numbered = if !content.string_at("")?.is_empty() {
+        add_line_numbers_source(&content, start)
+    } else if count >= 1 && total > 1 {
+        format!("{start}\t").into()
+    } else if count >= 1 || total == 0 {
+        return Some(EMPTY_FILE_WARNING.into());
+    } else {
+        return Some(format_offset_beyond_eof(start, total).into());
+    };
+    let Some(warning) =
+        memory_age_days.and_then(lingxi_core::host::instruction_announcements::memory_age_warning)
+    else {
+        return Some(numbered);
+    };
+    let mut rendered = format!("<system-reminder>{warning}</system-reminder>\n")
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    rendered.extend(numbered.string_units("")?);
+    Utf16JsonProjection::root_string(String::from_utf16_lossy(&rendered), rendered).ok()
+}
+
 /// Re-run Read's model-text mapper for a result supplied by a Mod. The result
 /// is already structured; this path must not read the file or update read state.
 fn map_read_result_text(data: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
     match data.string_at("/type")? {
-        "text" => {
-            let content = data.subprojection("/file/content").ok()?;
-            let content_units = content.string_units("")?;
-            let start = crate::unsigned_integer_at(data, "/file/startLine")?;
-            let total = crate::unsigned_integer_at(data, "/file/totalLines")?;
-            let count = crate::unsigned_integer_at(data, "/file/numLines")?;
-            Some(if content_units.is_empty() {
-                if count >= 1 && total > 1 {
-                    format!("{start}\t").into()
-                } else if count >= 1 || total == 0 {
-                    EMPTY_FILE_WARNING.into()
-                } else {
-                    format_offset_beyond_eof(start, total).into()
-                }
-            } else {
-                add_line_numbers_source(&content, start)
-            })
-        }
+        "text" => numbered_text_result(data, None),
         "file_unchanged" => Some(if data.string_at("/source") == Some("seeded") {
             format_file_unchanged_seeded(std::path::Path::new(data.string_at("/file/filePath")?))
                 .into()
@@ -2495,6 +2508,20 @@ impl Tool for FileReadTool {
                 options,
                 self.search_hint().expect("Read has a search hint"),
             );
+        } else if tool_api::prompt_uses_native(options) && tool_api::prompt_uses_lean(options) {
+            // Change the builtin template only. Preserve complete overrides.
+            if let Some(source) = definition
+                .description
+                .string_at("")
+                .filter(|s| matches!(*s, READ_PROMPT_SHORT | READ_PROMPT_SHORT_REWRITE))
+            {
+                definition.description = source
+                    .replace(
+                        "required for PDFs over 10 pages",
+                        "not needed up to 10 pages",
+                    )
+                    .into();
+            }
         }
     }
 
@@ -2842,6 +2869,16 @@ impl Tool for FileReadTool {
             .modified
             .map(tool_api::read_file_state::mtime_ms_floor)
             .unwrap_or(0);
+        // Use the opened snapshot, never a second stat of a possibly changed
+        // file. The root is host context, independent of file permissions.
+        let memory_age_days = ctx
+            .instruction_context
+            .as_ref()
+            .and_then(|context| context.auto_memory_directory.as_deref())
+            .filter(|root| requested_path.starts_with(root) || path.starts_with(root))
+            .and(snapshot.modified)
+            .and_then(|modified| modified.elapsed().ok())
+            .map(|age| age.as_secs() / 86_400);
 
         // 2.1.322 always performs the read; existing state is retained only
         // for operation attribution. Legacy file_unchanged rows remain readable.
@@ -3073,7 +3110,8 @@ impl Tool for FileReadTool {
             if let Some(id) = &task_output_id {
                 file["taskId"] = json!(id);
             }
-            let (data, model_content) = text_read_projection(&file, &slice_units, not_text);
+            let (data, model_content) =
+                text_read_projection(&file, &slice_units, not_text, memory_age_days);
             if let Some(claim) = read_claim {
                 claim.commit();
             }
@@ -3454,7 +3492,8 @@ impl Tool for FileReadTool {
             None => vec![],
         };
 
-        let (data, model_content) = text_read_projection(&file, &slice_units, not_text);
+        let (data, model_content) =
+            text_read_projection(&file, &slice_units, not_text, memory_age_days);
         if let Some(claim) = read_claim {
             claim.commit();
         }
@@ -4183,6 +4222,11 @@ mod tests {
         )
         .unwrap();
         let mapped = map_read_result_text(&data).expect("text result maps");
+        let stale = numbered_text_result(&data, Some(7)).unwrap();
+        assert!(stale
+            .string_units("")
+            .unwrap()
+            .ends_with(&mapped.string_units("").unwrap()));
         assert_eq!(
             mapped.string_units(""),
             Some(
@@ -4193,6 +4237,55 @@ mod tests {
                     .collect()
             )
         );
+    }
+
+    #[tokio::test]
+    async fn native_memory_347_read_age_is_model_only() {
+        use filetime::{set_file_mtime, FileTime};
+        use lingxi_core::host::instructions::InstructionContext;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../scripts/tests/fixtures/memory_347.json"
+        ))
+        .unwrap();
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("memdir");
+        std::fs::create_dir_all(&root).unwrap();
+        let (builtins, _sink) = make_ctx(&temp);
+        let tool = FileReadTool::new(builtins);
+        for case in fixture["reads"].as_array().unwrap() {
+            let name = case["path"].as_str().unwrap();
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, case["text"].as_str().unwrap()).unwrap();
+            let age =
+                std::time::Duration::from_secs(case["days"].as_u64().unwrap() * 86400 + 43200);
+            set_file_mtime(
+                &path,
+                FileTime::from_system_time(std::time::SystemTime::now() - age),
+            )
+            .unwrap();
+            let mut ctx = fresh_ctx();
+            ctx.instruction_context = Some(InstructionContext {
+                auto_memory_directory: case["enabled"].as_bool().unwrap().then(|| root.clone()),
+                ..Default::default()
+            });
+            let mut input = case["range"].clone();
+            input["file_path"] = json!(path.canonicalize().unwrap());
+            let response = tool
+                .call(crate::generated_result(&input), ctx, fresh_tx())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.model_content.unwrap().string_at(""),
+                case["expected"].as_str(),
+                "{name}"
+            );
+            assert!(!response
+                .data
+                .string_at("/file/content")
+                .unwrap()
+                .contains("days old"));
+        }
     }
 
     #[test]
@@ -6069,7 +6162,7 @@ mod tests {
                     .unwrap() as u64
             );
             let file = json!({"content":selected.content,"numLines":selected.read_lines,"totalLines":selected.total_lines,"startLine":start});
-            let (_, model) = text_read_projection(&file, &selected.units, None);
+            let (_, model) = text_read_projection(&file, &selected.units, None, None);
             assert_eq!(
                 model.string_units(""),
                 fixture.string_units(&format!("{prefix}/expected/modelContent")),

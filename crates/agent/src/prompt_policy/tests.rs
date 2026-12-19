@@ -385,3 +385,85 @@ fn cold_restore_removes_standard_and_rewritten_environment_envelopes() {
         }
     }
 }
+
+#[test]
+fn agent_date_deduplication_requires_the_live_engine_seed() {
+    let date = "2026-12-15";
+    let text = format!("Today's date is {date}.");
+    for system in [true, false] {
+        let mut messages = vec![ConversationMessage::user(MessageId::new(), text.clone())];
+        assert!(!PromptContextSeed::default().includes_date(&messages, date));
+        let seed = inject_context(&mut messages, std::slice::from_ref(&text), system);
+        assert!(seed.includes_date(&messages, date));
+        assert!(!seed.includes_date(&messages, "2026-12-16"));
+        seed.remove(&mut messages);
+        assert!(!seed.includes_date(&messages, date));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text_content(), text);
+    }
+}
+
+#[test]
+fn agent_system_groups_follow_user_attachments_without_crossing_turns() {
+    let user = |text: &str| ConversationMessage::user(MessageId::new(), text.into());
+    let mut rows = vec![user("assignment")];
+    inject_context(&mut rows, &["environment".into()], true);
+    rows.push(user("hook"));
+    inject_context(&mut rows, &["instructions".into()], true);
+    rows.push(user("preload"));
+    rows.push(ConversationMessage::Assistant {
+        id: MessageId::new(),
+        content: vec![],
+        stop_reason: None,
+        resumable: None,
+        per_turn_effort: None,
+    });
+    rows.push(user("follow up"));
+    let original = rows.clone();
+    order_system_turns(&mut rows);
+    let expected: Vec<_> = [0, 2, 4, 1, 3, 5, 6].map(|i| original[i].clone()).into();
+    assert_eq!(rows, expected);
+    order_system_turns(&mut rows);
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn agent_headless_rendering_preserves_project_role_and_portable_route() {
+    let mut target = resolve_target(
+        Some(&Routes),
+        "claude-sonnet-5-5",
+        None,
+        ConversationMode::Code,
+    )
+    .unwrap();
+    let mut def = crate::builtin_agent_definitions()
+        .into_iter()
+        .find(|a| a.agent_type == "general-purpose")
+        .unwrap();
+    let mut state = state(&target);
+    state.role = def.system_prompt.clone();
+    let portable = state.render(&target);
+    target.native_headless = true;
+    let native = state.render(&target.clone().for_definition(&def, None));
+    assert!(native
+        .system
+        .unwrap()
+        .string_at("")
+        .unwrap()
+        .contains(HEADLESS_PRIVACY_NOTE));
+    assert!(!portable
+        .system
+        .unwrap()
+        .string_at("")
+        .unwrap()
+        .contains(HEADLESS_PRIVACY_NOTE));
+    def.source = crate::AgentSource::Flag;
+    state.role = Some(Utf16JsonProjection::parse(r#""my own \ud800 role""#).unwrap());
+    let rendered = state.render(&target.for_definition(&def, None));
+    assert!(rendered
+        .system
+        .unwrap()
+        .string_units("")
+        .unwrap()
+        .starts_with(&state.role.unwrap().string_units("").unwrap()));
+}

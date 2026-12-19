@@ -100,9 +100,7 @@ fn announcement_body(row: &ConversationMessage, attachment: &Source) -> Option<V
         return None;
     }
     if kind == "environment" && attachment.at_pointer("/changes").is_none() {
-        body.extend(
-            "\n - In `curl`, send untrusted values with `--form-string`, not `-F`.".encode_utf16(),
-        );
+        body.extend(crate::prompt::env_block::HEADLESS_CURL_GUIDANCE.encode_utf16());
     }
     Some(body)
 }

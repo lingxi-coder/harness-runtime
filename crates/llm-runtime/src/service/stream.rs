@@ -90,6 +90,17 @@ struct StreamState {
     side_ws_lease: Option<ConversationLease>,
 }
 
+/// Source facts for a child Agent request. These apply only on an admitted
+/// native headless route and are never inferred from prompt text or tool names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentRequestOptions {
+    pub foreground: bool,
+    pub fork: bool,
+    pub explicit_tools: bool,
+    pub assignment: Option<lingxi_core::types::MessageId>,
+    pub prefix_blocks: usize,
+}
+
 impl ApiService {
     /// Stream a canonical request through the accounting-aware physical driver.
     pub async fn stream_request(
@@ -116,8 +127,58 @@ impl ApiService {
         query_source_label: Option<&str>,
         model_attempt: Option<lingxi_core::host::ModelAttemptContext>,
     ) -> Result<BoxStream<'static, Result<HistoryEvent, LlmError>>, LlmError> {
+        self.stream_agent_with_attempt_opts(
+            model,
+            profile,
+            system,
+            messages,
+            tools,
+            forced_tool,
+            effort,
+            max_tokens,
+            query_source_label,
+            model_attempt,
+            None,
+        )
+        .await
+    }
+
+    /// Preserve the child's prompt origin and execution mode across retries.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_agent_with_attempt_opts(
+        &self,
+        model: &str,
+        profile: Option<&str>,
+        system: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
+        messages: Vec<ConversationMessage>,
+        tools: Vec<crate::ToolDeclaration>,
+        forced_tool: Option<&str>,
+        effort: Option<serde_json::Value>,
+        max_tokens: Option<u32>,
+        query_source_label: Option<&str>,
+        model_attempt: Option<lingxi_core::host::ModelAttemptContext>,
+        agent: Option<AgentRequestOptions>,
+    ) -> Result<BoxStream<'static, Result<HistoryEvent, LlmError>>, LlmError> {
         self.with_account_call_snapshot(async {
             let system = system.map(native_custom_system_prompt_source).transpose()?;
+            let agent = agent.filter(|_| self.uses_headless_system_prompt(model, profile));
+            let assignment = agent.and_then(|facts| {
+                let id = facts.assignment?;
+                messages.iter().find_map(|message| match message {
+                    ConversationMessage::User { id: source, content, is_meta: false, .. }
+                        if *source == id && content.len() == facts.prefix_blocks + 1 =>
+                    {
+                        let block = content.last()?;
+                        let units = match block {
+                            lingxi_core::types::ContentBlock::Text { text, .. } => text.encode_utf16().collect(),
+                            lingxi_core::types::ContentBlock::TextJsUtf16 { utf16_code_units, .. } => utf16_code_units.clone(),
+                            _ => return None,
+                        };
+                        Some((id, units))
+                    }
+                    _ => None,
+                })
+            });
             let mut request = self.build_request(
                 model,
                 profile,
@@ -129,6 +190,30 @@ impl ApiService {
                 false,
                 PromptCacheQuerySource::Subagent,
             )?;
+            if let Some(facts) = agent {
+                let (changes, inline) = self.native_tool_change_feature_gates();
+                request.execution.native_anthropic_request_context = Some(
+                    lingxi_llm_client::NativeAnthropicRequestContext {
+                        mid_conversation_tool_changes: self.native_mid_conversation_tool_change_supported(model, profile) == Some(true),
+                        mid_conversation_tool_changes_feature_gate: changes,
+                        inline_tools_feature_gate: inline,
+                        ..Default::default()
+                    }
+                );
+                request.execution.headless_agent = Some(facts);
+                if facts.foreground && !facts.fork {
+                    request.execution.native_thinking_display.get_or_insert_with(Default::default).omit_default = true;
+                }
+                if let Some((id, units)) = assignment {
+                    request.execution.scalar_user_content_ids.insert(id);
+                    if facts.prefix_blocks != 0 {
+                        if let Some((_, attribution)) = request.execution.prompt_cache.as_mut()
+                            .and_then(|cache| cache.native_system_prefix.as_mut()) {
+                            attribution.first_user_text = lingxi_llm_client::providers::anthropic::system_prompt::PromptText::from_utf16(units);
+                        }
+                    }
+                }
+            }
             request.set_effort(effort)?;
             request.execution.query_source = query_source_label.map(str::to_string);
             request.execution.model_attempt = model_attempt;

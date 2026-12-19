@@ -593,13 +593,15 @@ mod tests {
     fn native_computer_descriptors_survive_actual_tool_lowering() {
         use lingxi_core::{host::SourceToolWireDefinition, types::utf16_json::Utf16JsonProjection};
         let corpus: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tools/computer-use/fixtures/protocol-2.1.325.json"
+            "../../tools/computer-use/fixtures/protocol-2.1.347.json"
         ))
         .unwrap();
-        let descriptors = corpus["descriptorCorpus"].as_object().unwrap();
-        assert_eq!(descriptors.len(), 93);
-        for (digest, raw) in descriptors {
-            let native = Utf16JsonProjection::parse(raw.as_str().unwrap()).unwrap();
+        let descriptors = corpus["descriptorCorpus"].as_array().unwrap();
+        assert_eq!(descriptors.len(), 76);
+        for (index, raw) in descriptors.iter().enumerate() {
+            let raw = raw.as_str().unwrap();
+            let original = JsonPayload::parse(raw).unwrap();
+            let native = Utf16JsonProjection::parse(raw).unwrap();
             let source = SourceToolWireDefinition {
                 name: format!("mcp__computer-use__{}", native.string_at("/name").unwrap()),
                 description: native.subprojection("/description").unwrap(),
@@ -611,21 +613,21 @@ mod tests {
                 .unwrap()
                 .pop()
                 .unwrap();
-            assert_eq!(lowered.name, source.name, "{digest}");
+            assert_eq!(lowered.name, source.name, "descriptor {index}");
             assert_eq!(
                 lowered.description.as_json_source(),
-                source.description.to_json_string().unwrap(),
-                "{digest}"
+                original.raw_source_at("/description").unwrap(),
+                "descriptor {index}"
             );
             assert_eq!(
                 lowered.input_schema.as_json_source(),
-                source.input_schema.to_json_string().unwrap(),
-                "{digest}"
+                original.raw_source_at("/inputSchema").unwrap(),
+                "descriptor {index}"
             );
             assert_eq!(
                 lowered.input_schema_projection.as_ref(),
                 Some(&source.input_schema),
-                "{digest}"
+                "descriptor {index}"
             );
             assert!(!lowered.strict);
             assert!(lowered.defer_loading);

@@ -30,7 +30,7 @@ impl ComputerTool {
 
 pub(super) fn protocol_capabilities_for_host(
     backend: Option<&dyn lingxi_core::host::computer_control::ComputerControl>,
-    supports_interactions: bool,
+    _supports_interactions: bool,
 ) -> Value {
     let background = backend.is_some_and(|backend| backend.supports_app_scoped());
     // The reference's raw profile publishes drag and Space movement together.
@@ -49,7 +49,9 @@ pub(super) fn protocol_capabilities_for_host(
     if !matches!(filtering, "native" | "mask" | "none") {
         return Value::Null;
     }
-    json!({"platform":if cfg!(target_os="windows") {"win32"} else {"darwin"},"screenshotFiltering":filtering,"adaptiveResolution":true,"saveToDisk":false,"teachMode":supports_interactions,"appScoped":if background {json!({"supportsRawInput":raw_input})}else{Value::Bool(false)}})
+    let desktop = std::env::var_os(branding::DESKTOP_COMPUTER_POLICY_ENV)
+        .is_some_and(|path| std::path::Path::new(&path).is_absolute());
+    json!({"platform":if cfg!(target_os="windows") {"win32"} else {"darwin"},"screenshotFiltering":filtering,"adaptiveResolution":desktop,"saveToDisk":false,"appScoped":if background {json!({"supportsRawInput":raw_input})}else{Value::Bool(false)}})
 }
 
 impl ComputerTool {
@@ -176,6 +178,8 @@ impl ComputerTool {
                 | "list_granted_applications"
                 | "list_apps"
                 | "app_release"
+                | "request_full_control"
+                | "release_full_control"
         );
         if !exempt
             && self
@@ -191,6 +195,9 @@ impl ComputerTool {
             ));
         }
         self.check_policy_revision(revision.as_deref())?;
+        if let Some(reply) = self.held_button_refusal(action)? {
+            return Ok(reply);
+        }
         match action {
             "request_access"
             | "request_teach_access"
@@ -208,6 +215,13 @@ impl ComputerTool {
                     let state = self.protocol.lock().map_err(|_| {
                         ToolError::Internal("computer protocol state poisoned".into())
                     })?;
+                    if action == "cursor_position"
+                        && (state.background.has_owner_locks(&owner)
+                            || state.preferred_mode.as_deref() == Some("background")
+                                && !state.takeover_approved)
+                    {
+                        return Ok(state.background.cursor(&owner));
+                    }
                     (
                         state.background.has_owner_locks(&owner),
                         state.background.owner_apps(&owner),
@@ -221,10 +235,8 @@ impl ComputerTool {
                     } else {
                         "write"
                     };
-                    return Ok(protocol_result::error(&format!("Clipboard {operation} is unavailable while you hold background app-locks — the user keeps using their machine (and clipboard) while you work in the background. If this work needs the clipboard: app_release your locks, then use the display-scope tools — the next display-scope call takes over the screen with the user's approval."),"state_conflict"));
-                }
-                if background && action == "cursor_position" {
-                    return Ok(protocol_result::error("cursor_position reads the live host cursor and is not available in background app-mode. Use the last app_screenshot's coordinates instead.","feature_unavailable"));
+                    let advice = self.full_screen_advice(&ctx)?;
+                    return Ok(protocol_result::error(&format!("Clipboard {operation} is unavailable while you hold background app-locks — the user keeps using their machine (and clipboard) while you work in the background. To put text into a field, app_type does it without the clipboard. The clipboard tools count as full-screen control, and are refused until app_release. {advice}"),"state_conflict"));
                 }
                 if background && !matches!(action, "wait" | "cursor_position" | "switch_display") {
                     return Ok(protocol_result::error(&format!("This session is currently controlling {} in the background. Use the app_* tools, or call app_release first to switch to full-screen control.", background_apps.join(", ")),"state_conflict"));
@@ -253,6 +265,27 @@ impl ComputerTool {
         }
     }
 
+    pub(super) fn full_screen_advice(
+        &self,
+        ctx: &ToolUseContext,
+    ) -> Result<&'static str, ToolError> {
+        let state = self
+            .protocol
+            .lock()
+            .map_err(|_| ToolError::Internal("computer protocol state poisoned".into()))?;
+        Ok(if state.preferred_mode.as_deref() == Some("full_control") {
+            "The user prefers full-screen control: if this answer names no background way, call app_release, then use the full-screen tools for this step."
+        } else if state.takeover_approved {
+            "Full-screen control is already approved in this session, but it takes the screen from the user. Only if no background way works, the task needs this step, and the user has not since stopped you on the screen: call app_release, then use the full-screen tools for it."
+        } else if ctx.is_scheduled_turn {
+            "Full-screen control cannot be approved in this run, so do not ask for it: go on with what the background tools can do, and say in your result which step was left out."
+        } else if !self.access_resolver.supports_interactions() {
+            "Go on with what the background tools can do, and say in your reply which step is left undone and why. request_full_control asks the user for the whole screen: call it only if the task cannot be finished without this step and the user has said, in the task or since, that you may take over their screen."
+        } else {
+            "Only if no background way works and the task needs this step: name the step in a line of text, then ask with request_full_control. If the user has already declined full-screen control, do not ask again unless they have since told you to: tell them what is left undone."
+        })
+    }
+
     async fn call_interaction_protocol(
         &self,
         action: &str,
@@ -261,6 +294,16 @@ impl ComputerTool {
         tx: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
         use protocol_result::{error, json as result_json, text};
+        let terminal = !self
+            .policy_path
+            .as_ref()
+            .is_some_and(|path| path.is_absolute());
+        let empty = self
+            .state
+            .lock()
+            .map_err(|_| ToolError::Internal("computer state poisoned".into()))?
+            .allowed_apps
+            .is_empty();
         if action == "release_full_control" {
             self.end_computer_sequence(&ctx).await?;
             self.release_owned_inputs(&ctx).await?;
@@ -268,7 +311,17 @@ impl ComputerTool {
                 .lock()
                 .map_err(|_| ToolError::Internal("computer protocol state poisoned".into()))?
                 .takeover_approved = false;
-            return Ok(text("Released full-screen control. The display overlay is off. Keep going with the app_* tools; call request_full_control again if you need full-screen later (it will ask the user again)."));
+            let overlay = if terminal {
+                ""
+            } else {
+                "The display overlay is off. "
+            };
+            let next = if empty {
+                "No app is granted for background control yet, so request access to the apps you need before using the app_* tools"
+            } else {
+                "Keep going with the app_* tools"
+            };
+            return Ok(text(&format!("Released full-screen control. {overlay}{next}; ask for full-screen control again if you need it later (the user will be asked again).")));
         }
         if action == "request_full_control" {
             let available = {
@@ -278,14 +331,40 @@ impl ComputerTool {
                     .map_err(|_| ToolError::Internal("computer protocol state poisoned".into()))?;
                 state.takeover_approved || state.preferred_mode.as_deref() == Some("full_control")
             };
+            let guidance = if empty {
+                "No application is granted yet, so request access to the apps you need next; once an app is granted, the full-screen tools (screenshot, left_click, type, ...) are allowed."
+            } else {
+                "The full-screen tools (screenshot, left_click, type, ...) are allowed now."
+            };
             if available {
-                return Ok(text("Full-screen control is already available for this session — the display-scope tools (screenshot, left_click, type, ...) will proceed. No further approval is needed."));
+                return Ok(text(&format!("Full-screen control is already available; it does not need to be approved again. {guidance}")));
             }
             if ctx.is_scheduled_turn {
-                return Ok(error("Full-screen control needs your approval, which can't be given during a scheduled run. Stay with the app_* tools for the granted background apps, or send a message in this conversation so the approval card can appear. (Retrying returns this same result.)","unattended_no_approver"));
+                if terminal {
+                    let next = if empty {
+                        "No app is granted for background control either; send a message in this conversation and the approval cards can appear."
+                    } else {
+                        "Stay with the app_* tools for the granted background apps, or send a message in this conversation so the approval card can appear."
+                    };
+                    return Ok(error(&format!("Full-screen control needs your approval, which can't be given with nobody here to answer. {next} (Retrying returns this same result.)"),"unattended_no_approver"));
+                }
+                let next = if empty {
+                    "No app is granted for background control either."
+                } else {
+                    "Stay with the app_* tools for the granted background apps."
+                };
+                return Ok(error(&format!("Full-screen control needs the user's approval, which can't be given during a scheduled run. {next} The user can send a message in this conversation, and you can then ask again so the approval card can appear. If that's refused the same way, as it can be in the Code tab, the user has to start a new session and approve there. These approvals can't be saved on a scheduled task, so its later runs won't have them. (Retrying now returns this same result.)"),"unattended_no_approver"));
             }
+            let declined = || {
+                let next = if empty {
+                    "request access to the apps you need and work with them through the app_* tools"
+                } else {
+                    "stay with the app_* tools for the granted background apps"
+                };
+                error(&format!("Full-screen control was not approved (declined or not confirmed). Instead, {next}, or explain what full-screen access is needed for and let the user decide."),"takeover_declined")
+            };
             if !self.access_resolver.supports_interactions() {
-                return Ok(error("Full-screen control was not approved (declined or not confirmed). Stay with the app_* tools for the granted background apps, or explain what full-screen access is needed for and let the user decide.","takeover_declined"));
+                return Ok(declined());
             }
             let request = interaction_request(ComputerInteraction::Takeover {
                 reason: Some("Full-screen computer control".into()),
@@ -295,13 +374,13 @@ impl ComputerTool {
             });
             let response = self.resolve_protocol_interaction(request, &ctx).await?;
             if response.interaction_action.as_deref() != Some("allow") {
-                return Ok(error("Full-screen control was not approved (declined or not confirmed). Stay with the app_* tools for the granted background apps, or explain what full-screen access is needed for and let the user decide.","takeover_declined"));
+                return Ok(declined());
             }
             self.protocol
                 .lock()
                 .map_err(|_| ToolError::Internal("computer protocol state poisoned".into()))?
                 .takeover_approved = true;
-            return Ok(text("Full-screen control approved for this session. The display-scope tools (screenshot, left_click, type, ...) will now proceed. This approval lasts until the session ends."));
+            return Ok(text(&format!("Full-screen control approved. {guidance}")));
         }
         if !self
             .protocol
@@ -836,10 +915,15 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn interaction_model_results_match_native_325() {
+    async fn legacy_teach_model_results_match_native_325() {
         let fixture: Value =
             serde_json::from_str(include_str!("../fixtures/interactions-2.1.325.json")).unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
+        for case in fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["action"].as_str().unwrap().starts_with("teach_"))
+        {
             let backend = Arc::new(RecordingBackend::default());
             let mut tool = make_tool(backend.clone());
             tool.access_resolver = Arc::new(Decisions(case["decision"].as_str().unwrap().into()));
@@ -874,5 +958,53 @@ mod tests {
                 "interactive/validation-only cases must not post effects"
             );
         }
+    }
+    #[tokio::test]
+    async fn full_control_matches_terminal_and_desktop_cases_without_granting_an_app() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/outcomes-2.1.347.json")).unwrap();
+        let backend = Arc::new(RecordingBackend::default());
+        let mut tool = make_tool(backend.clone());
+        std::fs::create_dir_all(&tool.lock_home).unwrap();
+        let path = tool.lock_home.join("desktop-policy.json");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).unwrap();
+        serde_json::to_writer(file, &json!({"revision":"test","enabled":true,"apps":[]})).unwrap();
+        for case in fixture["takeover"].as_array().unwrap() {
+            let mut context = ctx();
+            context.is_scheduled_turn = case["scheduled"] == true;
+            tool.policy_path = (case["terminal"] == false).then(|| path.clone());
+            tool.sync_policy(&context).await.unwrap();
+            tool.access_resolver = Arc::new(Decisions(case["decision"].as_str().unwrap().into()));
+            tool.protocol.lock().unwrap().takeover_approved = case["approved"] == true;
+            let empty = case["empty"] == true;
+            {
+                let mut state = tool.state.lock().unwrap();
+                state.revoke_grants();
+                if !empty {
+                    state.grant_app("test.app".into(), AppTier::Full);
+                }
+            }
+            let result = tool
+                .call_protocol(
+                    case["action"].as_str().unwrap(),
+                    test_projection(&json!({})),
+                    context,
+                    tool_api::test_support::fresh_tx(),
+                )
+                .await
+                .unwrap();
+            let expected = &fixture["takeoverResults"][case["index"].as_u64().unwrap() as usize];
+            assert_eq!(protocol_result::wire(&result), *expected, "{case}");
+            assert_eq!(tool.state.lock().unwrap().allowed_apps.is_empty(), empty);
+            assert!(backend.events().is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

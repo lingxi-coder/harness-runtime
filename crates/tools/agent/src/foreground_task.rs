@@ -450,6 +450,73 @@ pub(super) async fn run(
             _ => None,
         };
         if let Some(handle) = completion_control.handle.lock().await.as_ref() {
+            // Both the foreground SDK receipt and a concurrent Ctrl+B
+            // handoff need the same report and usage. Record these before
+            // the registry atomically decides which path owns completion.
+            let mut terminal = AgentTerminalOutcome::default();
+            let status = match &outcome {
+                Ok(SubagentResult::Completed {
+                    handback,
+                    content,
+                    total_tokens,
+                    total_tool_use_count,
+                    total_duration_ms,
+                    ..
+                }) => {
+                    terminal.handback = handback.clone();
+                    let sender_name = completion_control
+                        .request
+                        .name
+                        .clone()
+                        .or_else(|| {
+                            completion_control
+                                .allocated_agent_type
+                                .lock()
+                                .unwrap()
+                                .clone()
+                        })
+                        .unwrap_or_else(|| completion_control.request.subagent_type.clone());
+                    let lines = super::handback_completion_texts(
+                        handback.as_ref(),
+                        content,
+                        &sender_name,
+                        retains_owned_work,
+                        true,
+                    );
+                    let mut units = Vec::new();
+                    for (index, line) in lines.iter().enumerate() {
+                        if index > 0 {
+                            units.push(b'\n' as u16);
+                        }
+                        units.extend_from_slice(line);
+                    }
+                    terminal.result = Some(
+                        Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
+                            .expect("joined foreground result is valid UTF-16 source"),
+                    );
+                    terminal.max_turns_reached = super::max_turns_reached_from_result(content);
+                    terminal.usage = Some(AgentRunUsage {
+                        subagent_tokens: *total_tokens,
+                        tool_uses: *total_tool_use_count,
+                        duration_ms: *total_duration_ms,
+                    });
+                    "completed"
+                }
+                Ok(SubagentResult::Failed { reason, .. }) => {
+                    terminal.error = Some(reason.clone());
+                    "failed"
+                }
+                Ok(SubagentResult::Killed { .. }) => "killed",
+                Err(error) => {
+                    terminal.error = Some(error.to_string());
+                    "failed"
+                }
+            };
+            if let Some((path, branch)) = &worktree_result {
+                terminal.worktree_path = Some(path.clone());
+                terminal.worktree_branch = Some(branch.clone());
+            }
+            registry.set_agent_outcome(&handle.task_id, terminal).await;
             // Removal and a Ctrl+B request serialize at the registry write
             // lock. A retained row belongs to the background lifecycle.
             registry.unregister_foreground_agent(&handle.task_id).await;
@@ -460,73 +527,6 @@ pub(super) async fn run(
                 {
                     let _ = registry.link_agent_output(&handle.task_id, &path).await;
                 }
-                let mut terminal = AgentTerminalOutcome::default();
-                let status = match &outcome {
-                    Ok(SubagentResult::Completed {
-                        handback,
-                        content,
-                        total_tokens,
-                        total_tool_use_count,
-                        total_duration_ms,
-                        ..
-                    }) => {
-                        terminal.handback = handback.clone();
-                        let sender_name = completion_control
-                            .request
-                            .name
-                            .clone()
-                            .or_else(|| {
-                                completion_control
-                                    .allocated_agent_type
-                                    .lock()
-                                    .unwrap()
-                                    .clone()
-                            })
-                            .unwrap_or_else(|| completion_control.request.subagent_type.clone());
-                        let lines = super::handback_completion_texts(
-                            handback.as_ref(),
-                            content,
-                            &sender_name,
-                            retains_owned_work,
-                            true,
-                        );
-                        let mut units = Vec::new();
-                        for (index, line) in lines.iter().enumerate() {
-                            if index > 0 {
-                                units.push(b'\n' as u16);
-                            }
-                            units.extend_from_slice(line);
-                        }
-                        terminal.result = Some(
-                            Utf16JsonProjection::root_string(
-                                String::from_utf16_lossy(&units),
-                                units,
-                            )
-                            .expect("joined foreground result is valid UTF-16 source"),
-                        );
-                        terminal.max_turns_reached = super::max_turns_reached_from_result(content);
-                        terminal.usage = Some(AgentRunUsage {
-                            subagent_tokens: *total_tokens,
-                            tool_uses: *total_tool_use_count,
-                            duration_ms: *total_duration_ms,
-                        });
-                        "completed"
-                    }
-                    Ok(SubagentResult::Failed { reason, .. }) => {
-                        terminal.error = Some(reason.clone());
-                        "failed"
-                    }
-                    Ok(SubagentResult::Killed { .. }) => "killed",
-                    Err(error) => {
-                        terminal.error = Some(error.to_string());
-                        "failed"
-                    }
-                };
-                if let Some((path, branch)) = &worktree_result {
-                    terminal.worktree_path = Some(path.clone());
-                    terminal.worktree_branch = Some(branch.clone());
-                }
-                registry.set_agent_outcome(&handle.task_id, terminal).await;
                 let _ = registry.set_status(&handle.task_id, status).await;
             }
         }

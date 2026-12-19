@@ -30,6 +30,7 @@ use crate::turn_loop::{
     PtlCallOutcome, MAX_OUTPUT_TOKENS_RECOVERY_LIMIT,
 };
 use hooks::attachment::HookPublicationGuard;
+use tool_api::context::RequestHistory;
 
 // Retain the incremental content assembler instead of every cloned delta and
 // a second replay at MessageStop. Its failure is auxiliary: an invalid response
@@ -251,7 +252,7 @@ struct OpenedStreamingIteration<'a> {
     exec: crate::streaming_executor::StreamingToolExecutor<'a>,
     /// Exact query request messages frozen before the stream opened. Streaming
     /// tool dispatch uses this even when its executor starts queued work later.
-    query_history: Arc<[ConversationMessage]>,
+    query_history: RequestHistory,
     retry_scope: ModelCallRetryScope,
     model: String,
     model_profile: Option<String>,
@@ -310,7 +311,7 @@ struct PumpedStreamingIteration<'a> {
     api_success_message_tokens: u64,
     did_fall_back_to_non_streaming: bool,
     /// Exact physical history for the successful stream or its recovery request.
-    cache_request_history: Arc<[ConversationMessage]>,
+    cache_request_history: RequestHistory,
     diagnostic_acknowledgement: Option<MessageId>,
     /// Inline Native context is removed from cache-safe fork history by identity.
     cache_inline_context: Option<ConversationMessage>,
@@ -333,7 +334,7 @@ enum StreamErrorFallback<'a> {
     Recovered {
         pumped: crate::streaming_loop::PumpedTurn,
         executor: crate::streaming_executor::StreamingToolExecutor<'a>,
-        request_history: Arc<[ConversationMessage]>,
+        request_history: RequestHistory,
         cost_receipt: Option<cost::CostResponseReceipt>,
     },
     Declined(MessageId),
@@ -434,7 +435,6 @@ fn mod_turn_step_stream(
     system_prompt: Option<
         lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput,
     >,
-    snapshot: Vec<ConversationMessage>,
     user_cancel: Option<CancellationToken>,
     chat_dispatch_check: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     guarded_async_hook_reminders: Vec<(
@@ -490,12 +490,11 @@ fn mod_turn_step_stream(
             let fallback_model = model.clone();
             let fallback_profile = model_profile.clone();
             let fallback_system = system_prompt.clone();
-            let fallback_snapshot = snapshot.clone();
             let fallback_tool_result_reminder_suffixes = tool_result_reminder_suffixes.clone();
             let fallback_native_anthropic_request_context =
                 native_anthropic_request_context.clone();
-            let fallback_typed_attachment_ids = typed_attachment_ids.clone();
-            let fallback_task_deliveries = task_deliveries.clone();
+            let mut fallback_typed_attachment_ids = typed_attachment_ids.clone();
+            let mut fallback_task_deliveries = task_deliveries.clone();
             let fallback_scalar_user_content_ids = scalar_user_content_ids.clone();
             let fallback_publication_guards = publication_guards.clone();
             let fallback_query_source = query_source.clone();
@@ -516,7 +515,7 @@ fn mod_turn_step_stream(
             let source_output = output.clone();
             let source_model_source = configured_model_source.clone();
             let source_components = captured_components.clone();
-            let fallback_components = captured_components.clone();
+            let mut fallback_components = captured_components;
             let fallback_main_api = main_api.clone();
             let fallback_model_state = worker_model.clone();
             let fallback_owner = Arc::clone(&owner);
@@ -532,7 +531,6 @@ fn mod_turn_step_stream(
                 let original_model = model.clone();
                 let original_effort = original_effort.clone();
                 let model_profile = model_profile.clone();
-                let snapshot = snapshot.clone();
                 let publication_guards = publication_guards.clone();
                 let tools = tools.clone();
                 let query_source = query_source.clone();
@@ -551,7 +549,7 @@ fn mod_turn_step_stream(
                 let native_anthropic_request_context =
                     source_native_anthropic_request_context.clone();
                 let mut typed_attachment_ids = source_typed_attachment_ids.clone();
-                let task_deliveries = source_task_deliveries.clone();
+                let mut task_deliveries = source_task_deliveries.clone();
                 let scalar_user_content_ids = source_scalar_user_content_ids.clone();
                 let configured_model_source = source_model_source.clone();
                 let chat_dispatch_check = source_chat_dispatch_check.clone();
@@ -669,51 +667,41 @@ fn mod_turn_step_stream(
                             })?
                     };
                     let skip_global_cache_for_system_prompt = components.skip_global_cache;
-                    let mut snapshot = components.request_history.clone().unwrap_or(snapshot);
                     crate::query_model::ROUTE
                         .scope(
                             Some(route.clone()),
                             PROMPT_POLICY_OVERRIDE.scope(
                                 (route.clone(), Arc::clone(&components.policy)),
-                                async {
-                                    if let Some(row) = owner
-                                        .project_model_prompt_ingress_for_snapshot(
-                                            &model,
-                                            profile.as_deref(),
-                                            &mut snapshot,
-                                            &[],
-                                        )
-                                        .await
-                                    {
-                                        owner.persist_prompt_ingress_reminder(&row).await;
-                                    }
-                                },
+                                owner.project_model_prompt_ingress_for_request(
+                                    &model,
+                                    profile.as_deref(),
+                                    &mut components.request_history,
+                                ),
                             ),
                         )
                         .await;
-                    let mut turn_reminders = components.reminders.messages.clone();
+                    let snapshot = &mut components.request_history;
                     let mut guarded_reminders = publication_guards
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .clone();
-                    crate::prompt::async_hook_response::retain_current_async_hook_reminders(
-                        &mut snapshot,
-                        &mut turn_reminders,
-                        &mut guarded_reminders,
-                    );
-                    typed_attachment_ids.extend(owner.typed_attachment_ids_for_snapshot(&snapshot));
-                    components.reminders.messages = turn_reminders;
-                    components.request_history = Some(snapshot.clone());
-                    let diagnostic_ack = owner.pending_diagnostics_id_in_request(&snapshot);
-                    let consumed_ack = owner.consumed_reminder_ids_in_request(&snapshot);
-                    *effective_model.lock().unwrap() = Some(CapturedModRequest::capture(
-                        main_api.as_ref(),
-                        components.clone(),
-                    ));
+                    let stale =
+                        crate::prompt::async_hook_response::retain_current_request_reminders(
+                            snapshot,
+                            &mut components.reminders.messages,
+                            &mut guarded_reminders,
+                        );
+                    for id in stale {
+                        typed_attachment_ids.remove(&id);
+                        task_deliveries.remove(&id);
+                    }
+                    typed_attachment_ids.extend(owner.typed_attachment_ids_for_snapshot(snapshot));
+                    let diagnostic_ack = owner.pending_diagnostics_id_in_request(snapshot);
+                    let consumed_ack = owner.consumed_reminder_ids_in_request(snapshot);
                     let request_dispatch_admission =
                         ConversationOrchestrator::with_chat_dispatch_check(
                             crate::prompt::async_hook_response::request_dispatch_admission(
-                                &snapshot,
+                                snapshot,
                                 &guarded_reminders,
                             ),
                             chat_dispatch_check.clone(),
@@ -727,11 +715,15 @@ fn mod_turn_step_stream(
                             model_profile.as_deref(),
                             configured_model_source.clone(),
                         );
+                    let provider_messages = snapshot.to_vec();
+                    let policy = Arc::clone(&components.policy);
+                    *effective_model.lock().unwrap() =
+                        Some(CapturedModRequest::capture(main_api.as_ref(), components));
                     let stream = crate::query_model::ROUTE
                         .scope(
                             Some(route.clone()),
                             PROMPT_POLICY_OVERRIDE.scope(
-                                (route, Arc::clone(&components.policy)),
+                                (route, policy),
                                 retry_scope.run(context_usage.scope(request_capture.scope(
                                     llm_runtime::native_stream_capture::scope_requested(
                                         capture_native_frames,
@@ -739,7 +731,7 @@ fn mod_turn_step_stream(
                                             &model,
                                             profile.as_deref(),
                                             system_prompt.as_ref(),
-                                            snapshot,
+                                            provider_messages,
                                             tools,
                                             None,
                                             effort_override,
@@ -752,7 +744,7 @@ fn mod_turn_step_stream(
                                             typed_attachment_ids,
                                             task_deliveries,
                                             model_source,
-                                            scalar_user_content_ids.clone(),
+                                            scalar_user_content_ids,
                                         ),
                                     ),
                                 ))),
@@ -899,32 +891,37 @@ fn mod_turn_step_stream(
                         // a request; stream events already reached the consumer.
                         // A failed chain without a request drops those held records.
                         pending_output.lock().unwrap().clear();
-                        let mut fallback_snapshot = fallback_snapshot;
-                        let mut fallback_reminders = Vec::new();
+                        let fallback_snapshot = &mut fallback_components.request_history;
                         let mut fallback_guards = fallback_publication_guards
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner())
                             .clone();
-                        crate::prompt::async_hook_response::retain_current_async_hook_reminders(
-                            &mut fallback_snapshot,
-                            &mut fallback_reminders,
-                            &mut fallback_guards,
-                        );
+                        let stale =
+                            crate::prompt::async_hook_response::retain_current_request_reminders(
+                                fallback_snapshot,
+                                &mut fallback_components.reminders.messages,
+                                &mut fallback_guards,
+                            );
+                        for id in stale {
+                            fallback_typed_attachment_ids.remove(&id);
+                            fallback_task_deliveries.remove(&id);
+                        }
                         let request_dispatch_admission =
                             ConversationOrchestrator::with_chat_dispatch_check(
                                 crate::prompt::async_hook_response::request_dispatch_admission(
-                                    &fallback_snapshot,
+                                    fallback_snapshot,
                                     &fallback_guards,
                                 ),
                                 chat_dispatch_check.clone(),
                             );
                         let diagnostic_ack =
-                            fallback_owner.pending_diagnostics_id_in_request(&fallback_snapshot);
+                            fallback_owner.pending_diagnostics_id_in_request(fallback_snapshot);
                         let consumed_ack =
-                            fallback_owner.consumed_reminder_ids_in_request(&fallback_snapshot);
+                            fallback_owner.consumed_reminder_ids_in_request(fallback_snapshot);
+                        let provider_messages = fallback_snapshot.to_vec();
                         *fallback_model_state.lock().unwrap() = Some(CapturedModRequest::capture(
                             fallback_main_api.as_ref(),
-                            fallback_components.clone(),
+                            fallback_components,
                         ));
                         let stream = fallback_retry_scope
                             .run(fallback_context_usage.scope(fallback_request_capture.scope(
@@ -934,7 +931,7 @@ fn mod_turn_step_stream(
                                         &fallback_model,
                                         fallback_profile.as_deref(),
                                         fallback_system.as_ref(),
-                                        fallback_snapshot,
+                                        provider_messages,
                                         fallback_tools,
                                         None,
                                         None,
@@ -1243,7 +1240,7 @@ impl StreamingTurnDriver<'_> {
         exec: &mut crate::streaming_executor::StreamingToolExecutor<'_>,
         pumped: &crate::streaming_loop::PumpedTurn,
         assistant_id: MessageId,
-        request_history: &Arc<[ConversationMessage]>,
+        request_history: &RequestHistory,
         refuse_tools: bool,
     ) -> Result<(), OrchestratorError> {
         let assistant_message = pumped_assistant_message(pumped, assistant_id);
@@ -1543,7 +1540,7 @@ impl StreamingTurnDriver<'_> {
             date_change_reminder,
             ..
         } = step;
-        crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+        crate::prompt::async_hook_response::retain_current_request_reminders(
             &mut snapshot,
             &mut turn_reminders,
             &mut guarded_async_hook_reminders,
@@ -1562,6 +1559,7 @@ impl StreamingTurnDriver<'_> {
                 && model_profile == frozen.profile
             {
                 snapshot = frozen.messages;
+                guarded_async_hook_reminders.extend(frozen.reminder_guards);
                 wire_tools = frozen.tools;
                 available_tool_names = frozen.available_tool_names;
                 skip_global_cache_for_system_prompt = frozen.skip_global_cache;
@@ -1581,12 +1579,11 @@ impl StreamingTurnDriver<'_> {
         let tool_declarations = llm_runtime::convert::to_tool_declarations(wire_tools.clone())
             .map_err(OrchestratorError::ApiCall)?;
 
-        // The scheduler keeps this pre-fence snapshot. The dispatch history is
-        // taken after the last async-hook fence below, so this clone is the
-        // only pre-fence copy.
+        // The scheduler keeps the pre-fence generation. Later reminder
+        // revocations detach the request without rewriting the scheduler.
         let mut exec = crate::streaming_executor::StreamingToolExecutor::try_new_for_query(
             orch,
-            snapshot.clone(),
+            Arc::clone(&snapshot),
             loop_state.native_query_depth,
             user_cancel.clone(),
             available_tool_names.clone(),
@@ -1605,8 +1602,7 @@ impl StreamingTurnDriver<'_> {
         let api_call_started = std::time::Instant::now();
         let stream_started = tokio::time::Instant::now();
 
-        // tengu_api_success `messageCount:n` / `messageTokens:r`: capture from
-        // the OUTGOING snapshot BEFORE it is moved into `.stream(...)`.
+        // Preserve the pre-dispatch timing and input metrics for this step.
         let api_success_message_count = u32::try_from(snapshot.len()).unwrap_or(u32::MAX);
         let api_success_message_tokens = compaction::grouping::estimate_tokens_for_range(&snapshot);
         let mut did_fall_back_to_non_streaming = false;
@@ -1631,17 +1627,12 @@ impl StreamingTurnDriver<'_> {
         } else {
             None
         };
-        crate::prompt::async_hook_response::retain_current_async_hook_reminders(
+        crate::prompt::async_hook_response::retain_current_request_reminders(
             &mut snapshot,
             &mut turn_reminders,
             &mut guarded_async_hook_reminders,
         );
-        // This is the last async-hook generation fence before the physical
-        // request; cache persistence and later tool dispatch use this exact
-        // projection rather than the earlier pre-fence clone.
-        let mut query_history: Arc<[ConversationMessage]> = Arc::from(snapshot.as_slice());
-        let typed_attachment_ids = orch.typed_attachment_ids_for_snapshot(&snapshot);
-        let task_deliveries = orch.task_deliveries_for_snapshot(&snapshot).await;
+        let mut task_deliveries = orch.task_deliveries_for_snapshot(&snapshot).await;
         let scalar_user_content_ids = orch
             .session
             .lock()
@@ -1649,9 +1640,31 @@ impl StreamingTurnDriver<'_> {
             .native_request_history
             .scalar_user_content_ids
             .clone();
+        // Delivery and session reads can yield after the scheduler was seeded.
+        // Freeze and dispatch only the projection surviving the final fence.
         let turn_step_hook_active = mod_host.is_some();
+        if !turn_step_hook_active {
+            crate::server_fallback::record_request_route_with_refusal_text(
+                orch,
+                crate::query_model::ModelRoute {
+                    model: model.clone(),
+                    profile: model_profile.clone(),
+                },
+            );
+            let stale = crate::prompt::async_hook_response::retain_current_request_reminders(
+                &mut snapshot,
+                &mut turn_reminders,
+                &mut guarded_async_hook_reminders,
+            );
+            for id in stale {
+                task_deliveries.remove(&id);
+            }
+        }
+        let mut query_history = snapshot;
+        let typed_attachment_ids = orch.typed_attachment_ids_for_snapshot(&query_history);
         if turn_step_hook_active || !retry_generation_allowed {
             loop_state.recovery.last_generation = None;
+            loop_state.recovery.resume_incomplete_thinking_next_request = None;
         } else {
             // Freeze the exact post-hook generation that will be dispatched.
             // This keeps source attachments, request permissions and UPE rows
@@ -1660,16 +1673,13 @@ impl StreamingTurnDriver<'_> {
                 model: model.clone(),
                 profile: model_profile.clone(),
                 system: system_prompt.clone(),
-                messages: snapshot.clone(),
+                messages: Arc::clone(&query_history),
+                reminder_guards: guarded_async_hook_reminders.clone(),
                 tools: wire_tools.clone(),
                 available_tool_names: available_tool_names.clone(),
                 skip_global_cache: skip_global_cache_for_system_prompt,
                 thinking_resumption_host_facts: thinking_resumption_host_facts.clone(),
             });
-        }
-        if turn_step_hook_active || !retry_generation_allowed {
-            loop_state.recovery.resume_incomplete_thinking_next_request = None;
-        } else {
             loop_state.recovery.apply_native_thinking_resume_intent(
                 &model,
                 model_profile.as_deref(),
@@ -1689,7 +1699,7 @@ impl StreamingTurnDriver<'_> {
                 "turnId":turn_id,
                 "index":loop_state.turn_count.saturating_sub(1),
                 "model":model,
-                "messageCount":snapshot.len(),
+                "messageCount":query_history.len(),
             });
             if let Some(effort) = orch
                 .model_runtime
@@ -1717,7 +1727,7 @@ impl StreamingTurnDriver<'_> {
                     tools: wire_tools.clone(),
                     available_tool_names: available_tool_names.clone(),
                     skip_global_cache: skip_global_cache_for_system_prompt,
-                    request_history: Some(snapshot.clone()),
+                    request_history: Arc::clone(&query_history),
                     reminders: super::PreparedReminders {
                         messages: turn_reminders.clone(),
                         engine_sources: engine_reminder_sources.clone(),
@@ -1735,7 +1745,6 @@ impl StreamingTurnDriver<'_> {
                 model_profile.clone(),
                 native_model_source.for_route(orch, &model, model_profile.as_deref()),
                 system_prompt.clone(),
-                snapshot,
                 user_cancel.clone(),
                 orch.chat_dispatch_check(user_cancel.as_ref()),
                 guarded_async_hook_reminders.clone(),
@@ -1745,13 +1754,16 @@ impl StreamingTurnDriver<'_> {
                 crate::config::sanitize_query_source(&orch.config.query_source).to_owned(),
                 first_output_observation.take().flatten(),
                 retry_scope.clone(),
-                orch.model_runtime.prompt_cache_capture.clone(),
+                orch.model_runtime
+                    .prompt_cache_capture
+                    .clone()
+                    .with_session_record(orch.record_cli_requests()),
                 orch.main_context_usage_estimator().await,
                 orch.turn_request_dispatch_observer(),
                 native_anthropic_request_context.clone(),
-                typed_attachment_ids.clone(),
-                task_deliveries.clone(),
-                scalar_user_content_ids.clone(),
+                typed_attachment_ids,
+                task_deliveries,
+                scalar_user_content_ids,
             );
             mod_model_state = Some(effective_model.clone());
             let stream_result = inspect_stream_start(stream, recover_early_overflow, true).await;
@@ -1768,9 +1780,7 @@ impl StreamingTurnDriver<'_> {
                 skip_global_cache_for_system_prompt = components.skip_global_cache;
                 turn_reminders = components.reminders.messages.clone();
                 mod_system_prompt = Some(components.system.clone());
-                if let Some(history) = &components.request_history {
-                    query_history = Arc::from(history.as_slice());
-                }
+                query_history = Arc::clone(&components.request_history);
                 exec = crate::query_model::ROUTE
                     .scope(
                         Some(components.route.clone()),
@@ -1778,7 +1788,7 @@ impl StreamingTurnDriver<'_> {
                             (components.route.clone(), Arc::clone(&components.policy)),
                             crate::streaming_executor::StreamingToolExecutor::try_new_for_query(
                                 orch,
-                                query_history.to_vec(),
+                                Arc::clone(&query_history),
                                 loop_state.native_query_depth,
                                 user_cancel.clone(),
                                 available_tool_names.clone(),
@@ -1790,20 +1800,8 @@ impl StreamingTurnDriver<'_> {
             }
             stream_result
         } else {
-            crate::server_fallback::record_request_route_with_refusal_text(
-                orch,
-                crate::query_model::ModelRoute {
-                    model: model.clone(),
-                    profile: model_profile.clone(),
-                },
-            );
-            crate::prompt::async_hook_response::retain_current_async_hook_reminders(
-                &mut snapshot,
-                &mut turn_reminders,
-                &mut guarded_async_hook_reminders,
-            );
             let request_dispatch_admission = orch.main_request_dispatch_admission(
-                &snapshot,
+                &query_history,
                 &guarded_async_hook_reminders,
                 user_cancel.as_ref(),
             );
@@ -1817,7 +1815,7 @@ impl StreamingTurnDriver<'_> {
                         &model,
                         model_profile.as_deref(),
                         system_prompt.as_ref(),
-                        snapshot,
+                        query_history.to_vec(),
                         tool_declarations.clone(),
                         max_output_budget,
                         None,
@@ -1990,9 +1988,8 @@ impl StreamingTurnDriver<'_> {
                 if error.allows_automatic_replay()
                     && error.context_recovery_token_gap().is_some() =>
             {
-                // Re-snapshot history — the per-turn `snapshot` was MOVED into
-                // the failed `stream()` call. Prepend the additional-context
-                // meta message, like every `callModel` (claude-code `A6n`).
+                // Rebuild from the session so recovery can rewrite history
+                // and reattach context once, leaving the failed request intact.
                 let recov_snapshot_raw = orch.session.lock().await.model_context_history();
                 // The prepared model/profile selected the failed physical
                 // request. A query-local fallback need not change the session's
@@ -2028,7 +2025,7 @@ impl StreamingTurnDriver<'_> {
                     skip_global_cache_for_system_prompt,
                     recov_model,
                     recov_profile,
-                    recov_snapshot,
+                    recov_snapshot.into(),
                     outgoing_history_rewriter.clone(),
                     wire_tools.clone(),
                     None,
@@ -2058,7 +2055,7 @@ impl StreamingTurnDriver<'_> {
                         response: resp,
                         request_history,
                     } => {
-                        query_history = request_history.into();
+                        query_history = request_history;
                         let (mut pumped_from_recovery, recovery_cost_receipt) =
                             match Self::admit_recovered_response(
                                 orch,
@@ -2117,7 +2114,7 @@ impl StreamingTurnDriver<'_> {
                         }
                         exec = crate::streaming_executor::StreamingToolExecutor::try_new_for_query(
                             orch,
-                            query_history.to_vec(),
+                            Arc::clone(&query_history),
                             loop_state.native_query_depth,
                             user_cancel.clone(),
                             available_tool_names.clone(),
@@ -2377,7 +2374,7 @@ impl StreamingTurnDriver<'_> {
                 profile: non_stream_profile.clone(),
             },
         );
-        let request_history: Arc<[ConversationMessage]> = Arc::from(non_stream_snapshot.as_slice());
+        let request_history = Arc::new(non_stream_snapshot.clone());
         let resp = side_model_request(
             orch,
             user_cancel,
@@ -2517,7 +2514,7 @@ impl StreamingTurnDriver<'_> {
         // normal path registers mid-stream).
         let mut exec = crate::streaming_executor::StreamingToolExecutor::try_new_for_query(
             orch,
-            request_history.to_vec(),
+            Arc::clone(&request_history),
             native_query_depth,
             user_cancel.clone(),
             available_tool_names.clone(),
@@ -3073,7 +3070,7 @@ impl StreamingTurnDriver<'_> {
                                                         &re_model,
                                                         re_profile.as_deref(),
                                                     ),
-                                                    scalar_user_content_ids.clone(),
+                                                    scalar_user_content_ids,
                                                 ),
                                             ),
                                         ),
@@ -3557,7 +3554,7 @@ impl StreamingTurnDriver<'_> {
                 Some(stream) => {
                     let exec = crate::streaming_executor::StreamingToolExecutor::try_new_for_query(
                         orch,
-                        query_history.to_vec(),
+                        Arc::clone(&query_history),
                         loop_state.native_query_depth,
                         user_cancel.clone(),
                         available_tool_names.clone(),
@@ -4121,9 +4118,7 @@ impl StreamingTurnDriver<'_> {
             opened.available_tool_names = components.available_tool_names.clone();
             opened.skip_global_cache_for_system_prompt = components.skip_global_cache;
             opened.turn_reminders = components.reminders.messages.clone();
-            if let Some(history) = &components.request_history {
-                opened.query_history = Arc::from(history.as_slice());
-            }
+            opened.query_history = Arc::clone(&components.request_history);
             opened.exec = crate::query_model::ROUTE
                 .scope(
                     Some(components.route.clone()),
@@ -4134,7 +4129,7 @@ impl StreamingTurnDriver<'_> {
                                 .await;
                             crate::streaming_executor::StreamingToolExecutor::try_new_for_query(
                                 orch,
-                                opened.query_history.to_vec(),
+                                Arc::clone(&opened.query_history),
                                 query_depth,
                                 user_cancel.clone(),
                                 opened.available_tool_names.clone(),
@@ -5302,6 +5297,14 @@ impl StreamingTurnDriver<'_> {
                                 .await?;
                         } else {
                             orch.session.lock().await.history.push(message.clone());
+                            if index == primary && !input.is_meta && orch.config.interactive_session
+                            {
+                                orch.prompt_runtime
+                                    .sdk_position
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .checkpoint_prompt = Some(message.id());
+                            }
                             orch.persist_queued_message_to_jsonl(message, input).await;
                         }
                     }
@@ -5341,17 +5344,28 @@ impl StreamingTurnDriver<'_> {
             )
             .await?;
         }
-        // (/rewind) Snapshot the pre-turn file state IN MEMORY, keyed by this
-        // user message, so `track_edit` (fired by Edit/Write/NotebookEdit during
-        // the turn) records each file's pre-edit backup into it. The POPULATED
-        // record is persisted to the transcript at TURN END (see below) — NOT
-        // here: at turn start the backup map is empty (no edits yet), and
-        // persisting it now would leave disk-based restore (`rewind_from_disk`,
-        // which runs after the TUI unwinds and rebuilds the index from these
-        // lines) with nothing to restore.
+        // Use the interactive prompt's pre-edit snapshot if already created.
+        // All other paths create it here. Track edits against the same object
+        // until the populated backup map is published in the epilogue.
         let file_history_msg_id = (!transient_rewake).then(|| user_msg.id().as_uuid());
-        if let (Some(fh), Some(message_id)) = (&orch.file_history, file_history_msg_id) {
-            fh.make_snapshot(message_id).await;
+        let early_checkpoint = if orch.config.interactive_session && !transient_rewake {
+            orch.prompt_runtime
+                .sdk_position
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .checkpoint
+                .take()
+                .filter(|(record, _, _)| Some(record.message_id) == file_history_msg_id)
+        } else {
+            None
+        };
+        let snapshot_at = early_checkpoint
+            .as_ref()
+            .map_or_else(jiff::Timestamp::now, |(_, stamp, _)| *stamp);
+        if early_checkpoint.is_none() {
+            if let (Some(fh), Some(message_id)) = (&orch.file_history, file_history_msg_id) {
+                fh.make_snapshot(message_id).await;
+            }
         }
 
         // A completed DirectBash with response disabled, or an interrupted
@@ -5507,15 +5521,35 @@ impl StreamingTurnDriver<'_> {
             ) {
                 let session_id = orch.session.lock().await.session_id;
                 let session_uuid = session_id.as_uuid().to_string();
-                let line = session::file_history::snapshot_line_json(&session_uuid, &record);
-                if let Err(error) = writer.append_file_history_snapshot(&line).await {
-                    orch.record_transcript_append_failure(
-                        &session_id.to_string(),
-                        "file_history_snapshot",
-                        &error,
-                    )
-                    .await;
-                    orch.ensure_transcript_rewrite_resolved()?;
+                let published = early_checkpoint
+                    .as_ref()
+                    .is_some_and(|(_, _, written)| *written);
+                let unchanged = published
+                    && early_checkpoint.as_ref().is_some_and(|(start, _, _)| {
+                        start.tracked_file_backups == record.tracked_file_backups
+                    });
+                if !unchanged {
+                    let line = if orch.uses_native_session_rows().await {
+                        let mut line = session::file_history::cli_snapshot_line_json(
+                            &record,
+                            &format!("{snapshot_at:.3}"),
+                        );
+                        if published {
+                            line["isSnapshotUpdate"] = true.into();
+                        }
+                        line
+                    } else {
+                        session::file_history::snapshot_line_json(&session_uuid, &record)
+                    };
+                    if let Err(error) = writer.append_file_history_snapshot(&line).await {
+                        orch.record_transcript_append_failure(
+                            &session_id.to_string(),
+                            "file_history_snapshot",
+                            &error,
+                        )
+                        .await;
+                        orch.ensure_transcript_rewrite_resolved()?;
+                    }
                 }
             }
         }
@@ -5637,7 +5671,7 @@ mod mod_response_accumulator_tests {
                 tools: Vec::new(),
                 available_tool_names: Some(Vec::new()),
                 skip_global_cache: false,
-                request_history: Some(vec![assignment.clone()]),
+                request_history: Arc::new(vec![assignment.clone()]),
                 reminders: super::super::PreparedReminders {
                     messages: vec![reminder.clone()],
                     engine_sources: Default::default(),
@@ -5655,7 +5689,7 @@ mod mod_response_accumulator_tests {
         crate::server_fallback::scope_query(async {
             let published = captured.publish();
             assert_eq!(published.policy, policy);
-            assert_eq!(published.request_history, Some(vec![assignment]));
+            assert_eq!(*published.request_history, vec![assignment]);
             assert_eq!(published.reminders.messages, vec![reminder]);
             assert_eq!(
                 crate::server_fallback::refusal_text_snapshot("claude-sonnet-5-5"),
