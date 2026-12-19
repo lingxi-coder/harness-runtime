@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use lingxi_webrtc_core::{IceConfig, IceServer, RtcSession, SessionConfig};
+use lingxi_webrtc_core::{IceConfig, IceServer, RtcSession, SessionConfig, VideoSource};
 use rtc::shared::marshal::Unmarshal;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -79,6 +79,7 @@ async fn offer(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<O
                 let _ = peer.set_video_suppressed(false);
                 let sources = peer.remote_video_sources().await.unwrap_or_default();
                 let mut video = HashMap::<u32, media_echo::VideoAssembly>::new();
+                let mut received_screen_frames = 0u64;
                 let mut tick = tokio::time::interval(Duration::from_millis(5));
                 let mut activity = std::time::Instant::now();
                 let mut speaker = speaker_fixture::Playback::default();
@@ -123,6 +124,16 @@ async fn offer(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<O
                             if let Some((frame, duration)) =
                                 video.entry(rtp.header.ssrc).or_default().push(rtp)
                             {
+                                if source == VideoSource::Screen {
+                                    received_screen_frames += 1;
+                                    if received_screen_frames == 1
+                                        || received_screen_frames.is_multiple_of(30)
+                                    {
+                                        eprintln!(
+                                            "fixture peer {id}: received_screen_frames={received_screen_frames}"
+                                        );
+                                    }
+                                }
                                 failed |= peer.send_video(source, frame, duration).await.is_err();
                             }
                             activity = std::time::Instant::now();
@@ -230,7 +241,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/answer", post(answer))
         .layer(DefaultBodyLimit::max(70 * 1024))
         .with_state(app);
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    let listen: std::net::SocketAddr = std::env::var("LINGXI_SIGNALING_LISTEN_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8080".into())
+        .parse()?;
+    let listener = tokio::net::TcpListener::bind(listen).await?;
     axum::serve(listener, router).await?;
     Ok(())
 }
