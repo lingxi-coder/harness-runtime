@@ -2109,9 +2109,8 @@ pub fn reasoning_control_spec_for_model(
                 // explicit Disabled selection must stay off this row even
                 // though its siblings can be turned off.
                 // These GPT-6 Sol and Astra releases support low through max.
-                "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" => {
-                    (vec!["low", "medium", "high", "xhigh", "max"], false)
-                }
+                "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                | "gpt-6.3-astra" => (vec!["low", "medium", "high", "xhigh", "max"], false),
                 "gpt-5.1"
                 | "gpt-5.2"
                 | "gpt-5.3-codex-spark"
@@ -2197,10 +2196,16 @@ pub fn reasoning_control_spec_for_model(
             } else if model.starts_with("gemini-3")
                 || matches!(
                     model.as_str(),
-                    "gemini-4-hydrogen" | "gemini-4-carbon" | "gemini-4-argon"
+                    "gemini-helium"
+                        | "gemini-4-neon"
+                        | "gemini-4-hydrogen"
+                        | "gemini-4-carbon"
+                        | "gemini-4-argon"
                 )
             {
-                let levels: &[&str] = if model == "gemini-4-hydrogen" {
+                let levels: &[&str] = if model == "gemini-helium" {
+                    &["minimal", "low", "medium", "high", "xhigh"]
+                } else if matches!(model.as_str(), "gemini-4-hydrogen" | "gemini-4-neon") {
                     &["low", "medium", "high", "xhigh"]
                 } else if matches!(model.as_str(), "gemini-4-carbon" | "gemini-4-argon") {
                     &["low", "medium", "high"]
@@ -2399,7 +2404,8 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
         ),
         "openai" => matches!(
             request_model,
-            "gpt-6.2-astra"
+            "gpt-6.3-astra"
+                | "gpt-6.2-astra"
                 | "gpt-6.2-sol"
                 | "gpt-6-astra"
                 | "gpt-6.1-sol"
@@ -2411,7 +2417,8 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
         ),
         "openai-chatgpt" => matches!(
             request_model,
-            "gpt-6.2-astra"
+            "gpt-6.3-astra"
+                | "gpt-6.2-astra"
                 | "gpt-6.2-sol"
                 | "gpt-6-astra"
                 | "gpt-6.1-sol"
@@ -2426,7 +2433,9 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
         "kimi-code" => request_model == "k3",
         "gemini" => matches!(
             request_model,
-            "gemini-4-hydrogen"
+            "gemini-helium"
+                | "gemini-4-neon"
+                | "gemini-4-hydrogen"
                 | "gemini-4-carbon"
                 | "gemini-4-argon"
                 | "gemini-3.7-flash"

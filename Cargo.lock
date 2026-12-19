@@ -2927,12 +2927,12 @@ dependencies = [
 [[package]]
 name = "lingxi-exact-text"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 
 [[package]]
 name = "lingxi-hyper"
 version = "1.9.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -2951,7 +2951,7 @@ dependencies = [
 [[package]]
 name = "lingxi-hyper-rustls"
 version = "0.27.5"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 dependencies = [
  "futures-util",
  "http",
@@ -2968,7 +2968,7 @@ dependencies = [
 [[package]]
 name = "lingxi-hyper-util"
 version = "0.1.21"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2990,7 +2990,7 @@ dependencies = [
 [[package]]
 name = "lingxi-llm-client"
 version = "0.3.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3019,7 +3019,7 @@ dependencies = [
 [[package]]
 name = "lingxi-provider-reports"
 version = "0.1.0"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 dependencies = [
  "jiff",
  "serde",
@@ -3030,7 +3030,7 @@ dependencies = [
 [[package]]
 name = "lingxi-reqwest"
 version = "0.12.29"
-source = "git+https://github.com/lingxi-coder/llm-client.git?rev=52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af#52ca6aaf3acacd0b244f8f57d3575aaa8c56d4af"
+source = "git+https://github.com/lingxi-coder/llm-client.git?rev=618f11dc6f3fa41855ec76e197a89b35baf005fe#618f11dc6f3fa41855ec76e197a89b35baf005fe"
 dependencies = [
  "base64 0.22.1",
  "bytes",
