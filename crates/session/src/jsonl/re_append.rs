@@ -90,6 +90,8 @@ pub struct SessionMetadataState {
     pub title: Option<Utf16JsonProjection>,
     /// `currentSessionAiTitle` → `{type:"ai-title",aiTitle,sessionId}`.
     pub ai_title: Option<String>,
+    /// The shape itself stays in the journal. Never re-append it as a label.
+    pub last_request_shape: Option<String>,
     /// `currentSessionTag` → `{type:"tag",tag,sessionId}`.
     pub tag: Option<String>,
     /// `currentSessionRelocatedCwd` → `{type:"relocated",relocatedCwd,sessionId}`.
@@ -896,6 +898,7 @@ mod tests {
         let mut state = SessionMetadataState {
             title: Some("My Title".into()),
             ai_title: Some("AI Title".into()),
+            last_request_shape: None,
             tag: Some("blue".into()),
             relocated_cwd: Some("/new/cwd".into()),
             last_prompt: Some("hello".into()),

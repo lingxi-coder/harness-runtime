@@ -1506,6 +1506,25 @@ fn catalog_cache() -> &'static Mutex<CatalogCache> {
     CACHE.get_or_init(|| Mutex::new(CatalogCache::default()))
 }
 
+tokio::task_local! {
+    static SDK_DISCOVERY: ();
+}
+
+/// Resolve a print/SDK catalog without changing the process environment or
+/// exposing SDK-only rows to concurrent interactive pickers. The resolved
+/// value is part of the catalog cache key and is passed to worker tasks.
+pub async fn with_sdk_discovery<F: std::future::Future>(catalog: F) -> F::Output {
+    SDK_DISCOVERY.scope((), catalog).await
+}
+
+fn sdk_entrypoint() -> bool {
+    SDK_DISCOVERY.try_with(|_| ()).is_ok()
+        || matches!(
+            std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
+            Ok("sdk-cli" | "sdk-ts" | "sdk-py")
+        )
+}
+
 async fn collect_dir(
     dir: &Path,
     only_session: Option<Uuid>,
@@ -1525,11 +1544,7 @@ async fn collect_dir(
         }
     };
 
-    // Process-constant: SDK runtimes do not hide SDK/loop sessions from the picker.
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
 
     while let Some(entry) = entries
         .next_entry()
@@ -1684,10 +1699,7 @@ async fn collect_cwd_aliases(
     candidates: &mut Vec<CatalogCandidate>,
     only_session: Option<Uuid>,
 ) {
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
     let admitted_paths: HashSet<PathBuf> = candidates
         .iter()
         .map(|candidate| candidate.path.clone())
@@ -2985,10 +2997,7 @@ async fn describe_session_source_inner<F: FnOnce()>(
             cache_revision: None,
             alias_capture: None,
         };
-        let current_is_sdk_entrypoint = matches!(
-            std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-            Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-        );
+        let current_is_sdk_entrypoint = sdk_entrypoint();
         let mut skipped = 0;
         let mut scoped_cwd = scoped_cwd_from_source(&content);
         let row = enrich_candidate_from_loaded(
@@ -3057,10 +3066,7 @@ pub async fn find_session_exact_raw_with_diagnostics(
         cache_revision: None,
         alias_capture: None,
     };
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
     let mut skipped_files = 0;
     let sessions = enrich_candidates(
         vec![candidate],
@@ -3208,10 +3214,7 @@ async fn list_recent_sessions_inner_with_diagnostics(
     } else {
         deduplicate_catalog_candidates(candidates)
     };
-    let current_is_sdk_entrypoint = matches!(
-        std::env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
-        Ok("sdk-cli" | "sdk-ts" | "sdk-py")
-    );
+    let current_is_sdk_entrypoint = sdk_entrypoint();
     let mut rows = enrich_candidates(
         candidates,
         fs,
@@ -7766,6 +7769,48 @@ mod tests {
         .expect("list");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].uuid, main);
+    }
+
+    #[tokio::test]
+    async fn print_discovery_is_scoped_and_does_not_poison_the_picker_cache() {
+        let (temp, home, cwd, dir) = setup();
+        let id = write_session(&dir, &cwd, "print", SystemTime::now(), false, None);
+        let path = dir.join(format!("{id}.jsonl"));
+        let mut rows = String::new();
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            if row["type"] == "user" {
+                row["entrypoint"] = json!("sdk-cli");
+            }
+            rows.push_str(&row.to_string());
+            rows.push('\n');
+        }
+        assert!(rows.contains("sdk-cli"));
+        std::fs::write(&path, rows).unwrap();
+        let fs = make_fs(temp.path());
+        let list = || {
+            list_recent_sessions_in_scope_with_mode(
+                &home,
+                &cwd,
+                SessionDiscoveryScope::Current,
+                1,
+                fs.clone(),
+                Some(SessionMode::Code),
+            )
+        };
+        let default_is_sdk = sdk_entrypoint();
+        let (headless, picker) = tokio::join!(with_sdk_discovery(list()), list());
+        assert_eq!(headless.unwrap().sessions[0].uuid, id);
+        assert_eq!(sdk_entrypoint(), default_is_sdk);
+        if !default_is_sdk {
+            for result in [picker, list().await] {
+                match result {
+                    Ok(catalog) => assert!(catalog.sessions.is_empty()),
+                    Err(LoaderError::EmptyDirectory) => {}
+                    Err(error) => panic!("unexpected catalog error: {error}"),
+                }
+            }
+        }
     }
 
     #[tokio::test]

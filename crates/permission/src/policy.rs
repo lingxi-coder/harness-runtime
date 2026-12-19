@@ -2903,6 +2903,25 @@ impl PermissionPolicy {
                             RulePatternMatch::NoMatch
                         }
                     }) {
+                        // Read inside an allowed working directory already has mode
+                        // permission. A scoped CLI grant adds no authority there.
+                        // Keep whole-tool grants and out-of-tree grants attributed
+                        // to their rules. This only labels an existing allow.
+                        if tool_name == "Read"
+                            && rule.source == PermissionRuleSource::CliArg
+                            && rule.value.rule_content.is_some()
+                            && self.roots.as_ref().is_some_and(|roots| {
+                                input_path_for_tool(tool_name, input, roots).is_some_and(|path| {
+                                    path_in_allowed_working_path(
+                                        Path::new(path.as_ref()),
+                                        &self.all_working_dirs(roots),
+                                        roots,
+                                    )
+                                })
+                            })
+                        {
+                            return allow_with_mode(mode);
+                        }
                         return allow_with_rule(rule);
                     }
                 }

@@ -34,6 +34,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use serde_json::json;
 use serde_json::Value;
 
@@ -339,8 +340,7 @@ impl QueuedCommands {
     }
 }
 
-/// Build the `command_lifecycle` data frame — byte-shape of the binary's
-/// `Kkm` wrapper: `{type,command_uuid,state,uuid,session_id}` in that order
+/// Build the `command_lifecycle` frame in 2.1.348 SDK order
 /// (`uuid` is a fresh frame id, `command_uuid` names the tracked message).
 #[must_use]
 pub fn build_command_lifecycle_frame(command_uuid: &str, state: &str, session_id: &str) -> Value {
@@ -350,7 +350,84 @@ pub fn build_command_lifecycle_frame(command_uuid: &str, state: &str, session_id
         "state": state,
         "uuid": uuid::Uuid::new_v4().to_string(),
         "session_id": session_id,
+        "written_at": format!("{:.3}", jiff::Timestamp::now()),
     })
+}
+
+fn queue_timestamp() -> String {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+fn enqueue_record(
+    session_id: &str,
+    timestamp: &str,
+    content: Option<&Utf16JsonProjection>,
+) -> Utf16JsonProjection {
+    let mut record = Utf16JsonProjection::plain(json!({
+        "type": "queue-operation",
+        "operation": "enqueue",
+        "timestamp": timestamp,
+        "sessionId": session_id,
+    }));
+    // Block arrays stay on the turn for execution and replay. The queue
+    // journal carries only scalar text, including its exact UTF-16 units.
+    if let Some(text) = content.filter(|value| value.string_at("").is_some()) {
+        record
+            .set_field("content", text.clone())
+            .expect("queue operation is an object");
+    }
+    record
+}
+
+fn dequeue_record(session_id: &str) -> Utf16JsonProjection {
+    Utf16JsonProjection::plain(json!({
+        "type": "queue-operation",
+        "operation": "dequeue",
+        "timestamp": queue_timestamp(),
+        "sessionId": session_id,
+    }))
+}
+
+/// A positional print prompt bypasses the SDK stdin router and goes
+/// straight from admission to dispatch. Reuse its transcript format without
+/// installing a second queue or inventing delivery and lifecycle IDs.
+pub(super) async fn record_print_dispatch(
+    argv: &super::config::HeadlessOptions,
+    runtime: &super::HeadlessRuntime,
+    prompt: &str,
+) -> Result<(), String> {
+    if !argv.explicit_print
+        || runtime.services.is_remote_control_transport()
+        || runtime.services.redacts_persisted_content()
+    {
+        return Ok(());
+    }
+    let Some(writer) = runtime.orchestrator.session_transcript_writer() else {
+        return Ok(());
+    };
+    let session_id = runtime
+        .orchestrator
+        .session()
+        .lock()
+        .await
+        .session_id
+        .as_uuid()
+        .to_string();
+    let content = argv
+        .prompt_images
+        .is_empty()
+        .then(|| Utf16JsonProjection::from(prompt));
+    let enqueue = enqueue_record(&session_id, &queue_timestamp(), content.as_ref());
+    writer
+        .append_queue_operation(&enqueue)
+        .await
+        .map_err(|error| error.to_string())?;
+    writer
+        .append_queue_operation(&dequeue_record(&session_id))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The registry plus the outbound frame queue + session id — everything a
@@ -373,9 +450,7 @@ impl QueueLifecycle {
     pub fn input_delivery(&self) -> orchestrator::prompt::mid_turn_input::MidTurnInputDelivery {
         orchestrator::prompt::mid_turn_input::MidTurnInputDelivery {
             delivery_id: uuid::Uuid::new_v4().to_string(),
-            timestamp: jiff::Timestamp::now()
-                .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-                .to_string(),
+            timestamp: queue_timestamp(),
             reference_version: super::CLAUDE_CODE_REFERENCE_VERSION.into(),
         }
     }
@@ -458,15 +533,11 @@ impl QueueLifecycle {
         let Some(delivery) = &turn.queue_delivery else {
             return;
         };
-        let mut record =
-            lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(&json!({
-                "type":"queue-operation","operation":"enqueue","timestamp":delivery.timestamp,
-                "sessionId":self.session_id,"content":null
-            }))
-            .expect("queue operation frame is valid JSON");
-        record
-            .replace_pointer_projection("/content", turn.content_projection.clone())
-            .expect("validated queued content");
+        let record = enqueue_record(
+            &self.session_id,
+            &delivery.timestamp,
+            Some(&turn.content_projection),
+        );
         self.journal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -483,10 +554,7 @@ impl QueueLifecycle {
         {
             return;
         }
-        let record = lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(&json!({
-            "type":"queue-operation","operation":"dequeue",
-            "timestamp":jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),"sessionId":self.session_id
-        })).expect("queue operation frame is valid JSON");
+        let record = dequeue_record(&self.session_id);
         self.journal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -523,6 +591,42 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn enqueue_serializes_only_scalar_text_and_preserves_replay_blocks() {
+        use crate::headless::stream_json_input::{process_line, FrameAction};
+
+        let stream = super::super::stream_json::StreamJsonStream::new_placeholder(
+            super::super::io::Output::new(tokio::io::sink()),
+        );
+        let lifecycle = QueueLifecycle::new(stream.outbound_tx(), "session".into());
+        for (content, expected) in [
+            (
+                r#""a\ud800""#,
+                r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-16T01:02:03.004Z","sessionId":"session","content":"a\ud800"}"#,
+            ),
+            (
+                r#"[{"type":"text","text":"a\ud800"}]"#,
+                r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-16T01:02:03.004Z","sessionId":"session"}"#,
+            ),
+        ] {
+            let line =
+                format!(r#"{{"type":"user","message":{{"role":"user","content":{content}}}}}"#);
+            let FrameAction::UserTurn(mut turn) =
+                process_line(&line, &mut HashSet::new(), &mut |_| {}).unwrap()
+            else {
+                panic!("expected a queued user turn");
+            };
+            let mut delivery = lifecycle.input_delivery();
+            delivery.timestamp = "2026-12-16T01:02:03.004Z".into();
+            turn.queue_delivery = Some(delivery);
+            lifecycle.record_enqueued(&turn);
+            let record = lifecycle.journal.lock().unwrap().pop_front().unwrap();
+            assert_eq!(record.to_json_string().unwrap(), expected);
+            assert_eq!(turn.content_projection.to_json_string().unwrap(), content);
+            assert_eq!(turn.frame_projection.to_json_string().unwrap(), line);
+        }
+    }
+
+    #[tokio::test]
     async fn disabled_persistence_discards_prebuild_journal_and_stays_a_noop() {
         let stream = super::super::stream_json::StreamJsonStream::new_placeholder(
             super::super::io::Output::new(tokio::io::sink()),
@@ -551,8 +655,15 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            vec!["type", "command_uuid", "state", "uuid", "session_id"],
-            "Kkm key order: type,command_uuid,state,uuid,session_id"
+            vec![
+                "type",
+                "command_uuid",
+                "state",
+                "uuid",
+                "session_id",
+                "written_at"
+            ],
+            "SDK lifecycle field order"
         );
         assert_eq!(frame["type"], "command_lifecycle");
         assert_eq!(frame["command_uuid"], "cmd-1");

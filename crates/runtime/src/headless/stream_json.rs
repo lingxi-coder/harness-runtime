@@ -1618,6 +1618,13 @@ impl StreamJsonStream {
         self.enqueue_line(line, is_stream_event);
     }
 
+    fn enqueue_compact_event(&self, mut frame: Value) {
+        if self.output_mode == StreamJsonOutputMode::Ndjson {
+            frame["written_at"] = json!(format!("{:.3}", jiff::Timestamp::now()));
+        }
+        self.enqueue(&frame);
+    }
+
     fn enqueue_projected(&self, frame: &Utf16JsonProjection) {
         let is_stream_event = frame.string_at("/type") == Some("stream_event");
         match serialize_projected_ndjson_line(frame) {
@@ -2434,6 +2441,18 @@ impl StreamJsonStream {
         verbose: bool,
         replay_user_messages: bool,
     ) {
+        let command = compact_command(instructions, command_uuid, command_timestamp, verbose);
+        self.emit_prepared_compact_command(&command, command_uuid, failure, replay_user_messages)
+            .await;
+    }
+
+    pub(super) async fn emit_prepared_compact_command(
+        &self,
+        command: &orchestrator::native_user_message_source::CompactCommand,
+        command_uuid: &str,
+        failure: Option<(&str, bool)>,
+        replay_user_messages: bool,
+    ) {
         if self.suppress_frames {
             return;
         }
@@ -2449,28 +2468,22 @@ impl StreamJsonStream {
                 is_error,
             ));
         } else {
-            let display = if verbose {
-                "Compacted "
-            } else {
-                "Compacted (ctrl+o to see full summary)"
-            };
-            self.enqueue(&Self::build_compact_user_frame(
+            let mut frame = Self::build_compact_user_frame(
                 &session_id,
-                &uuid::Uuid::new_v4().to_string(),
-                &timestamp,
-                &format!("<local-command-stdout>{display}</local-command-stdout>"),
+                &command.output_id.to_string(),
+                &command.output_timestamp,
+                &command.output,
                 false,
-            ));
+            );
+            frame["local_command_run"] = json!({"command":"compact","args":""});
+            self.enqueue(&frame);
         }
         if replay_user_messages {
-            let markup = format!(
-                "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>{instructions}</command-args>"
-            );
             self.enqueue(&Self::build_compact_user_frame(
                 &session_id,
                 command_uuid,
-                command_timestamp,
-                &markup,
+                &command.timestamp,
+                &command.markup,
                 false,
             ));
         }
@@ -2536,7 +2549,7 @@ impl StreamJsonStream {
             )
             .await;
         let mut result = serde_json::Map::new();
-        // 2.1.261's no-model-turn local-command result has its own envelope.
+        // Local commands return a zero-turn envelope with the current queue position.
         result.insert("is_error".into(), json!(false));
         result.insert("duration_api_ms".into(), json!(0));
         result.insert("num_turns".into(), json!(0));
@@ -2553,7 +2566,7 @@ impl StreamJsonStream {
         if let Some(reason) = params.fast_mode_disabled_reason {
             result.insert("fast_mode_disabled_reason".into(), json!(reason));
         }
-        if matches!(command, LocalCommandResult::Goal { .. }) {
+        {
             let stats = frame.get("subagent_stats").cloned().unwrap_or_else(|| {
                 let owner = lingxi_core::host::agent_statistics::AgentSessionStatistics::default();
                 json!(owner.snapshot())
@@ -2569,26 +2582,32 @@ impl StreamJsonStream {
             "result".into(),
             json!(display.string_at("").unwrap_or_default()),
         );
-        if matches!(command, LocalCommandResult::Goal { available: true }) {
-            result.insert("local_command".into(), json!("goal"));
+        match command {
+            LocalCommandResult::Compact => {
+                self.append_result_request_marker_fields(
+                    &mut result,
+                    &["user_message_uuid", "user_message_uuids"],
+                );
+                result.insert("local_command".into(), json!("compact"));
+            }
+            LocalCommandResult::Goal { available: true } => {
+                result.insert("local_command".into(), json!("goal"));
+            }
+            LocalCommandResult::Goal { available: false } => {}
         }
         result.insert("type".into(), json!("result"));
         result.insert("duration_ms".into(), json!(duration_ms));
         result.insert("uuid".into(), frame["uuid"].clone());
-        if matches!(command, LocalCommandResult::Goal { .. }) {
+        result.insert(
+            "queued_turn_count".into(),
+            frame["queued_turn_count"].clone(),
+        );
+        result.insert("result_index".into(), frame["result_index"].clone());
+        if self.output_mode == StreamJsonOutputMode::Ndjson {
             result.insert(
-                "queued_turn_count".into(),
-                frame["queued_turn_count"].clone(),
+                "written_at".into(),
+                json!(format!("{:.3}", jiff::Timestamp::now())),
             );
-            result.insert("result_index".into(), frame["result_index"].clone());
-            if self.output_mode == StreamJsonOutputMode::Ndjson {
-                result.insert(
-                    "written_at".into(),
-                    json!(format!("{:.3}", jiff::Timestamp::now())),
-                );
-            }
-        } else {
-            result.insert("queued_turn_count".into(), json!(0));
         }
         self.enqueue_result_frame(&Value::Object(result), Some(display))
             .await;
@@ -2676,8 +2695,9 @@ impl StreamJsonStream {
         let wire_result = if denial_kind.is_some() && result.get_property("error").is_some() {
             let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
             units.extend(
-                model_text
-                    .string_units("")
+                result
+                    .string_units("/error")
+                    .or_else(|| model_text.string_units(""))
                     .expect("tool-result text is a string"),
             );
             Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
@@ -4093,7 +4113,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue(&Self::build_compact_status_frame(
+        self.enqueue_compact_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             None,
@@ -4112,7 +4132,7 @@ impl OutputStream for StreamJsonStream {
             self.emit_init().await;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue(&Self::build_compact_boundary_frame(
+        self.enqueue_compact_event(Self::build_compact_boundary_frame(
             &session_id,
             boundary_uuid,
             metadata,
@@ -4124,7 +4144,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue(&Self::build_compact_status_frame(
+        self.enqueue_compact_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             Some(error),
@@ -4556,7 +4576,7 @@ impl OutputStream for StreamJsonStream {
     async fn emit_tool_result_with_metadata(
         &self,
         id: &lingxi_core::types::ToolUseId,
-        _tool: &str,
+        tool: &str,
         model_text: &Utf16JsonProjection,
         result: &Utf16JsonProjection,
         mcp_meta: Option<&Utf16JsonProjection>,
@@ -4609,9 +4629,26 @@ impl OutputStream for StreamJsonStream {
         }
         if let Some(decision) = grant.or(metadata.permission_decision.as_ref()) {
             let meta = (|| {
+                if tool == "Read"
+                    && decision.string_at("/decision") == Some("accept")
+                    && denial_kind.is_none()
+                    && !result.contains_property("error")
+                {
+                    let mut block = frame.subprojection("/message/content/0")?;
+                    block.remove_field("is_error")?;
+                    frame.replace_pointer_projection("/message/content/0", block)?;
+                }
                 let mut entry = frame
                     .subprojection("/tool_result_meta/0")
                     .unwrap_or_else(|_| project_json_value(&json!({"id":id.as_str()})));
+                if tool == "Read"
+                    && decision.string_at("/decision") == Some("reject")
+                    && decision.string_at("/reason_type") == Some("rule")
+                    && denial_kind == Some("permission-rule")
+                {
+                    entry.remove_field("non_execution_kind")?;
+                    entry.set_field("refused_by", "rule".into())?;
+                }
                 entry.set_field("permission_decision", decision.clone())?;
                 frame.set_field("tool_result_meta", Utf16JsonProjection::array(vec![entry])?)
             })();
@@ -6548,6 +6585,10 @@ mod tests {
             total_usd: 0.2,
             ..Default::default()
         };
+        let command: Utf16JsonProjection = "incoming-command".into();
+        stream
+            .begin_request_markers(Some(command.clone()), vec![command], false)
+            .unwrap();
         stream.emit_compact_command_result(&cost, 123, None).await;
         let OutboundMsg::Line(line) = receiver.try_recv().unwrap() else {
             panic!("result frame");
@@ -6556,6 +6597,15 @@ mod tests {
         assert_eq!(frame["subtype"], "success");
         assert_eq!(frame["is_error"], false);
         assert_eq!(frame["result"], "");
+        assert_eq!(frame["local_command"], "compact");
+        assert_eq!(frame["user_message_uuid"], "incoming-command");
+        assert_eq!(frame["user_message_uuids"], json!(["incoming-command"]));
+        assert_eq!(frame["result_index"], 0);
+        assert!(frame["written_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .is_ok());
         assert_eq!(frame["duration_ms"], 123);
         assert_eq!(frame["duration_api_ms"], 0);
         assert_eq!(frame["num_turns"], 0);
@@ -6813,6 +6863,9 @@ mod tests {
             assert_eq!(frames[1]["compact_result"], "success");
             assert_eq!(frames[2]["subtype"], "compact_boundary");
             assert_eq!(frames[2]["uuid"], "persisted-boundary");
+            assert!(frames.iter().all(|frame| frame["written_at"]
+                .as_str()
+                .is_some_and(|time| time.parse::<jiff::Timestamp>().is_ok())));
         }
     }
 
@@ -10414,5 +10467,26 @@ mod provider_account_routing_tests {
             )
             .await;
         assert!(next.get("provider_account_routing").is_none());
+    }
+}
+
+pub(super) fn compact_command(
+    instructions: &str,
+    command_uuid: &str,
+    timestamp: &str,
+    verbose: bool,
+) -> orchestrator::native_user_message_source::CompactCommand {
+    let display = if verbose {
+        "Compacted "
+    } else {
+        "Compacted (ctrl+o to see full summary)"
+    };
+    orchestrator::native_user_message_source::CompactCommand {
+        id: uuid::Uuid::parse_str(command_uuid).unwrap_or_else(|_| uuid::Uuid::new_v4()),
+        timestamp: timestamp.into(),
+        markup: format!("<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>{instructions}</command-args>"),
+        output_id: uuid::Uuid::new_v4(),
+        output_timestamp: format!("{:.3}", jiff::Timestamp::now()),
+        output: format!("<local-command-stdout>{display}</local-command-stdout>"),
     }
 }

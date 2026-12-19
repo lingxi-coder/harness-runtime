@@ -208,6 +208,28 @@ mod persistence_boundary_regression_tests;
 #[path = "tests/post_compact_file_authority_tests.rs"]
 mod post_compact_file_authority_tests;
 
+/// Preserve the host provenance prompt for skill activations, injected
+/// context, tool output, summaries and other non-conversational rows.
+fn bare_sdk_text_history(messages: &[ConversationMessage]) -> bool {
+    use lingxi_core::types::ContentBlock;
+    messages.iter().all(|message| match message {
+        ConversationMessage::User {
+            content,
+            is_meta: false,
+            is_compact_summary: false,
+            origin: None,
+            ..
+        }
+        | ConversationMessage::Assistant { content, .. } => content.iter().all(|block| {
+            matches!(
+                block,
+                ContentBlock::Text { .. } | ContentBlock::TextJsUtf16 { .. }
+            )
+        }),
+        _ => false,
+    })
+}
+
 fn compact_source_object(fields: Vec<(String, CompactSource)>) -> CompactSource {
     CompactSource::object(fields).expect("compact event fields form a JSON object")
 }
@@ -2138,6 +2160,17 @@ impl ConversationOrchestrator {
         custom_instructions: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<lingxi_core::host::CompactionSummary, lingxi_core::host::HandleError> {
+        self.force_compact_with_command(custom_instructions, cancel, None)
+            .await
+    }
+
+    /// Record successful SDK commands while the same manual turn owns history.
+    pub async fn force_compact_with_command(
+        &self,
+        custom_instructions: Option<&CompactSource>,
+        cancel: tokio_util::sync::CancellationToken,
+        command: Option<&mut crate::native_user_message_source::CompactCommand>,
+    ) -> Result<lingxi_core::host::CompactionSummary, lingxi_core::host::HandleError> {
         self.cancel_idle_compaction();
         let Some(compactor) = self.compaction_runtime.compaction.clone() else {
             return Err(lingxi_core::host::HandleError::ActionFailed(
@@ -2270,6 +2303,8 @@ impl ConversationOrchestrator {
             let compact_for_core = compactor.clone();
             let cancel_for_core = cancel.clone();
             let usage_metadata = self.session.lock().await.native_request_history.clone();
+            let sdk_manual =
+                command.is_some() && self.config.bare && self.uses_native_session_rows().await;
             let core: SessionCompactCore =
                 std::sync::Arc::new(move |source_messages, instructions| {
                     let compactor = compact_for_core.clone();
@@ -2278,6 +2313,8 @@ impl ConversationOrchestrator {
                     let safety_observer = safety_observer.clone();
                     let tokens_before =
                         context_usage::live_context_tokens(&source_messages, &usage_metadata);
+                    let scalar = (sdk_manual && bare_sdk_text_history(&source_messages))
+                        .then(|| usage_metadata.scalar_user_content_ids.clone());
                     Box::pin(lingxi_core::host::model_safety::bind_model_safety(
                         safety_observer,
                         async move {
@@ -2290,10 +2327,13 @@ impl ConversationOrchestrator {
                                         "Compaction canceled.".into(),
                                     ));
                                 }
-                                result = compactor.process_forced(
-                                    source_messages.clone(),
-                                    instructions.as_ref(),
-                                    Some(Self::new_compaction_api_budget()),
+                                result = sidequery::provider_side_query::with_sdk_manual_sources(
+                                    scalar,
+                                    compactor.process_forced(
+                                        source_messages.clone(),
+                                        instructions.as_ref(),
+                                        Some(Self::new_compaction_api_budget()),
+                                    ),
                                 ) => result.map_err(|error| {
                                     hooks::mods::ModError::Native(Self::summarize_error(error))
                                 })?,
@@ -2379,6 +2419,12 @@ impl ConversationOrchestrator {
                 ));
             };
 
+            if let Some(command) = command {
+                command.output_timestamp = format!("{:.3}", jiff::Timestamp::now());
+                if self.uses_native_session_rows().await {
+                    self.persist_sdk_compact_command(command).await;
+                }
+            }
             Ok(summary_out)
         }
         .await;
@@ -3494,6 +3540,21 @@ impl ConversationOrchestrator {
             Some(previous_dropped.saturating_add(dropped_this_pass));
         let pre_boundary_last_uuid = self.transcript.last_jsonl_uuid.lock().await.clone();
         metadata.logical_parent_uuid = pre_boundary_last_uuid.clone();
+        let sdk_manual = !native_exact_preserved
+            && matches!(trigger, compaction::CompactTrigger::Manual)
+            && matches!(placement, SummaryPlacement::BeforeKept)
+            && selector_metadata.is_none()
+            && self.uses_native_session_rows().await;
+        if sdk_manual {
+            if let Some(leaf) = pre_boundary_last_uuid.as_deref() {
+                self.checkpoint_cli_prompt(leaf).await;
+            }
+            self.prompt_runtime
+                .sdk_position
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .link_preserved_rows(&mut metadata);
+        }
 
         let messages_after = u32::try_from(history_after.len()).unwrap_or(u32::MAX);
         let bytes_after: u64 = history_after
@@ -3619,6 +3680,11 @@ impl ConversationOrchestrator {
                 .map(ConversationMessage::id)
                 .collect::<std::collections::HashSet<_>>();
             drop(s);
+            self.prompt_runtime
+                .sdk_position
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain_messages(&retained_ids);
             let mut context = self.prompt_runtime.instruction_context.lock().await;
             if let Some(context) = context.as_mut() {
                 let mut retained_paths = context
@@ -3727,8 +3793,11 @@ impl ConversationOrchestrator {
             self.persist_messages_to_jsonl_batch(&result.messages.iter().collect::<Vec<_>>(), true)
                 .await;
         }
+        // SDK manual compaction leaves the physical cursor at the summary.
+        // The loader splices the retained rows before its newly appended children.
         if tail_preserved
             && !native_exact_preserved
+            && !sdk_manual
             && matches!(placement, SummaryPlacement::BeforeKept)
         {
             if let Some(tail_last) = pre_boundary_last_uuid {
@@ -4986,6 +5055,30 @@ impl ConversationOrchestrator {
             ConversationMessage::System { content, .. } => content.clone(),
             _ => CompactSource::from(compaction::BOUNDARY_CONTENT),
         };
+        let native = self.uses_native_session_rows().await;
+        if native && !exact_native {
+            // The local compactor has no pre-compact organizations. Keep
+            // measured token counts and the original retention identities.
+            let mut ordered = compact_metadata
+                .pick_object_fields(&["trigger", "preTokens"])
+                .expect("compact metadata");
+            ordered
+                .set_field(
+                    "preCompactOrganizationsCoverStart",
+                    CompactSource::plain(serde_json::json!(false)),
+                )
+                .expect("compact metadata");
+            let retained = compact_metadata
+                .pick_object_fields(&["durationMs", "preservedSegment", "preservedMessages"])
+                .expect("compact metadata");
+            ordered
+                .merge_object_projection(&retained)
+                .expect("retained segment");
+            ordered
+                .merge_object_projection(&compact_metadata)
+                .expect("compact metadata");
+            compact_metadata = ordered;
+        }
         let extra = compact_source_object(vec![
             (
                 "subtype".to_string(),
@@ -4996,7 +5089,7 @@ impl ConversationOrchestrator {
             ("compactMetadata".to_string(), compact_metadata),
         ]);
 
-        let jmsg = session::JsonlMessage {
+        let mut jmsg = session::JsonlMessage {
             message_type: "system".to_string(),
             uuid: marker.id().as_uuid().to_string(),
             parent_uuid: None,
@@ -5026,6 +5119,18 @@ impl ConversationOrchestrator {
             origin_projection: None,
             turn_origin_projection: None,
         };
+        if native {
+            self.stamp_session_identity(&mut jmsg);
+            jmsg.extra
+                .set_field("isMeta", CompactSource::plain(serde_json::json!(false)))
+                .expect("compact envelope");
+            jmsg.slug = self
+                .config
+                .plan_files
+                .as_ref()
+                .and_then(|files| files.identity())
+                .map(|identity| identity.slug);
+        }
         let uuid_for_chain = jmsg.uuid.clone();
         let (persisted, notices) = self
             .with_deferred_storage_notifications(async {

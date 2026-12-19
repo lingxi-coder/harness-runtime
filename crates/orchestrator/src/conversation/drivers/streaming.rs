@@ -1745,7 +1745,10 @@ impl StreamingTurnDriver<'_> {
                 crate::config::sanitize_query_source(&orch.config.query_source).to_owned(),
                 first_output_observation.take().flatten(),
                 retry_scope.clone(),
-                orch.model_runtime.prompt_cache_capture.clone(),
+                orch.model_runtime
+                    .prompt_cache_capture
+                    .clone()
+                    .with_session_record(orch.record_cli_requests()),
                 orch.main_context_usage_estimator().await,
                 orch.turn_request_dispatch_observer(),
                 native_anthropic_request_context.clone(),
@@ -5288,6 +5291,14 @@ impl StreamingTurnDriver<'_> {
                                 .await?;
                         } else {
                             orch.session.lock().await.history.push(message.clone());
+                            if index == primary && !input.is_meta && orch.config.interactive_session
+                            {
+                                orch.prompt_runtime
+                                    .sdk_position
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .checkpoint_prompt = Some(message.id());
+                            }
                             orch.persist_queued_message_to_jsonl(message, input).await;
                         }
                     }
@@ -5327,17 +5338,28 @@ impl StreamingTurnDriver<'_> {
             )
             .await?;
         }
-        // (/rewind) Snapshot the pre-turn file state IN MEMORY, keyed by this
-        // user message, so `track_edit` (fired by Edit/Write/NotebookEdit during
-        // the turn) records each file's pre-edit backup into it. The POPULATED
-        // record is persisted to the transcript at TURN END (see below) — NOT
-        // here: at turn start the backup map is empty (no edits yet), and
-        // persisting it now would leave disk-based restore (`rewind_from_disk`,
-        // which runs after the TUI unwinds and rebuilds the index from these
-        // lines) with nothing to restore.
+        // Use the interactive prompt's pre-edit snapshot if already created.
+        // All other paths create it here. Track edits against the same object
+        // until the populated backup map is published in the epilogue.
         let file_history_msg_id = (!transient_rewake).then(|| user_msg.id().as_uuid());
-        if let (Some(fh), Some(message_id)) = (&orch.file_history, file_history_msg_id) {
-            fh.make_snapshot(message_id).await;
+        let early_checkpoint = if orch.config.interactive_session && !transient_rewake {
+            orch.prompt_runtime
+                .sdk_position
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .checkpoint
+                .take()
+                .filter(|(record, _, _)| Some(record.message_id) == file_history_msg_id)
+        } else {
+            None
+        };
+        let snapshot_at = early_checkpoint
+            .as_ref()
+            .map_or_else(jiff::Timestamp::now, |(_, stamp, _)| *stamp);
+        if early_checkpoint.is_none() {
+            if let (Some(fh), Some(message_id)) = (&orch.file_history, file_history_msg_id) {
+                fh.make_snapshot(message_id).await;
+            }
         }
 
         // A completed DirectBash with response disabled, or an interrupted
@@ -5493,15 +5515,35 @@ impl StreamingTurnDriver<'_> {
             ) {
                 let session_id = orch.session.lock().await.session_id;
                 let session_uuid = session_id.as_uuid().to_string();
-                let line = session::file_history::snapshot_line_json(&session_uuid, &record);
-                if let Err(error) = writer.append_file_history_snapshot(&line).await {
-                    orch.record_transcript_append_failure(
-                        &session_id.to_string(),
-                        "file_history_snapshot",
-                        &error,
-                    )
-                    .await;
-                    orch.ensure_transcript_rewrite_resolved()?;
+                let published = early_checkpoint
+                    .as_ref()
+                    .is_some_and(|(_, _, written)| *written);
+                let unchanged = published
+                    && early_checkpoint.as_ref().is_some_and(|(start, _, _)| {
+                        start.tracked_file_backups == record.tracked_file_backups
+                    });
+                if !unchanged {
+                    let line = if orch.uses_native_session_rows().await {
+                        let mut line = session::file_history::cli_snapshot_line_json(
+                            &record,
+                            &format!("{snapshot_at:.3}"),
+                        );
+                        if published {
+                            line["isSnapshotUpdate"] = true.into();
+                        }
+                        line
+                    } else {
+                        session::file_history::snapshot_line_json(&session_uuid, &record)
+                    };
+                    if let Err(error) = writer.append_file_history_snapshot(&line).await {
+                        orch.record_transcript_append_failure(
+                            &session_id.to_string(),
+                            "file_history_snapshot",
+                            &error,
+                        )
+                        .await;
+                        orch.ensure_transcript_rewrite_resolved()?;
+                    }
                 }
             }
         }

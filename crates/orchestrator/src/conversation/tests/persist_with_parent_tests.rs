@@ -2728,6 +2728,7 @@ async fn stitched_stream_rows_keep_provider_identity_and_supersedes_order() {
     let tool_use_id = lingxi_core::types::ToolUseId::from("toolu_stitched");
     let mut rows = vec![
         crate::streaming_loop::CompletedAssistantRow {
+            session_block: None,
             per_turn_effort: None,
             stream_order: 4,
             row_id: text_row_id,
@@ -2752,6 +2753,7 @@ async fn stitched_stream_rows_keep_provider_identity_and_supersedes_order() {
             supersedes_row_ids: vec![old_text_id, old_metadata_id],
         },
         crate::streaming_loop::CompletedAssistantRow {
+            session_block: None,
             per_turn_effort: None,
             stream_order: 5,
             row_id: tool_row_id,
@@ -2864,6 +2866,7 @@ async fn terminal_stream_blocks_append_once_and_preserve_tool_parent_after_final
     let row_uuid = row_id.as_uuid().to_string();
     let parent_uuid = parent_id.as_uuid().to_string();
     let mut row = crate::streaming_loop::CompletedAssistantRow {
+        session_block: None,
         per_turn_effort: None,
         stream_order: 0,
         row_id,
@@ -2923,6 +2926,7 @@ async fn terminal_stream_blocks_append_once_and_preserve_tool_parent_after_final
     let tool_row_id = lingxi_core::types::MessageId::new();
     let tool_row_uuid = tool_row_id.as_uuid().to_string();
     let mut tool_row = crate::streaming_loop::CompletedAssistantRow {
+        session_block: None,
         per_turn_effort: None,
         stream_order: 1,
         row_id: tool_row_id,
@@ -3091,6 +3095,7 @@ async fn completed_row_mod_content_rewrite_preserves_response_envelope() {
     )
     .unwrap();
     let mut row = crate::streaming_loop::CompletedAssistantRow {
+        session_block: None,
         per_turn_effort: None,
         stream_order: 0,
         row_id,

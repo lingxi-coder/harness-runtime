@@ -436,6 +436,10 @@ impl ApiService {
         let mut request = LlmRequest::new(model);
         request.profile = profile.map(str::to_owned);
         request.execution.resolve_native_effort = true;
+        // Use the same selected endpoint as the main request. Custom
+        // profiles do not qualify merely by using the Messages protocol.
+        request.execution.native_anthropic_base_url_fingerprint =
+            self.native_anthropic_endpoint_fingerprint(model, profile);
         self.refresh_effort_settings(&mut request)?;
         self.client().effort_command_snapshot(&request)
     }

@@ -125,6 +125,31 @@ pub(super) fn mcp_staged_store_for_session(
     })
 }
 
+/// Select CLI request formatting without changing permission transport,
+/// model, provider, account selection or the interactive query source.
+pub fn configure_interactive_request_state(
+    config: &mut crate::desktop::DesktopConfig,
+    thinking_display: Option<String>,
+) {
+    let mut ua = llm_runtime::model::user_agent::UserAgentEnv::from_process_env();
+    ua.user_type = Some("external".into());
+    if ua.entrypoint.as_deref().is_none_or(str::is_empty) {
+        ua.entrypoint = Some("cli".into());
+    }
+    config.composition = Some(crate::desktop::DesktopSessionComposition::InteractiveCli);
+    config.user_agent_environment = Some(ua);
+    config.anthropic_compatible_version = Some(super::CLAUDE_CODE_REFERENCE_VERSION.into());
+    config.native_thinking_display = Some(
+        lingxi_llm_client::providers::anthropic::thinking_display::ThinkingDisplayPolicy {
+            explicit: thinking_display,
+            omit_default: false,
+        },
+    );
+    if let Some(metadata) = &mut config.anthropic_client_metadata {
+        metadata.runtime_version = "v26.12.1".into();
+    }
+}
+
 /// Freeze request identity and UA from this embedding's environment overlay.
 /// Native 2.1.293 fixes user type to `external` and normalizes print entrypoint
 /// to `sdk-cli`. Explicit other entrypoints and SDK/app suffixes are retained.

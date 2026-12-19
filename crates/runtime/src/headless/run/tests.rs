@@ -1418,6 +1418,73 @@ pub(super) async fn fixture_runtime(
 }
 
 #[tokio::test]
+async fn positional_print_dispatch_journals_one_pair_per_prompt_on_the_active_session() {
+    let root = tempfile::tempdir().unwrap();
+    let stream = Arc::new(StreamJsonStream::new_placeholder(Output::new(
+        tokio::io::sink(),
+    )));
+    let runtime = fixture_runtime(stream, root.path()).await;
+    let writer = runtime.orchestrator.session_transcript_writer().unwrap();
+    let session_id = runtime
+        .orchestrator
+        .session()
+        .lock()
+        .await
+        .session_id
+        .as_uuid()
+        .to_string();
+    let mut options = Argv {
+        explicit_print: false,
+        ..Default::default()
+    };
+    record_print_dispatch(&options, &runtime, "implicit")
+        .await
+        .unwrap();
+    options.explicit_print = true;
+    record_print_dispatch(&options, &runtime, "first\n第二")
+        .await
+        .unwrap();
+    options
+        .prompt_images
+        .push(lingxi_core::types::ImageSource::Url {
+            url: "https://example.invalid/image.png".into(),
+        });
+    record_print_dispatch(&options, &runtime, "blocks")
+        .await
+        .unwrap();
+
+    let transcript = std::fs::read_to_string(writer.active_path()).unwrap();
+    let records = transcript
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["type"] == "queue-operation")
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 4);
+    for (index, row) in records.iter().enumerate() {
+        let timestamp = row["timestamp"].as_str().unwrap();
+        assert_eq!(timestamp.len(), 24);
+        assert!(timestamp.ends_with('Z'));
+        let mut expected = json!({
+            "type": "queue-operation",
+            "operation": if index % 2 == 0 { "enqueue" } else { "dequeue" },
+            "timestamp": timestamp,
+            "sessionId": session_id,
+        });
+        if index == 0 {
+            expected["content"] = json!("first\n第二");
+        }
+        assert_eq!(row.to_string(), expected.to_string());
+    }
+    assert!(
+        runtime
+            .session_lifecycle
+            .shutdown_and_drain()
+            .await
+            .complete
+    );
+}
+
+#[tokio::test]
 async fn print_branch_boundary_tears_down_tasks_on_error_and_budget_exit() {
     use lingxi_core::host::task_registry::{TaskCreateInput, TaskRegistryHandle};
     let root = tempfile::tempdir().unwrap();

@@ -632,6 +632,12 @@ impl OrchestratorApiClient for ProviderApiAdapter {
         self.service.uses_headless_system_prompt(model, profile)
     }
 
+    fn session_title_client(&self) -> Option<std::sync::Arc<dyn sidequery::SideQueryClient>> {
+        Some(std::sync::Arc::new(
+            sidequery::ProviderSideQueryClient::from_service(self.service.clone()),
+        ))
+    }
+
     fn uses_headless_announcement_row(&self, model: &str, profile: Option<&str>) -> bool {
         self.service.uses_headless_announcement_row(model, profile)
     }

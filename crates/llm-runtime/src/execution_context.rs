@@ -537,6 +537,9 @@ pub struct ExecutionContext {
     /// ambiguous provenance by source-aware repairs.
     pub(crate) request_content_source_ids:
         Vec<Vec<std::collections::HashSet<lingxi_core::types::MessageId>>>,
+    /// A native SDK manual summary reuses the parent cache only up to
+    /// the last conversation row, excluding the one-shot instruction.
+    pub sdk_manual_compaction: bool,
     /// Stable parent identity for Native's optional fork cache pin.
     pub fork_point_message_id: Option<lingxi_core::types::MessageId>,
     /// Historical identities used by signature recovery; never provider wire.

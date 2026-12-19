@@ -1403,6 +1403,8 @@ pub(crate) struct ToolResultFramePublication {
     pub(crate) result: Utf16JsonProjection,
     pub(crate) denial_kind: Option<String>,
     pub(crate) permission_decision: Option<Utf16JsonProjection>,
+    /// The transcript carries ruleSource, while the SDK frame omits it.
+    pub(crate) permission_rule_source: Option<String>,
 }
 
 /// Result side channels staged by W1 and committed only when Native's Tn path
@@ -1464,6 +1466,7 @@ impl ToolResultPublication {
                 result,
                 denial_kind: None,
                 permission_decision: None,
+                permission_rule_source: None,
             }),
         }
     }
@@ -1485,6 +1488,10 @@ impl ToolResultPublication {
         }
         if let Some(denial_kind) = &self.denial_kind {
             orch.record_tool_denial_kind(&self.tool_use_id, denial_kind)
+                .await;
+        }
+        if let Some(frame) = &self.frame {
+            orch.record_session_permission(&self.tool_use_id, frame)
                 .await;
         }
         if let Some(result) = &self.tool_use_result {
@@ -5360,6 +5367,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     result: frame_result,
                     denial_kind: None,
                     permission_decision: None,
+                    permission_rule_source: None,
                 }),
             };
             publish_or_defer_tool_result(
@@ -6837,6 +6845,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         //   mode/classifier/…/no reason→ "config"
         let mut decision_otel_source: &'static str = "config";
         let mut permission_decision = None;
+        let mut permission_rule_source = None;
         let mod_changed_tool_check_decision;
         let decision = if let Some(forced) = forced_decision {
             // `oVo` wraps the ordinary permission evaluator with `LPr` even
@@ -7183,10 +7192,41 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     } else {
                         rule_decision_otel_source(rule_source.as_deref(), true)
                     };
-                    if rule_source.is_some() && !mod_changed_decision {
-                        permission_decision = Some(Utf16JsonProjection::plain(serde_json::json!({
-                            "decision":"accept", "source":decision_otel_source, "reason_type":"rule"
-                        })));
+                    if !mod_changed_decision {
+                        use lingxi_core::host::permission_gate::{
+                            PermissionToolCheckReason as Reason,
+                            PermissionToolCheckResult as ResultFact,
+                        };
+                        // A default read permission is backed by the actual policy
+                        // evaluation. A missing rule alone does not prove a mode allow.
+                        let mode_read = name == "Read"
+                            && normal_tool_check_evaluation
+                                .as_ref()
+                                .is_some_and(|evaluation| {
+                                    matches!(
+                                        &evaluation.result,
+                                        ResultFact::Allow {
+                                            reason: Reason::PermissionMode { .. },
+                                            ..
+                                        } | ResultFact::Ask {
+                                            reason: Reason::PermissionMode { .. },
+                                            ..
+                                        }
+                                    )
+                                });
+                        if rule_source.is_some() || mode_read {
+                            let reason = if rule_source.is_some() {
+                                "rule"
+                            } else {
+                                "mode"
+                            };
+                            permission_rule_source = rule_source;
+                            permission_decision = Some(Utf16JsonProjection::plain(
+                                serde_json::json!({
+                                    "decision":"accept", "source":decision_otel_source, "reason_type":reason
+                                }),
+                            ));
+                        }
                     }
                     PermissionDecision::Allow
                 }
@@ -7204,6 +7244,9 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     } else {
                         rule_decision_otel_source(rule_source.as_deref(), false)
                     };
+                    if !mod_changed_decision {
+                        permission_rule_source = rule_source.clone();
+                    }
                     let mut fact =
                         serde_json::json!({"decision":"reject", "source":decision_otel_source});
                     if let Some(reason_type) = &decision_reason_type {
@@ -7665,6 +7708,23 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         match decision {
             PermissionDecision::Allow => {}
             PermissionDecision::Deny { reason } => {
+                // 2.1.348 reports a CLI Read rule rejection as a tool error.
+                // Only the model-facing block carries the wrapper. Keep the
+                // denial in the gate and the plain reason in toolUseResult.
+                let (reason, model_reason) = if name == "Read"
+                    && permission_rule_source.as_deref() == Some("cliArg")
+                    && denial_kind == "permission-rule"
+                    && orch.uses_native_session_rows().await
+                {
+                    let text = Utf16JsonProjection::from(
+                        "File is in a directory that is denied by your permission settings.",
+                    );
+                    let wrapped =
+                        source_text_with(Some(&text), "<tool_use_error>", "</tool_use_error>");
+                    (text, wrapped)
+                } else {
+                    (reason.clone(), reason)
+                };
                 // Push the deny error `tool_result`. The PermissionDenied hook,
                 // when applicable, already fired on the classifier-deny branch
                 // above — claude-code fires it only for auto-mode classifier
@@ -7676,7 +7736,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 // "Permission denied: " prefix.
                 let result_block = ContentBlock::ToolResult {
                     tool_use_id: tool_use_id.clone(),
-                    content: reason.clone().into(),
+                    content: model_reason.clone().into(),
                     is_error: Some(true),
                     provider_tool_use_id: provider_id.clone(),
                     content_blocks: None,
@@ -7699,7 +7759,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 let mut publication = ToolResultPublication::frame_only(
                     tool_use_id,
                     name,
-                    &reason,
+                    &model_reason,
                     source_error_payload(reason.clone()),
                 );
                 publication.denial_kind = Some(denial_kind.to_owned());
@@ -7708,6 +7768,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 if let Some(frame) = publication.frame.as_mut() {
                     frame.denial_kind = Some(denial_kind.to_owned());
                     frame.permission_decision = permission_decision;
+                    frame.permission_rule_source = permission_rule_source;
                 }
                 publish_or_defer_tool_result(
                     orch,
@@ -7853,6 +7914,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let heartbeat_id = tool_use_id.clone();
         let heartbeat_tool = name.to_string();
         let _heartbeat_cancel = cancel.clone();
+        // A CLI owns its terminal and print stream. Direct debug writes
+        // would scroll the active screen underneath the renderer.
+        #[cfg(debug_assertions)]
+        let print_diagnostics = !orch.config.interactive_session && !orch.config.print;
         let heartbeat_done = event_tasks_done.clone();
         let heartbeat_started = std::time::Instant::now();
         if !suppress_virtual_output {
@@ -7872,15 +7937,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         #[allow(clippy::cast_possible_truncation)]
                         let elapsed_ms = heartbeat_started.elapsed().as_millis() as u64;
                         #[cfg(debug_assertions)]
-                        eprintln!(
-                            "[turn-diagnostic] tool heartbeat id={} name={} elapsed_ms={} cancelled={}",
-                            heartbeat_id.as_str(),
-                            heartbeat_tool,
-                            elapsed_ms,
-                            _heartbeat_cancel
-                                .as_ref()
-                                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-                        );
+                        if print_diagnostics {
+                            eprintln!(
+                                "[turn-diagnostic] tool heartbeat id={} name={} elapsed_ms={} cancelled={}",
+                                heartbeat_id.as_str(),
+                                heartbeat_tool,
+                                elapsed_ms,
+                                _heartbeat_cancel
+                                    .as_ref()
+                                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                            );
+                        }
                         let publication = heartbeat_output
                             .emit_tool_heartbeat(&heartbeat_id, &heartbeat_tool, elapsed_ms);
                         let current = if let Some(fence) = heartbeat_fence.as_ref() {
@@ -7903,15 +7970,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // `duration_ms` (claude-code 2.1.195).
         let tool_started = std::time::Instant::now();
         #[cfg(debug_assertions)]
-        eprintln!(
-            "[turn-diagnostic] tool call started id={} name={} cancel_present={} cancelled={}",
-            tool_use_id.as_str(),
-            name,
-            ctx.cancel.is_some(),
-            ctx.cancel
-                .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-        );
+        if print_diagnostics {
+            eprintln!(
+                "[turn-diagnostic] tool call started id={} name={} cancel_present={} cancelled={}",
+                tool_use_id.as_str(),
+                name,
+                ctx.cancel.is_some(),
+                ctx.cancel
+                    .as_ref()
+                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+            );
+        }
         // `InterruptBehavior::Cancel` is a dispatcher contract, not merely a
         // suggestion that every tool implementation must remember to honor.
         // Some network-backed tools (notably client-side WebSearch) await an
@@ -8090,13 +8159,15 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             }
         };
         #[cfg(debug_assertions)]
-        eprintln!(
-            "[turn-diagnostic] tool call returned id={} name={} elapsed_ms={} outcome={}",
-            tool_use_id.as_str(),
-            name,
-            tool_started.elapsed().as_millis(),
-            if tool_outcome.is_ok() { "ok" } else { "error" }
-        );
+        if print_diagnostics {
+            eprintln!(
+                "[turn-diagnostic] tool call returned id={} name={} elapsed_ms={} outcome={}",
+                tool_use_id.as_str(),
+                name,
+                tool_started.elapsed().as_millis(),
+                if tool_outcome.is_ok() { "ok" } else { "error" }
+            );
+        }
         event_tasks_done.cancel();
         // Drain buffered progress and stop the heartbeat before publishing the
         // terminal tool result. The JoinSet aborts both tasks automatically if
@@ -8385,6 +8456,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         if let Some(frame) = publication.frame.as_mut() {
             frame.denial_kind = denial_kind;
             frame.permission_decision = permission_decision;
+            frame.permission_rule_source = permission_rule_source;
         }
         publish_or_defer_tool_result(
             orch,

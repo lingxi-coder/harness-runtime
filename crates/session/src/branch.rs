@@ -15,6 +15,9 @@
 //! session-level content-replacement carry-over the source cold-load state
 //! exposes.
 
+mod cli_import;
+pub use cli_import::import_cli_session;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -256,26 +259,67 @@ pub async fn create_branch_from_captured(
     options: CapturedBranch<'_>,
     fs: Arc<dyn FileSystem>,
 ) -> Result<PublishedBranch, BranchError> {
-    create_branch_from_captured_with_hook(options, fs, || {}).await
+    create_branch_from_captured_with_hook(options, fs, None, || {}).await
+}
+
+/// Publish a headless fork with the prompt that owns replay of inherited SDK
+/// rows. This shares the atomic publication and authority checks of /branch.
+pub async fn create_sdk_fork_from_captured(
+    options: CapturedBranch<'_>,
+    fs: Arc<dyn FileSystem>,
+    prompt_id: Uuid,
+) -> Result<PublishedBranch, BranchError> {
+    create_branch_from_captured_with_hook(options, fs, Some(prompt_id), || {}).await
 }
 
 async fn create_branch_from_captured_with_hook(
     options: CapturedBranch<'_>,
     fs: Arc<dyn FileSystem>,
+    prompt_id: Option<Uuid>,
     after_publication: impl FnOnce(),
 ) -> Result<PublishedBranch, BranchError> {
-    let rendered = render_branch_from_captured(options, fs.clone()).await?;
-    let dst_path = session_path(
-        options.lingxi_home,
-        options.target_cwd,
-        &options.target_session_id.to_string(),
-    );
-    let logical_home = if options.lingxi_home.is_absolute() {
-        options.lingxi_home.to_path_buf()
+    let rendered = render_branch_with_prompt(options, fs.clone(), prompt_id).await?;
+    let authority = publish_transcript(options.lingxi_home, options.target_cwd, &rendered).await?;
+    after_publication();
+
+    // A failed visualization copy degrades widgets to unavailable cards, but
+    // must not lose an already-published branch.
+    let visualizations =
+        visualization::VisualizationStore::new(fs, options.lingxi_home.to_path_buf());
+    if let Err(error) = visualizations
+        .copy_session(options.source_session_id, options.target_session_id)
+        .await
+    {
+        tracing::warn!(%error, "branch: inline visualizations were not copied");
+    }
+    if authority
+        .read_checked()
+        .map_err(|error| BranchError::Io(std::io::Error::other(error.to_string())))?
+        != rendered.content.as_bytes()
+    {
+        return Err(BranchError::Io(std::io::Error::other(
+            "published branch changed before return",
+        )));
+    }
+    Ok(PublishedBranch {
+        result: rendered.result,
+        content: rendered.content,
+        authority,
+    })
+}
+
+// Share the atomic, no-overwrite publisher. External transcripts do not
+// own any local visualization, recovery or file-history directories.
+async fn publish_transcript(
+    home: &Path,
+    cwd: &str,
+    rendered: &RenderedBranch,
+) -> Result<crate::jsonl::writer::TranscriptFileAuthority, BranchError> {
+    let dst_path = session_path(home, cwd, &rendered.result.new_session_id.to_string());
+    let logical_home = if home.is_absolute() {
+        home.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map_err(BranchError::Io)?
-            .join(options.lingxi_home)
+        std::env::current_dir().map_err(BranchError::Io)?.join(home)
     };
     let absolute_path = if dst_path.is_absolute() {
         dst_path
@@ -355,32 +399,7 @@ async fn create_branch_from_captured_with_hook(
     .await
     .map_err(|error| BranchError::Io(std::io::Error::other(error.to_string())))?
     .map_err(BranchError::Io)?;
-    after_publication();
-
-    // A failed visualization copy degrades widgets to unavailable cards, but
-    // must not lose an already-published branch.
-    let visualizations =
-        visualization::VisualizationStore::new(fs, options.lingxi_home.to_path_buf());
-    if let Err(error) = visualizations
-        .copy_session(options.source_session_id, options.target_session_id)
-        .await
-    {
-        tracing::warn!(%error, "branch: inline visualizations were not copied");
-    }
-    if authority
-        .read_checked()
-        .map_err(|error| BranchError::Io(std::io::Error::other(error.to_string())))?
-        != rendered.content.as_bytes()
-    {
-        return Err(BranchError::Io(std::io::Error::other(
-            "published branch changed before return",
-        )));
-    }
-    Ok(PublishedBranch {
-        result: rendered.result,
-        content: rendered.content,
-        authority,
-    })
+    Ok(authority)
 }
 
 async fn create_branch_in(
@@ -446,6 +465,14 @@ async fn create_branch_in(
 pub async fn render_branch_from_captured(
     options: CapturedBranch<'_>,
     fs: Arc<dyn FileSystem>,
+) -> Result<RenderedBranch, BranchError> {
+    render_branch_with_prompt(options, fs, None).await
+}
+
+async fn render_branch_with_prompt(
+    options: CapturedBranch<'_>,
+    fs: Arc<dyn FileSystem>,
+    prompt_id: Option<Uuid>,
 ) -> Result<RenderedBranch, BranchError> {
     let CapturedBranch {
         lingxi_home,
@@ -544,8 +571,18 @@ pub async fn render_branch_from_captured(
 
     // A supplied title is normalized and used directly. Only an automatically
     // derived title receives the collision-numbered native Branch suffix.
+    // --fork-session keeps the source labels. Only the /branch command
+    // derives a new name from the prompt and adds a collision suffix.
+    let inherit_labels = prompt_id.is_some() && custom_title.is_none();
     let title_units = if let Some(title) = custom_title.map(normalize_fork_title) {
         title.encode_utf16().collect()
+    } else if inherit_labels {
+        routed
+            .custom_titles
+            .get(&src_sid)
+            .or_else(|| routed.ai_titles.get(&src_sid))
+            .map(|name| name.encode_utf16().collect())
+            .unwrap_or_default()
     } else {
         let base = derive_fork_name_projection(&messages)
             .string_units("")
@@ -598,6 +635,21 @@ pub async fn render_branch_from_captured(
             .expect("history-suppression serializes"),
         );
     }
+    // An interactive fork inherits the selected conversation checkpoints.
+    // File backup references, on the other hand, belong to the source UUID.
+    if prompt_id.is_some() && target_cwd == source_cwd {
+        let prompts = options
+            .messages
+            .iter()
+            .filter(|m| m.message_type == "user" && m.entrypoint.as_deref() == Some("cli"))
+            .map(|m| m.uuid.as_str())
+            .collect::<HashSet<_>>();
+        lines.extend(
+            conversation_checkpoints(content, &prompts)
+                .into_iter()
+                .map(str::to_owned),
+        );
+    }
     for line in selected_rows {
         let mut entry = Utf16JsonProjection::parse(line).map_err(projection_branch_error)?;
         let original_uuid = entry
@@ -614,6 +666,24 @@ pub async fn render_branch_from_captured(
                 )
                 .map_err(projection_branch_error)?;
         }
+        // SDK replay belongs to the next prompt. Preserve turnPromptId
+        // and turnPosition, which attribute the original turn.
+        if let Some(id) = prompt_id {
+            if entry.string_at("/type") == Some("user")
+                && matches!(entry.string_at("/entrypoint"), Some("sdk-cli" | "cli"))
+            {
+                entry
+                    .set_field("promptId", id.to_string().into())
+                    .map_err(projection_branch_error)?;
+            }
+        }
+        // A copied assistant still refers to a request in the source
+        // session. A second fork must keep the original request owner.
+        let request_owner = entry.string_at("/type") == Some("assistant")
+            && entry
+                .string_at("/requestRef")
+                .is_some_and(|id| !id.is_empty())
+            && !entry.contains_property("requestSessionId");
         entry
             .set_field("sessionId", Utf16JsonProjection::from(new_sid.as_str()))
             .map_err(projection_branch_error)?;
@@ -648,6 +718,14 @@ pub async fn render_branch_from_captured(
         {
             entry
                 .set_field("cwd", Utf16JsonProjection::from(target_cwd))
+                .map_err(projection_branch_error)?;
+        }
+        if request_owner {
+            entry
+                .set_field(
+                    "requestSessionId",
+                    Utf16JsonProjection::from(src_sid.as_str()),
+                )
                 .map_err(projection_branch_error)?;
         }
         let forked_from = Utf16JsonProjection::from_serde_value(
@@ -772,26 +850,49 @@ pub async fn render_branch_from_captured(
         }
     }
 
-    // Native saves both names after createFork, retaining an exact UTF-16
-    // slice even when the display-safe result contains a replacement glyph.
-    for (kind, field) in [("custom-title", "customTitle"), ("agent-name", "agentName")] {
-        let row = Utf16JsonProjection::object_units(vec![
-            (
-                "type".encode_utf16().collect(),
-                Utf16JsonProjection::from(kind),
-            ),
-            (
-                field.encode_utf16().collect(),
-                Utf16JsonProjection::root_string(title.clone(), title_units.clone())
-                    .expect("exact title is valid JSON"),
-            ),
-            (
-                "sessionId".encode_utf16().collect(),
-                Utf16JsonProjection::from(new_sid.as_str()),
-            ),
-        ])
-        .expect("branch names form a JSON object");
-        lines.push(row.to_json_string().expect("branch name serializes"));
+    if inherit_labels {
+        for (kind, field) in [
+            ("custom-title", "customTitle"),
+            ("ai-title", "aiTitle"),
+            ("agent-name", "agentName"),
+        ] {
+            if let Some(label) = source_metadata_rows(content, &src_sid, kind)
+                .iter()
+                .rev()
+                .filter_map(|row| row.subprojection(&format!("/{field}")).ok())
+                .find(|value| value.string_units("").is_some())
+            {
+                let row = Utf16JsonProjection::object(vec![
+                    ("type".into(), kind.into()),
+                    (field.into(), label),
+                    ("sessionId".into(), new_sid.as_str().into()),
+                ])
+                .expect("fork label");
+                lines.push(row.to_json_string().map_err(projection_branch_error)?);
+            }
+        }
+    } else {
+        // Native saves both names after createFork, retaining an exact UTF-16
+        // slice even when the display-safe result contains a replacement glyph.
+        for (kind, field) in [("custom-title", "customTitle"), ("agent-name", "agentName")] {
+            let row = Utf16JsonProjection::object_units(vec![
+                (
+                    "type".encode_utf16().collect(),
+                    Utf16JsonProjection::from(kind),
+                ),
+                (
+                    field.encode_utf16().collect(),
+                    Utf16JsonProjection::root_string(title.clone(), title_units.clone())
+                        .expect("exact title is valid JSON"),
+                ),
+                (
+                    "sessionId".encode_utf16().collect(),
+                    Utf16JsonProjection::from(new_sid.as_str()),
+                ),
+            ])
+            .expect("branch names form a JSON object");
+            lines.push(row.to_json_string().expect("branch name serializes"));
+        }
     }
     Ok(RenderedBranch {
         result: BranchResult {
@@ -802,6 +903,51 @@ pub async fn render_branch_from_captured(
         },
         content: format!("{}\n", lines.join("\n")),
     })
+}
+
+/// Preserve native empty checkpoints verbatim. An update replaces the entire
+/// checkpoint, so a later nonempty backup must also cancel a prior empty one.
+fn conversation_checkpoints<'a>(content: &'a str, prompts: &HashSet<&str>) -> Vec<&'a str> {
+    if prompts.is_empty() {
+        return Vec::new();
+    }
+    let mut latest = HashMap::new();
+    for (index, line) in
+        crate::jsonl::reader::lines_naming_types(content, &["file-history-snapshot"])
+            .into_iter()
+            .enumerate()
+    {
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(id) = row["messageId"].as_str().filter(|id| prompts.contains(*id)) else {
+            continue;
+        };
+        if row["type"] != "file-history-snapshot" {
+            continue;
+        }
+        latest.remove(id);
+        let Some(timestamp) = row["snapshot"]["timestamp"].as_str() else {
+            continue;
+        };
+        let Ok(message_id) = Uuid::parse_str(id) else {
+            continue;
+        };
+        // Require exactly the inert shape, including matching inner and outer IDs.
+        let empty = crate::file_history::cli_snapshot_line_json(
+            &crate::file_history::SnapshotRecord {
+                message_id,
+                tracked_file_backups: Default::default(),
+            },
+            timestamp,
+        );
+        if row == empty {
+            latest.insert(id.to_owned(), (index, line));
+        }
+    }
+    let mut selected = latest.into_values().collect::<Vec<_>>();
+    selected.sort_unstable_by_key(|(index, _)| *index);
+    selected.into_iter().map(|(_, line)| line).collect()
 }
 
 #[derive(Default)]
@@ -1183,6 +1329,7 @@ mod tests {
                 mode: None,
             },
             fs,
+            None,
             || {
                 let bytes = std::fs::read(&target).unwrap();
                 std::fs::rename(&target, &saved).unwrap();
@@ -1195,6 +1342,39 @@ mod tests {
             std::fs::read(target).unwrap(),
             std::fs::read(saved).unwrap()
         );
+    }
+
+    #[test]
+    fn fork_checkpoints_preserve_order_and_drop_updated_or_unselected_backups() {
+        let [a, b, c] = std::array::from_fn::<_, 3, _>(|_| Uuid::new_v4().to_string());
+        let record = |id: &str| {
+            crate::file_history::cli_snapshot_line_json(
+                &crate::file_history::SnapshotRecord {
+                    message_id: Uuid::parse_str(id).unwrap(),
+                    tracked_file_backups: Default::default(),
+                },
+                "2026-12-16T04:00:00.000Z",
+            )
+        };
+        let first = record(&a).to_string();
+        let second = record(&b).to_string();
+        let discarded = record(&c).to_string();
+        let source = format!("{first}\n{second}\n{discarded}\n");
+        let prompts = HashSet::from([a.as_str(), b.as_str()]);
+        assert_eq!(
+            conversation_checkpoints(&source, &prompts),
+            [first.as_str(), second.as_str()]
+        );
+        let mut changed = record(&a);
+        changed["snapshot"]["trackedFileBackups"] = json!({"edited.txt":{"version":1}});
+        let updated = format!("{source}{changed}\n");
+        assert_eq!(
+            conversation_checkpoints(&updated, &prompts),
+            [second.as_str()]
+        );
+        let mut mismatch = record(&b);
+        mismatch["snapshot"]["messageId"] = json!(c);
+        assert!(conversation_checkpoints(&format!("{updated}{mismatch}\n"), &prompts).is_empty());
     }
 
     fn content_replacement_line(sid: &str, path: &str, agent_id: Option<&str>) -> String {

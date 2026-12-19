@@ -7,6 +7,56 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn cli_title_capability_uses_the_registered_first_party_model_and_respects_denial() {
+    let bare = llm_runtime::builtin_presets();
+    let haiku = bare
+        .providers
+        .iter()
+        .find(|p| p.profile_name == "anthropic")
+        .unwrap()
+        .models
+        .iter()
+        .find(|m| m.request_model == "claude-haiku-5-5")
+        .unwrap();
+    assert!(haiku.capabilities.structured_output);
+    let body = include_str!("../../data/official-catalog.json");
+    let supported = |source: &str| {
+        let catalog = parse_catalog(source, CatalogPlatform::Cli, "1.0.0")
+            .unwrap()
+            .catalog;
+        catalog
+            .providers
+            .iter()
+            .find(|p| p.profile_name == "anthropic")
+            .unwrap()
+            .models
+            .iter()
+            .find(|m| m.request_model == "claude-haiku-5-5")
+            .unwrap()
+            .capabilities
+            .structured_output
+    };
+    assert!(supported(body));
+    let mut data: Value = serde_json::from_str(body).unwrap();
+    let provider = data["providers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == "anthropic")
+        .unwrap();
+    let def = &mut provider["executionDefinition"];
+    let id = r#"id = "claude-haiku-5-5""#;
+    let denied = def["source"].as_str().unwrap().replacen(
+        id,
+        &format!("{id}\nstructured_output = false"),
+        1,
+    );
+    def["sha256"] = format!("{:x}", Sha256::digest(denied.as_bytes())).into();
+    def["source"] = denied.into();
+    assert!(!supported(&data.to_string()));
+}
+
+#[test]
 fn embedded_catalog_routes_new_first_party_models() {
     let home = Home::new();
     let catalog = StartupCatalog::new(CatalogPlatform::Desktop, "1.0.0", &home.0).snapshot();

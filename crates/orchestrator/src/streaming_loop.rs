@@ -138,12 +138,19 @@ pub(crate) fn joined_visible_text_projection(blocks: &[ContentBlock]) -> Utf16Js
         .expect("joined visible text is a valid UTF-16 root string")
 }
 
-/// One completed assistant content-block row from the live stream. Native
-/// server-fallback controls address these rows by API block index, while the
-/// transcript writer needs the row UUID, provider message id, and model that
-/// were current when the block completed.
+/// Transcript provenance captured before another request can replace it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionBlock {
+    pub request: uuid::Uuid,
+    pub index: u32,
+    pub tool_input_ms: Option<u64>,
+    pub settings: llm_runtime::prompt_cache::SessionRequestSettings,
+}
+
+/// One completed assistant content-block row from the live stream.
 #[derive(Debug, Clone)]
 pub(crate) struct CompletedAssistantRow {
+    pub(crate) session_block: Option<SessionBlock>,
     pub(crate) per_turn_effort: Option<Utf16JsonProjection>,
     /// Monotonic pump arrival order; provider block indexes may be reused by
     /// later accepted fallback responses in the same host turn.
@@ -577,7 +584,9 @@ pub(crate) fn tombstone_message_for_row(
         message_type: "assistant".into(),
         timestamp: row.timestamp.clone(),
         request_id: row.request_id.clone(),
-        request_ref: None,
+        request_ref: row
+            .session_block
+            .map(|block| block.request.to_string().into()),
         provider_message_id: (!row.provider_message_id.is_empty())
             .then(|| row.provider_message_id.clone()),
         model: (!row.model.is_empty()).then(|| row.model.clone()),
@@ -1076,6 +1085,99 @@ impl From<HistoryEvent> for PendingStreamEvent {
             completed_block: None,
         }
     }
+}
+
+// Inspect only events ready in this poll. Never delay the request receipt
+// to wait for a tool. Put back the *original* events (including errors) in
+// stream order so cancellation, native frames and partial output are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadArrival {
+    Pending,
+    BlockComplete,
+    ResponseComplete,
+}
+
+fn buffered_read_start(
+    stream: &mut BoxStream<'static, Result<HistoryEvent, LlmError>>,
+    settings: llm_runtime::prompt_cache::SessionRequestSettings,
+) -> ReadArrival {
+    use futures::FutureExt;
+    if settings.server_classifier.is_some() {
+        return ReadArrival::Pending;
+    }
+    // Probe one bounded, immediately available tool response. Seeing the
+    // name alone does not mean a call with final arguments can run.
+    let mut ready = Vec::new();
+    let mut index = None;
+    let mut arrival = ReadArrival::Pending;
+    for _ in 0..16 {
+        let Some(next) = stream.next().now_or_never() else {
+            break;
+        };
+        let Some(item) = next else {
+            *stream = futures::stream::empty().boxed();
+            break;
+        };
+        ready.push(item);
+        match ready.last().unwrap() {
+            Ok(HistoryEvent::NativeStreamFrame { event, .. }) => {
+                match event.string_at("/type").as_deref() {
+                    Some("content_block_start")
+                        if event.string_at("/content_block/name").as_deref() != Some("Read") =>
+                    {
+                        break
+                    }
+                    Some("message_delta")
+                        if arrival == ReadArrival::BlockComplete
+                            && event.string_at("/delta/stop_reason").as_deref()
+                                == Some("tool_use") =>
+                    {
+                        arrival = ReadArrival::ResponseComplete;
+                        break;
+                    }
+                    Some("message_stop") if arrival == ReadArrival::BlockComplete => {
+                        arrival = ReadArrival::ResponseComplete;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(HistoryEvent::ContentBlockStart {
+                index: i,
+                content_block: llm_runtime::ContentBlock::ToolCall { name, .. },
+                ..
+            }) if name == "Read" && index.is_none() => index = Some(*i),
+            Ok(HistoryEvent::ContentBlockStop { index: i }) if Some(*i) == index => {
+                arrival = ReadArrival::BlockComplete
+            }
+            // The provider can send its final tool-use decision before
+            // usage accounting and the trailing message_stop frame.
+            Ok(HistoryEvent::MessageDelta { delta, .. })
+                if arrival == ReadArrival::BlockComplete
+                    && delta.stop_reason.as_deref() == Some("tool_use") =>
+            {
+                arrival = ReadArrival::ResponseComplete;
+                break;
+            }
+            Ok(HistoryEvent::MessageStop) if arrival == ReadArrival::BlockComplete => {
+                arrival = ReadArrival::ResponseComplete;
+                break;
+            }
+            Err(_)
+            | Ok(
+                HistoryEvent::ContentBlockStart { .. }
+                | HistoryEvent::MessageStop
+                | HistoryEvent::ContentBlockStop { .. },
+            ) => break,
+            _ if index.is_none() => break,
+            _ => {}
+        }
+    }
+    if !ready.is_empty() {
+        let tail = std::mem::replace(stream, futures::stream::empty().boxed());
+        *stream = futures::stream::iter(ready).chain(tail).boxed();
+    }
+    arrival
 }
 
 async fn next_stream_event(
@@ -1970,6 +2072,8 @@ async fn pump_stream_inner(
     let mut assistant_row_model = String::new();
     let mut assistant_row_profile = pump.as_ref().and_then(|p| p.model_profile.clone());
     let mut next_row_order = 0u64;
+    let mut session_request = None;
+    let mut tool_starts = HashMap::new();
     let mut pending_server_stitch: Option<PendingServerStitch> = None;
     // Mirrors the binary's `Hr`: set true the moment a non-thinking content
     // block STARTS (text / tool_use / etc.). Gates the caller's mid-stream
@@ -2738,6 +2842,25 @@ async fn pump_stream_inner(
         if let HistoryEvent::MessageStart { ref response } = event {
             message_start_usage = Some(response.usage.clone());
             turn.per_turn_effort = response.per_turn_effort();
+            tool_starts.clear();
+            session_request = pump.as_ref().and_then(|p| {
+                let orch = p.executor.orchestrator();
+                if !orch.use_headless_tools_for(&response.model, p.model_profile.as_deref()) {
+                    return None;
+                }
+                let settings = orch.model_runtime.prompt_cache_capture.session_settings()?;
+                Some((uuid::Uuid::new_v4(), settings))
+            });
+            if let (Some(p), Some((id, settings))) = (&pump, session_request) {
+                let orch = p.executor.orchestrator();
+                let buffered_read = if orch.config.interactive_session && pending_events.is_empty()
+                {
+                    buffered_read_start(&mut stream, settings)
+                } else {
+                    ReadArrival::Pending
+                };
+                Box::pin(orch.persist_cli_request(id, buffered_read)).await;
+            }
         }
         // `Hr` (binary @219640711): a non-thinking `content_block_start` flips
         // `real_content_started`, disqualifying the mid-stream transient retry.
@@ -2765,6 +2888,11 @@ async fn pump_stream_inner(
             content_block,
         } = &event
         {
+            if session_request.is_some()
+                && matches!(content_block, llm_runtime::ContentBlock::ToolCall { .. })
+            {
+                tool_starts.insert(*index, std::time::Instant::now());
+            }
             observed_block_indices.insert(*index);
             if index & 0x8000_0000 != 0 {
                 if let Some(block) =
@@ -2887,6 +3015,14 @@ async fn pump_stream_inner(
                 turn.assistant_blocks.insert(position, block.clone());
                 assistant_block_row_ids.insert(position, row_id);
                 let row = CompletedAssistantRow {
+                    session_block: session_request.map(|(request, settings)| SessionBlock {
+                        request,
+                        settings,
+                        index: api_block_index,
+                        tool_input_ms: tool_starts.remove(&api_block_index).map(|start| {
+                            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+                        }),
+                    }),
                     per_turn_effort: turn.per_turn_effort.clone(),
                     stream_order: next_row_order,
                     row_id,
@@ -2997,6 +3133,14 @@ async fn pump_stream_inner(
                 };
                 let row_id = MessageId::new();
                 let mut row = CompletedAssistantRow {
+                    session_block: session_request.map(|(request, settings)| SessionBlock {
+                        request,
+                        settings,
+                        index: api_block_index,
+                        tool_input_ms: tool_starts.remove(&api_block_index).map(|start| {
+                            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+                        }),
+                    }),
                     per_turn_effort: turn.per_turn_effort.clone(),
                     stream_order: next_row_order,
                     row_id,
@@ -3493,6 +3637,109 @@ mod tests {
             citations: None,
             cache_control: None,
         }
+    }
+
+    #[tokio::test]
+    async fn buffered_read_waits_for_neither_arguments_nor_end_of_response() {
+        let start = || {
+            Ok(HistoryEvent::ContentBlockStart {
+                index: 0,
+                content_block: final_tool("test"),
+            })
+        };
+        let mut partial = futures::stream::iter([start()])
+            .chain(futures::stream::pending())
+            .boxed();
+        assert_eq!(
+            buffered_read_start(&mut partial, Default::default()),
+            ReadArrival::Pending
+        );
+        assert!(matches!(
+            partial.next().await,
+            Some(Ok(HistoryEvent::ContentBlockStart { .. }))
+        ));
+        let mut full = futures::stream::iter([
+            start(),
+            Ok(HistoryEvent::ContentBlockStop { index: 0 }),
+            Ok(HistoryEvent::MessageStop),
+        ])
+        .boxed();
+        assert_eq!(
+            buffered_read_start(&mut full, Default::default()),
+            ReadArrival::ResponseComplete
+        );
+        assert_eq!(full.count().await, 3);
+        let mut decided = futures::stream::iter([
+            start(),
+            Ok(HistoryEvent::ContentBlockStop { index: 0 }),
+            Ok(HistoryEvent::MessageDelta {
+                delta: llm_runtime::HistoryMessageDelta {
+                    stop_reason: Some("tool_use".into()),
+                    stop_details: None,
+                    resumable: None,
+                },
+                usage: None,
+            }),
+        ])
+        .chain(futures::stream::pending())
+        .boxed();
+        assert_eq!(
+            buffered_read_start(&mut decided, Default::default()),
+            ReadArrival::ResponseComplete
+        );
+        assert_eq!(decided.take(3).count().await, 3);
+    }
+
+    #[test]
+    fn buffered_read_probe_preserves_classified_prefix_without_polling_the_tool() {
+        let mut stream =
+            futures::stream::poll_fn(|_| panic!("classified receipt must be first")).boxed();
+        let classified = llm_runtime::prompt_cache::SessionRequestSettings {
+            server_classifier: Some(uuid::Uuid::new_v4()),
+            ..Default::default()
+        };
+        assert_eq!(
+            buffered_read_start(&mut stream, classified),
+            ReadArrival::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn buffered_read_probe_preserves_block_order_and_never_waits_for_a_block() {
+        let mut pending = futures::stream::pending().boxed();
+        assert_eq!(
+            buffered_read_start(&mut pending, Default::default()),
+            ReadArrival::Pending
+        );
+        let mut stream = futures::stream::iter([
+            Ok(HistoryEvent::ContentBlockStart {
+                index: 3,
+                content_block: final_tool("first"),
+            }),
+            Ok(HistoryEvent::ContentBlockStop { index: 3 }),
+        ])
+        .boxed();
+        assert_eq!(
+            buffered_read_start(&mut stream, Default::default()),
+            ReadArrival::BlockComplete
+        );
+        assert!(matches!(
+            stream.next().await,
+            Some(Ok(HistoryEvent::ContentBlockStart { index: 3, .. }))
+        ));
+        assert_eq!(
+            buffered_read_start(&mut stream, Default::default()),
+            ReadArrival::Pending
+        );
+        assert!(matches!(
+            stream.next().await,
+            Some(Ok(HistoryEvent::ContentBlockStop { index: 3 }))
+        ));
+        assert_eq!(
+            buffered_read_start(&mut stream, Default::default()),
+            ReadArrival::Pending
+        );
+        assert!(stream.next().await.is_none());
     }
 
     fn final_tool(id: &str) -> llm_runtime::ContentBlock {

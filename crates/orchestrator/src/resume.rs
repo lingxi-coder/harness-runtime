@@ -4150,6 +4150,7 @@ impl ConversationOrchestrator {
     /// writer for the target session before adopting its history.
     pub async fn restore_resume_runtime_metadata(&self, messages: &[JsonlMessage]) {
         let history = self.session.lock().await.history.clone();
+        self.restore_sdk_position(messages);
         self.prompt_runtime.install_silent_clocks(
             crate::prompt::silent_turn::restore_silent_clocks(messages, &history),
         );

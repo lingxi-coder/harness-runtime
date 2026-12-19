@@ -1500,9 +1500,10 @@ impl ConversationOrchestrator {
         }
     }
 
-    /// Check the selected profile and model before enabling SDK-only wire behavior.
     pub fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
-        self.config.print && !self.side_chat && self.api.uses_headless_system_prompt(model, profile)
+        (self.config.print || self.config.interactive_session)
+            && !self.side_chat
+            && self.api.uses_headless_system_prompt(model, profile)
     }
 
     fn mcp_resource_helper(name: &str) -> bool {

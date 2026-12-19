@@ -1207,7 +1207,7 @@ impl ConversationOrchestrator {
         // first-party Anthropic or Foundry Claude route. Resolve provider
         // identity instead of inferring eligibility from the model string.
         let native_anthropic_request_context = if native_request_route {
-            let followup = if native_classifier_route {
+            let mut followup = if native_classifier_route {
                 self.transcript
                     .plan_classifier_history
                     .lock()
@@ -1216,8 +1216,17 @@ impl ConversationOrchestrator {
             } else {
                 Default::default()
             };
+            let policy = self.perms.permission_policy_snapshot();
+            if native_classifier_route && self.config.interactive_session && !self.side_chat {
+                followup.with_cli_selection(&self.tools);
+                if policy.as_ref().is_some_and(|p| p.permission_mode == "auto" && p.active_auto_mode) {
+                    let position = self.prompt_runtime.sdk_position.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    followup.with_cli_inputs(&position.cli_inputs, &snapshot);
+                }
+            }
             super::super::native_classifier_context::request_context(
-                self.perms.permission_policy_snapshot(),
+                policy,
                 native_classifier_route && !self.prompt_runtime.host_environment_probes_disabled,
                 mid_conversation_tool_changes_route,
                 mid_conversation_tool_changes_feature_gate,

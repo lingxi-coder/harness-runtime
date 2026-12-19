@@ -99,6 +99,12 @@ pub trait OrchestratorApiClient: Send + Sync {
         false
     }
 
+    /// A session-bound client for optional CLI titles. Library and
+    /// transport clients do not acquire a second provider implicitly.
+    fn session_title_client(&self) -> Option<Arc<dyn sidequery::SideQueryClient>> {
+        None
+    }
+
     fn uses_headless_announcement_row(&self, _model: &str, _profile: Option<&str>) -> bool {
         false
     }
@@ -1439,7 +1445,8 @@ fn strip_vertex_model_date(model: &str) -> &str {
 ///
 /// Uses an async subprocess so the caller's one-shot cache can resolve without
 /// blocking a runtime worker. A stalled probe leaves the branch unavailable.
-async fn git_branch_for_cwd(cwd: &std::path::Path) -> Option<String> {
+/// Resolve the transcript branch marker with the same bounded Git probe used by the CLI picker.
+pub async fn git_branch_for_cwd(cwd: &std::path::Path) -> Option<String> {
     use crate::prompt::git_status::{git_metadata_before, GIT_PROBE_TIMEOUT};
 
     let deadline = tokio::time::Instant::now() + GIT_PROBE_TIMEOUT;

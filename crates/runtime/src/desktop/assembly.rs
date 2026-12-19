@@ -1765,7 +1765,10 @@ pub async fn build_with_credential_stack(
                 &migrations::global_config::get_or_create_user_id(),
                 "",
                 &main_session_uuid,
-                cfg.parent_session_id.as_deref(),
+                // The CLI branch is an independent session, not a child agent.
+                cfg.parent_session_id.as_deref().filter(|_| {
+                    cfg.composition != Some(super::DesktopSessionComposition::InteractiveCli)
+                }),
             ),
         })
     };
@@ -1894,14 +1897,20 @@ pub async fn build_with_credential_stack(
     if let Some(policy) = &cfg.native_thinking_display {
         service_built = service_built.with_native_thinking_display(policy.clone());
     }
-    if cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli) {
+    let native_terminal = cfg.composition == Some(super::DesktopSessionComposition::InteractiveCli)
+        && cfg.anthropic_compatible_version.as_deref()
+            == Some(crate::headless::CLAUDE_CODE_REFERENCE_VERSION);
+    if native_terminal || cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli) {
         let ua = cfg.user_agent_environment.as_ref();
         let lookup = cfg.request_environment_lookup.as_ref();
         let compatibility_version = cfg
             .anthropic_compatible_version
             .as_deref()
             .unwrap_or(crate::headless::CLAUDE_CODE_REFERENCE_VERSION);
-        let identity = if compatibility_version == crate::headless::CLAUDE_CODE_REFERENCE_VERSION {
+        // Protocol compatibility never transfers the reference client's identity.
+        let identity = if !native_terminal
+            && compatibility_version == crate::headless::CLAUDE_CODE_REFERENCE_VERSION
+        {
             branding::native_sdk_prompt_role(
                 cfg.append_system_prompt
                     .as_ref()
@@ -3750,15 +3759,16 @@ pub async fn build_with_credential_stack(
             &mcp_configs,
             allow_managed_permission_rules_only,
         );
-        if session_composition == super::DesktopSessionComposition::HeadlessCli {
+        if session_composition != super::DesktopSessionComposition::Transport {
+            let headless = session_composition == super::DesktopSessionComposition::HeadlessCli;
             let allow_cli = !allow_managed_permission_rules_only && !cfg.restricted;
             rules.extend(
                 cfg.cli_mcp_permission_rules
                     .iter()
                     .filter(|rule| {
                         rule.source == permission::PermissionRuleSource::CliArg
-                            && (rule.value.tool_name.starts_with("mcp__")
-                                || matches!(rule.value.tool_name.as_str(), "Agent" | "SendMessage"))
+                            && (rule.value.tool_name == "Read"
+                                || (headless && (rule.value.tool_name.starts_with("mcp__") || matches!(rule.value.tool_name.as_str(), "Agent" | "SendMessage"))))
                             && (allow_cli || rule.behavior == permission::PermissionBehavior::Deny)
                     })
                     .cloned(),

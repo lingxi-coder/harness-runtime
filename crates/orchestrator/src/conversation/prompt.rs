@@ -1040,22 +1040,24 @@ impl ConversationOrchestrator {
         let custom = coordinator
             .as_ref()
             .or(self.config.system_prompt_override.as_ref());
-        let bare_prompt =
-            if record_pending_snapshot && custom.is_none() && self.config.bare && self.config.print
-            {
-                let (model, profile) = self.current_prompt_route().await;
-                self.api
-                    .uses_headless_system_prompt(&model, profile.as_deref())
-                    .then(|| {
-                        Utf16JsonProjection::from(format!(
-                            "CWD: {}\nDate: {}",
-                            self.session_cwd.cwd().display(),
-                            crate::prompt::env_meta::current_date_string(),
-                        ))
-                    })
-            } else {
-                None
-            };
+        let bare_prompt = if record_pending_snapshot
+            && custom.is_none()
+            && self.config.bare
+            && (self.config.print || self.config.interactive_session)
+        {
+            let (model, profile) = self.current_prompt_route().await;
+            self.api
+                .uses_headless_system_prompt(&model, profile.as_deref())
+                .then(|| {
+                    Utf16JsonProjection::from(format!(
+                        "CWD: {}\nDate: {}",
+                        self.session_cwd.cwd().display(),
+                        crate::prompt::env_meta::current_date_string(),
+                    ))
+                })
+        } else {
+            None
+        };
         if let Some(custom) = custom.or(bare_prompt.as_ref()) {
             if record_pending_snapshot {
                 crate::request_context::set_pending_prompt_source_vector(None);
@@ -3374,6 +3376,7 @@ impl ConversationOrchestrator {
     pub(crate) fn session_plan_file_path(&self, session_id: &SessionId) -> String {
         if let Some(plan_files) = self.config.plan_files.as_ref() {
             if let Some(path) = plan_files.plan_file(None) {
+                self.note_cli_plan_path();
                 return path.to_string_lossy().into_owned();
             }
         }

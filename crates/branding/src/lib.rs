@@ -423,10 +423,22 @@ pub const fn git_instructions_env_keys() -> (&'static str, &'static str) {
 #[must_use]
 pub fn native_sdk_prompt_role(has_append: bool) -> &'static str {
     if has_append {
-        "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
+        "You are LingXi, an agentic command-line coding assistant running within the LingXi Agent SDK."
     } else {
-        "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+        NATIVE_AGENT_SDK_IDENTITY
     }
+}
+
+#[cfg(test)]
+#[test]
+fn session_roles_use_the_product_identity() {
+    for append in [false, true] {
+        let role = native_sdk_prompt_role(append);
+        assert!(role.contains(PRODUCT_NAME));
+        assert!(!role.contains("Claude"));
+        assert!(!role.contains("Anthropic"));
+    }
+    assert_ne!(native_sdk_prompt_role(true), native_sdk_prompt_role(false));
 }
 
 /// Prefix for the product's own (non-protocol) environment variables, e.g.

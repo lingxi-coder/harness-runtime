@@ -12,6 +12,7 @@ use crate::headless::config::HeadlessOptions as Argv;
 use crate::headless::control_plane::StdioControlPlane;
 use crate::headless::exit_codes;
 use crate::headless::output::OutputSink;
+use crate::headless::queued_commands::record_print_dispatch;
 use crate::headless::stream_json::{
     build_init_params, permission_mode_str, StreamJsonInitHostMetadata, StreamJsonStream,
 };
@@ -695,6 +696,14 @@ async fn run_oneshot_inner(argv: &Argv, runtime: &Runtime, sink: &dyn OutputSink
         return finish_print_branch(runtime, argv.max_budget_usd, sink, code).await;
     }
 
+    if let Err(error) = record_print_dispatch(argv, runtime, &prompt).await {
+        runtime.record_execution_error(&error);
+        if runtime.policy_helper_refusal.current().is_none() {
+            sink.error("runtime", &error).await;
+        }
+        return exit_codes::RUNTIME_ERROR;
+    }
+
     // Structured-output branch (`--json-schema`): `crate::desktop::build` wires
     // the StructuredOutput tool and requests forced tool choice. Providers that
     // reject that request still receive an explicit prompt requirement here. We
@@ -973,11 +982,14 @@ async fn run_stream_compact_command(
     let instructions_source = Utf16JsonProjection::from(instructions);
     // A successful manual compact emits init from the boundary callback.
     stream.refresh_init_catalog(runtime).await;
+    let mut command =
+        super::stream_json::compact_command(instructions, &uuid, &timestamp, argv.verbose);
     let result = runtime
         .orchestrator
-        .force_compact_with_instructions_and_cancel(
+        .force_compact_with_command(
             (!instructions.is_empty()).then_some(&instructions_source),
             cancel,
+            Some(&mut command),
         )
         .await;
     if runtime.policy_helper_refusal.current().is_some() {
@@ -1000,14 +1012,12 @@ async fn run_stream_compact_command(
         )
     });
     stream
-        .emit_compact_command_output(
-            instructions,
+        .emit_prepared_compact_command(
+            &command,
             &uuid,
-            &timestamp,
             failure
                 .as_ref()
                 .map(|(display, is_error)| (display.as_str(), *is_error)),
-            argv.verbose,
             argv.replay_user_messages,
         )
         .await;
@@ -1185,6 +1195,12 @@ async fn run_stream_json_print_inner(
         .get_status_snapshot()
         .await
         .model_source;
+
+    if let Err(error) = record_print_dispatch(argv, runtime, &prompt).await {
+        runtime.record_execution_error(&error);
+        let _ = runtime.output.write_line(&error).await;
+        return exit_codes::RUNTIME_ERROR;
+    }
 
     // Thread the real params + session_id into the stream.
     configure_agent_stream(
@@ -2070,9 +2086,8 @@ async fn run_stream_json_input_loop_inner(
         control_plane.set_active_turn(cancel.clone()).await;
 
         if let Some(instructions) = compact_command_instructions(&prompt) {
-            // This local command publishes a zeroed result, not an admitted
-            // model query carrying the inbound SDK request marker.
-            let _ = stream.begin_request_markers(None, Vec::new(), false);
+            // A compact command uses zero model turns, but the SDK result
+            // still acknowledges the inbound command and its queue position.
             set_result_position(
                 runtime,
                 &stream,
@@ -2203,7 +2218,8 @@ async fn run_stream_json_input_loop_inner(
                     Err(error) => Err(error),
                 }
             } else {
-                orchestrator::native_user_message_source::with_sdk_source(
+                orchestrator::native_user_message_source::with_sdk_frame(
+                    external_message_id,
                     orchestrator::mod_prompt_origin::with_origin(
                         json!({"kind":"sdk"}),
                         runtime
@@ -2547,7 +2563,8 @@ async fn execute_structured_output(
     // driver. Re-entering run_turn here would create another user message,
     // rerun UserPromptSubmit, and reset the query's limits and identity.
     let outcome = if let Some(projected) = projected_content {
-        orchestrator::native_user_message_source::with_sdk_source(
+        orchestrator::native_user_message_source::with_sdk_frame(
+            message_id,
             orchestrator::mod_prompt_origin::with_origin(
                 json!({"kind":"sdk"}),
                 runtime

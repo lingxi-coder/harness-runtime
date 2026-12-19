@@ -6,6 +6,10 @@ use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
 use lingxi_core::types::ContentBlock;
 use llm_runtime::services::sdk::protocol::JsonPayload;
 
+#[path = "session_rows.rs"]
+mod session_rows;
+pub(super) use session_rows::SdkPosition;
+
 fn erase_tool_dispatch_fence(
     fence: crate::autonomous_tool_scheduler::ToolDispatchPublicationFence,
 ) -> Arc<dyn HookPublicationGuard> {
@@ -282,6 +286,7 @@ impl ModResultStage {
                     result: raw,
                     denial_kind: None,
                     permission_decision: None,
+                    permission_rule_source: None,
                 }),
             };
         }
@@ -304,6 +309,7 @@ impl ModResultStage {
                     result: frame.result,
                     denial_kind: frame.denial_kind,
                     permission_decision: frame.permission_decision,
+                    permission_rule_source: None,
                 }),
         }
     }
@@ -612,6 +618,10 @@ fn sdk_plain_prompt_content_source(
     if sdk_content_is_json_string != Some(true) {
         return None;
     }
+    plain_prompt_content_source(message)
+}
+
+fn plain_prompt_content_source(message: &ConversationMessage) -> Option<Source> {
     let ConversationMessage::User {
         content,
         is_meta: false,
@@ -2491,6 +2501,11 @@ impl ConversationOrchestrator {
             .remove(&key);
         self.transcript.tool_use_mcp_meta.lock().await.remove(&key);
         self.transcript
+            .session_permissions
+            .lock()
+            .await
+            .remove(&key);
+        self.transcript
             .pending_tool_result_turn_end
             .lock()
             .await
@@ -3414,6 +3429,11 @@ impl ConversationOrchestrator {
         let resolved = git_branch_for_cwd(&self.cwd).await;
         *self.transcript.git_branch_cache.lock().await = Some(resolved.clone());
         resolved
+    }
+
+    /// Continue the prompt already reserved by atomic headless fork publication.
+    pub async fn reserve_fork_prompt(&self, id: uuid::Uuid) {
+        *self.prompt_runtime.pending_prompt_id.lock().await = Some(id.to_string());
     }
 
     /// Reserve the identity shared by inherited fork rows and the next real
@@ -4457,7 +4477,7 @@ impl ConversationOrchestrator {
         let session_id_str = self.session.lock().await.session_id.as_uuid().to_string();
         let parent_uuid = self.transcript.last_jsonl_uuid.lock().await.clone();
         let git_branch = self.resolve_git_branch().await;
-        let jmsg = session::JsonlMessage {
+        let mut jmsg = session::JsonlMessage {
             message_type: "attachment".to_string(),
             uuid: uuid.to_string(),
             parent_uuid,
@@ -4486,6 +4506,9 @@ impl ConversationOrchestrator {
             logical_parent_uuid: None,
             extra,
         };
+        if self.uses_native_session_rows().await {
+            self.stamp_session_identity(&mut jmsg);
+        }
         let line_uuid = jmsg.uuid.clone();
         match self.append_transcript_row(&writer, jmsg).await {
             Ok(()) => {
@@ -5387,6 +5410,28 @@ impl ConversationOrchestrator {
                 )
                 .expect("extra metadata is an object");
         }
+        if jmsg.message_type == "user" && self.uses_native_session_rows().await {
+            self.stamp_sdk_user(&mut jmsg, committed_at);
+            if self.config.interactive_session
+                && jmsg.extra.string_at("/promptSource") == Some("typed")
+            {
+                if let Some(content) = plain_prompt_content_source(msg) {
+                    jmsg.message
+                        .set_field("content", content)
+                        .expect("typed user text");
+                }
+            }
+            if let Some(id) = Self::sole_tool_result_id(msg) {
+                if let Some(fields) = self.transcript.session_permissions.lock().await.remove(&id) {
+                    if fields.string_at("/permissionDecision/reasonCode").is_some() {
+                        jmsg.extra.remove_field("toolDenialKind").expect("metadata");
+                    }
+                    jmsg.extra
+                        .merge_object_projection(&fields)
+                        .expect("tool result metadata");
+                }
+            }
+        }
         if let Some(rows) = prepared_rows {
             if let Some(previous) = rows.last() {
                 jmsg.parent_uuid = Some(previous.uuid.clone());
@@ -5395,6 +5440,44 @@ impl ConversationOrchestrator {
             return Ok(Some(rewritten));
         }
         let uuid_for_chain = jmsg.uuid.clone();
+        let first_typed = self.first_typed_prompt(&jmsg);
+        let named = first_typed
+            && self
+                .prompt_runtime
+                .cli_session_name
+                .get()
+                .is_some_and(Option::is_some);
+        if named {
+            self.start_interactive_title(session_id_str.clone(), String::new())
+                .await;
+        }
+        let title_text = (first_typed && !named)
+            .then(|| jmsg.message.string_at("/content").map(str::to_owned))
+            .flatten();
+        if first_typed || self.first_fork_prompt(&jmsg) {
+            if self.config.bare && first_typed {
+                if let Some(mode) = &self.coordinator_mode {
+                    if let Err(error) = writer.persist_coordinator_mode(mode.is_enabled()).await {
+                        self.record_transcript_append_failure(&session_id_str, "mode", &error)
+                            .await;
+                    }
+                }
+            }
+            if let Some(mode) = jmsg.extra.string_at("/permissionMode") {
+                if let Err(error) = writer.append_permission_mode(mode).await {
+                    self.record_transcript_append_failure(
+                        &session_id_str,
+                        "permission-mode",
+                        &error,
+                    )
+                    .await;
+                }
+            }
+        }
+        if pending_prompt_id.is_none() {
+            self.begin_interactive_checkpoint(&jmsg).await;
+        }
+        let bare_sdk_prompt = self.config.bare && jmsg.extra.contains_property("turnPromptId");
         let source_shape = user_content_source_shape(&jmsg);
         let closing_id = crate::resume::native_zce_message_id(&jmsg);
         let append_result = if pending_prompt_id.is_some() {
@@ -5423,6 +5506,13 @@ impl ConversationOrchestrator {
                 }
                 if newly_appended {
                     telemetry::emit_session_appended(&session_id_str, &uuid_for_chain);
+                    if let Some(text) = title_text {
+                        self.start_interactive_title(session_id_str.clone(), text)
+                            .await;
+                    }
+                    if bare_sdk_prompt {
+                        self.persist_bare_sdk_context().await;
+                    }
                 }
                 if let Some(id) = closing_id {
                     self.session
@@ -6295,6 +6385,9 @@ impl ConversationOrchestrator {
         }
         jmsg.uuid.clone_from(&row_uuid);
         jmsg.timestamp.clone_from(&row.timestamp);
+        if let Some(block) = row.session_block {
+            self.stamp_sdk_assistant(&mut jmsg, block);
+        }
         if interrupted_text {
             jmsg.extra
                 .set_field(
@@ -6366,6 +6459,10 @@ impl ConversationOrchestrator {
         let writer = Arc::clone(writer);
         let session_id_for_write = session_id.clone();
         let row_content = &row.content;
+        if row.session_block.is_some() {
+            self.publish_cli_tools(&jmsg).await;
+        }
+        let sdk_logical = row.session_block.and(row.logical_message_id);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let persist = async move {
             // The common append transaction chooses and returns the parent
@@ -6376,6 +6473,13 @@ impl ConversationOrchestrator {
             {
                 Ok(parent_uuid) => {
                     telemetry::emit_session_appended(&session_id_for_write, &row_uuid);
+                    if let Some(logical) = sdk_logical {
+                        self.prompt_runtime
+                            .sdk_position
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .record_block(logical, row_uuid.clone());
+                    }
                     for block in row_content {
                         if let lingxi_core::types::ContentBlock::ToolUse { id, name, .. } = block {
                             self.record_source_tool_assistant_uuid(id, row_uuid.clone())
@@ -6470,6 +6574,11 @@ impl ConversationOrchestrator {
             return Ok(());
         }
 
+        self.prompt_runtime
+            .sdk_position
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .forget_blocks(&removed);
         // The live append cursor follows the surviving transcript tail, but
         // the JSONL rows themselves are not re-parented by tombstone removal.
         let mut cursor = self.transcript.last_jsonl_uuid.lock().await;
@@ -7070,6 +7179,7 @@ async fn native_session_append_presence_survives_durable_resume_and_anthropic_wi
         .expect("decoded ToolUse has a paired result");
     let tool_use_wire_id = tool_use_id.to_string();
     let mut assistant_row = crate::streaming_loop::CompletedAssistantRow {
+        session_block: None,
         per_turn_effort: None,
         stream_order: 0,
         row_id: MessageId::new(),

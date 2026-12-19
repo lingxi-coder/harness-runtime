@@ -451,6 +451,11 @@ impl DesktopSessionLifecycle {
                 .errors
                 .push(format!("late session queue flush failed: {error}"));
         }
+        if let Err(error) = self.orchestrator.finish_cli_transcript().await {
+            report
+                .errors
+                .push(format!("CLI transcript finalization failed: {error}"));
+        }
         if let Err(error) = self.session_state_manager.close_and_drain().await {
             report
                 .errors
