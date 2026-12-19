@@ -1,6 +1,6 @@
 ---
 name: lingxi-api
-description: Help users operate, troubleshoot or integrate LingXi (灵犀). Covers Teams, Friends (好友), Bot replies without @ (自主回复), Datasets (数据集), sharing Local Apps (共享 Local App), Remote Control, models, MCP, the CLI and host SDKs. For a new personal Bot proposal use create-bot.
+description: Help with LingXi (灵犀) Teams, Friends, Bot replies, Datasets, Local Apps, Remote Control, MCP, CLI and SDKs. For a new personal Bot use create-bot.
 ---
 
 # LingXi API guide

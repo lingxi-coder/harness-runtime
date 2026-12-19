@@ -146,6 +146,33 @@ impl FileSystem for GuestPathFileSystem {
         self.inner.watch(&dir).await
     }
 
+    async fn watch_scoped(
+        &self,
+        dir: &str,
+        scope: lingxi_core::host::FileWatchScope,
+    ) -> Result<Pin<Box<dyn Stream<Item = FileEvent> + Send>>, FsError> {
+        let dir = self.resolve(dir, false)?;
+        let files = scope
+            .files
+            .iter()
+            .map(|path| self.resolve_root(path, false))
+            .collect::<Result<_, _>>()?;
+        let recursive_dirs = scope
+            .recursive_dirs
+            .iter()
+            .map(|path| self.resolve_root(path, false))
+            .collect::<Result<_, _>>()?;
+        self.inner
+            .watch_scoped(
+                &dir,
+                lingxi_core::host::FileWatchScope {
+                    files,
+                    recursive_dirs,
+                },
+            )
+            .await
+    }
+
     async fn append_file(&self, path: &str, content: &str) -> Result<(), FsError> {
         let path = self.resolve(path, true)?;
         self.inner.append_file(&path, content).await
@@ -558,6 +585,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingFs {
         calls: Mutex<Vec<(String, String)>>,
+        watch_scopes: Mutex<Vec<lingxi_core::host::FileWatchScope>>,
     }
 
     impl RecordingFs {
@@ -681,6 +709,15 @@ mod tests {
         ) -> Result<Pin<Box<dyn Stream<Item = FileEvent> + Send>>, FsError> {
             Err(FsError::Io("watch unused".to_string()))
         }
+        async fn watch_scoped(
+            &self,
+            dir: &str,
+            scope: lingxi_core::host::FileWatchScope,
+        ) -> Result<Pin<Box<dyn Stream<Item = FileEvent> + Send>>, FsError> {
+            self.record("watch-scoped", dir);
+            self.watch_scopes.lock().unwrap().push(scope);
+            Ok(Box::pin(futures::stream::empty()))
+        }
         async fn append_file(&self, path: &str, _content: &str) -> Result<(), FsError> {
             self.record("append", path);
             Ok(())
@@ -794,6 +831,44 @@ mod tests {
             ));
         }
         assert_eq!(inner.calls.lock().unwrap().len(), calls);
+    }
+
+    #[tokio::test]
+    async fn scoped_watch_translates_both_exact_files_and_recursive_roots() {
+        let (inner, fs) = fs_with(vec![workspace_mount()]);
+        let root = "/home/lingxi/lingxi/abc";
+        let _stream = fs
+            .watch_scoped(
+                root,
+                lingxi_core::host::FileWatchScope {
+                    files: vec![Path::new(root).join("settings.json")],
+                    recursive_dirs: vec![Path::new(root).join("managed-settings.d")],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            inner.last(),
+            ("watch-scoped".into(), "/host/workspace/abc".into())
+        );
+        assert_eq!(
+            inner.watch_scopes.lock().unwrap()[0],
+            lingxi_core::host::FileWatchScope {
+                files: vec![PathBuf::from("/host/workspace/abc/settings.json")],
+                recursive_dirs: vec![PathBuf::from("/host/workspace/abc/managed-settings.d")],
+            }
+        );
+        assert!(matches!(
+            fs.watch_scoped(
+                root,
+                lingxi_core::host::FileWatchScope {
+                    files: vec![PathBuf::from("/root/unmounted/settings.json")],
+                    recursive_dirs: Vec::new(),
+                },
+            )
+            .await,
+            Err(FsError::PermissionDenied(_))
+        ));
     }
 
     #[tokio::test]

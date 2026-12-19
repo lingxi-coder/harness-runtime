@@ -266,7 +266,7 @@ pub use effect_handler::EffectHandler;
 pub use file_history_sink::FileHistorySink;
 pub use filesystem::{
     apply_line_window, file_content_from_prefix_bytes, FileContent, FileEvent, FileEventKind,
-    FileSystem, FileSystemCacheIdentity, FlockGuard, FsError,
+    FileSystem, FileSystemCacheIdentity, FileWatchScope, FlockGuard, FsError,
 };
 pub use fusion::{
     is_fusion_panel_type, normalize_dimensions, normalize_dimensions_for, panel_never_dispatched,

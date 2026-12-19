@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use harness_runtime::desktop::settings_watch::{ConfigChangeFirer, SettingsPaths, SettingsWatcher};
 use hooks::events::ConfigChangeSource;
 use lingxi_core::host::filesystem::{
-    FileContent, FileEvent, FileEventKind, FileSystem, FlockGuard, FsError,
+    FileContent, FileEvent, FileEventKind, FileSystem, FileWatchScope, FlockGuard, FsError,
 };
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -23,12 +23,14 @@ use std::sync::{Arc, Mutex};
 /// construction. Every other method is unused by the watcher.
 struct FakeFs {
     events: Mutex<Option<Vec<FileEvent>>>,
+    scopes: Mutex<Vec<(PathBuf, FileWatchScope)>>,
 }
 
 impl FakeFs {
     fn new(events: Vec<FileEvent>) -> Self {
         Self {
             events: Mutex::new(Some(events)),
+            scopes: Mutex::new(Vec::new()),
         }
     }
 }
@@ -57,6 +59,17 @@ impl FileSystem for FakeFs {
         // an empty stream so the test asserts a single deterministic burst.
         let events = self.events.lock().unwrap().take().unwrap_or_default();
         Ok(Box::pin(tokio_stream::iter(events)))
+    }
+    async fn watch_scoped(
+        &self,
+        dir: &str,
+        scope: FileWatchScope,
+    ) -> Result<Pin<Box<dyn futures_core::Stream<Item = FileEvent> + Send>>, FsError> {
+        self.scopes
+            .lock()
+            .unwrap()
+            .push((PathBuf::from(dir), scope));
+        self.watch(dir).await
     }
     async fn append_file(&self, _: &str, _: &str) -> Result<(), FsError> {
         unreachable!()
@@ -130,11 +143,32 @@ async fn spawn_fires_config_change_for_observed_settings_paths() {
         ev(project_settings.clone()),
         ev(local_settings.clone()),
         ev(ignored.clone()),
-    ])) as Arc<dyn FileSystem>;
+    ]));
 
     let watcher = SettingsWatcher::new(&lingxi_home, &cwd, firer.clone());
-    let handle = watcher.spawn(fs).await;
+    let handle = watcher.spawn(fs.clone()).await;
     assert!(handle.task_count() >= 1, "at least one dir is watched");
+    let scopes = fs.scopes.lock().unwrap().clone();
+    let user_scope = &scopes
+        .iter()
+        .find(|(dir, _)| dir == &lingxi_home)
+        .unwrap()
+        .1;
+    assert_eq!(user_scope.files, vec![user_settings.clone()]);
+    assert!(
+        user_scope.recursive_dirs.is_empty(),
+        "home descendants must stay unwatched"
+    );
+    let project_scope = &scopes
+        .iter()
+        .find(|(dir, _)| dir == &cwd.join(".lingxi"))
+        .unwrap()
+        .1;
+    assert_eq!(
+        project_scope.files,
+        vec![project_settings.clone(), local_settings.clone()]
+    );
+    assert!(project_scope.recursive_dirs.is_empty());
 
     // Drive the spawned task to completion: the synthetic stream is finite, so
     // the loop exits on its own. Each event also re-reads the managed policy
@@ -186,4 +220,5 @@ async fn spawn_skips_missing_settings_dirs() {
         "missing user/project dirs ⇒ only existing policy dirs are watched"
     );
     assert!(firer.fired.lock().unwrap().is_empty());
+    handle.shutdown_and_drain().await;
 }

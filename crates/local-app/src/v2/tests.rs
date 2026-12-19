@@ -84,7 +84,9 @@ fn run_log_wraps_across_reopens_and_keeps_the_exact_lossy_byte_tail() {
     let path = dir.join("output.ring");
     const CAP: usize = 4 * 1024 * 1024;
     let mut expected = "旧".repeat(CAP / 3 - 1).into_bytes();
-    library.append_log(&id, &run, std::str::from_utf8(&expected).unwrap()).unwrap();
+    library
+        .append_log(&id, &run, std::str::from_utf8(&expected).unwrap())
+        .unwrap();
     let identity = rooted_fs::opened_file_identity(&fs::File::open(&path).unwrap()).unwrap();
     for chunk in ["ab", "345", "中文", &"x".repeat(CAP + 11), "tail", ""] {
         reader.append_log(&id, &run, chunk).unwrap();
@@ -124,12 +126,10 @@ fn run_log_writers_serialize_across_library_instances() {
     let output = library.logs(&id, &run).unwrap();
     assert_eq!(output.lines().count(), 24);
     for label in ["a", "b"] {
-        assert!(
-            output
-                .lines()
-                .filter(|line| line.starts_with(label))
-                .eq((0..12).map(|i| format!("{label}{i}")))
-        );
+        assert!(output
+            .lines()
+            .filter(|line| line.starts_with(label))
+            .eq((0..12).map(|i| format!("{label}{i}"))));
     }
 }
 

@@ -662,6 +662,20 @@ impl FileSystem for WindowsFileSystem {
         )
         .await
     }
+
+    async fn watch_scoped(
+        &self,
+        dir: &str,
+        scope: lingxi_core::host::FileWatchScope,
+    ) -> Result<Pin<Box<dyn Stream<Item = FileEvent> + Send>>, FsError> {
+        crate::watch_helper::watch_dir_scoped_with_debounce(
+            dir,
+            scope,
+            crate::watch_helper::DEFAULT_STABILITY_THRESHOLD_MS,
+            crate::watch_helper::DEFAULT_POLL_INTERVAL_MS,
+        )
+        .await
+    }
 }
 
 /// Guard holding the `fs2` advisory lock. Dropping the file releases the

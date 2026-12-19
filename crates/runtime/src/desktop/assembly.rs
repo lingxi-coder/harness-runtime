@@ -3768,7 +3768,12 @@ pub async fn build_with_credential_stack(
                     .filter(|rule| {
                         rule.source == permission::PermissionRuleSource::CliArg
                             && (rule.value.tool_name == "Read"
-                                || (headless && (rule.value.tool_name.starts_with("mcp__") || matches!(rule.value.tool_name.as_str(), "Agent" | "SendMessage"))))
+                                || (headless
+                                    && (rule.value.tool_name.starts_with("mcp__")
+                                        || matches!(
+                                            rule.value.tool_name.as_str(),
+                                            "Agent" | "SendMessage"
+                                        ))))
                             && (allow_cli || rule.behavior == permission::PermissionBehavior::Deny)
                     })
                     .cloned(),

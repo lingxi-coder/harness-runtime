@@ -4734,10 +4734,11 @@ impl Tool for BashTool {
                 );
                 // Memory forks receive this mapped result directly. Respect
                 // command semantics (e.g. grep with no matches is successful).
-                let memory_worker = lingxi_core::host::memory_tool_scope::memory_tool_scope_directory(
-                    TOOL_NAME, &input,
-                )
-                .is_some();
+                let memory_worker =
+                    lingxi_core::host::memory_tool_scope::memory_tool_scope_directory(
+                        TOOL_NAME, &input,
+                    )
+                    .is_some();
                 let is_error = memory_worker && interp.is_error;
                 let model_content = if is_error {
                     format!("Exit code {}\n{model_content}", out.exit_code)

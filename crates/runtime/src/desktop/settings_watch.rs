@@ -14,15 +14,15 @@
 //! managed-preferences inputs through one source-aware policy selector. It
 //! watches the relevant `.lingxi`, managed, and macOS managed-preferences
 //! directories via the in-tree `fs_watch` primitive
-//! ([`lingxi_core::host::FileSystem::watch`]), classifies each changed path to a
+//! ([`lingxi_core::host::FileSystem::watch_scoped`]), classifies each changed path to a
 //! [`ConfigChangeSource`] layer, and fires
 //! [`ConversationOrchestrator::fire_config_change`] best-effort.
 //!
 //! ## `fs_watch` reuse
 //! The watcher is generic over `Arc<dyn FileSystem>` and drives it ONLY through
-//! the trait's `watch(dir)` method — the in-tree `notify`-backed primitive
-//! (`platforms/posix::watch_helper::watch_dir_with_debounce`, exposed via
-//! `PosixFileSystem::watch`). No new external dependency is introduced; the
+//! the trait's `watch_scoped(dir, scope)` method — the in-tree `notify`-backed
+//! primitive watches settings parents shallowly and only policy drop-ins
+//! recursively. No new external dependency is introduced; the
 //! composition root injects whichever `FileSystem` it built.
 //!
 //! ## Path → source mapping (byte-faithful)
@@ -45,7 +45,7 @@
 //! [`SettingsWatcher::spawn`] starts one background task per watched directory
 //! and returns a [`SettingsWatcherHandle`]. Dropping the handle aborts every
 //! task (RAII) and the underlying `notify` watcher is released when the
-//! [`lingxi_core::host::FileSystem::watch`] stream is dropped — a clean teardown with no
+//! [`lingxi_core::host::FileSystem::watch_scoped`] stream is dropped — a clean teardown with no
 //! lingering OS handles. The task is started even when no ConfigChange hook is
 //! configured so the managed safety callback cannot be disabled by hook setup.
 
@@ -55,7 +55,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures_core::Stream;
 use hooks::events::ConfigChangeSource;
-use lingxi_core::host::{FileEvent, FileSystem, PermissionGate};
+use lingxi_core::host::{FileEvent, FileSystem, FileWatchScope, PermissionGate};
 use lingxi_core::settings::native_policy::{
     apply_native_policy_helper_settings, resolve_native_policy, NativePolicyDocument,
     NativePolicyHelperApplyStatus, NativePolicyHelperOutput, NativePolicyHelperOutputBehavior,
@@ -1540,10 +1540,9 @@ impl SettingsPaths {
         push(self.project_settings.parent());
         push(self.local_settings.parent());
         push(self.policy_settings.parent());
-        // The drop-in directory itself is watched directly.
-        if !dirs.contains(&self.policy_drop_in_dir) {
-            dirs.push(self.policy_drop_in_dir.clone());
-        }
+        // The managed parent's scope includes the drop-in subtree. Watching it
+        // separately would deliver duplicate policy events and miss creation
+        // when it was absent at startup.
         for source_path in &self.managed_preference_files {
             if let Some(dir) = source_path.parent() {
                 if !dirs.iter().any(|existing| existing == dir) {
@@ -1552,6 +1551,29 @@ impl SettingsPaths {
             }
         }
         dirs
+    }
+
+    fn scope_for_dir(&self, dir: &Path) -> FileWatchScope {
+        let files = [
+            &self.user_settings,
+            &self.project_settings,
+            &self.local_settings,
+            &self.policy_settings,
+        ]
+        .into_iter()
+        .chain(&self.managed_preference_files)
+        .filter(|file| file.parent() == Some(dir))
+        .cloned()
+        .collect();
+        let recursive_dirs = if self.policy_settings.parent() == Some(dir) {
+            vec![self.policy_drop_in_dir.clone()]
+        } else {
+            Vec::new()
+        };
+        FileWatchScope {
+            files,
+            recursive_dirs,
+        }
     }
 }
 
@@ -1817,7 +1839,9 @@ impl SettingsWatcher {
     /// Only directories that currently exist are watched (the in-tree
     /// `watch_dir_with_debounce` errors on a missing target); a directory that
     /// appears later is simply not observed until the next boot — matching
-    /// claude-code's `dirsWithExistingFiles` init-time gate. Best-effort: a
+    /// claude-code's `dirsWithExistingFiles` init-time gate. Policy drop-ins
+    /// created inside an existing managed parent are observed by that parent's
+    /// scope and armed recursively when they appear. Best-effort: a
     /// directory that fails to watch is logged and skipped, never fatal.
     pub async fn spawn(self, fs: Arc<dyn FileSystem>) -> SettingsWatcherHandle {
         let Self {
@@ -1839,7 +1863,7 @@ impl SettingsWatcher {
                 continue;
             }
             let dir_str = dir.to_string_lossy().into_owned();
-            let stream = match fs.watch(&dir_str).await {
+            let stream = match fs.watch_scoped(&dir_str, paths.scope_for_dir(&dir)).await {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!(error = %e, dir = %dir_str, "settings watch failed");
@@ -3215,6 +3239,39 @@ mod tests {
     }
 
     #[test]
+    fn settings_scopes_cover_exact_plists_and_recursive_policy_dropins_only() {
+        let paths = SettingsPaths {
+            user_settings: PathBuf::from("/home/.lingxi/settings.json"),
+            project_settings: PathBuf::from("/project/.lingxi/settings.json"),
+            local_settings: PathBuf::from("/project/.lingxi/settings.local.json"),
+            policy_settings: PathBuf::from("/managed/managed-settings.json"),
+            policy_drop_in_dir: PathBuf::from("/managed/managed-settings.d"),
+            managed_preference_files: vec![
+                PathBuf::from("/preferences/com.lingxi.code.plist"),
+                PathBuf::from("/preferences/user/com.lingxi.code.plist"),
+            ],
+        };
+        let device = paths.scope_for_dir(Path::new("/preferences"));
+        assert_eq!(
+            device.files,
+            vec![paths.managed_preference_files[0].clone()]
+        );
+        assert!(device.recursive_dirs.is_empty());
+        let user = paths.scope_for_dir(Path::new("/preferences/user"));
+        assert_eq!(user.files, vec![paths.managed_preference_files[1].clone()]);
+        assert!(user.recursive_dirs.is_empty());
+        let managed = paths.scope_for_dir(Path::new("/managed"));
+        assert_eq!(managed.files, vec![paths.policy_settings.clone()]);
+        assert_eq!(
+            managed.recursive_dirs,
+            vec![paths.policy_drop_in_dir.clone()]
+        );
+        let dirs = paths.watch_dirs();
+        assert!(dirs.contains(&PathBuf::from("/preferences/user")));
+        assert!(!dirs.contains(&paths.policy_drop_in_dir));
+    }
+
+    #[test]
     fn watch_dirs_dedup_and_cover_layers() {
         // Reads the managed dir (via `paths()`/`SettingsPaths::resolve` AND a
         // second direct call), while ~10 tests in `lib.rs` flip
@@ -3227,12 +3284,16 @@ mod tests {
         let p = paths();
         let dirs = p.watch_dirs();
         // user dir, project .claude dir (covers both project + local), policy
-        // managed dir, drop-in dir. project + local share `.lingxi/` so dedup
+        // managed dir. Its scope covers drop-ins; project + local share `.lingxi/` so dedup
         // collapses them.
         assert!(dirs.contains(&PathBuf::from("/home/u/.lingxi")));
         assert!(dirs.contains(&PathBuf::from("/work/proj/.lingxi")));
         assert!(dirs.contains(&managed_settings_dir()));
-        assert!(dirs.contains(&managed_settings_dir().join("managed-settings.d")));
+        assert!(!dirs.contains(&managed_settings_dir().join("managed-settings.d")));
+        assert_eq!(
+            p.scope_for_dir(&managed_settings_dir()).recursive_dirs,
+            vec![managed_settings_dir().join("managed-settings.d")]
+        );
         // `.claude` appears exactly once despite two files inside it.
         let claude_count = dirs
             .iter()
