@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn recorded_prompt_scopes_audio_to_one_main_projection() {
     use crate::recorded_prompt::{bind, stage};
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use lingxi_core::types::MessageId;
     use lingxi_llm_client::protocol::ContentBlock;
     let service = make_adapter_for_protocol_with_transport(
@@ -23,16 +23,14 @@ async fn recorded_prompt_scopes_audio_to_one_main_projection() {
     for i in 0..44 {
         let mut broken = bytes.clone();
         broken[i] ^= 1;
-        assert!(
-            stage(
-                "session".into(),
-                "fixture".into(),
-                "gemini-fixture".into(),
-                String::new(),
-                STANDARD.encode(broken)
-            )
-            .is_err()
-        );
+        assert!(stage(
+            "session".into(),
+            "fixture".into(),
+            "gemini-fixture".into(),
+            String::new(),
+            STANDARD.encode(broken)
+        )
+        .is_err());
     }
     for question in ["", "identify this"] {
         let row = MessageId::new();
@@ -62,15 +60,16 @@ async fn recorded_prompt_scopes_audio_to_one_main_projection() {
                 .0
         };
         assert!(build(row, false).execution.recorded_destination.is_none());
-        assert!(
-            build(MessageId::new(), true)
-                .execution
-                .recorded_destination
-                .is_none()
-        );
+        assert!(build(MessageId::new(), true)
+            .execution
+            .recorded_destination
+            .is_none());
         let mut req = build(row, true);
         let runtime = service.client();
-        let route = runtime.resolve_media_route(&req.input.model, req.profile.as_deref()).unwrap().main;
+        let route = runtime
+            .resolve_media_route(&req.input.model, req.profile.as_deref())
+            .unwrap()
+            .main;
         let target = req.execution.recorded_destination.as_mut().unwrap();
         target.1 = route.profile_name;
         target.2 = route.request_model;

@@ -1,7 +1,7 @@
 //! Inline media is admitted by the host and bound to one user row. Only the
 //! ordinary, non-secret caption is allowed through durable queues and JSONL.
 use crate::{LlmError, LlmRequest};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use lingxi_core::types::MessageId;
 use lingxi_llm_client::protocol::{ContentBlock, MessageRole};
 use std::{
