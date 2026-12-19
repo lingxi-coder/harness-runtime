@@ -1,0 +1,9 @@
+# opentelemetry-http 0.31.0
+
+Codex (AI) performed one review for App and Runtime. The registry archive SHA-256 d7a6d09a73194e6b66df7c8f1b680f156d916a1a942abf2de06823dd02b7855d agrees with both lockfiles. The extracted sole Rust source matches the cached source. There is no build script. Both graphs enable reqwest and reqwest-blocking.
+
+Injection parses both header name and value before inserting and replaces a matching name. Extraction uses HTTP key semantics and omits non-text values. Missing fields differ from fields containing only unreadable values. Both reqwest clients convert caller requests, propagate execution and HTTP errors, preserve returned headers and status and buffer successful bodies. They log fixed operation names. The blocking implementation executes synchronously even through the async trait. Use an appropriate worker, a trusted bounded endpoint, explicit redirect policy and deadlines. Error objects can include URLs. Do not include secrets in URLs.
+
+The optional Hyper client was read but is disabled in both graphs. Its pinned projection only borrows the single Full body field and no method moves that field through a pinned borrow. Its configured timeout covers the request to response headers, not subsequent body collection. Its optional authorization applies to every request and the default connector is plain HTTP. Keep clients scoped to a single trusted destination. The status extension accepts only 2xx responses.
+
+In an isolated archive copy using Runtime lockfile versions for all active direct dependencies, four upstream header tests and two additional tests passed offline with both selected features and defaults off. Checks covered replacement, rejection of invalid header input and status codes 100 through 599. No external requests were made. Assessment is safe-to-deploy for the library. This review excludes transport dependencies and deployment settings.

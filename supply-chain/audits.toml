@@ -163,6 +163,12 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/openssl-probe.md (SHA-256 31ee06c48992946c77b16552a068770e9e5937bc43effe3fd3f16c31e2f8d394). Package scope only. Dependency code excluded."
 
+[[audits.opentelemetry-http]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.31.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/opentelemetry-http.md (SHA-256 f6af010ff31b83d28e59860f447e345c3536e88071b7b8fda66d38c471717344). HTTP adapters only. Bound response sizes and configure transport policy separately."
+
 [[audits.phf]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
