@@ -312,7 +312,7 @@ pub fn linux_get_mandatory_deny_paths(
 ) -> Vec<String> {
     // Preserve the infallible preview API. Command execution uses the checked
     // path below and never launches with a partial mandatory scan.
-    let (paths, scan) = mandatory_paths(ripgrep_cmd, max_depth, allow_git_config, cwd);
+    let (paths, scan) = mandatory_paths(ripgrep_cmd, max_depth, allow_git_config, cwd, &|| false);
     if let Err(error) = scan {
         tracing::warn!(%error,"incomplete sandbox path preview");
     }
@@ -324,6 +324,7 @@ fn mandatory_paths(
     max_depth: usize,
     allow_git_config: bool,
     cwd: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> (Vec<String>, std::io::Result<()>) {
     let dangerous_directories = get_dangerous_directories();
 
@@ -367,7 +368,7 @@ fn mandatory_paths(
     }
 
     // Single ripgrep call. (linux-sandbox-utils.js:153-167)
-    let matches = match run_ripgrep(ripgrep_cmd, max_depth, &iglob_args, cwd) {
+    let matches = match run_ripgrep(ripgrep_cmd, max_depth, &iglob_args, cwd, cancelled) {
         Ok(paths) => paths,
         Err(error) => return (deny_paths, Err(error)),
     };
@@ -422,6 +423,7 @@ fn run_ripgrep(
     max_depth: usize,
     iglob_args: &[String],
     cwd: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<Vec<String>> {
     let mut command = Command::new(ripgrep_cmd);
     command
@@ -435,23 +437,58 @@ fn run_ripgrep(
     command.arg("-g").arg("!**/node_modules/**");
     command.current_dir(cwd);
 
-    let output = command.output().map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!("mandatory sandbox path scan failed: {error}"),
-        )
-    })?;
-    match output.status.code() {
+    use std::io::{Read, Seek};
+    use std::time::{Duration, Instant};
+    // A file avoids pipe backpressure while polling the child. Never use
+    // incomplete scan results, including on cancellation or timeout.
+    let mut results = tempfile::tempfile()?;
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdout(results.try_clone()?)
+        .spawn()
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("mandatory sandbox path scan failed: {error}"),
+            )
+        })?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if !cancelled() && start.elapsed() < Duration::from_secs(30) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                result?;
+                return Err(std::io::Error::new(
+                    if cancelled() {
+                        std::io::ErrorKind::Interrupted
+                    } else {
+                        std::io::ErrorKind::TimedOut
+                    },
+                    "mandatory sandbox path scan was cancelled or timed out",
+                ));
+            }
+        }
+    };
+    results.rewind()?;
+    let mut stdout = Vec::new();
+    results.read_to_end(&mut stdout)?;
+    match status.code() {
         Some(0) => {}
-        Some(1) if output.stdout.is_empty() => return Ok(Vec::new()),
+        Some(1) if stdout.is_empty() => return Ok(Vec::new()),
         _ => {
             return Err(std::io::Error::other(format!(
                 "mandatory sandbox path scan failed ({})",
-                output.status
+                status
             )))
         }
     }
-    let stdout = std::str::from_utf8(&output.stdout)
+    let stdout = std::str::from_utf8(&stdout)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     Ok(stdout
         .lines()
@@ -497,9 +534,11 @@ pub(crate) fn checked_filesystem_args(
     max_depth: usize,
     allow_git_config: bool,
     cwd: &str,
+    cancelled: &dyn Fn() -> bool,
 ) -> std::io::Result<(Vec<String>, Vec<PathBuf>)> {
     let mandatory = if write_config.is_some() {
-        let (paths, status) = mandatory_paths(ripgrep_cmd, max_depth, allow_git_config, cwd);
+        let (paths, status) =
+            mandatory_paths(ripgrep_cmd, max_depth, allow_git_config, cwd, cancelled);
         status?;
         paths
     } else {
@@ -1129,9 +1168,32 @@ mod tests {
             allow_only: vec![cwd.into()],
             deny_within_allow: vec![],
         };
-        assert!(checked_filesystem_args(None, Some(&write), missing, 3, false, cwd).is_err());
-        assert!(checked_filesystem_args(None, None, missing, 3, false, cwd).is_ok());
+        assert!(
+            checked_filesystem_args(None, Some(&write), missing, 3, false, cwd, &|| false).is_err()
+        );
+        assert!(checked_filesystem_args(None, None, missing, 3, false, cwd, &|| false).is_ok());
     }
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_scan_stops_the_worker() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let exe = dir.path().join("scan");
+        std::fs::write(&exe, "#!/bin/sh\nexec sleep 20\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let start = std::time::Instant::now();
+        let err = run_ripgrep(
+            exe.to_str().unwrap(),
+            3,
+            &[],
+            dir.path().to_str().unwrap(),
+            &|| start.elapsed().as_millis() > 25,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert!(start.elapsed().as_secs() < 3);
+    }
+
     #[cfg(unix)]
     #[test]
     fn scan_distinguishes_empty_from_partial_output() {
@@ -1146,7 +1208,10 @@ mod tests {
         ] {
             std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert_eq!(run_ripgrep(exe.to_str().unwrap(), 3, &[], cwd).is_ok(), ok);
+            assert_eq!(
+                run_ripgrep(exe.to_str().unwrap(), 3, &[], cwd, &|| false).is_ok(),
+                ok
+            );
         }
     }
 

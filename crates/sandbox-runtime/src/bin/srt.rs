@@ -9,8 +9,7 @@
 //!   escaping applied.
 //! - `srt -d/--debug` — set `SRT_DEBUG=true`.
 //! - `srt -s/--settings <path>` — config path (default `~/.srt-settings.json`).
-//! - `srt --control-fd <fd>` — accepted for parity; see [`run`] for why it is a
-//!   best-effort no-op seam in this port.
+//! - Live updates through --control-fd are unsupported and rejected.
 //! - `srt windows-install` / `srt windows-uninstall` — Windows-only subcommands
 //!   (error "Windows-only" off Windows).
 //!
@@ -21,7 +20,9 @@
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+#[cfg(not(unix))]
+use std::process::Command;
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use sandbox_runtime::config::{FilesystemConfig, NetworkConfig};
@@ -56,8 +57,7 @@ struct Cli {
     #[arg(short = 'c', value_name = "command")]
     c: Option<String>,
 
-    /// Read config updates from file descriptor (JSON lines protocol).
-    /// Accepted for parity; a best-effort no-op seam in this port (see [`run`]).
+    /// Unsupported JSON-lines control channel. Supplying it fails before launch.
     #[arg(long = "control-fd", value_name = "fd")]
     control_fd: Option<i32>,
 
@@ -280,19 +280,6 @@ fn windows_uninstall(sublayer_guid: Option<String>) -> ExitCode {
 /// build the command (`-c` direct or shlex-quoted argv), wrap it for the host
 /// platform, exec it with inherited stdio, and propagate the child's exit code.
 ///
-/// ## `--control-fd` (divergence)
-/// The TS reads JSON-lines off the control fd and calls
-/// `SandboxManager.updateConfig` live. The Rust proxies capture an immutable
-/// `Arc<NetworkConfig>` snapshot at `serve()` time, so `update_config` does NOT
-/// retro-apply to already-running proxies (see `SandboxManager::update_config`).
-/// We therefore accept `--control-fd` for parity but treat it as a no-op
-/// best-effort seam (only logged under `SRT_DEBUG`).
-///
-/// ## Signal handling (divergence)
-/// The TS forwards SIGINT/SIGTERM to the child and, on exit, maps a
-/// SIGINT/SIGTERM-killed child to exit 0 and any other signal to exit 1. We run
-/// the wrapped command via `sh -c`; the shell forwards terminal signals to the
-/// child for us. We map the child's terminating signal the same way on exit.
 fn run(cli: &Cli) -> ExitCode {
     if cli.debug {
         // SAFETY-FREE: set_var is safe in single-threaded startup before we
@@ -301,10 +288,8 @@ fn run(cli: &Cli) -> ExitCode {
     }
 
     if cli.control_fd.is_some() {
-        log_for_debugging(
-            "--control-fd accepted but is a no-op in this port (proxy config is an \
-             immutable Arc snapshot; use reset()+initialize() to change the allowlist).",
-        );
+        eprintln!("Error: --control-fd is unsupported; no command was started.");
+        return ExitCode::FAILURE;
     }
 
     // Load config from file (settings override, else the default path), falling
@@ -320,12 +305,14 @@ fn run(cli: &Cli) -> ExitCode {
 
     // Build the command string before doing async work so a missing command
     // fails fast with the exact TS message.
+    if cli.c.is_none() && cli.args.is_empty() {
+        eprintln!("Error: No command specified. Use -c <command> or provide command arguments.");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(not(windows))]
     let command = if let Some(c) = &cli.c {
         log_for_debugging(&format!("Command string mode (-c): {c}"));
         c.clone()
-    } else if cli.args.is_empty() {
-        eprintln!("Error: No command specified. Use -c <command> or provide command arguments.");
-        return ExitCode::FAILURE;
     } else {
         // argv-style: shell-quote each arg so it survives the later `sh -c`
         // re-parse (the TS `shellquote.quote`).
@@ -354,7 +341,12 @@ fn run(cli: &Cli) -> ExitCode {
     let cwd = std::env::current_dir()
         .map_or_else(|_| ".".to_string(), |p| p.to_string_lossy().into_owned());
 
-    exec_wrapped(&manager, &command, &cwd)
+    #[cfg(windows)]
+    let result = exec_wrapped(&manager, cli, &cwd);
+    #[cfg(not(windows))]
+    let result = rt.block_on(exec_wrapped(&manager, &command, &cwd));
+    rt.block_on(manager.reset_and_wait());
+    result
 }
 
 /// Platform-dispatched wrap + exec (the `cli.js` `child` spawn).
@@ -364,7 +356,7 @@ fn run(cli: &Cli) -> ExitCode {
 /// points (Linux bwrap artifacts; empty on macOS). On Windows the argv wrapper
 /// is spawned directly, never reparsed by a shell.
 #[cfg(not(target_os = "windows"))]
-fn exec_wrapped(manager: &SandboxManager, command: &str, cwd: &str) -> ExitCode {
+async fn exec_wrapped(manager: &SandboxManager, command: &str, cwd: &str) -> ExitCode {
     use sandbox_runtime::linux::cleanup_bwrap_mount_points;
 
     let (wrapped, mount_points) = match manager.wrap_with_sandbox(command, None, None, cwd) {
@@ -377,6 +369,9 @@ fn exec_wrapped(manager: &SandboxManager, command: &str, cwd: &str) -> ExitCode 
 
     // The TS `spawn(cmd, {shell:true})` runs the wrapped string through the host
     // shell (`/bin/sh -c` on POSIX). We do the same.
+    #[cfg(unix)]
+    let status = run_unix_child(&wrapped).await;
+    #[cfg(not(unix))]
     let status = Command::new("/bin/sh").arg("-c").arg(&wrapped).status();
 
     // Clean up bwrap mount-point artifacts (the TS `cleanupAfterCommand`;
@@ -389,6 +384,62 @@ fn exec_wrapped(manager: &SandboxManager, command: &str, cwd: &str) -> ExitCode 
             eprintln!("Failed to execute command: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(unix)]
+async fn run_unix_child(wrapped: &str) -> std::io::Result<std::process::ExitStatus> {
+    use nix::sys::signal::{killpg, pthread_sigmask, SigSet, SigmaskHow, Signal};
+    use nix::unistd::{getpgrp, tcgetpgrp, tcsetpgrp, Pid};
+    use std::time::Duration;
+    use tokio::signal::unix::{signal, SignalKind};
+
+    // Restore terminal ownership even on wait errors. A background process
+    // must block SIGTTOU during the handoff, without changing the child's mask.
+    struct Terminal(Pid);
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            let mut block = SigSet::empty();
+            block.add(Signal::SIGTTOU);
+            let mut old = SigSet::empty();
+            if pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&block), Some(&mut old)).is_ok() {
+                let _ = tcsetpgrp(0, self.0);
+                let _ = pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&old), None);
+            }
+        }
+    }
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut child = tokio::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(wrapped)
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()?;
+    let group = Pid::from_raw(
+        child
+            .id()
+            .ok_or_else(|| std::io::Error::other("missing child PID"))? as i32,
+    );
+    let parent = getpgrp();
+    let _terminal = if tcgetpgrp(0) == Ok(parent) && tcsetpgrp(0, group).is_ok() {
+        let _ = killpg(group, Signal::SIGCONT);
+        Some(Terminal(parent))
+    } else {
+        None
+    };
+    let sig = tokio::select! {
+        status=child.wait()=>return status,
+        _=interrupt.recv()=>Signal::SIGINT,
+        _=terminate.recv()=>Signal::SIGTERM,
+    };
+    let _ = killpg(group, sig);
+    let status = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    // Descendants may still be running after the shell exits.
+    let _ = killpg(group, Signal::SIGKILL);
+    match status {
+        Ok(result) => result,
+        Err(_) => child.wait().await,
     }
 }
 
@@ -419,8 +470,12 @@ fn exit_code_from_status(status: std::process::ExitStatus) -> ExitCode {
 
 /// Windows wrap + exec through `srt-win.exe exec` with inherited stdio.
 #[cfg(target_os = "windows")]
-fn exec_wrapped(manager: &SandboxManager, command: &str, cwd: &str) -> ExitCode {
-    let invocation = match manager.wrap_with_sandbox_argv(command, None, None) {
+fn exec_wrapped(manager: &SandboxManager, cli: &Cli, cwd: &str) -> ExitCode {
+    let prepared = match &cli.c {
+        Some(command) => manager.wrap_with_sandbox_argv(command, None, None),
+        None => manager.wrap_windows_program(&cli.args),
+    };
+    let invocation = match prepared {
         Ok(v) => v,
         Err(e) => {
             eprintln!("Error: {e}");

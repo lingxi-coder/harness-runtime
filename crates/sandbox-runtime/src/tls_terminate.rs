@@ -45,7 +45,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::mitm_ca::MitmCa;
 use crate::mitm_leaf::MitmCertResolver;
-use crate::parent_proxy::strip_hop_by_hop;
+use crate::parent_proxy::strip_transport_headers;
 use crate::request_filter::{decide_and_respond, FilterOutcome, FilterRequestFn};
 
 /// Where a terminated CONNECT is re-issued: the originally-requested host:port
@@ -321,15 +321,19 @@ async fn handle_request(
 
     // Snapshot the forward headers (hop-by-hop stripped, Host dropped) BEFORE
     // consuming the request into the filter (which needs the headers + body).
-    let in_headers: Vec<(String, String)> = req
+    let in_headers: Vec<(String, http::HeaderValue)> = req
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .map(|(k, v)| (k.as_str().to_string(), v.clone()))
         .collect();
-    let mut fwd_headers = strip_hop_by_hop(&in_headers);
+    let mut fwd_headers = strip_transport_headers(&in_headers);
     fwd_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("host"));
 
-    fwd_headers.push(("host".to_owned(), host.clone()));
+    let Ok(header) = http::HeaderValue::from_str(&host) else {
+        return bad_gateway();
+    };
+
+    fwd_headers.push(("host".to_owned(), header));
     let (mut parts, body) = req.into_parts();
     let Ok(value) = http::HeaderValue::from_str(&host) else {
         return bad_gateway();
@@ -372,7 +376,7 @@ async fn forward_upstream(
     target: &TlsTarget,
     method: &http::Method,
     path: &str,
-    fwd_headers: Vec<(String, String)>,
+    fwd_headers: Vec<(String, http::HeaderValue)>,
     body: ProxyBody,
     connector: TlsConnector,
     parent: Option<&url::Url>,
@@ -450,12 +454,12 @@ async fn forward_upstream(
 
     // Relay: status + hop-by-hop-stripped headers + streamed body.
     let (parts, resp_body) = resp.into_parts();
-    let resp_headers: Vec<(String, String)> = parts
+    let resp_headers: Vec<(String, http::HeaderValue)> = parts
         .headers
         .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .map(|(k, v)| (k.as_str().to_string(), v.clone()))
         .collect();
-    let stripped = strip_hop_by_hop(&resp_headers);
+    let stripped = strip_transport_headers(&resp_headers);
 
     let mut out = Response::builder().status(parts.status);
     for (k, v) in stripped {

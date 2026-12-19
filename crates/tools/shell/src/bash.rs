@@ -3469,9 +3469,9 @@ impl Tool for BashTool {
         // exists on disk (e.g. a prior command deleted its own dir), fall back
         // to the tool workspace (TS `getOriginalCwd`); if that is also gone,
         // fail with the byte-locked message.
-        let cwd = if std::fs::canonicalize(&cwd).is_ok() {
+        let cwd = if cwd.is_dir() {
             cwd
-        } else if std::fs::canonicalize(&workspace).is_ok() {
+        } else if agent_cwd.is_none() && workspace.is_dir() {
             // Only the main loop's FOREGROUND path persists the recovered cwd to
             // the shared shell: a subagent's cwd is per-call, and a background
             // launch must never mutate the shared cwd (BASH.4). A background
@@ -5504,6 +5504,36 @@ mod tests {
         }
         fn is_available(&self) -> bool {
             true
+        }
+    }
+
+    #[tokio::test]
+    async fn sandbox_missing_agent_cwd_never_runs_in_session() {
+        let worktree = tempfile::tempdir().unwrap();
+        let missing = worktree.path().to_owned();
+        worktree.close().unwrap();
+        let last_cwd = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let mut ctx = shell_test_ctx(ok_output());
+        ctx.process = std::sync::Arc::new(CwdCapturingRunner {
+            out: ok_output(),
+            last_cwd: last_cwd.clone(),
+        });
+        let tool = BashTool::new(ctx);
+        for background in [false, true] {
+            let mut call = use_ctx();
+            call.cwd = Some(missing.clone());
+            let result = tool
+                .call(
+                    source_json!({"command":"pwd","run_in_background":background}),
+                    call,
+                    fresh_tx(),
+                )
+                .await;
+            assert!(
+                matches!(result,Err(ToolError::Internal(ref msg)) if msg.contains("no longer exists")),
+                "{result:?}"
+            );
+            assert!(last_cwd.lock().unwrap().is_none());
         }
     }
 

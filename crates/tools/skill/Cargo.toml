@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+tempfile = "3"
 mobile-linux-api.workspace = true
 core = { path = "../../core" }
 tool-api = { path = "../../tool-api" }
@@ -39,7 +40,6 @@ winapi-util = "=0.1.11"
 [dev-dependencies]
 tool-api = { path = "../../tool-api", features = ["test-support"] }
 core = { path = "../../core" }
-tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

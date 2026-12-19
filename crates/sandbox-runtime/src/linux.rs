@@ -363,9 +363,11 @@ pub fn build_sandbox_command(
     // path resolves to the same binary inside bwrap.
     let socat = shquote(socat_path.unwrap_or("socat"));
 
+    let http_endpoint = shquote(&format!("UNIX-CONNECT:{http_socket_path}"));
+    let socks_endpoint = shquote(&format!("UNIX-CONNECT:{socks_socket_path}"));
     let socat_commands = [
-        format!("{socat} TCP-LISTEN:3128,fork,reuseaddr UNIX-CONNECT:{http_socket_path} >/dev/null 2>&1 &"),
-        format!("{socat} TCP-LISTEN:1080,fork,reuseaddr UNIX-CONNECT:{socks_socket_path} >/dev/null 2>&1 &"),
+        format!("{socat} TCP-LISTEN:3128,fork,reuseaddr {http_endpoint} >/dev/null 2>&1 &"),
+        format!("{socat} TCP-LISTEN:1080,fork,reuseaddr {socks_endpoint} >/dev/null 2>&1 &"),
         "trap \"kill %1 %2 2>/dev/null; exit\" EXIT".to_string(),
     ];
 
@@ -702,6 +704,13 @@ fn push_network_args(bwrap_args: &mut Vec<String>, params: &WrapParams<'_>) -> i
 pub fn wrap_command_with_sandbox_linux(
     params: &WrapParams<'_>,
 ) -> io::Result<(String, Vec<PathBuf>)> {
+    wrap_linux_cancellable(params, &|| false)
+}
+
+pub(crate) fn wrap_linux_cancellable(
+    params: &WrapParams<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<(String, Vec<PathBuf>)> {
     // Read: denyOnly pattern — empty array means no restrictions.
     let has_read_restrictions = params
         .read_config
@@ -745,6 +754,7 @@ pub fn wrap_command_with_sandbox_linux(
         params.mandatory_deny_search_depth,
         params.allow_git_config,
         params.cwd,
+        cancelled,
     )?;
     bwrap_args.extend(fs_args);
 
@@ -1029,6 +1039,19 @@ mod tests {
             args[1],
             "TCP:localhost:8080,keepalive,keepidle=10,keepintvl=5,keepcnt=3"
         );
+    }
+
+    #[test]
+    fn socket_addresses_with_spaces_are_single_arguments() {
+        let paths = ["/tmp/a b/http.sock", "/tmp/c d/socks.sock"];
+        let cmd = build_sandbox_command(paths[0], paths[1], "true", None, "bash", None);
+        let outer = shlex::split(&cmd).unwrap();
+        for (line, path) in outer[2].lines().zip(paths) {
+            assert_eq!(
+                shlex::split(line).unwrap()[2],
+                format!("UNIX-CONNECT:{path}")
+            );
+        }
     }
 
     #[test]

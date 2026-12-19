@@ -1,7 +1,7 @@
 //! Real POSIX `Sandbox` implementation.
 //!
 //! Linux / WSL2 → bwrap via [`sandbox::wrap_with_sandbox`].
-//! macOS → `sandbox-exec -f` with an SBPL profile written to a tempfile.
+//! macOS → `sandbox-exec -p` with an inline SBPL profile.
 //! WSL1 / unknown POSIX → `is_available()` returns `false`, `prepare()` falls
 //! back to a `Wrapped { backend: None }` no-op so callers that ignore the
 //! capability flag still get a valid `SandboxedCommand` shape.

@@ -114,20 +114,12 @@ pub struct PromptShellRunner {
 /// Lazily materialized aliases/functions/options from the user's interactive
 /// shell. The private directory is removed when the session provider drops.
 struct ShellSnapshot {
-    dir: PathBuf,
-    path: PathBuf,
-    initialized: tokio::sync::OnceCell<bool>,
+    initialized: tokio::sync::OnceCell<Option<(tempfile::TempDir, PathBuf)>>,
 }
 
 impl ShellSnapshot {
     fn new() -> Self {
-        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("lingxi-shell-snapshot-{}-{id}", std::process::id()));
         Self {
-            path: dir.join("snapshot.sh"),
-            dir,
             initialized: tokio::sync::OnceCell::new(),
         }
     }
@@ -144,19 +136,17 @@ impl ShellSnapshot {
         let ready = self
             .initialized
             .get_or_init(|| async {
-                if std::fs::create_dir(&self.dir).is_err() {
-                    return false;
-                }
+                let dir = tempfile::Builder::new()
+                    .prefix("lingxi-shell-snapshot-")
+                    .tempdir()
+                    .ok()?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    if std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700))
-                        .is_err()
-                    {
-                        return false;
-                    }
+                    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                        .ok()?;
                 }
-
+                let path = dir.path().join("snapshot.sh");
                 let rc_file = if shell_path.contains("zsh") {
                     "\"$HOME/.zshrc\""
                 } else {
@@ -190,7 +180,7 @@ impl ShellSnapshot {
                         alias | sed 's/^alias //g' | sed 's/^/alias -- /' | head -n 1000; \
                         printf 'export PATH=%q\\n' \"$PATH\"; \
                      }} > {}",
-                    shell_quote(&self.path.to_string_lossy())
+                    shell_quote(&path.to_string_lossy())
                 );
                 let mut env = HashMap::new();
                 env.insert("SHELL".to_string(), shell_path.to_string());
@@ -205,18 +195,12 @@ impl ShellSnapshot {
                     stdin: None,
                 };
                 let command = sandbox.bypass_with_audit(command, "prompt_shell_snapshot");
-                matches!(process.run(&command).await, Ok(out) if !out.timed_out && out.exit_code == 0)
-                    && self.path.is_file()
+                (matches!(process.run(&command).await, Ok(out) if !out.timed_out && out.exit_code == 0)
+                    && path.is_file()).then_some((dir, path))
             })
             .await;
-
-        (*ready && self.path.is_file()).then_some(self.path.as_path())
-    }
-}
-
-impl Drop for ShellSnapshot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let (_, path) = ready.as_ref()?;
+        path.is_file().then_some(path.as_path())
     }
 }
 
@@ -2648,6 +2632,22 @@ mod tests {
                 .check(&"gh pr view --json number 2>/dev/null || true".into(), None),
             ShellPermissionDecision::Allow,
         );
+    }
+
+    #[test]
+    fn snapshot_drop_only_cleans_its_owned_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let other = parent.path().join("existing");
+        std::fs::write(&other, b"keep").unwrap();
+        drop(ShellSnapshot::new());
+        let dir = tempfile::tempdir_in(parent.path()).unwrap();
+        let path = dir.path().join("snapshot.sh");
+        std::fs::write(&path, b"owned").unwrap();
+        let snapshot = ShellSnapshot::new();
+        assert!(snapshot.initialized.set(Some((dir, path.clone()))).is_ok());
+        drop(snapshot);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep");
     }
 
     #[test]

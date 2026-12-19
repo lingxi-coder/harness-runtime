@@ -42,8 +42,7 @@ use crate::fs_args::{ReadConfig, WriteConfig};
 use crate::http_proxy::{serve, ProxyOptions};
 use crate::linux::{
     check_linux_dependencies, cleanup_bwrap_mount_points, initialize_bridge_async,
-    wrap_command_with_sandbox_linux, LinuxBridge, LinuxDependencyCheck, LinuxDependencyOpts,
-    WrapParams,
+    wrap_linux_cancellable, LinuxBridge, LinuxDependencyCheck, LinuxDependencyOpts, WrapParams,
 };
 #[cfg(target_os = "macos")]
 use crate::macos::{start_macos_sandbox_log_monitor, MacosLogMonitor};
@@ -57,8 +56,8 @@ use crate::path_utils::{
 use crate::socks_proxy::{serve_socks, SocksOptions};
 use crate::violation_store::SandboxViolationStore;
 use crate::windows::{
-    check_windows_dependencies, get_srt_win_path, wrap_command_with_sandbox_windows,
-    WindowsGroupRef, WindowsInvocation, WindowsWrapParams,
+    check_windows_dependencies, get_srt_win_path, wrap_windows_invocation, WindowsGroupRef,
+    WindowsInvocation, WindowsWrapParams,
 };
 
 /// The host OS the manager is running on. Mirrors the TS `getPlatform()` (the
@@ -607,7 +606,7 @@ impl SandboxManager {
     /// Maps the user-facing [`crate::config::FilesystemConfig`] (custom config
     /// overrides the active config) into the derived
     /// [`ReadConfig`]/[`WriteConfig`], threads the running proxy
-    /// sockets/ports/CA into [`wrap_command_with_sandbox_linux`], and returns
+    /// sockets/ports/CA into the Linux wrapper, and returns
     /// `(wrapped_command, mount_points)`.
     ///
     /// FS mapping (faithful to the TS):
@@ -644,8 +643,20 @@ impl SandboxManager {
         custom_config: Option<&SandboxRuntimeConfig>,
         cwd: &str,
     ) -> Result<(String, Vec<PathBuf>), ManagerError> {
+        self.wrap_with_cancellation(command, bin_shell, custom_config, cwd, &|| false)
+    }
+
+    /// Cancel a pending mandatory scan when its caller has gone away.
+    pub fn wrap_with_cancellation(
+        &self,
+        command: &str,
+        bin_shell: Option<&str>,
+        custom_config: Option<&SandboxRuntimeConfig>,
+        cwd: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, Vec<PathBuf>), ManagerError> {
         match host_os() {
-            HostOs::Linux => self.wrap_linux(command, bin_shell, custom_config, cwd),
+            HostOs::Linux => self.wrap_linux(command, bin_shell, custom_config, cwd, cancelled),
             HostOs::Macos => self.wrap_macos(command, bin_shell, custom_config, cwd),
             HostOs::Windows => Err(ManagerError::Unsupported(
                 "wrap_with_sandbox: Windows requires wrap_with_sandbox_argv".to_string(),
@@ -673,6 +684,24 @@ impl SandboxManager {
         bin_shell: Option<&str>,
         custom_config: Option<&SandboxRuntimeConfig>,
     ) -> Result<WindowsInvocation, ManagerError> {
+        self.windows_invocation(command, bin_shell, custom_config, None)
+    }
+
+    /// Run an executable with literal arguments (Windows srt positional mode).
+    pub fn wrap_windows_program(&self, args: &[String]) -> Result<WindowsInvocation, ManagerError> {
+        if args.is_empty() {
+            return Err(ManagerError::Unsupported("missing executable".into()));
+        }
+        self.windows_invocation("", None, None, Some(args))
+    }
+
+    fn windows_invocation(
+        &self,
+        command: &str,
+        bin_shell: Option<&str>,
+        custom_config: Option<&SandboxRuntimeConfig>,
+        positional: Option<&[String]>,
+    ) -> Result<WindowsInvocation, ManagerError> {
         if host_os() != HostOs::Windows {
             return Err(ManagerError::Unsupported(
                 "wrap_with_sandbox_argv: Windows-only".to_string(),
@@ -687,18 +716,21 @@ impl SandboxManager {
         let running = self.running.as_ref();
         let srt_win =
             get_srt_win_path(windows_repo_root()).map_err(|e| ManagerError::Io(e.to_string()))?;
-        Ok(wrap_command_with_sandbox_windows(&WindowsWrapParams {
-            command: command.to_string(),
-            group: WindowsGroupRef {
-                group_name: Some(win.group_name),
-                group_sid: win.group_sid,
+        Ok(wrap_windows_invocation(
+            &WindowsWrapParams {
+                command: command.to_string(),
+                group: WindowsGroupRef {
+                    group_name: Some(win.group_name),
+                    group_sid: win.group_sid,
+                },
+                http_proxy_port: running.map(|r| r.http_port),
+                socks_proxy_port: running.map(|r| r.socks_port),
+                bin_shell: bin_shell.map(str::to_string),
+                system_root: std::env::var("SystemRoot").ok(),
+                srt_win_path: srt_win.to_string_lossy().into_owned(),
             },
-            http_proxy_port: running.map(|r| r.http_port),
-            socks_proxy_port: running.map(|r| r.socks_port),
-            bin_shell: bin_shell.map(str::to_string),
-            system_root: std::env::var("SystemRoot").ok(),
-            srt_win_path: srt_win.to_string_lossy().into_owned(),
-        }))
+            positional,
+        ))
     }
 
     /// The Linux `wrap_with_sandbox` branch (`sandbox-manager.js:632-662`).
@@ -708,6 +740,7 @@ impl SandboxManager {
         bin_shell: Option<&str>,
         custom_config: Option<&SandboxRuntimeConfig>,
         cwd: &str,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(String, Vec<PathBuf>), ManagerError> {
         let active = self.config.as_ref();
         let ca_cert_path = self
@@ -799,7 +832,7 @@ impl SandboxManager {
             tmpdir: &tmpdir,
             proxy_auth_token,
         };
-        wrap_command_with_sandbox_linux(&params).map_err(|e| ManagerError::Io(e.to_string()))
+        wrap_linux_cancellable(&params, cancelled).map_err(|e| ManagerError::Io(e.to_string()))
     }
 
     /// The macOS `wrap_with_sandbox` branch (`sandbox-manager.js:609-631`).

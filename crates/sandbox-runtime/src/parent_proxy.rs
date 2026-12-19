@@ -238,10 +238,16 @@ const HOP_BY_HOP: [&str; 9] = [
 /// header named in the incoming `Connection` token list (RFC 7230 §6.1).
 #[must_use]
 pub fn strip_hop_by_hop(headers: &[(String, String)]) -> Vec<(String, String)> {
+    strip_transport_headers(headers)
+}
+
+pub(crate) fn strip_transport_headers<V: AsRef<[u8]> + Clone>(
+    headers: &[(String, V)],
+) -> Vec<(String, V)> {
     let mut extra: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("connection") {
-            for tok in v.split(',') {
+            for tok in String::from_utf8_lossy(v.as_ref()).split(',') {
                 extra.insert(tok.trim().to_ascii_lowercase());
             }
         }
@@ -623,6 +629,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn opaque_header_bytes_survive_forwarding() {
+        let raw = http::HeaderValue::from_bytes(b"\x80ok").unwrap();
+        let entries = vec![
+            ("x-data".into(), raw.clone()),
+            ("connection".into(), http::HeaderValue::from_static("x-hop")),
+            ("x-hop".into(), raw.clone()),
+        ];
+        assert_eq!(
+            strip_transport_headers(&entries),
+            vec![("x-data".to_string(), raw)]
+        );
+    }
     #[test]
     fn strip_hop_by_hop_removes_standard_and_connection_listed() {
         // parent-proxy.js:28-38 + 326-342

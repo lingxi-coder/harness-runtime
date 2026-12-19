@@ -1074,6 +1074,141 @@ impl PosixProcess {
     }
 }
 
+impl PosixProcess {
+    async fn stream_process(
+        &self,
+        cmd: &SandboxedCommand,
+        sink: std::sync::Arc<dyn ProcessStreamSink>,
+        capture: bool,
+    ) -> Result<ProcessOutput, ProcessError> {
+        let inner = cmd.inner();
+        let mut tcmd = Self::build_command(cmd);
+        tcmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // A Monitor/streaming worker can be cancelled at any await point. Give
+        // it an independent process group so the drop guard removes descendants
+        // as well as the direct shell.
+        attach_setsid(&mut tcmd);
+
+        let mut child = tcmd.spawn().map_err(|e| ProcessError::Io(e.to_string()))?;
+        let _agent_registration = super::agent_processes::register(cmd.process_owner(), child.id());
+        let pid = child
+            .id()
+            .ok_or_else(|| ProcessError::Io("streaming child has no pid".into()))?;
+        let mut group_guard = StreamingProcessGroupGuard(Some(pid));
+
+        if let Some(stdin_text) = &inner.stdin {
+            if let Some(mut stdin) = child.stdin.take() {
+                write_child_stdin(&mut stdin, stdin_text)
+                    .await
+                    .map_err(|e| ProcessError::Io(e.to_string()))?;
+            }
+        }
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ProcessError::Io("streaming child has no stdout pipe".into()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ProcessError::Io("streaming child has no stderr pipe".into()))?;
+        let stdout_sink = sink.clone();
+        let stderr_sink = sink;
+
+        let stdout_task = async move {
+            let mut reader = BufReader::new(stdout);
+            let mut captured = Vec::new();
+            loop {
+                let mut line = Vec::new();
+                // A status-only stream can outlive the session. Deliver long
+                // lines in bounded fragments instead of retaining the entire pipe.
+                let mut limited = (&mut reader).take(if capture { u64::MAX } else { 64 * 1024 });
+                let read = limited
+                    .read_until(b'\n', &mut line)
+                    .await
+                    .map_err(|e| ProcessError::Io(e.to_string()))?;
+                if read == 0 {
+                    break;
+                }
+                if capture {
+                    captured.extend_from_slice(&line);
+                }
+                while matches!(line.last(), Some(b'\n' | b'\r')) {
+                    line.pop();
+                }
+                stdout_sink
+                    .stdout_line(String::from_utf8_lossy(&line).into_owned())
+                    .await?;
+            }
+            Ok::<Vec<u8>, ProcessError>(captured)
+        };
+        let stderr_task = async move {
+            let mut captured = Vec::new();
+            let mut chunk = vec![0_u8; 8 * 1024];
+            loop {
+                let read = stderr
+                    .read(&mut chunk)
+                    .await
+                    .map_err(|e| ProcessError::Io(e.to_string()))?;
+                if read == 0 {
+                    break;
+                }
+                let bytes = chunk[..read].to_vec();
+                if capture {
+                    captured.extend_from_slice(&bytes);
+                }
+                stderr_sink.stderr_chunk(bytes).await?;
+            }
+            Ok::<Vec<u8>, ProcessError>(captured)
+        };
+        let execution = async {
+            let (stdout, stderr, status) = tokio::try_join!(stdout_task, stderr_task, async {
+                child
+                    .wait()
+                    .await
+                    .map_err(|e| ProcessError::Io(e.to_string()))
+            })?;
+            Ok::<_, ProcessError>((stdout, stderr, status))
+        };
+
+        let deadline = if capture {
+            Some(inner.timeout.unwrap_or(DEFAULT_TIMEOUT))
+        } else {
+            inner.timeout
+        };
+        let result = match deadline {
+            Some(limit) => tokio::time::timeout(limit, execution).await.ok(),
+            None => Some(execution.await),
+        };
+        match result {
+            Some(Ok((stdout, stderr, status))) => {
+                group_guard.0 = None;
+                Ok(ProcessOutput {
+                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                    exit_code: status.code().unwrap_or(-1),
+                    timed_out: false,
+                })
+            }
+            Some(Err(error)) => {
+                let _ = kill_tree_force(pid);
+                group_guard.0 = None;
+                let _ = child.wait().await;
+                Err(error)
+            }
+            None => {
+                let _ = kill_tree_force(pid);
+                group_guard.0 = None;
+                let _ = child.wait().await;
+                Err(ProcessError::Timeout)
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl ProcessRunner for PosixProcess {
     fn supports_inline_foreground(&self) -> bool {
@@ -1320,117 +1455,15 @@ impl ProcessRunner for PosixProcess {
         cmd: &SandboxedCommand,
         sink: std::sync::Arc<dyn ProcessStreamSink>,
     ) -> Result<ProcessOutput, ProcessError> {
-        let inner = cmd.inner();
-        let mut tcmd = Self::build_command(cmd);
-        tcmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // A Monitor/streaming worker can be cancelled at any await point. Give
-        // it an independent process group so the drop guard removes descendants
-        // as well as the direct shell.
-        attach_setsid(&mut tcmd);
+        self.stream_process(cmd, sink, true).await
+    }
 
-        let mut child = tcmd.spawn().map_err(|e| ProcessError::Io(e.to_string()))?;
-        let _agent_registration = super::agent_processes::register(cmd.process_owner(), child.id());
-        let pid = child
-            .id()
-            .ok_or_else(|| ProcessError::Io("streaming child has no pid".into()))?;
-        let mut group_guard = StreamingProcessGroupGuard(Some(pid));
-
-        if let Some(stdin_text) = &inner.stdin {
-            if let Some(mut stdin) = child.stdin.take() {
-                write_child_stdin(&mut stdin, stdin_text)
-                    .await
-                    .map_err(|e| ProcessError::Io(e.to_string()))?;
-            }
-        }
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ProcessError::Io("streaming child has no stdout pipe".into()))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| ProcessError::Io("streaming child has no stderr pipe".into()))?;
-        let stdout_sink = sink.clone();
-        let stderr_sink = sink;
-
-        let stdout_task = async move {
-            let mut reader = BufReader::new(stdout);
-            let mut captured = Vec::new();
-            loop {
-                let mut line = Vec::new();
-                let read = reader
-                    .read_until(b'\n', &mut line)
-                    .await
-                    .map_err(|e| ProcessError::Io(e.to_string()))?;
-                if read == 0 {
-                    break;
-                }
-                captured.extend_from_slice(&line);
-                while matches!(line.last(), Some(b'\n' | b'\r')) {
-                    line.pop();
-                }
-                stdout_sink
-                    .stdout_line(String::from_utf8_lossy(&line).into_owned())
-                    .await?;
-            }
-            Ok::<Vec<u8>, ProcessError>(captured)
-        };
-        let stderr_task = async move {
-            let mut captured = Vec::new();
-            let mut chunk = vec![0_u8; 8 * 1024];
-            loop {
-                let read = stderr
-                    .read(&mut chunk)
-                    .await
-                    .map_err(|e| ProcessError::Io(e.to_string()))?;
-                if read == 0 {
-                    break;
-                }
-                let bytes = chunk[..read].to_vec();
-                captured.extend_from_slice(&bytes);
-                stderr_sink.stderr_chunk(bytes).await?;
-            }
-            Ok::<Vec<u8>, ProcessError>(captured)
-        };
-        let execution = async {
-            let (stdout, stderr, status) = tokio::try_join!(stdout_task, stderr_task, async {
-                child
-                    .wait()
-                    .await
-                    .map_err(|e| ProcessError::Io(e.to_string()))
-            })?;
-            Ok::<_, ProcessError>((stdout, stderr, status))
-        };
-
-        let timeout = inner.timeout.unwrap_or(DEFAULT_TIMEOUT);
-        let result = tokio::time::timeout(timeout, execution).await;
-        match result {
-            Ok(Ok((stdout, stderr, status))) => {
-                group_guard.0 = None;
-                Ok(ProcessOutput {
-                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                    exit_code: status.code().unwrap_or(-1),
-                    timed_out: false,
-                })
-            }
-            Ok(Err(error)) => {
-                let _ = kill_tree_force(pid);
-                group_guard.0 = None;
-                let _ = child.wait().await;
-                Err(error)
-            }
-            Err(_) => {
-                let _ = kill_tree_force(pid);
-                group_guard.0 = None;
-                let _ = child.wait().await;
-                Err(ProcessError::Timeout)
-            }
-        }
+    async fn run_streaming_status(
+        &self,
+        cmd: &SandboxedCommand,
+        sink: std::sync::Arc<dyn ProcessStreamSink>,
+    ) -> Result<ProcessOutput, ProcessError> {
+        self.stream_process(cmd, sink, false).await
     }
 
     // PARITY 2.1.210 (timeout → move-to-background): a foreground Bash command
@@ -3635,6 +3668,25 @@ mod streaming_tests {
                 reason: "monitor_task_test".to_string(),
             },
         )
+    }
+
+    #[tokio::test]
+    async fn streaming_status_keeps_no_copy_and_bounds_long_lines() {
+        let sink = Arc::new(RecordingSink::default());
+        let cmd = stream_sh(
+            "head -c 262144 /dev/zero; printf err >&2",
+            Duration::from_secs(10),
+        );
+        let out = PosixProcess::new()
+            .run_streaming_status(&cmd, sink.clone())
+            .await
+            .unwrap();
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+        let lines = sink.lines.lock().unwrap();
+        assert!(lines.iter().all(|x| x.len() <= 64 * 1024));
+        assert_eq!(lines.iter().map(String::len).sum::<usize>(), 262144);
+        assert_eq!(&*sink.stderr.lock().unwrap(), b"err");
     }
 
     #[tokio::test]

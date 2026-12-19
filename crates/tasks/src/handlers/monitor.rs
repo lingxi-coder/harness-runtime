@@ -656,9 +656,7 @@ impl Task for MonitorHandler {
             .allocate(&task_id)
             .await
             .map_err(|e| TaskError::Io(e.to_string()))?;
-        // A persistent monitor arrives with no deadline; the posix runner still
-        // applies one of its own, so remember which kind this is before the
-        // value is moved into the command.
+        // Session-length monitors have no deadline and owe no timeout marker.
         let had_deadline = timeout.is_some();
         let timeout_ms = timeout.map_or(0, |duration| duration.as_millis() as u64);
         let bounded = bounded_monitors_enabled();
@@ -770,22 +768,12 @@ impl Task for MonitorHandler {
                 .await;
             let stream_sink: Arc<dyn ProcessStreamSink> = worker_sink.clone();
             let result = tokio::select! {
-                result = process.run_streaming(&sandboxed, stream_sink) => result,
+                result = process.run_streaming_status(&sandboxed, stream_sink) => result,
                 () = worker_cancel.cancelled() => {
                     Err(ProcessError::Io(worker_sink.stop_reason().await.unwrap_or_else(|| "monitor cancelled".into())))
                 }
             };
             worker_sink.flush().await;
-            // claude-code's timeout handler is `if(A.isKilled())return;
-            // GM(…,"[Monitor timed out — re-arm if needed.]",…); JF(taskId,…)`
-            // — say so, THEN kill. Without this the monitor just goes terminal
-            // and the model is left with no reason and no hint that re-arming
-            // is the move.
-            //
-            // Gated on the monitor having had a real deadline: a PERSISTENT
-            // monitor arms no timer upstream, but here it still meets the posix
-            // runner's own default deadline, so `Err(Timeout)` alone would fire
-            // the marker exactly where the oracle is silent.
             if MonitorHandler::timeout_marker_due(
                 had_deadline,
                 &result,
