@@ -1363,8 +1363,7 @@ impl ModelRuntime {
         now_ms: u64,
     ) -> Result<Vec<lingxi_core::host::provider_accounts::AccountModelAvailability>, LlmError> {
         use lingxi_core::host::provider_accounts::{
-            AccountHealthScopeKind, AccountHealthStatus, AccountModelAvailability,
-            AccountModelEntitlementStatus,
+            AccountModelAvailability, AccountModelEntitlementStatus,
         };
         let pool = Arc::new(crate::accounts::AccountPool::from_directory(
             Arc::new(std::sync::RwLock::new(snapshot.clone())),
@@ -1437,65 +1436,21 @@ impl ModelRuntime {
                     {
                         continue;
                     }
-                    let entitlement = snapshot.model_entitlements.iter().find(|entry| {
-                        entry.account_id == account.account_id
-                            && entry.identity_generation == account.identity_generation
-                            && entry.model_id == model.request_model
-                    });
-                    let forbidden = entitlement.is_some_and(|entry| {
-                        entry.status == AccountModelEntitlementStatus::Forbidden
-                            && entry.retry_at_ms.is_none_or(|retry| retry > now_ms)
-                    });
-                    if forbidden {
+                    let Some(status) = runtime.account_model_status(
+                        snapshot,
+                        account,
+                        &candidate,
+                        &model.request_model,
+                        now_ms,
+                    ) else {
+                        continue;
+                    };
+                    if status == AccountModelEntitlementStatus::Forbidden {
                         row.forbidden_account_ids.push(account.account_id.clone());
                         continue;
                     }
-                    let endpoint = runtime.routes.get(&candidate).map(|entry| {
-                        lingxi_llm_client::files::provider_file_endpoint_fingerprint(
-                            &entry.base_url,
-                        )
-                    });
-                    let scoped_unavailable = snapshot.scoped_health.iter().any(|health| {
-                        health.account_id == account.account_id
-                            && health.identity_generation == account.identity_generation
-                            && match &health.scope_kind {
-                                AccountHealthScopeKind::Model => {
-                                    health.scope_id == model.request_model
-                                }
-                                AccountHealthScopeKind::Endpoint => {
-                                    endpoint.as_deref() == Some(health.scope_id.as_str())
-                                }
-                            }
-                            && health
-                                .unavailable_until_ms
-                                .is_none_or(|until| until > now_ms)
-                    });
-                    if scoped_unavailable {
-                        continue;
-                    }
-                    let healthy = snapshot
-                        .health
-                        .iter()
-                        .filter(|health| {
-                            health.account_id == account.account_id
-                                && health.identity_generation == account.identity_generation
-                        })
-                        .all(|health| match health.status {
-                            AccountHealthStatus::Ready => true,
-                            AccountHealthStatus::CoolingDown
-                            | AccountHealthStatus::QuotaExhausted
-                            | AccountHealthStatus::StorageUnavailable => health
-                                .cooldown_until_ms
-                                .is_some_and(|until| until <= now_ms),
-                            AccountHealthStatus::NeedsAuth | AccountHealthStatus::Disabled => false,
-                        });
-                    if !healthy {
-                        continue;
-                    }
                     row.eligible_account_ids.push(account.account_id.clone());
-                    if entitlement.is_some_and(|entry| {
-                        entry.status == AccountModelEntitlementStatus::Confirmed
-                    }) {
+                    if status == AccountModelEntitlementStatus::Confirmed {
                         row.confirmed_account_ids.push(account.account_id.clone());
                     } else {
                         row.unverified_account_ids.push(account.account_id.clone());
@@ -1505,6 +1460,79 @@ impl ModelRuntime {
         }
         Ok(result)
     }
+    fn account_model_status(
+        &self,
+        snapshot: &lingxi_core::host::provider_accounts::AccountSnapshot,
+        account: &lingxi_core::host::provider_accounts::AccountMetadata,
+        candidate: &str,
+        model: &str,
+        now_ms: u64,
+    ) -> Option<lingxi_core::host::provider_accounts::AccountModelEntitlementStatus> {
+        use lingxi_core::host::provider_accounts::{
+            AccountHealthScopeKind, AccountHealthStatus, AccountModelEntitlementStatus,
+        };
+        let entitlement = snapshot.model_entitlements.iter().find(|entry| {
+            entry.account_id == account.account_id
+                && entry.identity_generation == account.identity_generation
+                && entry.model_id == model
+        });
+        let forbidden = entitlement.is_some_and(|entry| {
+            entry.status == AccountModelEntitlementStatus::Forbidden
+                && entry.retry_at_ms.is_none_or(|retry| retry > now_ms)
+        });
+        if forbidden {
+            return Some(AccountModelEntitlementStatus::Forbidden);
+        }
+        let endpoint = self.routes.get(candidate).map(|entry| {
+            lingxi_llm_client::files::provider_file_endpoint_fingerprint(&entry.base_url)
+        });
+        let scoped_unavailable = snapshot.scoped_health.iter().any(|health| {
+            health.account_id == account.account_id
+                && health.identity_generation == account.identity_generation
+                && match &health.scope_kind {
+                    AccountHealthScopeKind::Model => health.scope_id == model,
+                    AccountHealthScopeKind::Endpoint => {
+                        endpoint.as_deref() == Some(health.scope_id.as_str())
+                    }
+                }
+                && health
+                    .unavailable_until_ms
+                    .is_none_or(|until| until > now_ms)
+        });
+        if scoped_unavailable {
+            return None;
+        }
+        let healthy = snapshot
+            .health
+            .iter()
+            .filter(|health| {
+                health.account_id == account.account_id
+                    && health.identity_generation == account.identity_generation
+            })
+            .all(|health| match health.status {
+                AccountHealthStatus::Ready => true,
+                AccountHealthStatus::CoolingDown
+                | AccountHealthStatus::QuotaExhausted
+                | AccountHealthStatus::StorageUnavailable => health
+                    .cooldown_until_ms
+                    .is_some_and(|until| until <= now_ms),
+                AccountHealthStatus::NeedsAuth | AccountHealthStatus::Disabled => false,
+            });
+        if !healthy {
+            return None;
+        }
+
+        Some(
+            if entitlement
+                .is_some_and(|entry| entry.status == AccountModelEntitlementStatus::Confirmed)
+            {
+                AccountModelEntitlementStatus::Confirmed
+            } else {
+                AccountModelEntitlementStatus::Unverified
+            },
+        )
+    }
+
     pub(crate) fn row_selector(&self, profile: &str, display: &str, wire: &str) -> Option<&str> {
         crate::registry::row_selector(&self.routes.get(profile)?.profile, display, wire)
     }
@@ -2030,25 +2058,59 @@ impl ModelRuntime {
         model: &str,
         profile: Option<&str>,
     ) -> Result<crate::CredentialSource, LlmError> {
-        let route = self.registry.resolve_in(model, profile)?;
-        let entry = self
-            .routes
-            .get(&route.profile_name)
+        let current = self.current();
+        let route = current.registry.resolve_in(model, profile)?;
+        let Some(pool) = current.account_pool.as_ref() else {
+            return current
+                .service_credential_source_exact(&route.profile_name)
+                .await;
+        };
+        // Bindings describe models. Only their eligible account routes own
+        // credentials. A catalog lookup must never claim a probe or load a key.
+        let snapshot = pool.snapshot();
+        let candidates = current
+            .account_coordinator_at_snapshot(model, profile, snapshot.clone())?
             .ok_or(LlmError::ModelUnavailable)?;
-        if entry.auth == AuthStrategy::None {
-            return Ok(crate::CredentialSource::None);
-        }
-        let scope = credential_scope(entry, &route.profile_name);
-        match &entry.credential {
-            CredentialConfig::None => Ok(crate::CredentialSource::None),
-            CredentialConfig::Env { var } => EnvCredentialProvider::new(var).source(&scope).await,
-            CredentialConfig::Static { .. } | CredentialConfig::HostManaged { .. } => {
-                match &self.credentials {
-                    Some(provider) => provider.source(&scope).await,
-                    None => Ok(crate::CredentialSource::None),
-                }
+        let now = pool.now_ms();
+        for candidate in candidates.candidate_profiles() {
+            if route.profile_name.starts_with("account.") && candidate != route.profile_name {
+                continue;
+            }
+            let Some(id) = candidate.strip_prefix("account.") else {
+                continue;
+            };
+            let Some(account) = snapshot
+                .accounts
+                .iter()
+                .find(|a| a.account_id == id && a.enabled)
+            else {
+                continue;
+            };
+            use lingxi_core::host::provider_accounts::AccountModelEntitlementStatus;
+            if !matches!(
+                current.account_model_status(
+                    &snapshot,
+                    account,
+                    &candidate,
+                    &route.request_model,
+                    now
+                ),
+                Some(
+                    AccountModelEntitlementStatus::Confirmed
+                        | AccountModelEntitlementStatus::Unverified
+                )
+            ) {
+                continue;
+            }
+            let source = current.service_credential_source_exact(&candidate).await?;
+            if !matches!(
+                source,
+                crate::CredentialSource::None | crate::CredentialSource::Unknown
+            ) {
+                return Ok(source);
             }
         }
+        Ok(crate::CredentialSource::None)
     }
 
     /// Capture redacted classifier route facts from the same exact profile and
@@ -2742,7 +2804,7 @@ impl ModelRuntime {
         };
         let mut profile = selected_profile;
         profile.protocol = crate::upstream::family(&effective_protocol);
-        let (wire_draft, mut provider_request) = crate::execution::prepare(
+        let (wire_draft, mut provider_request) = Box::pin(crate::execution::prepare(
             &self.cache,
             profile,
             request_auth,
@@ -2760,7 +2822,7 @@ impl ModelRuntime {
                     .then_some(lingxi_llm_client::protocol::CapabilitySupport::Supported),
                 dispatch,
             },
-        )
+        ))
         .await
         .map_err(|error| {
             host_failure

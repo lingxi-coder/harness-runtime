@@ -125,9 +125,16 @@ struct NamedAccountCredentials(Mutex<Vec<crate::CredentialScope>>, Arc<CountAcco
 impl crate::CredentialProvider for NamedAccountCredentials {
     fn source<'a>(
         &'a self,
-        _: &'a crate::CredentialScope,
+        scope: &'a crate::CredentialScope,
     ) -> BoxFuture<'a, Result<crate::CredentialSource, LlmError>> {
-        Box::pin(async { Ok(crate::CredentialSource::Stored) })
+        Box::pin(async move {
+            let Some(id) = scope.profile_name.strip_prefix("account.") else {
+                return Ok(crate::CredentialSource::None);
+            };
+            assert_eq!(scope.expected_identity_generation, Some(7));
+            assert_eq!(scope.credential_id, Some(format!("acct.{id}")));
+            Ok(crate::CredentialSource::Stored)
+        })
     }
 
     fn load<'a>(
@@ -1033,4 +1040,72 @@ async fn read_token_count_generation_history_normalizes_only_final_claude_wire_v
             "sealing does not dispatch"
         );
     }
+}
+
+#[tokio::test]
+async fn credential_source_projects_named_accounts_without_loading_or_claiming() {
+    let (service, _, pool, credentials) =
+        named_account_service(crate::ProtocolFamily::AnthropicMessages);
+    let profile = Some("read-count-fixture");
+    let model = "claude-sonnet-4-6";
+    assert_eq!(
+        service.credential_source(model, profile).await.unwrap(),
+        crate::CredentialSource::Stored
+    );
+    let directory = pool.directory();
+    directory.write().unwrap().accounts[0].enabled = false;
+    assert!(!matches!(
+        service.credential_source(model, Some("account.a")).await,
+        Ok(crate::CredentialSource::Stored)
+    ));
+    assert_eq!(
+        service.credential_source(model, profile).await.unwrap(),
+        crate::CredentialSource::Stored
+    );
+    directory.write().unwrap().accounts[1].enabled = false;
+    assert!(!matches!(
+        service.credential_source(model, profile).await,
+        Ok(crate::CredentialSource::Stored)
+    ));
+    assert!(credentials.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn credential_source_respects_entitlement_and_identity_generation() {
+    use lingxi_core::host::provider_accounts::{
+        AccountModelEntitlement, AccountModelEntitlementStatus,
+    };
+    let (service, _, pool, credentials) =
+        named_account_service(crate::ProtocolFamily::AnthropicMessages);
+    let profile = Some("read-count-fixture");
+    let model = "claude-sonnet-4-6";
+    let directory = pool.directory();
+    {
+        let mut snapshot = directory.write().unwrap();
+        snapshot.accounts[1].enabled = false;
+        snapshot.model_entitlements.push(AccountModelEntitlement {
+            account_id: "a".into(),
+            identity_generation: 7,
+            model_id: model.into(),
+            status: AccountModelEntitlementStatus::Forbidden,
+            observed_at_ms: 1,
+            retry_at_ms: None,
+            reason: None,
+        });
+    }
+    assert!(!matches!(
+        service.credential_source(model, profile).await,
+        Ok(crate::CredentialSource::Stored)
+    ));
+    directory.write().unwrap().model_entitlements[0].retry_at_ms = Some(1);
+    assert_eq!(
+        service.credential_source(model, profile).await.unwrap(),
+        crate::CredentialSource::Stored
+    );
+    directory.write().unwrap().accounts[0].identity_generation += 1;
+    assert!(!matches!(
+        service.credential_source(model, profile).await,
+        Ok(crate::CredentialSource::Stored)
+    ));
+    assert!(credentials.0.lock().unwrap().is_empty());
 }

@@ -131,21 +131,23 @@ pub(in crate::service) struct CacheEditingInputs {
 
 pub(crate) fn extra_body_object(
 ) -> Result<Option<lingxi_llm_client::protocol::JsonPayload>, LlmError> {
-    extra_body_object_uncached()
+    parse_extra_body_object(std::env::var("CLAUDE_CODE_EXTRA_BODY").ok().as_deref())
+}
+
+pub(crate) fn parse_extra_body_object(
+    raw: Option<&str>,
+) -> Result<Option<lingxi_llm_client::protocol::JsonPayload>, LlmError> {
+    raw.and_then(extra_body_object_uncached)
         .map(lingxi_llm_client::providers::anthropic::request_policy::sanitize_extra_body)
         .transpose()
         .map_err(crate::upstream::error)
 }
 
-fn extra_body_object_uncached() -> Option<lingxi_llm_client::protocol::JsonPayload> {
-    let Ok(t) = std::env::var("CLAUDE_CODE_EXTRA_BODY") else {
-        return None;
-    };
+fn extra_body_object_uncached(t: &str) -> Option<lingxi_llm_client::protocol::JsonPayload> {
     if t.is_empty() {
         return None;
     }
-    match lingxi_llm_client::protocol::JsonPayload::parse(t.strip_prefix('\u{FEFF}').unwrap_or(&t))
-    {
+    match lingxi_llm_client::protocol::JsonPayload::parse(t.strip_prefix('\u{FEFF}').unwrap_or(t)) {
         Ok(body) if body.is_root_object() => Some(body),
         Ok(_) => {
             tracing::error!(

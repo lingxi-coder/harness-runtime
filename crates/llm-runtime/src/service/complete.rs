@@ -106,7 +106,7 @@ impl ApiService {
                 .scope((owner, client), async move {
                     let mut dispatched_route_allows_replay = true;
                     let mut lifecycle = None;
-                    let drive = async {
+                    let drive = boxed_model_future(|| async {
                         let mut coordinator = None;
                         let result =
                             crate::model::request_trace::non_stream(boxed_model_future(|| {
@@ -127,7 +127,7 @@ impl ApiService {
                             coordinator.release().await;
                         }
                         result
-                    };
+                    });
                     let result = if let Some(deadline) = deadline {
                         tokio::time::timeout_at(deadline, scope.run(drive))
                             .await
@@ -270,7 +270,7 @@ impl ApiService {
             // thinking models can prepare. DeepSeek / Kimi skip this.
             // prepare → inject headers → execute.
             let preparing = tokio::time::Instant::now();
-            let prepare_future = async {
+            let prepare_future = boxed_model_future(|| async {
                 let (request_client, projected) = self
                     .bind_attempt_route(
                         &mut req,
@@ -279,16 +279,18 @@ impl ApiService {
                         None,
                     )
                     .await?;
-                let mut prepared = request_client
-                    .prepare_on(
-                        projected.as_ref().unwrap_or(&req),
-                        self.transport.clone(),
-                        crate::execution::PreparationDispatchPolicy {
-                            quota: self.scope_output_quota.clone(),
-                            prior_dispatch: any_dispatched,
-                        },
-                    )
-                    .await?;
+                let mut prepared = Box::new(
+                    request_client
+                        .prepare_on(
+                            projected.as_ref().unwrap_or(&req),
+                            self.transport.clone(),
+                            crate::execution::PreparationDispatchPolicy {
+                                quota: self.scope_output_quota.clone(),
+                                prior_dispatch: any_dispatched,
+                            },
+                        )
+                        .await?,
+                );
                 if suppress_context_1m_for_retry {
                     Self::remove_context_1m_beta(&mut prepared);
                 }
@@ -300,7 +302,7 @@ impl ApiService {
                     .await?;
                 self.validate_scope_output(&prepared)?;
                 Ok((prepared, dispatch_attempt, server_fallback_parameter_added))
-            };
+            });
             let prepared = match timeout {
                 Some(timeout) => crate::execution::non_stream_bound(timeout, prepare_future).await,
                 None => prepare_future.await,
@@ -357,7 +359,7 @@ impl ApiService {
                     )
                 });
             let mut submission = None;
-            let dispatch_future = async {
+            let dispatch_future = boxed_model_future(|| async {
                 quota_authorization?;
                 admission.check_computer_submission()?;
                 submission = prepared.prepare_computer_submission().await?;
@@ -405,7 +407,7 @@ impl ApiService {
                     accepted_response = Some((received.status(), headers.request_id));
                 }
                 received.collect().await.map_err(crate::upstream::error)
-            };
+            });
             let resp_result = match remaining {
                 Some(remaining) => {
                     crate::execution::non_stream_bound(remaining, dispatch_future).await
@@ -1347,7 +1349,7 @@ impl ApiService {
     ) -> Result<HistoryResponse, LlmError> {
         let resolve_configured_source = matches!(retry.fallback, FallbackPolicy::Configured)
             && request.execution.side_query_max_retries.is_none();
-        let operation = async move {
+        let operation = boxed_model_future(|| async move {
             request.stream = false;
             let chain = match retry.fallback {
                 FallbackPolicy::Disabled => Vec::new(),
@@ -1383,7 +1385,7 @@ impl ApiService {
                 NonStreamDrivePolicy::Standard,
             )
             .await
-        };
+        });
         if resolve_configured_source {
             self.with_account_call_snapshot(operation).await
         } else {

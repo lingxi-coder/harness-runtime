@@ -606,6 +606,9 @@ impl AccountPool {
     pub fn directory(&self) -> SharedAccountDirectory {
         self.directory.clone()
     }
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
     pub fn snapshot(&self) -> AccountSnapshot {
         self.directory
             .read()

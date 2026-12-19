@@ -1708,14 +1708,15 @@ async fn request_after_service_dispatch(
     ));
     let mut service = adapter.fork_independent();
     service.transport = transport.clone();
-    let error = service
-        .execute_non_stream_request(
+    let error = crate::service::attempt::boxed_model_future(|| {
+        service.execute_non_stream_request(
             request.clone(),
             NonStreamingRequestClass::Main,
             Default::default(),
         )
-        .await
-        .expect_err("fixture returns a terminal HTTP 400");
+    })
+    .await
+    .expect_err("fixture returns a terminal HTTP 400");
     assert_eq!(
         transport.seen_count(),
         1,
@@ -1729,7 +1730,7 @@ async fn body_after_inject(
     adapter: &ApiService,
     request: &LlmRequest,
 ) -> lingxi_llm_client::protocol::JsonPayload {
-    request_after_service_dispatch(adapter, request)
+    crate::service::attempt::boxed_model_future(|| request_after_service_dispatch(adapter, request))
         .await
         .body_json
 }

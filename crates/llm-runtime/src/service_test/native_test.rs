@@ -406,8 +406,35 @@ async fn native_tbc_h3_fact_and_final_authentication_share_one_selected_key_snap
     );
 }
 
+// These integration cases deliberately supply invalid request fields or
+// override the output budget. Isolate the writer from unrelated stream tests.
+fn run_extra_body_child(name: &str) -> bool {
+    const CHILD: &str = "LINGXI_TEST_EXTRA_BODY_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return false;
+    }
+    let path = module_path!().split_once("::").unwrap().1;
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!("{path}::{name}"))
+        .env_clear()
+        .env(CHILD, name)
+        .output()
+        .expect("run isolated extra-body test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name} did not pass in isolation: {stdout} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[tokio::test]
 async fn model_validation_request_is_minimal_and_never_retries() {
+    if run_extra_body_child("model_validation_request_is_minimal_and_never_retries") {
+        return;
+    }
     use lingxi_llm_client::protocol::{CacheBreakpoint, CachePosition, CacheTtl, JsonPayload};
 
     // Dreamy Frost adds v2d even to auxiliary first-party requests. This
@@ -446,7 +473,7 @@ async fn model_validation_request_is_minimal_and_never_retries() {
                 ttl: CacheTtl::FiveMinutes,
             });
 
-        let result = service.execute_model_validation_request(request).await;
+        let result = Box::pin(service.execute_model_validation_request(request)).await;
         assert!(result.is_err(), "a retryable 429 is returned to the caller");
         assert_eq!(
             transport.seen_count(),
@@ -1616,6 +1643,9 @@ fn fallback_signature_stripping_only_changes_assistant_authenticated_blocks() {
 
 #[tokio::test]
 async fn extra_body_merges_into_anthropic_body() {
+    if run_extra_body_child("extra_body_merges_into_anthropic_body") {
+        return;
+    }
     let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_thinking_env();
     std::env::remove_var("CLAUDE_CODE_EXTRA_BODY");
@@ -1628,7 +1658,8 @@ async fn extra_body_merges_into_anthropic_body() {
 
     // Header policy retains Native top-level order; the public service's
     // conversation session adds its initial thread-create field at seal.
-    let unset = body_after_inject(&adapter, &request).await;
+    let unset =
+        crate::service::attempt::boxed_model_future(|| body_after_inject(&adapter, &request)).await;
     assert_eq!(
         unset.as_json_source(),
         r#"{"model":"claude-sonnet-4-20250514","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[],"max_tokens":32000,"thread":{"type":"create"}}"#,
@@ -1638,7 +1669,8 @@ async fn extra_body_merges_into_anthropic_body() {
     // Caller fields cross the public dispatch boundary before the session
     // appends its thread field, retaining Native's complete source order.
     std::env::set_var("CLAUDE_CODE_EXTRA_BODY", r#"{"foo":"bar"}"#);
-    let dispatched = body_after_inject(&adapter, &request).await;
+    let dispatched =
+        crate::service::attempt::boxed_model_future(|| body_after_inject(&adapter, &request)).await;
     assert_eq!(
         dispatched.as_json_source(),
         r#"{"model":"claude-sonnet-4-20250514","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[],"max_tokens":32000,"foo":"bar","thread":{"type":"create"}}"#,
@@ -1652,7 +1684,7 @@ async fn extra_body_merges_into_anthropic_body() {
     let mut captured = request.clone();
     captured.execution.resolve_native_effort = true;
     crate::anthropic_extra_body::capture(&mut captured).unwrap();
-    let mut prepared = adapter.client.prepare(&captured).await.unwrap();
+    let mut prepared = Box::pin(adapter.client.prepare(&captured)).await.unwrap();
     assert_eq!(
         request_body_value(&prepared.provider_request.body_json)["max_tokens"],
         serde_json::json!(32000)
@@ -2186,30 +2218,30 @@ fn extra_body_anthropic_beta_append_dedupe() {
 
 #[test]
 fn extra_body_raw_parser_and_cleanup_match_current_native() {
-    let _g = THINKING_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let original = std::env::var_os("CLAUDE_CODE_EXTRA_BODY");
+    use crate::service::anthropic::prompt::parse_extra_body_object;
+    // Invalid fixtures must never become input to parallel stream tests.
+    assert!(parse_extra_body_object(None).unwrap().is_none());
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/extra_body_2_1_287.json")).unwrap();
     for case in fixture["rawCases"].as_array().unwrap() {
-        std::env::set_var("CLAUDE_CODE_EXTRA_BODY", case["raw"].as_str().unwrap());
+        let raw = case["raw"].as_str().unwrap();
         assert_eq!(
-            request_body_value(&extra_body_object().unwrap().unwrap_or_else(|| {
-                lingxi_llm_client::protocol::JsonPayload::parse("{}")
-                    .expect("empty object is valid JSON")
-            }),),
+            request_body_value(
+                &parse_extra_body_object(Some(raw))
+                    .unwrap()
+                    .unwrap_or_else(|| {
+                        lingxi_llm_client::protocol::JsonPayload::parse("{}")
+                            .expect("empty object is valid JSON")
+                    }),
+            ),
             case["expected"],
             "{case}"
         );
     }
-    std::env::set_var("CLAUDE_CODE_EXTRA_BODY", r#"{"betas":{"toString":null}}"#);
     assert!(matches!(
-        extra_body_object(),
+        parse_extra_body_object(Some(r#"{"betas":{"toString":null}}"#)),
         Err(LlmError::InvalidRequest { .. })
     ));
-    match original {
-        Some(value) => std::env::set_var("CLAUDE_CODE_EXTRA_BODY", value),
-        None => std::env::remove_var("CLAUDE_CODE_EXTRA_BODY"),
-    }
 }
 
 #[tokio::test]
