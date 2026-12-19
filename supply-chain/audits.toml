@@ -43,6 +43,12 @@ criteria = "safe-to-deploy"
 version = "1.0.5"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/colorchoice/review.md (SHA-256 015d08561055117ad139ec707c26679193096e75e2561464d7259421e87d468b); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/colorchoice/root-cross-review.md (SHA-256 0e7379df52b8ea81764d61ef81ec5283def107431ab40e9a8acd788260e8553d). Shared atomic state and consumer, compiler, atomic implementation and platform boundaries are recorded."
 
+[[audits.crunchy]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.4"
+notes = "Single AI source review, supply-chain/reviews/2026-12-18/crunchy.md (SHA-256 b01b808458157e496ad3f5d844a479ddc797d053d752f67874ece6496541dd77). Fixed ranges in half. Uneven step_by truncates the last partial step."
+
 [[audits.crypto-common]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -97,6 +103,12 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
 
+[[audits.jsonschema-regex]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.46.10"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/jsonschema-regex.md (SHA-256 299abee67010e0dfc62cfafe497db29664739645d682fa2981cc49aaa1a1fffd). Translation only. Partial whitespace support and downstream pattern checks documented."
+
 [[audits.mac]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -114,6 +126,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.4.3"
 notes = "Single AI source review of the exact registry package. Scope and limitations in supply-chain/reviews/2026-12-18/common.md (SHA-256 bc246556e30472f82240003024ce983e2208fa662a2841f7d9659ceb4ecd94c3). Dependency implementations are outside this review."
+
+[[audits.num-conv]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/num-conv.md (SHA-256 e3982ebfec193727da129c20d151a34175b22e44ef3b8125f47124c070907fe4). Same-sign integer conversions. Plain truncation is intentionally lossy."
 
 [[audits.once_cell_polyfill]]
 who = "Codex AI-assisted"

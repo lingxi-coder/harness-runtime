@@ -1,7 +1,6 @@
 //! Round-trip parity for `JsonlMessage` — every byte we read we re-emit.
 
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use pretty_assertions::assert_eq;
 use serde_json::{json, Map, Value};
 use session::jsonl::schema::JsonlMessage;
 

@@ -16,7 +16,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 use uuid::Uuid;
 

@@ -568,7 +568,6 @@ dependencies = [
  "dirs",
  "futures-util",
  "http",
- "jsonrpc",
  "mcp",
  "nix 0.27.1",
  "rand 0.9.4",
@@ -845,10 +844,8 @@ dependencies = [
  "syntect",
  "thiserror 2.0.18",
  "tokio",
- "tokio-util",
  "tool-api",
  "tracing",
- "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",
  "uniffi",
@@ -901,7 +898,6 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "indexmap",
- "llm-runtime",
  "migrations",
  "orchestrator",
  "permission",
@@ -1351,12 +1347,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.18",
 ]
-
-[[package]]
-name = "diff"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8"
 
 [[package]]
 name = "digest"
@@ -2797,7 +2787,6 @@ dependencies = [
  "bytes",
  "dashmap",
  "futures",
- "json-projection",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -4565,7 +4554,6 @@ dependencies = [
  "core-graphics",
  "enigo",
  "image 0.25.10",
- "mobile-linux-api",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -4660,7 +4648,6 @@ dependencies = [
  "futures-util",
  "hex",
  "http-client",
- "jsonrpc",
  "mcp",
  "mobile-linux-api",
  "platform-common",
@@ -4816,16 +4803,6 @@ name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
-
-[[package]]
-name = "pretty_assertions"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ae130e2f271fbc2ac3a40fb1d07180839cdbbe443c7a27e1e3c13c5cac0116d"
-dependencies = [
- "diff",
- "yansi",
-]
 
 [[package]]
 name = "prettyplease"
@@ -5865,7 +5842,6 @@ dependencies = [
  "memchr",
  "once_cell",
  "platform-posix",
- "pretty_assertions",
  "regex",
  "serde",
  "serde_json",
@@ -6905,7 +6881,6 @@ name = "tool-mcp"
 version = "0.12.0"
 dependencies = [
  "async-trait",
- "branding",
  "bytes",
  "core",
  "futures",
@@ -7035,7 +7010,6 @@ name = "tool-skill"
 version = "0.12.0"
 dependencies = [
  "async-trait",
- "branding",
  "command-api",
  "compaction",
  "core",
@@ -7099,7 +7073,6 @@ name = "tool-web"
 version = "0.12.0"
 dependencies = [
  "async-trait",
- "branding",
  "core",
  "htmd",
  "jiff",
@@ -8226,12 +8199,6 @@ dependencies = [
  "ryu",
  "serde",
 ]
-
-[[package]]
-name = "yansi"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
 
 [[package]]
 name = "yasna"

@@ -5,7 +5,6 @@
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use platform_posix::fs::PosixFileSystem;
-use pretty_assertions::assert_eq;
 use serde_json::{json, Map, Value};
 use session::jsonl::reader::JsonlReader;
 use session::jsonl::schema::JsonlMessage;

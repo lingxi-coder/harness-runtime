@@ -1662,6 +1662,7 @@ async fn agent_scoped_sdk_builder_preserves_private_server_policies() {
 /// adapter gate (and not the always-allow `NoOpPermissionGate`).
 #[derive(Default)]
 struct RecordingPermissionSink {
+    received: tokio::sync::Notify,
     count: std::sync::atomic::AtomicUsize,
 }
 
@@ -1669,6 +1670,7 @@ struct RecordingPermissionSink {
 impl client::adapter::PermissionRequestSink for RecordingPermissionSink {
     async fn emit_request(&self, _request: client::protocol::permission::PermissionRequest) {
         self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.received.notify_one();
     }
 }
 
@@ -4767,12 +4769,9 @@ async fn build_default_uses_adapter_gate() {
 
     // The request must have reached the adapter sink — a `NoOpPermissionGate`
     // would have returned `Allow` without ever emitting a request.
-    for _ in 0..2000 {
-        if sink.count.load(std::sync::atomic::Ordering::SeqCst) == 1 {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), sink.received.notified())
+        .await
+        .expect("adapter gate must deliver the permission request");
     assert_eq!(
         sink.count.load(std::sync::atomic::Ordering::SeqCst),
         1,

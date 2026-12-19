@@ -598,6 +598,20 @@ async fn provider_summary_and_main_preserve_canonical_thinking_and_cold_checkpoi
             canonical
         );
         drop(orch);
+        // A completed turn may still be releasing its last writer reference.
+        // Take exclusive ownership before dropping the lease for cold recovery.
+        let writer = tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+            let mut pending = writer;
+            loop {
+                match Arc::try_unwrap(pending) {
+                    Ok(writer) => break writer,
+                    Err(shared) => pending = shared,
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("turn workers must release the transcript writer");
         drop(writer);
         let target = path
             .parent()

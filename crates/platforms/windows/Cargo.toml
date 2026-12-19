@@ -9,7 +9,6 @@ license.workspace = true
 mobile-linux-api.workspace = true
 core = { path = "../../core" }
 branding = { workspace = true }
-jsonrpc = { path = "../../jsonrpc" }
 # Bridge the transport-owned JSON-RPC connections into `McpRegistry`'s live
 # client path, matching the POSIX platform implementation.
 mcp = { path = "../../mcp" }

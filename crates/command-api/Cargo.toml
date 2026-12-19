@@ -65,7 +65,6 @@ builtin-handlers = [
 tempfile = "3"
 orchestrator = { path = "../orchestrator", features = ["test-support"] }
 tool-api = { path = "../tool-api" }
-llm-runtime = { path = "../llm-runtime" }
 compaction = { path = "../compaction" }
 sha2 = "0.10"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

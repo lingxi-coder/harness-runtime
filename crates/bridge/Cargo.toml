@@ -10,7 +10,6 @@ core = { path = "../core" }
 client = { path = "../client" }
 branding.workspace = true
 secret = { path = "../secret" }
-jsonrpc = { path = "../jsonrpc" }
 mcp = { path = "../mcp" }
 serde.workspace = true
 serde_json.workspace = true

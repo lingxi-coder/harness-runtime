@@ -34,7 +34,6 @@ zstd = "0.14.3"
 tempfile = "3.27"
 
 [dev-dependencies]
-pretty_assertions = "1"
 platform-posix = { path = "../platforms/posix" }
 filetime = "0.2"
 anyhow = "1"

@@ -1,0 +1,7 @@
+# jsonschema-regex 0.46.10
+
+Codex (AI) reviewed the registry archive inventory, normalized manifest, and all of src/lib.rs on 2026-12-19. Single reviewer. SHA-256 `6dbd1086b01b9349fd4ef9a07433965af64c8ce8159abe633a189e4ff817bd13` matches both lockfiles.
+
+The sole source file converts syntax and never executes a pattern. No build script, unsafe code, filesystem, network, native binding or procedural macro. It uses regex-syntax AST spans, first translating ASCII control escapes. That branch consumes one additional byte only after checking for an ASCII letter. The visitor rewrites positive and negative digit, word and whitespace classes. It tracks expansion offsets inside sets and reparses changed patterns. The replacement strings are longer than the two-byte shorthand and introduce no further shorthand. Parsing errors generally propagate as unit errors. Lookaround and backreferences are passed through to the caller.
+
+Four offline consumer tests exercised mixed Unicode text with control escapes and multiple character classes, malformed inputs, delegated patterns and whitespace. The explicit whitespace list contains U+FEFF but omits U+2009. This translator is not a complete ECMAScript validator. Repeated parsing and string shifts can be expensive on large inputs. Limit pattern sizes and check the downstream compiler result. Assessment is safe-to-deploy for this translation layer. Matching engines, regex-syntax internals and application policy are outside the review.
