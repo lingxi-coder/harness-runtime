@@ -681,7 +681,7 @@ impl ProviderSideQueryClient {
         );
         if let ProviderSideQueryBackend::Session(service) = &self.backend {
             return service
-                .with_account_call_snapshot(async {
+                .with_account_call_snapshot(Box::pin(async {
                     let wants_structured = request.output_format.is_some();
                     let query_source = request.query_source.as_str();
                     let native_prompt_context = request.native_prompt_context.clone();
@@ -800,7 +800,7 @@ impl ProviderSideQueryClient {
                         separate_text_blocks,
                         compaction,
                     ))
-                })
+                }))
                 .await;
         }
 
@@ -1049,7 +1049,7 @@ impl SideQueryClient for ProviderSideQueryClient {
         let resp = match &self.backend {
             ProviderSideQueryBackend::Session(service) => {
                 service
-                    .with_account_call_snapshot(async {
+                    .with_account_call_snapshot(Box::pin(async {
                         let query_source = request.query_source.as_str().to_string();
                         let system_prompt = request
                             .system_prompt
@@ -1112,7 +1112,7 @@ impl SideQueryClient for ProviderSideQueryClient {
                                 .await
                                 .map_err(map_structured_llm_error)
                         }
-                    })
+                    }))
                     .await?
             }
             ProviderSideQueryBackend::Direct { client, transport } => {

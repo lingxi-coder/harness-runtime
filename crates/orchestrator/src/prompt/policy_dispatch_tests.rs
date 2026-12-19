@@ -205,7 +205,7 @@ fn native_memory_347_system_bytes_and_activation() {
         let (section, _) = system[offset..].split_once("\n\n# Environment\n").unwrap();
         let path = memory::memdir::paths::memory_directory_prompt_path(directory.as_ref());
         if name == "rewrite" {
-            assert_eq!(section, memory_section::render_with_hygiene(&path, true));
+            assert_eq!(section, memory_section::render(&path));
         }
         let portable = section.replace(&path, &format!("{directory}/"));
         let expected = &row["section"]["host"];

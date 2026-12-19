@@ -791,21 +791,19 @@ pub(crate) fn first_byte_bound<'a, T: Send + 'a>(
     // Box before constructing the watchdog future: otherwise both timeout
     // branches embed the large provider-preparation state on the caller stack.
     let future = Box::pin(future);
+    let Some(timeout) = timeout else {
+        return future;
+    };
     Box::pin(async move {
-        match timeout {
-            None => future.await,
-            Some(timeout) => {
-                let wall = std::time::SystemTime::now();
-                tokio::time::timeout(timeout, future)
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(crate::model::stream_watchdog::first_byte_abort_error(
-                            timeout,
-                            wall.elapsed().unwrap_or(timeout),
-                        ))
-                    })
-            }
-        }
+        let wall = std::time::SystemTime::now();
+        tokio::time::timeout(timeout, future)
+            .await
+            .unwrap_or_else(|_| {
+                Err(crate::model::stream_watchdog::first_byte_abort_error(
+                    timeout,
+                    wall.elapsed().unwrap_or(timeout),
+                ))
+            })
     })
 }
 
@@ -816,21 +814,19 @@ pub(crate) fn classifier_attempt_bound<'a, T: Send + 'a>(
     future: impl std::future::Future<Output = Result<T, LlmError>> + Send + 'a,
 ) -> crate::BoxFuture<'a, Result<T, LlmError>> {
     let future = Box::pin(future);
+    let Some(deadline) = deadline else {
+        return future;
+    };
     Box::pin(async move {
-        match deadline {
-            None => future.await,
-            Some(deadline) => {
-                let expired = || LlmError::TransportTimeout {
-                    message: "Classifier model request deadline exceeded".into(),
-                };
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(expired());
-                }
-                tokio::time::timeout_at(deadline, future)
-                    .await
-                    .map_err(|_| expired())?
-            }
+        let expired = || LlmError::TransportTimeout {
+            message: "Classifier model request deadline exceeded".into(),
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(expired());
         }
+        tokio::time::timeout_at(deadline, future)
+            .await
+            .map_err(|_| expired())?
     })
 }
 

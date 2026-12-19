@@ -14,12 +14,6 @@ pub fn render(path: &str) -> String {
     LEAN.replacen("{memory_path}", path, 1)
 }
 
-/// The legacy rewrite capability no longer selects a different memory body.
-#[must_use]
-pub fn render_with_hygiene(path: &str, _rewrite: bool) -> String {
-    render(path)
-}
-
 /// The same path bytes are required in the system prompt, split user context
 /// and resumed snapshots. Generic provider templates keep their own spelling.
 pub(super) fn render_directory(directory: &std::path::Path, lean: bool, split: bool) -> String {

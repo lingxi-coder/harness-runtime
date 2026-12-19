@@ -1,5 +1,5 @@
-//! Positional ABI baseline for Client protocol 33.0.0 (re-cut with the Decision
-//! command/event variants from 9e4f7f9c).
+//! Positional ABI baseline for Client protocol 34.0.0.
+//! SendAudioPrompt follows DataResponse without shifting any existing ordinal.
 
 const COMMANDS_SRC: &str = include_str!("../src/protocol/commands.rs");
 const COMMAND_ORDINALS: &[&str] = &[
@@ -94,6 +94,7 @@ const COMMAND_ORDINALS: &[&str] = &[
     "RetrySessionHandoff",
     "SideChatRestore",
     "DataResponse",
+    "SendAudioPrompt",
 ];
 
 const EVENTS_SRC: &str = include_str!("../src/protocol/events.rs");

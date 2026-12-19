@@ -73,7 +73,13 @@ fn prompt_context(model: &str, cwd: PathBuf, memory_dir: PathBuf) -> SystemPromp
 fn normalize_prompt_body(body: &str, cwd: &Path, memory_dir: &Path) -> String {
     // Replace the nested memory path first; replacing cwd first would turn it
     // into `<CWD>/…` and leave the manifest dependent on the test layout.
-    body.replace(&memory_dir.to_string_lossy().to_string(), "<MEMORY_DIR>")
+    // Normalize platform spelling while retaining the required trailing separator.
+    let directory = memory::memdir::paths::memory_directory_prompt_path(memory_dir);
+    assert!(
+        body.contains(&directory),
+        "missing memory directory separator"
+    );
+    body.replace(&directory, "<MEMORY_DIR>/")
         .replace(&cwd.to_string_lossy().to_string(), "<CWD>")
 }
 
@@ -300,6 +306,10 @@ impl tool_api::Tool for PromptAgentTool {
 /// fixtures and source oracles passed; they do not replace that independent
 /// upstream evidence. The live test checks ingress on the actual mock request.
 ///
+/// 2.1.347 directory rendering appends one path separator. For each of the
+/// ten models and four styles, removing only that byte after <MEMORY_DIR>
+/// reproduced the previous length and SHA-256. The new locks retain it.
+///
 /// Claude emits one extra first block carrying a private
 /// `x-anthropic-billing-header` attestation. LingXi deliberately does not
 /// spoof that private billing identity. This fixture uses no provider route
@@ -313,53 +323,53 @@ fn production_prompt_bodies_match_their_byte_locks() {
     let cases = [
         (
             "claude-fable-5-1",
-            11_673,
-            "ceebcf08808be0cb794b1ee2c1432edc95e70c78a55120ac037e0e838ef61bf0",
+            11_674,
+            "b78d18b82185def1adba588678d211c78c4e4581afa2a8d4b77d7cdfb97f1cc4",
         ),
         (
             "claude-haiku-4-5-20251001",
-            26_991,
-            "f411342e4bb96a9b94bb6f18ae45618e662497b0cf5ae806e75f3a8ff78c8b85",
+            26_992,
+            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
         ),
         (
             "claude-mythos-5-1",
-            10_986,
-            "caa7171ee4f05683f6d25cb83fd58c0890162cb801c2d81b7f3b1ab544784280",
+            10_987,
+            "e444b70355d7ee1885a94cdc87620d4615d8c7f2685e1bed8a7ac9fd2f071e34",
         ),
         (
             "claude-opus-4-5",
-            26_991,
-            "f411342e4bb96a9b94bb6f18ae45618e662497b0cf5ae806e75f3a8ff78c8b85",
+            26_992,
+            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
         ),
         (
             "claude-opus-4-6",
-            26_991,
-            "f411342e4bb96a9b94bb6f18ae45618e662497b0cf5ae806e75f3a8ff78c8b85",
+            26_992,
+            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
         ),
         (
             "claude-opus-4-7",
-            26_991,
-            "f411342e4bb96a9b94bb6f18ae45618e662497b0cf5ae806e75f3a8ff78c8b85",
+            26_992,
+            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
         ),
         (
             "claude-opus-4-8",
-            5_425,
-            "835d85be520ccff6c38cd94fb8f5cab43443e8a74653abb0b844684f117a8496",
+            5_426,
+            "4a6fd382f36b8a91376440630f4f040d0478abc8767b6b205d2ff6b9b80ba116",
         ),
         (
             "claude-opus-5",
-            8_875,
-            "19007d31ee05647ebefb1cdeb62c1bf8d78c11e7944a8708a1b610bd737979c6",
+            8_876,
+            "a9f6f2309804e7f29b7f3fabb76faeb09346978345b541ccde09d2b56138d429",
         ),
         (
             "claude-sonnet-4-6",
-            26_991,
-            "f411342e4bb96a9b94bb6f18ae45618e662497b0cf5ae806e75f3a8ff78c8b85",
+            26_992,
+            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
         ),
         (
             "claude-sonnet-5",
-            26_991,
-            "f411342e4bb96a9b94bb6f18ae45618e662497b0cf5ae806e75f3a8ff78c8b85",
+            26_992,
+            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
         ),
     ];
 
@@ -557,23 +567,23 @@ fn production_output_style_bodies_match_their_byte_locks() {
         // cc2.1.270 built-ins this port had never shipped.
         (
             "Proactive",
-            10_283,
-            "0ed9e8cef363da7794f59dd2971ad8e0fe14b73a75dde042d5892f66d2099787",
+            10_284,
+            "339829e8f043b5e62ada8f3919ad24736dac38195d39deb1a004bc62a27c91a7",
         ),
         (
             "Concise",
-            10_300,
-            "7f0dfa4fd73f2428c329aed423bfeedbad43007354bcb403ec660b933a1a3f51",
+            10_301,
+            "a094fad76d61f3e71e20f768066e72a7c499365b113b487b6878532877143cb9",
         ),
         (
             "Explanatory",
-            10_140,
-            "3c8af9089f234fd191378718c5661d719a223aad35359203ea89021e2c16b3ef",
+            10_141,
+            "e9323275361ba0f2d31075a94acf4b1d13257650e54a9fed849400bc5644168d",
         ),
         (
             "Learning",
-            14_016,
-            "ad638f6be84002cabf40c7b00984418207c568ca661af5d3c7654f7fe96018da",
+            14_017,
+            "e98ccc48a9aa10c8ce1ccc69d2564c65e3488848d2b787343194a8d0a66bd174",
         ),
     ];
 

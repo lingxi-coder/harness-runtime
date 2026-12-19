@@ -399,6 +399,14 @@ opt-level = 1
 [profile.dev.package.orchestrator]
 opt-level = 1
 
+# The streaming driver polls the provider's nested request futures on the
+# same stack. Reuse their temporary slots in debug and test builds too.
+[profile.dev.package.llm-runtime]
+opt-level = 1
+
+[profile.dev.package.lingxi-llm-client]
+opt-level = 1
+
 # Exercise the classifier with optimized QuickJS while retaining its production deadline.
 [profile.test.package.rquickjs-sys]
 opt-level = 2

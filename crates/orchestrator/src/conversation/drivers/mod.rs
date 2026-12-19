@@ -1186,7 +1186,7 @@ impl ConversationOrchestrator {
         &self,
         prompt: Utf16JsonProjection,
     ) -> Result<ConversationOutcome, OrchestratorError> {
-        llm_runtime::catalog_task::scope(async {
+        llm_runtime::catalog_task::scope(Box::pin(async {
             self.cancel_idle_compaction();
             let turn_guard = Arc::new(self.turn_gate.clone().lock_owned().await);
             self.begin_turn_metrics();
@@ -1195,7 +1195,7 @@ impl ConversationOrchestrator {
                 event = orch_events::CONVERSATION_STARTED,
                 prompt_len = prompt.string_at("").unwrap_or_default().len()
             );
-            let result = crate::request_context::scope_if_missing(
+            let result = Box::pin(crate::request_context::scope_if_missing(
                 self,
                 crate::server_fallback::scope_query_and_flush(
                     self,
@@ -1209,7 +1209,7 @@ impl ConversationOrchestrator {
                         .await
                     }),
                 ),
-            )
+            ))
             .await;
             let cleanup = crate::native_computer::cleanup(self).await;
             let result = result.and_then(|outcome| cleanup.map(|()| outcome));
@@ -1239,7 +1239,7 @@ impl ConversationOrchestrator {
                 }
             }
             result
-        })
+        }))
         .await
     }
 
@@ -1417,7 +1417,7 @@ impl ConversationOrchestrator {
         &self,
         prompt: impl Into<Utf16JsonProjection>,
     ) -> Result<ConversationOutcome, OrchestratorError> {
-        llm_runtime::catalog_task::scope(async {
+        llm_runtime::catalog_task::scope(Box::pin(async {
             let prompt = prompt.into();
             let native_user_source =
                 crate::native_user_message_source::current().unwrap_or_default();
@@ -1482,7 +1482,7 @@ impl ConversationOrchestrator {
                 }
             }
             result
-        })
+        }))
         .await
     }
 
@@ -3569,7 +3569,9 @@ impl ConversationOrchestrator {
         row_token: Option<String>,
         projected_content: Option<ProjectedUserContent>,
     ) -> Result<ConversationOutcome, OrchestratorError> {
-        llm_runtime::catalog_task::scope(async {
+        // The catalog scope polls a nested turn and its cleanup on the same
+        // thread. Keep those futures out of the enclosing task-local state.
+        llm_runtime::catalog_task::scope(Box::pin(async {
             // Internal retries and tool continuations stay in this admitted query.
             self.prompt_runtime.begin_native_query();
             let suggestion_origin = queued_inputs
@@ -3587,7 +3589,7 @@ impl ConversationOrchestrator {
                 self.begin_turn_metrics();
             }
             let completion_cancel = user_cancel.clone();
-            let result = crate::request_context::scope_if_missing(
+            let result = Box::pin(crate::request_context::scope_if_missing(
                 self,
                 crate::server_fallback::scope_query_and_flush(
                     self,
@@ -3607,7 +3609,7 @@ impl ConversationOrchestrator {
                         .run(),
                     ),
                 ),
-            )
+            ))
             .await;
             let cleanup = crate::native_computer::cleanup(self).await;
             let result = result.and_then(|outcome| cleanup.map(|()| outcome));
@@ -3632,7 +3634,7 @@ impl ConversationOrchestrator {
                 }
             }
             result
-        })
+        }))
         .await
     }
 
@@ -3803,7 +3805,7 @@ impl ConversationOrchestrator {
         mut inputs: Vec<QueuedPromptInput>,
         cancel: CancellationToken,
     ) -> Result<TurnOutcome, OrchestratorError> {
-        llm_runtime::catalog_task::scope(async {
+        llm_runtime::catalog_task::scope(Box::pin(async {
             if inputs.is_empty() {
                 return Ok(TurnOutcome::EndTurn);
             }
@@ -3824,7 +3826,7 @@ impl ConversationOrchestrator {
                 event = orch_events::CONVERSATION_STARTED,
                 prompt_len = prompt.string_at("").unwrap_or_default().len()
             );
-            let result = crate::request_context::scope_if_missing(
+            let result = Box::pin(crate::request_context::scope_if_missing(
                 self,
                 crate::server_fallback::scope_query_and_flush(
                     self,
@@ -3848,7 +3850,7 @@ impl ConversationOrchestrator {
                         },
                     ),
                 ),
-            )
+            ))
             .await;
             let cleanup = crate::native_computer::cleanup(self).await;
             let result = result.and_then(|outcome| cleanup.map(|()| outcome));
@@ -3865,7 +3867,7 @@ impl ConversationOrchestrator {
             self.emit_terminal_rate_limit_if_changed(&result).await;
             self.complete_turn_metrics(None);
             result.map_err(|error| self.enrich_api_error(error))
-        })
+        }))
         .await
     }
 
