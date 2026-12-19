@@ -1351,6 +1351,7 @@ mod tests {
 
     #[test]
     fn context_319_direct_skill_listing_attachment_matches_native_heading() {
+        let _env = BudgetEnvGuard::set(None);
         let oracle: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../scripts/tests/fixtures/context_prompts_319.json"
         ))
