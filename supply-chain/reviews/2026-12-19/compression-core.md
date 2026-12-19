@@ -1,0 +1,9 @@
+# compression-core 0.4.33
+
+Codex (AI) reviewed the four Rust source files and published manifest in the archive with SHA-256 6e8ccc4ea9f6acc32d102c0f6d471d11d913ad15f20c04de743374861fa1d414. The archive matches both lockfiles and the extracted sources match the local registry tree. This single review covers the dependency-free library. There is no build script.
+
+Level carries a compression setting. Unshared implements Sync even for non-Sync data. The private field is only accessible through an exclusive borrow. Shared Debug formats the type name without reading the value. Send remains dependent on the inner type.
+
+PartialBuffer uses checked slicing and a caller-managed cursor. Callers must advance within the remaining length and keep the backing length stable. Bad cursor management can panic or wrap in optimized arithmetic. WriteBuffer tracks the written prefix separately from the initialized prefix. Its checked advances subtract before adding and cannot pass either initialized length or capacity. The initialized constructor retains the unique slice borrow and byte layout. The read conversion limits access to the initialized prefix. The mutable byte conversion zeroes the remaining uninitialized tail before exposure. Copy writes the minimum of the available lengths before promoting those bytes. Reset preserves initialized length. Unsafe callers must never deinitialize existing bytes and must actually initialize every byte claimed by length setters. A raw pointer alone grants no such proof.
+
+Ten upstream tests and two local tests passed offline in both debug and release. The local tests checked concurrent shared formatting of a wrapped Cell and all 4,225 pairs of input length and output capacity from zero through 64, including tail zeroing, reset and re-advance. Assessment is safe-to-deploy within these API contracts. Codec implementations, unsafe downstream callers and decompression limits require separate review.

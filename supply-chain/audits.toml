@@ -43,6 +43,12 @@ criteria = "safe-to-deploy"
 version = "1.0.5"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/colorchoice/review.md (SHA-256 015d08561055117ad139ec707c26679193096e75e2561464d7259421e87d468b); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-04/round5/colorchoice/root-cross-review.md (SHA-256 0e7379df52b8ea81764d61ef81ec5283def107431ab40e9a8acd788260e8553d). Shared atomic state and consumer, compiler, atomic implementation and platform boundaries are recorded."
 
+[[audits.compression-core]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.33"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/compression-core.md (SHA-256 99c95a9116355ef7bb12b341f9c65ff3dc38198e9abe2e4ad5237fd154220d39). Buffer abstractions only. Unsafe callers must honor byte initialization contracts."
+
 [[audits.crunchy]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -60,6 +66,12 @@ who = "Codex AI-assisted"
 criteria = "safe-to-run"
 version = "0.1.13"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-0.1.13.md (SHA-256 4266434dd83b15fe427c892214b3bd9a2ee7cf1a1145967552354eeb7a1ef4c9); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Caller-controlled input can require O(m*n) memory/time; packaged tests may write their fixtures on read failure. No safe-to-deploy claim."
+
+[[audits.form_urlencoded]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.2.3"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/form_urlencoded.md (SHA-256 fff515561a304c23951901b1f859cc3ad5f568077199a96462b2831c32df0dbf). Codec only. Duplicate keys and lossy decoding require caller validation. Dependencies excluded."
 
 [[audits.futures-core]]
 who = "Codex AI-assisted"
@@ -151,6 +163,12 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/openssl-probe.md (SHA-256 31ee06c48992946c77b16552a068770e9e5937bc43effe3fd3f16c31e2f8d394). Package scope only. Dependency code excluded."
 
+[[audits.opentelemetry-http]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.31.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/opentelemetry-http.md (SHA-256 f6af010ff31b83d28e59860f447e345c3536e88071b7b8fda66d38c471717344). HTTP adapters only. Bound response sizes and configure transport policy separately."
+
 [[audits.phf]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -187,6 +205,12 @@ criteria = "safe-to-deploy"
 version = "0.10.3"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
 
+[[audits.serde_repr]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.20"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/serde_repr.md (SHA-256 68251f3e75d687653091e80a98b9648499f55f03b5c9ffa6e316970a875ba613). Unit enum derives only. Verify application default handling separately."
+
 [[audits.serde_spanned]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -204,6 +228,12 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "1.2.1"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596. AI-assisted full exact package source review and independent cross-review. Primary: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-b/review.md (SHA-256 81f9752102d7bc822e3783ae770bb3c1d045426062e108685cfb8fcb20783867); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-a/cross-lane-b.md (SHA-256 223935f928dc70f0bfafb659e8eafb783596db8c4e390f1f0ffcf20cdbea7d90). All 23 shipped unsafe marker implementations and feature gates reviewed under documented aliasing, lifetime and mutation contracts; downstream unsafe implementations and consumers require separate review."
+
+[[audits.tonic-prost]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.14.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/tonic-prost.md (SHA-256 a11336b7728307731993e4d6130baa0c327a63403b6bd00864e0650ad1f0537d). Adapter only. Require bounded frames and conforming Message implementations."
 
 [[audits.tower-service]]
 who = "Codex AI-assisted"

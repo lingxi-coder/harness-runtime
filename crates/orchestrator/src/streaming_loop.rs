@@ -1050,9 +1050,11 @@ fn observation_block(
             content_block: llm_runtime::ContentBlock::ProviderContent { value, .. },
         } if (*index & 0x8000_0000) != 0
             && value.string_at("/type").as_deref() == Some("lingxi_observation")
+            // Match the response accumulator. A stream can carry only an
+            // output budget, without a served model or billable usage.
             && value
-                .string_at("/metadata/llm_client/response_model")
-                .is_some() =>
+                .payload_at("/metadata/llm_client")
+                .is_some_and(|metadata| metadata.is_root_object()) =>
         {
             Some((*index, value))
         }
