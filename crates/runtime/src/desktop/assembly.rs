@@ -2471,9 +2471,10 @@ pub async fn build_with_credential_stack(
         cost_tracker.enable_result_usage();
         output.set_result_usage_source(cost_tracker.clone());
     }
-    let subagent_usage_recorder = Arc::new(session_agents::DesktopSubagentUsageRecorder::new(
-        cost_tracker.clone(),
-    ));
+    let subagent_usage_recorder = Arc::new(
+        session_agents::DesktopSubagentUsageRecorder::new(cost_tracker.clone())
+            .with_output(&output),
+    );
     // Phase 2a T7: the CostTracker uses the SAME assembled pricing catalog the
     // estimator was built from (built-in reference tiers + non-Anthropic preset
     // rows + settings overrides), not a fresh `builtin_reference()`, so session
@@ -3756,7 +3757,8 @@ pub async fn build_with_credential_stack(
                     .iter()
                     .filter(|rule| {
                         rule.source == permission::PermissionRuleSource::CliArg
-                            && rule.value.tool_name.starts_with("mcp__")
+                            && (rule.value.tool_name.starts_with("mcp__")
+                                || matches!(rule.value.tool_name.as_str(), "Agent" | "SendMessage"))
                             && (allow_cli || rule.behavior == permission::PermissionBehavior::Deny)
                     })
                     .cloned(),

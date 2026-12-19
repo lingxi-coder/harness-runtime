@@ -1,3 +1,4 @@
+import {agent348Probes} from './agent-348.mjs';
 // Declarative, local-provider-only scenarios. A result is observed as soon as it
 // is emitted; EOF is sent after the last result, never before process cleanup.
 export const schema = {type: 'object', properties: {answer: {type: 'string'}}, required: ['answer'], additionalProperties: false};
@@ -54,6 +55,7 @@ export const schemaProbes = [
 
 // Native lifecycle research remains separate from the accepted parity matrix.
 export const lifecycleProbes = [
+  ...agent348Probes,
   simple('probe-mcp-helpers-bare', 'stream-json', {tools: 'ListMcpResourcesTool,ReadMcpResourceDirTool,ReadMcpResourceTool', mcp: true, input: 'stream-json', initialize: true}),
   {...fixtures.find(fixture => fixture.id === 'sdk-resume'), id: 'probe-git-resume-changed', tools: 'Bash', bare: false,
     resumeFlags: ['--settings', JSON.stringify({attribution: {commit: 'Updated commit', pr: ''}})]},

@@ -5600,6 +5600,18 @@ fn deny_with_rule_content(
                 cmd.trim()
             ))
         })
+    } else if tool_name == "Agent"
+        && rule.value.rule_content_text().is_some()
+        && rule.value.rule_content_text() == input.string_at("/subagent_type")
+    {
+        // The early policy denial carries the same source as Agent's own
+        // type check. Keep the matched rule and its original precedence.
+        rule.value.rule_content_text().map(|kind| {
+            let source = rule.source.lingxi_settings_source();
+            Utf16JsonProjection::from(format!(
+                "Agent type '{kind}' has been denied by permission rule 'Agent({kind})' from {source}."
+            ))
+        })
     } else {
         // Generic CONTENT deny (binary `uMe`/`mZt`: `Permission to use ${e.name}
         // with ${s.ruleValue.ruleContent} has been denied.`, od -c @215384392).

@@ -2466,7 +2466,7 @@ mod tests {
             json!(["default", "Proactive", "Concise", "Explanatory", "Learning"])
         );
         assert_eq!(payload["pid"], 4242);
-        assert_eq!(payload["claude_code_version"], "2.1.347");
+        assert_eq!(payload["claude_code_version"], "2.1.348");
         // Exact top-level key set (no fabricated keys).
         let keys: Vec<&str> = payload
             .as_object()
@@ -2501,7 +2501,7 @@ mod tests {
         else {
             panic!("expected success payload");
         };
-        assert_eq!(payload["version"], "2.1.347");
+        assert_eq!(payload["version"], "2.1.348");
         assert!(payload.get("buildTime").is_some());
     }
 

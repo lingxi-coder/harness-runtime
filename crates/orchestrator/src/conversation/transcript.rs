@@ -2131,6 +2131,21 @@ impl ConversationOrchestrator {
                 None => (tool.to_string(), None, None, None),
             },
         };
+        // Agent SDK errors expose the validated raw diagnostic, which may
+        // differ from the grouped message given to the model. Retain the
+        // source only for this accepted row, never for a substituted call.
+        let sdk_error = if !substituted
+            && is_error
+            && matches!(tool.as_str(), "Agent" | "Task" | "SendMessage")
+            && self.output.wants_native_agent_sdk()
+        {
+            result_from_side_table
+                .as_ref()
+                .filter(|value| value.string_at("").is_some())
+                .cloned()
+        } else {
+            None
+        };
         // `tool_use_results` stores the transcript's `toolUseResult` side
         // channel (which is a scalar `Error: ...` string on failures), while
         // a pending frame stores the structured host OutputEvent payload.
@@ -2167,6 +2182,19 @@ impl ConversationOrchestrator {
                 .get(id.as_str())
                 .cloned()
         };
+        let native_agent_grant = if sdk_error.is_some()
+            && matches!(tool.as_str(), "Agent" | "Task")
+            && pending_denial_kind.as_deref() == Some("permission-rule")
+            && pending_permission_decision.as_ref().is_some_and(|fact| {
+                fact.string_at("/decision") == Some("reject")
+                    && fact.string_at("/reason_type") == Some("rule")
+                    && fact.string_at("/source") == Some("config")
+            }) {
+            self.native_grant_for_denied_role(id.as_str(), content)
+                .await
+        } else {
+            None
+        };
         let denial_kind = denial_kind_from_side_table.or(pending_denial_kind);
         self.output
             .emit_tool_result_with_metadata(
@@ -2179,6 +2207,8 @@ impl ConversationOrchestrator {
                 &lingxi_core::host::orchestrator::ToolResultFrameMetadata {
                     row_id: row_identity.as_ref().map(|(id, _)| *id),
                     timestamp: row_identity.map(|(_, timestamp)| timestamp),
+                    native_agent_grant,
+                    native_error: sdk_error,
                     permission_decision: if substituted {
                         None
                     } else {
@@ -2187,6 +2217,55 @@ impl ConversationOrchestrator {
                 },
             )
             .await;
+    }
+
+    // The gate has already refused execution and persisted the refusal. The
+    // SDK distinguishes an allowed tool with a rejected role from a denied
+    // tool. Only project the separate tool grant when both CLI rules and the
+    // exact accepted rejection agree. Broad denials and hook rejections stay
+    // ordinary permission denials.
+    async fn native_grant_for_denied_role(&self, id: &str, content: &Source) -> Option<Source> {
+        let role = self
+            .transcript
+            .permission_denials
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find(|entry| entry.tool_use_id == id)?
+            .tool_input
+            .string_at("/subagent_type")?
+            .to_owned();
+        let policy = self.perms.permission_policy_snapshot()?;
+        let matches = |rule: &lingxi_core::host::permission_gate::PermissionPolicyRuleFact,
+                       name: &str| {
+            rule.canonical.as_ref().unwrap_or(&rule.rule).string_at("") == Some(name)
+        };
+        let specific = format!("Agent({role})");
+        if policy.deny_rules.iter().any(|r| matches(r, "Agent"))
+            || policy
+                .ask_rules
+                .iter()
+                .any(|r| matches(r, "Agent") || matches(r, &specific))
+            || !policy
+                .allow_rules
+                .iter()
+                .any(|r| r.source == "cliArg" && matches(r, "Agent"))
+            || !policy
+                .deny_rules
+                .iter()
+                .any(|r| r.source == "cliArg" && matches(r, &specific))
+        {
+            return None;
+        }
+        let expected = format!(
+            "Agent type '{role}' has been denied by permission rule '{specific}' from cliArg."
+        );
+        (content.string_at("") == Some(expected.as_str())).then(|| {
+            Source::plain(serde_json::json!({
+                "decision":"accept", "source":"config", "reason_type":"rule"
+            }))
+        })
     }
 
     /// Record the `toolDenialKind` for a tool that was denied rather than run,

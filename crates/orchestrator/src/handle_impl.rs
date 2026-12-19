@@ -4001,22 +4001,32 @@ impl OrchestratorHandle for ConversationOrchestrator {
     }
 
     async fn list_agents(&self) -> Vec<AgentInfo> {
-        // M6-07: read the wired agent catalog (Task 7).
-        let Some(cat) = self.lifecycle_runtime.agent_catalog.as_ref() else {
-            return Vec::new();
+        let headless = self.uses_headless_agent_catalog().await;
+        let info = |a: &agent::AgentDefinition| AgentInfo {
+            name: a.agent_type.clone(),
+            description: a.when_to_use.clone(),
+            tools_allowed: a.allowed_tools.clone(),
+            wildcard_tools: matches!(a.tools, agent::AgentToolPolicy::All { .. }),
+            source_group: agent_source_group_label(a.source).to_string(),
         };
-        let g = cat.read().await;
-        let mut out: Vec<AgentInfo> = g
-            .iter()
-            .map(|a| AgentInfo {
-                name: a.agent_type.clone(),
-                description: a.when_to_use.clone(),
-                tools_allowed: a.allowed_tools.clone(),
-                wildcard_tools: matches!(a.tools, agent::AgentToolPolicy::All { .. }),
-                source_group: agent_source_group_label(a.source).to_string(),
-            })
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut out: Vec<_> = match self.lifecycle_runtime.agent_catalog.as_ref() {
+            Some(cat) => cat.read().await.iter().map(info).collect(),
+            None => Vec::new(),
+        };
+        if headless {
+            // SDK init enumerates public definitions, with custom agents
+            // taking precedence over builtins that share their name.
+            for builtin in agent::builtin_agent_definitions() {
+                if builtin.agent_type != agent::builtins::WORKFLOW_SUBAGENT_TYPE
+                    && !out.iter().any(|entry| entry.name == builtin.agent_type)
+                {
+                    out.push(info(&builtin));
+                }
+            }
+            out.sort_by(|a, b| tool_api::wire::locale_cmp(&a.name, &b.name));
+        } else {
+            out.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         out
     }
 

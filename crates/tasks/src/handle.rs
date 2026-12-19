@@ -1585,6 +1585,20 @@ impl TaskRegistryHandle for TaskRegistry {
             .map_err(task_err_to_registry_err)
     }
 
+    fn wants_native_agent_rows(&self) -> bool {
+        self.native_agent_rows()
+    }
+
+    fn publish_native_agent_row(
+        &self,
+        agent_id: lingxi_core::types::AgentId,
+        message_id: lingxi_core::types::MessageId,
+        assistant: bool,
+        message: Option<Utf16JsonProjection>,
+    ) {
+        TaskRegistry::publish_native_agent_row(self, agent_id, message_id, assistant, message);
+    }
+
     async fn unregister_foreground_agent(&self, id: &str) {
         TaskRegistry::unregister_foreground_agent(self, id).await;
     }

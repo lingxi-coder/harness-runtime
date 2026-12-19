@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[derive(Default)]
 pub(crate) struct TaskRows {
+    pub(crate) native_agent_rows: std::sync::atomic::AtomicBool,
     rows: RwLock<HashMap<String, TaskState>>,
     /// JavaScript object property order is observable by `$.agent.list`'s
     /// duplicate reducer. Keep insertion order separately from the hash table.
@@ -201,6 +202,13 @@ fn natural_terminal_receipt(state: &TaskState, status: &str) -> Utf16JsonProject
             Utf16JsonProjection::from(base.output_file.to_string_lossy().as_ref()),
         ),
     ];
+    if status == "completed"
+        && matches!(state, TaskState::LocalAgent(agent)
+        if agent.is_backgrounded && agent.outcome.result.as_ref().is_some_and(|text|
+            text.string_units("").is_some_and(|units| !units.is_empty())))
+    {
+        fields.push(("summary_is_report".into(), generated(json!(true))));
+    }
     if let Some(tool_use_id) = &base.tool_use_id {
         fields.push((
             "tool_use_id".into(),
@@ -321,6 +329,9 @@ impl TaskRows {
             .any(|sender| !sender.is_closed());
         TaskWriteGuard {
             rows,
+            native_agent_rows: self
+                .native_agent_rows
+                .load(std::sync::atomic::Ordering::Acquire),
             order: &self.order,
             revisions: &self.revisions,
             before: listening.then(HashMap::new),
@@ -330,6 +341,7 @@ impl TaskRows {
 }
 
 pub(crate) struct TaskWriteGuard<'a> {
+    native_agent_rows: bool,
     rows: RwLockWriteGuard<'a, HashMap<String, TaskState>>,
     order: &'a Mutex<Vec<String>>,
     revisions: &'a Mutex<RowRevisions>,
@@ -537,7 +549,7 @@ impl TaskWriteGuard<'_> {
             let Some(after) = project(state, previous.is_none()) else {
                 continue;
             };
-            let event = match previous {
+            let mut event = match previous {
                 None => after
                     .started
                     .expect("new lifecycle row includes its start event"),
@@ -553,6 +565,19 @@ impl TaskWriteGuard<'_> {
                                 .is_none_or(|(_, previous_value)| previous_value != value)
                         })
                         .collect::<Vec<_>>();
+                    // Shutdown releases a parked runner after its final
+                    // report. The SDK task is already finished. An active
+                    // run (including a resumed one) must still report stops.
+                    if matches!(state, TaskState::LocalAgent(agent)
+                        if agent.outcome.killed_by.as_deref() == Some("system")
+                            && agent.base.status == crate::state::TaskStatus::Killed)
+                        && previous.patch.iter().any(|(key, value)| {
+                            key == "status"
+                                && matches!(value.string_at(""), Some("completed" | "failed"))
+                        })
+                    {
+                        patch.retain(|(key, _)| !matches!(key.as_str(), "status" | "end_time"));
+                    }
                     // Undefined error/background fields are omitted by Rlo;
                     // clearing end_time is represented as null on JSON wire.
                     if previous.patch.iter().any(|(key, _)| key == "end_time")
@@ -571,6 +596,44 @@ impl TaskWriteGuard<'_> {
                     ])
                 }
             };
+            if self.native_agent_rows && previous.is_none() {
+                if let TaskState::LocalAgent(agent) = state {
+                    // Internal start facts for the SDK publisher only. Task
+                    // storage and the non-SDK event format keep their own IDs.
+                    let mut depth = 1u32;
+                    let mut parent = agent.base.creator_agent_id;
+                    while let Some(id) = parent {
+                        if depth as usize > self.rows.len() {
+                            break;
+                        }
+                        let Some(TaskState::LocalAgent(row)) = self.rows.values().find(
+                            |row| matches!(row, TaskState::LocalAgent(a) if a.agent_id == id),
+                        ) else {
+                            break;
+                        };
+                        depth += 1;
+                        parent = row.base.creator_agent_id;
+                    }
+                    let millis = agent
+                        .base
+                        .start_time
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    event
+                        .set_field("agent_id", agent.agent_id.as_uuid().to_string().into())
+                        .expect("task start object");
+                    event
+                        .set_field(
+                            "spawn_depth",
+                            generated(json!(agent.outcome.agent_depth.unwrap_or(depth))),
+                        )
+                        .expect("task start object");
+                    event
+                        .set_field("start_time", generated(json!(millis)))
+                        .expect("task start object");
+                }
+            }
             for sender in senders.iter() {
                 let _ = sender.send(event.clone());
             }
@@ -679,6 +742,32 @@ mod tests {
             forked_skill_name: None,
             outcome: Default::default(),
         })
+    }
+
+    #[tokio::test]
+    async fn agent_system_teardown_keeps_the_finished_turn_receipt() {
+        for (prior, expect_stop) in [(TaskStatus::Completed, false), (TaskStatus::Running, true)] {
+            let rows = TaskRows::default();
+            let mut state = agent("child", lingxi_core::types::AgentId::new());
+            state.base_mut().status = prior;
+            rows.write().await.insert("child", state);
+            let mut events = rows.subscribe();
+            {
+                let mut write = rows.write().await;
+                let Some(TaskState::LocalAgent(agent)) = write.get_mut("child") else {
+                    unreachable!()
+                };
+                agent.outcome.killed_by = Some("system".into());
+                agent.base.status = TaskStatus::Killed;
+            }
+            if expect_stop {
+                assert_eq!(
+                    events.try_recv().unwrap().string_at("/patch/status"),
+                    Some("killed")
+                );
+            }
+            assert!(events.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

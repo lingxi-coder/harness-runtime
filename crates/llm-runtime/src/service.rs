@@ -35,6 +35,7 @@ mod retry;
 pub(crate) use retry::is_per_turn_effort_marker;
 mod side_query;
 mod stream;
+pub use stream::AgentRequestOptions;
 mod usage;
 
 #[path = "service_native_media.rs"]

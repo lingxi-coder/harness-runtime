@@ -1295,7 +1295,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
             Arc::new(AnalyticsBus::new()),
             vec![PathBuf::from("/tmp")],
         ));
-        assert!(tool.aliases().is_empty());
+        assert_eq!(tool.aliases(), &["Task"]);
     }
 
     #[test]
@@ -7958,6 +7958,151 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
     }
 
     #[test]
+    fn agent_headless_347_schema_bytes_and_policy_omissions() {
+        use sha2::{Digest, Sha256};
+        // Hash the exact UTF-8 substrings from 2.1.347 requests. Field order
+        // and escaping remain observable, unlike comparing JSON values.
+        let cases = [
+            (
+                true,
+                true,
+                false,
+                false,
+                "6114a20ffdd6257a4453ea19d4d2324d985bfa8fe79a2c94bf5d3c8a0aac96aa",
+            ),
+            (
+                true,
+                false,
+                false,
+                false,
+                "ec2137ab7e7991f10f8c74eda7bd0a6a86a95b73457a702c381aa1fe35b03b3a",
+            ),
+            (
+                false,
+                true,
+                false,
+                false,
+                "db3736fc47c67712a99ff5fa05a94dcaecb4546cc2182c02dba5a91f1945d1de",
+            ),
+            (
+                true,
+                true,
+                true,
+                false,
+                "a8a8a3583bd9dcf7dc5376564ff839bf4f7a2eb21cf4217e318408a54e92e1c7",
+            ),
+            (
+                true,
+                true,
+                false,
+                true,
+                "60ba95c61fc2f9cd2f29b8a3b9832469181b533cc5443f421eecae63fcf6705a",
+            ),
+        ];
+        for (fork, background, forced, fixed_effort, expected) in cases {
+            let base = if background {
+                &*AGENT_INPUT_SCHEMA_MODEL
+            } else {
+                &*AGENT_INPUT_SCHEMA_MODEL_NO_BACKGROUND
+            };
+            let mut schema = project_agent_input_schema_with_policy(base, false, forced, false);
+            project_agent_effort_schema(&mut schema, fork, fixed_effort);
+            let source = generated_builtin_schema(&schema);
+            let projected = headless_schema(&source);
+            let json = projected.to_json_string().unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(json.as_bytes())), expected);
+            assert!(source.at_pointer("/properties/name").is_some());
+            assert_eq!(
+                source.at_pointer("/properties/model_profile").is_some(),
+                !forced
+            );
+            assert!(source.at_pointer("/properties/preset").is_some());
+        }
+    }
+
+    #[test]
+    fn agent_headless_347_prompt_bytes_follow_live_tools() {
+        use sha2::{Digest, Sha256};
+        let _guard = AGENT_PROMPT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let names = [
+            "LINGXI_FORK_SUBAGENT",
+            "LINGXI_SUBAGENT_STEER",
+            branding::SUBAGENT_MODEL_FORCE_ENV,
+        ];
+        let saved = names.map(std::env::var_os);
+        for name in names {
+            std::env::remove_var(name);
+        }
+        let cases = [
+            (
+                "claude-sonnet-5-5",
+                false,
+                true,
+                "4f96651d2bcd40edd0f64b8d02874a94dc06798650243b5fd12c6d495eb025ba",
+            ),
+            (
+                "claude-sonnet-5-5",
+                true,
+                true,
+                "75c12458f1f86cb6f8ba4256308ec20260d34211e3167a4953714bdf1f2f7e93",
+            ),
+            (
+                "claude-sonnet-5-5",
+                false,
+                false,
+                "74272cfcce1d877e3878abbdb3a6c44b723bd962d43b4a8242e88414cc648922",
+            ),
+            (
+                "claude-haiku-4-5",
+                false,
+                true,
+                "0536a6c40e65266f5dd78ea8d7b1238c9bf348a7108d27c89621c25aca2e1501",
+            ),
+            (
+                "claude-haiku-4-5",
+                true,
+                true,
+                "e196a76cfb94b43a9cc9f31c184fe469057bfb7c27ae836f9620a0ad4ec6f6d8",
+            ),
+        ];
+        let actual = cases.map(|(model, send, background, expected)| {
+            let options = PromptOptions {
+                model: Some(model.to_owned()),
+                headless_agent_can_continue: Some(send),
+                ..Default::default()
+            };
+            let text = AgentTool::build_prompt_with_async_agents_for_options(
+                &prompt_agents(),
+                &[],
+                false,
+                background,
+                &options,
+                true,
+            );
+            (
+                model,
+                send,
+                background,
+                expected,
+                format!("{:x}", Sha256::digest(text.as_bytes())),
+            )
+        });
+        for (name, value) in names.into_iter().zip(saved) {
+            if let Some(value) = value {
+                std::env::set_var(name, value);
+            }
+        }
+        for (model, send, background, expected, actual) in actual {
+            assert_eq!(
+                actual, expected,
+                "{model}, SendMessage={send}, background={background}"
+            );
+        }
+    }
+
+    #[test]
     fn build_prompt_matches_native_319_artifact() {
         let _guard = AGENT_PROMPT_ENV_LOCK
             .lock()
@@ -9822,7 +9967,14 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn g11_emits_selected_and_completed_with_claude_fields() {
+        // Other fork tests force asynchronous dispatch with this process
+        // flag. This assertion needs the completed foreground result.
+        let _guard = AGENT_PROMPT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _fork = EnvVarRestore::set("LINGXI_FORK_SUBAGENT", "false");
         let sink = Arc::new(InMemorySink::new());
         let bus = Arc::new(AnalyticsBus::new());
         bus.attach_sink(sink.clone()).await;

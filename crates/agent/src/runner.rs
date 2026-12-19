@@ -310,6 +310,7 @@ fn invocation_context_for_tool(
 }
 
 struct AgentStreamAttempt {
+    native_start: Option<Utf16JsonProjection>,
     response: Option<
         Result<
             (
@@ -344,6 +345,7 @@ struct AgentStreamAttempt {
 impl AgentStreamAttempt {
     fn failed(error: LlmError, request_messages: Vec<ConversationMessage>) -> Self {
         Self {
+            native_start: None,
             response: Some(Err((Vec::new(), error))),
             assistant_rows: Vec::new(),
             ordered_rows: Vec::new(),
@@ -1278,6 +1280,7 @@ async fn accumulate_agent_stream_live(
 ) -> AgentStreamAttempt {
     use llm_runtime::stream_accumulator::{ResponseAccumulator, ResponseAccumulatorUpdate};
 
+    let mut native_start = None;
     let mut accumulator = ResponseAccumulator::default();
     let mut executor = live_tools::LiveAgentToolExecutor::new(
         lingxi_core::host::tool_use_lifecycle::max_tool_use_concurrency(),
@@ -1368,6 +1371,14 @@ async fn accumulate_agent_stream_live(
                 break;
             }
         };
+        if let HistoryEvent::NativeStreamFrame { event, .. } = &event {
+            if event.string_at("/type").as_deref() == Some("message_start") {
+                native_start = Utf16JsonProjection::parse(event.as_json_source())
+                    .ok()
+                    .and_then(|frame| frame.subprojection("/message").ok());
+            }
+            continue;
+        }
         if let HistoryEvent::MessageStart { response } | HistoryEvent::Completed { response } =
             &event
         {
@@ -1845,6 +1856,7 @@ async fn accumulate_agent_stream_live(
         partial_response = Some(accumulator.partial_snapshot());
     }
     AgentStreamAttempt {
+        native_start,
         response,
         assistant_rows,
         ordered_rows,
@@ -4224,6 +4236,15 @@ async fn run_subagent_loop(
     // because their seed is already durable and replayable.
     if ctx.resumed_history.is_none() {
         flush_transcript(transcript.as_ref(), history, &mut transcript_written).await;
+        if !ctx.agent_definition.is_fork() && ctx.agent_spawn_token.is_some() {
+            if let (Some(registry), Some(prompt)) =
+                (&ctx.task_registry, ctx.prompt_messages.first())
+            {
+                if registry.wants_native_agent_rows() {
+                    registry.publish_native_agent_row(agent_id, prompt.id(), false, None);
+                }
+            }
+        }
         for message in &ctx.prompt_messages {
             emit_message(&out_tx, agent_id, message).await;
         }
@@ -4658,7 +4679,13 @@ async fn run_subagent_loop(
                             model_profile.as_deref(),
                             prompt_mode,
                         )
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| error.to_string())?
+                        .for_definition(
+                            &ctx.agent_definition,
+                            ctx.prompt_state
+                                .as_ref()
+                                .and_then(|s| s.tool_registry.as_deref()),
+                        );
                         if let Some(state) = &ctx.prompt_state {
                             let rendered = state
                                 .render_for_route(&target)
@@ -4731,6 +4758,18 @@ async fn run_subagent_loop(
                     child_attachments
                         .screen(&mut model_snapshot, mod_host.as_ref(), &mod_cwd, agent_id)
                         .await;
+                    // Hooks, preloads, and fresh instructions may have added
+                    // user rows after the child's environment announcement.
+                    // Only reorder the outgoing view, never persisted history.
+                    if prompt_context.prompt_policy.as_ref().is_some_and(|policy| {
+                        use lingxi_core::host::prompt_policy::SystemPromptBinding;
+                        matches!(
+                            policy.system,
+                            SystemPromptBinding::ClaudeCode | SystemPromptBinding::ClaudeChat
+                        )
+                    }) {
+                        crate::prompt_policy::order_system_turns(&mut model_snapshot);
+                    }
                     let messages_for_api = match instruction_request_messages(
                         &model_snapshot,
                         &ctx.instruction_context,
@@ -4757,6 +4796,39 @@ async fn run_subagent_loop(
                             }
                         };
                     let call_opts = crate::api::SubagentApiCallOpts {
+                        agent_request: (ctx.agent_spawn_token.is_some()
+                            && ctx.memory_fork_wire.is_none())
+                        .then(|| {
+                            let fork = ctx.agent_definition.is_fork();
+                            let assignment = if fork {
+                                messages_for_api
+                                    .iter()
+                                    .find(|row| {
+                                        matches!(
+                                            row,
+                                            ConversationMessage::User { is_meta: false, .. }
+                                        )
+                                    })
+                                    .map(ConversationMessage::id)
+                            } else {
+                                ctx.prompt_messages.first().map(ConversationMessage::id)
+                            };
+                            let prefix_blocks = prompt_context
+                                .prompt_state
+                                .as_ref()
+                                .filter(|state| state.seeded_context.user_message == assignment)
+                                .map_or(0, |state| state.seeded_context.user_prefix.len());
+                            llm_runtime::service::AgentRequestOptions {
+                                foreground: !ctx.is_async,
+                                fork,
+                                assignment,
+                                prefix_blocks,
+                                explicit_tools: matches!(
+                                    ctx.agent_definition.tools,
+                                    crate::AgentToolPolicy::Explicit(_)
+                                ),
+                            }
+                        }),
                         wrap_up: wrap_up.clone(),
                         memory_fork_wire: ctx.memory_fork_wire.as_ref().map(|wire| {
                             crate::memory_fork::MemoryForkProjection::rebind_for_route(
@@ -4832,7 +4904,17 @@ async fn run_subagent_loop(
                                 turn_override: refusal_cascade.target_model().map(str::to_owned),
                                 ..Default::default()
                             },
-                            retry_scope.run(open_stream),
+                            llm_runtime::native_stream_capture::scope_requested(
+                                ctx.is_async
+                                    && ctx.agent_spawn_token.is_some()
+                                    && ctx
+                                        .task_registry
+                                        .as_ref()
+                                        .is_some_and(|r| r.wants_native_agent_rows())
+                                    && api_client
+                                        .uses_headless_system_prompt(&current_model, profile),
+                                retry_scope.run(open_stream),
+                            ),
                         ),
                         watchdog,
                         "opening the response stream",
@@ -5596,6 +5678,54 @@ async fn run_subagent_loop(
                     &out_tx,
                 )
                 .await;
+                if let Some(registry) = ctx
+                    .task_registry
+                    .as_ref()
+                    .filter(|r| ctx.agent_spawn_token.is_some() && r.wants_native_agent_rows())
+                {
+                    // Use only accepted rows. A tombstone or a declined retry
+                    // must never become an SDK report or expose provider text.
+                    for row in &assistant_rows {
+                        let message = &row.accepted;
+                        let Some(block) = assistant_content(message).first() else {
+                            continue;
+                        };
+                        let units = match block {
+                            ContentBlock::Text { text, .. } => text.encode_utf16().collect(),
+                            ContentBlock::TextJsUtf16 {
+                                utf16_code_units, ..
+                            } => utf16_code_units.clone(),
+                            _ => continue,
+                        };
+                        let source = pending_attempt
+                            .native_start
+                            .as_ref()
+                            .filter(|start| {
+                                ctx.is_async && start.string_at("/id") == Some(response.id.as_str())
+                            })
+                            .and_then(|start| {
+                                let text = Utf16JsonProjection::root_string(
+                                    String::from_utf16_lossy(&units),
+                                    units,
+                                )
+                                .ok()?;
+                                let content = Utf16JsonProjection::object(vec![
+                                    ("type".into(), "text".into()),
+                                    ("text".into(), text),
+                                ])
+                                .ok()?;
+                                let mut message = start.clone();
+                                message
+                                    .set_field(
+                                        "content",
+                                        Utf16JsonProjection::array(vec![content]).ok()?,
+                                    )
+                                    .ok()?;
+                                Some(message)
+                            });
+                        registry.publish_native_agent_row(agent_id, message.id(), true, source);
+                    }
+                }
                 if let Some(content) = wake_message.take() {
                     let direction = content.to_conversation_message(MessageId::new(), false);
                     history.push(direction.clone());
@@ -7661,12 +7791,22 @@ async fn announce_instruction_context(
     let date = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     for attachment in context_attachments(&ctx.instruction_context, &date, "session_start") {
         let id = MessageId::new();
-        let message = render_instruction_attachment(&attachment).map(|text| {
-            let units = text
-                .string_units("")
-                .expect("rendered instruction attachment is a root string");
-            ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&units), units)
-        });
+        // Keep the typed date announcement for replay and observers. On a
+        // fresh child, the environment seed already carries this exact date.
+        let seeded_date = attachment.string_at("/type") == Some("date")
+            && ctx
+                .prompt_state
+                .as_ref()
+                .is_some_and(|state| state.seeded_context.includes_date(history, &date));
+        let message = (!seeded_date)
+            .then(|| render_instruction_attachment(&attachment))
+            .flatten()
+            .map(|text| {
+                let units = text
+                    .string_units("")
+                    .expect("rendered instruction attachment is a root string");
+                ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&units), units)
+            });
         flush_transcript(transcript, history, written).await;
         if let Some(writer) = transcript {
             if *written == history.len()

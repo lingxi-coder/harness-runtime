@@ -1401,6 +1401,7 @@ pub(super) async fn fixture_runtime(
         inner,
         services,
         prompt_suggestions: super::SdkPromptSuggestions::new(false),
+        native_endpoint_is_first_party: false,
         native_catalog_user_agent,
         output: crate::headless::io::Output::new(tokio::io::sink()),
         stdout: crate::headless::io::Output::new(tokio::io::sink()),

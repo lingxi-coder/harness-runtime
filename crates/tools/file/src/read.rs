@@ -2495,6 +2495,20 @@ impl Tool for FileReadTool {
                 options,
                 self.search_hint().expect("Read has a search hint"),
             );
+        } else if tool_api::prompt_uses_native(options) && tool_api::prompt_uses_lean(options) {
+            // Change the builtin template only. Preserve complete overrides.
+            if let Some(source) = definition
+                .description
+                .string_at("")
+                .filter(|s| matches!(*s, READ_PROMPT_SHORT | READ_PROMPT_SHORT_REWRITE))
+            {
+                definition.description = source
+                    .replace(
+                        "required for PDFs over 10 pages",
+                        "not needed up to 10 pages",
+                    )
+                    .into();
+            }
         }
     }
 

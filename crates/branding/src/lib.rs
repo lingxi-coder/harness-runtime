@@ -366,6 +366,16 @@ pub const PRODUCT_NAME_ZH: &str = "灵犀";
 /// not claim a relationship with Anthropic's Claude Agent SDK.
 pub const NATIVE_AGENT_SDK_IDENTITY: &str = "You are a LingXi agent, built on LingXi's Agent SDK.";
 
+/// Reference names used only inside the native headless Agent template.
+/// These do not select host paths or change discovery of product files.
+pub const NATIVE_AGENT_DIRECTORY: &str = ".claude/agents";
+/// Project instructions filename in the native headless template.
+pub const NATIVE_INSTRUCTION_FILE: &str = "CLAUDE.md";
+/// Short host name in the native headless role.
+pub const NATIVE_AGENT_HOST: &str = "Claude Code";
+/// Full host description in the native headless role.
+pub const NATIVE_AGENT_HOST_DESCRIPTION: &str = "Claude Code, Anthropic's official CLI for Claude";
+
 /// Preamble for a native headless Git attribution update, including removal.
 #[must_use]
 pub fn native_git_attribution_preamble(clear: bool) -> &'static str {
@@ -526,6 +536,10 @@ pub const NAMESPACE_VALUES: &[&str] = &[
     PRODUCT_NAME,
     PRODUCT_NAME_ZH,
     NATIVE_AGENT_SDK_IDENTITY,
+    NATIVE_AGENT_DIRECTORY,
+    NATIVE_INSTRUCTION_FILE,
+    NATIVE_AGENT_HOST,
+    NATIVE_AGENT_HOST_DESCRIPTION,
     ENV_PREFIX,
     MANAGED_DIR_MACOS,
     MANAGED_DIR_WINDOWS,

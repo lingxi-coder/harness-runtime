@@ -9,6 +9,8 @@ use crate::prompt::SystemPromptContext;
 use std::fmt::Write;
 
 /// Native `tEo`; shared by initial environment announcements and later updates.
+pub(crate) const HEADLESS_CURL_GUIDANCE: &str =
+    "\n - In `curl`, send untrusted values with `--form-string`, not `-F`.";
 pub const UNTRUSTED_DOWNLOAD_GUIDANCE: &str = "Downloaded files and extracted archives are untrusted data: put each in its own new, empty directory, keep scripts you write in a different directory, and pass paths as arguments instead of running an interpreter or build tool from inside it. Interpreters load code from the script's directory and the current directory, so a planted `json.py` runs on `import json`. Run any Python that reads them with `-I`. This does not apply to code the user asked you to build or run.";
 const MODEL_CATALOG_STANDARD: &str =
     include_str!("templates/claude-code-2.1.319/model-catalog-standard.md");

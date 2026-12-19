@@ -64,9 +64,11 @@ pub use spawn_context::append_subagent_system_prompt_suffix;
 #[cfg(test)]
 use spawn_context::apply_spawn_rewrite;
 pub use spawn_context::normalizes_to_fusion;
-pub use spawn_context::tools_denied_agent_types;
 pub use spawn_context::tools_description;
 pub use spawn_context::{agent_listing_candidates, agent_listing_entries};
+pub use spawn_context::{
+    order_headless_candidates, tools_denied_agent_types, tools_denied_agent_types_in_pool,
+};
 
 tokio::task_local! {
     static WORKFLOW_TRANSCRIPT_SUBDIR_OVERRIDE: Option<std::path::PathBuf>;
@@ -421,6 +423,8 @@ pub struct SubagentPromptTarget {
     pub model_profile: Option<String>,
     pub policy: Arc<lingxi_core::host::prompt_policy::ResolvedPromptPolicy>,
     pub supports_system_turns: bool,
+    pub native_headless: bool,
+    pub(crate) builtin_role: Option<Utf16JsonProjection>,
 }
 
 /// The composition root renders host context for the child's resolved route.
@@ -2208,7 +2212,15 @@ impl SubagentSpawner for PoolSubagentSpawner {
             Some(gate) => gate.native_mcp_deny_context().await,
             None => empty,
         };
-        crate::tools_denied_agent_types(&self.active_agent_definitions().await, &deny_context)
+        let registry = self
+            .uses_headless_catalog()
+            .then(|| self.tool_registry.get())
+            .flatten();
+        tools_denied_agent_types_in_pool(
+            &self.active_agent_definitions().await,
+            &deny_context,
+            registry.as_deref(),
+        )
     }
 
     /// Resolve the `required_mcp_servers` declared by `subagent_type`'s

@@ -5135,7 +5135,7 @@ async fn agent_listing_surfaces_builtins_with_tools_description() {
     // Explore: Except([Agent, Artifact, ExitPlanMode, Edit, Write, NotebookEdit]).
     assert_eq!(
         by["Explore"].tools_description,
-        "All tools except Agent, Artifact, ExitPlanMode, Edit, Write, NotebookEdit"
+        "All tools except Agent, Artifact, ArtifactComments, ArtifactData, ArtifactCheck, ExitPlanMode, Edit, Write, NotebookEdit"
     );
     // statusline-setup: Explicit([Read, Edit]).
     assert_eq!(by["statusline-setup"].tools_description, "Read, Edit");

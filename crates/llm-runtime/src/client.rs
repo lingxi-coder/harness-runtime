@@ -2957,6 +2957,7 @@ impl ModelRuntime {
             extra_body,
             effort_policy,
             anthropic_context_management: request.execution.anthropic_context_management.clone(),
+            headless_agent: request.execution.headless_agent,
             native_thinking_display: request.execution.native_thinking_display.clone(),
             fast_mode_allowed,
             route: Route {
@@ -3779,6 +3780,7 @@ pub struct PreparedLlmCall {
     pub(crate) fast_mode_allowed: bool,
     pub(crate) anthropic_context_management:
         Option<lingxi_llm_client::providers::anthropic::request_policy::AnthropicContextManagement>,
+    pub(crate) headless_agent: Option<crate::service::AgentRequestOptions>,
     pub(crate) native_thinking_display:
         Option<lingxi_llm_client::providers::anthropic::thinking_display::ThinkingDisplayPolicy>,
     pub(crate) effort_policy:

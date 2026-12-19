@@ -253,12 +253,21 @@ struct BoundAgent {
 /// does not depend on the cost implementation.
 pub struct DesktopSubagentUsageRecorder {
     tracker: Arc<cost::CostTracker>,
+    output: Option<std::sync::Weak<dyn lingxi_core::host::OutputStream>>,
 }
 
 impl DesktopSubagentUsageRecorder {
     #[must_use]
     pub fn new(tracker: Arc<cost::CostTracker>) -> Self {
-        Self { tracker }
+        Self {
+            tracker,
+            output: None,
+        }
+    }
+
+    pub(super) fn with_output(mut self, output: &Arc<dyn lingxi_core::host::OutputStream>) -> Self {
+        self.output = Some(Arc::downgrade(output));
+        self
     }
 }
 
@@ -293,17 +302,28 @@ impl lingxi_core::host::SubagentUsageRecorder for DesktopSubagentUsageRecorder {
             },
             ..Default::default()
         };
-        let _ = tracker
-            .record_api_response_v2(
-                orchestrator::cost_wiring::model_ref_from_string(model, model_profile),
-                cost_usage,
+        let mut scope = cost::CostSessionScope::new(tracker);
+        if self
+            .output
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|output| output.wants_native_agent_sdk())
+        {
+            scope = scope.for_subagent();
+        }
+        let _ = scope
+            .submit_model_response(cost::CostModelResponse {
+                model_ref: orchestrator::cost_wiring::model_ref_from_string(model, model_profile),
+                usage: cost_usage,
                 duration,
-                0,
-                cache_read,
-                cache_write,
-                false,
-                None,
-            )
+                retries: 0,
+                cache_read_input_tokens: cache_read,
+                cache_creation_input_tokens: cache_write,
+                is_batch_request: false,
+                account: None,
+                bus: None,
+            })
+            .settle()
             .await;
     }
 }

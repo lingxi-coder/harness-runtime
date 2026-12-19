@@ -75,7 +75,8 @@ pub use context::SubagentContext;
 pub use definition::*;
 pub use display::AgentDisplay;
 pub use handle::{
-    agent_listing_candidates, agent_listing_entries, tools_denied_agent_types, tools_description,
+    agent_listing_candidates, agent_listing_entries, order_headless_candidates,
+    tools_denied_agent_types, tools_denied_agent_types_in_pool, tools_description,
     with_transcript_subdir_override, workflow_transcript_subdir_override, DefaultModelSelection,
     DefaultModelSelectionProvider, PoolSubagentSpawner, RuntimeLink, StreamingSubagentSpawner,
 };

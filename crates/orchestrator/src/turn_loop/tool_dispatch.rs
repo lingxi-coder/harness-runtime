@@ -5411,6 +5411,22 @@ pub(super) fn main_tool_result_content_blocks(
         });
     }
     let blocks = match name {
+        "Agent" | "Task" | "SendMessage"
+            if (name == "SendMessage" && data.string_at("/display").is_some())
+                || (name != "SendMessage"
+                    && matches!(
+                        data.string_at("/status"),
+                        Some("completed" | "async_launched")
+                    )) =>
+        {
+            // Delegations and native peer receipts use a single text
+            // block. Keep the source units, including lone surrogates.
+            Some(vec![Utf16JsonProjection::object(vec![
+                ("type".into(), "text".into()),
+                ("text".into(), model_text.clone()),
+            ])
+            .expect("Agent result text block")])
+        }
         "ToolSearch" => source_tool_search_reference_blocks(data),
         "Read" if inline_pdf_is_injected => None,
         "Read" | "computer" => {
@@ -5950,6 +5966,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             continue;
         };
 
+        // Legacy Task calls use the same rules and hooks as Agent. Resolve
+        // the alias only after registry lookup, keeping the assistant's
+        // original call unchanged in history and streamed output.
+        let canonical;
+        let name = if name == "Task" && tool_handle.name() == "Agent" {
+            canonical = tool_handle.name().to_owned();
+            &canonical
+        } else {
+            name
+        };
+
         // BASH-18 `coerceInput` seam (claude-code 2.1.238 BIN off **294282716**,
         // the top of `checkPermissionsAndCallTool`):
         //
@@ -5976,8 +6003,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // Only an explicitly associated current-call carrier is admitted here.
         // Match the actual tool-call route, including a captured streaming
         // context. Keep the original assistant block intact for history/replay.
-        let headless_resource =
-            if tool_mcp::mcp_tool::headless_resource_schema(tool_handle.name()).is_some() {
+        let resource_helper =
+            tool_mcp::mcp_tool::headless_resource_schema(tool_handle.name()).is_some();
+        let headless_tool =
+            if resource_helper || matches!(tool_handle.name(), "Agent" | "SendMessage") {
                 let (model, profile) = match inherited_context.as_ref() {
                     Some(ctx) => (
                         ctx.options.main_loop_model.clone(),
@@ -5989,6 +6018,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             } else {
                 false
             };
+        let headless_resource = headless_tool && resource_helper;
         let resource_input = if headless_resource {
             tool_mcp::mcp_tool::headless_resource_input(tool_handle.name(), input)
         } else {
@@ -6014,7 +6044,26 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // malformed tool schema is treated as PASS (logged) — see
         // [`crate::schema_validation::validate_tool_input_schema`].
         if let Err(schema_error) = shape_check.and_then(|_| {
-            crate::schema_validation::validate_tool_schema_projected(tool_handle.as_ref(), input)
+            // A configured model ID or alias remains a valid host selection
+            // even when the reference schema advertises only family names.
+            // The spawner still owns actual profile and route admission.
+            let catalog_model = headless_tool
+                && tool_handle.name() == "Agent"
+                && input
+                    .string_at("/model")
+                    .is_some_and(|model| orch.api.available_models().iter().any(|id| id == model));
+            if headless_tool && !catalog_model {
+                crate::schema_validation::validate_tool_schema_against(
+                    tool_handle.as_ref(),
+                    input,
+                    tool_handle.headless_validation_schema(input),
+                )
+            } else {
+                crate::schema_validation::validate_tool_schema_projected(
+                    tool_handle.as_ref(),
+                    input,
+                )
+            }
         }) {
             let detail = &schema_error.display;
             tool_handle
@@ -7877,10 +7926,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let (execution_record, tool_outcome, end_conversation_request) = {
             // Hooks and approval may rewrite parameters after the initial
             // gates. Validate the exact input that is about to execute.
-            let final_validation = match crate::schema_validation::validate_tool_schema_projected(
-                tool_handle.as_ref(),
-                &effective_input,
-            ) {
+            // The subscription-only form omits message. Apply the same
+            // parser to the post-hook input as to the original call.
+            let validated = if headless_tool && tool_handle.name() == "SendMessage" {
+                crate::schema_validation::validate_tool_schema_against(
+                    tool_handle.as_ref(),
+                    &effective_input,
+                    tool_handle.headless_validation_schema(&effective_input),
+                )
+            } else {
+                crate::schema_validation::validate_tool_schema_projected(
+                    tool_handle.as_ref(),
+                    &effective_input,
+                )
+            };
+            let final_validation = match validated {
                 Err(error) => Err(tool_api::ToolError::InvalidInput(source_text_with(
                     Some(&error.display),
                     "InputValidationError: ",

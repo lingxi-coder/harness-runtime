@@ -676,26 +676,42 @@ impl ApiService {
             && !Self::native_first_party_endpoint(prepared)
     }
 
-    // ToolSearch constructs its own result with type first. Only project
-    // reference blocks, retaining the original values and UTF-16 overrides.
-    fn project_tool_references(
+    // ToolSearch references and fork placeholders have type first. Preserve
+    // all values and UTF-16 overrides, including the original tool-use IDs.
+    fn project_special_tool_results(
         row: &lingxi_llm_client::protocol::JsonPayload,
         encoding: lingxi_llm_client::exact_json::JsonEncoding,
+        fork: bool,
     ) -> Result<Option<lingxi_llm_client::protocol::JsonPayload>, LlmError> {
         use lingxi_llm_client::protocol::JsonPayload;
         if row.string_at("/role").as_deref() != Some("user")
-            || !row.as_json_source().contains("\"tool_reference\"")
+            || (!fork && !row.as_json_source().contains("\"tool_reference\""))
         {
             return Ok(None);
         }
         let Some(mut blocks) = crate::protocol::json_array_items(row, "/content") else {
             return Ok(None);
         };
+        // Only the synthetic results immediately before a fork directive
+        // have this shape. Do not change the parent's actual tool results.
+        let fork_tail = fork
+            && blocks.last().is_some_and(|block| {
+                block.string_at("/type").as_deref() == Some("text")
+                    && block.string_at("/text").is_some_and(|text| {
+                        text.starts_with(&format!(
+                            "<{}>\n",
+                            lingxi_core::host::fork_subagent::FORK_BOILERPLATE_TAG
+                        ))
+                    })
+            });
         let mut changed = false;
         for block in &mut blocks {
             if block.object_len("") != Some(3)
                 || block.string_at("/type").as_deref() != Some("tool_result")
-                || block.string_at("/content/0/type").as_deref() != Some("tool_reference")
+                || !(block.string_at("/content/0/type").as_deref() == Some("tool_reference")
+                    || (fork_tail
+                        && block.array_len("/content") == Some(1)
+                        && block.string_at("/content/0/type").as_deref() == Some("text")))
             {
                 continue;
             }
@@ -726,6 +742,7 @@ impl ApiService {
     /// Keep extra attributes, cache markers and all caller overrides intact.
     fn project_historical_announcement(
         request: &mut crate::ProviderRequest,
+        fork: bool,
     ) -> Result<(), LlmError> {
         use lingxi_llm_client::protocol::JsonPayload;
         let Some(mut messages) = crate::protocol::json_array_items(&request.body_json, "/messages")
@@ -735,7 +752,9 @@ impl ApiService {
         let mut changed = false;
         for index in 0..messages.len() {
             let row = &messages[index];
-            if let Some(projected) = Self::project_tool_references(row, request.json_encoding)? {
+            if let Some(projected) =
+                Self::project_special_tool_results(row, request.json_encoding, fork)?
+            {
                 messages[index] = projected;
                 changed = true;
                 continue;
@@ -1061,8 +1080,14 @@ impl ApiService {
         )?;
         self.apply_gateway_entrypoint(prepared)?;
         if self.headless_messages_selected(prepared) {
-            Self::project_historical_announcement(&mut prepared.provider_request)?;
-            if !native_mctc_disabled_by_process_mode()
+            Self::project_historical_announcement(
+                &mut prepared.provider_request,
+                prepared.headless_agent.is_some_and(|agent| agent.fork),
+            )?;
+            if !prepared
+                .headless_agent
+                .is_some_and(|agent| agent.explicit_tools)
+                && !native_mctc_disabled_by_process_mode()
                 && self
                     .tool_search_enabled
                     .load(std::sync::atomic::Ordering::Relaxed)
@@ -1154,13 +1179,39 @@ mod tests {
             request.body_json.string_at("/tools/1/name").as_deref(),
             Some("DeferredToolPlaceholder")
         );
-        ApiService::project_historical_announcement(&mut request).unwrap();
+        ApiService::project_historical_announcement(&mut request, false).unwrap();
         assert_eq!(
             request
                 .body_json
                 .raw_source_at("/messages/0/content")
                 .unwrap(),
             r#"[{"type":"tool_result","tool_use_id":"t","content":[{"type":"tool_reference","tool_name":"mcp__x__echo"}]},{"tool_use_id":"u","type":"tool_result","content":"plain"}]"#
+        );
+    }
+
+    #[test]
+    fn agent_fork_preserves_parent_and_orders_only_the_synthetic_results() {
+        let mut request = crate::ProviderRequest {
+            body_json: JsonPayload::parse(r#"{"messages":[
+                {"role":"user","content":[{"tool_use_id":"a","type":"tool_result","content":[{"type":"text","text":"earlier"}]}]},
+                {"role":"user","content":[{"tool_use_id":"b","type":"tool_result","content":[{"type":"text","text":"placeholder"}]},{"type":"text","text":"<fork-boilerplate>\nworker"}]}
+            ]}"#).unwrap(),
+            ..Default::default()
+        };
+        let before = request.body_json.clone();
+        ApiService::project_historical_announcement(&mut request, false).unwrap();
+        assert_eq!(request.body_json.as_json_source(), before.as_json_source());
+        ApiService::project_historical_announcement(&mut request, true).unwrap();
+        assert_eq!(
+            request.body_json.raw_source_at("/messages/0/content/0"),
+            before.raw_source_at("/messages/0/content/0")
+        );
+        assert_eq!(
+            request
+                .body_json
+                .raw_source_at("/messages/1/content/0")
+                .unwrap(),
+            r#"{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"placeholder"}]}"#
         );
     }
 
@@ -1180,7 +1231,7 @@ mod tests {
         request
             .json_string_overrides
             .insert("/messages/1/content/0/text".into(), vec![0xd800]);
-        ApiService::project_historical_announcement(&mut request).unwrap();
+        ApiService::project_historical_announcement(&mut request, false).unwrap();
         assert_eq!(request.body_json.array_len("/messages/0/content"), Some(1));
         assert_eq!(
             request
@@ -1196,7 +1247,7 @@ mod tests {
             [0xd800]
         );
         let projected = request.clone();
-        ApiService::project_historical_announcement(&mut request).unwrap();
+        ApiService::project_historical_announcement(&mut request, false).unwrap();
         assert_eq!(request, projected);
     }
 }

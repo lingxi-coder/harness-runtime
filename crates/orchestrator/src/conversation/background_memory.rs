@@ -547,6 +547,19 @@ impl ConversationOrchestrator {
         self.prompt_runtime.memory_preferences_provider = Some(provider);
         self
     }
+
+    /// Report the active SDK memory directory without touching the filesystem.
+    pub fn active_memory_path(&self) -> Option<String> {
+        let directory = self
+            .prompt_runtime
+            .memory_prefetch
+            .as_ref()?
+            .user_memdir()?;
+        Some(memory::memdir::paths::memory_directory_prompt_path(
+            &directory,
+        ))
+    }
+
     /// Refresh the admitted memory switch before assembling an outer prompt.
     /// Dormant stores retain their configured root without reading or creating it.
     pub(crate) async fn refresh_memory_activation(&self) {

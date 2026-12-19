@@ -1279,15 +1279,12 @@ impl ApiService {
         let native_thinking_display_route = Self::is_main_thinking_display_updates_call(prepared);
         // The headless host distinguishes terse text/JSON from verbose/stream
         // output. Only hosts without that policy use the interactive fallback.
-        let omit_default = self
-            .anthropic
+        let display = prepared
             .native_thinking_display
             .as_ref()
-            .map_or(!interactive, |policy| policy.omit_default);
-        let explicit_display = self
-            .anthropic
-            .native_thinking_display
-            .as_ref()
+            .or(self.anthropic.native_thinking_display.as_ref());
+        let omit_default = display.map_or(!interactive, |policy| policy.omit_default);
+        let explicit_display = display
             .and_then(|policy| policy.explicit.as_deref())
             .filter(|value| !value.is_empty());
         let updates_setting = std::env::var(branding::THINKING_DISPLAY_UPDATES_ENV).ok();

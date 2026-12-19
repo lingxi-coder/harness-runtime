@@ -15549,7 +15549,8 @@ async fn prompt_native_environment_survives_runner_input_cap() {
         "OPTIONAL".repeat(500),
     ));
     history.push(latest.clone());
-    let required = vec![task, environment, latest];
+    // Final API-system context follows all same-turn user inputs.
+    let required = vec![task, latest, environment];
     let cap = serde_json::to_vec(&required).unwrap().len() as u64;
     let api = MockSubagentApiClient::new(vec![Ok(text_response("done", Some("end_turn")))]);
     let mut context = loop_ctx(api.clone(), None, 1);

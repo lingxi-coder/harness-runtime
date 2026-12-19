@@ -859,6 +859,8 @@ impl ConversationOrchestrator {
             workflow_authoring_available,
             bash_precommit_skills,
             bash_precommit_session_generation,
+            headless_agent_can_continue: headless
+                .then(|| tools.iter().any(|tool| tool.name() == "SendMessage")),
             headless_git_instructions: (headless && !self.config.bare)
                 .then(|| self.config.headless_git.instructions_enabled()),
         };
@@ -1498,12 +1500,27 @@ impl ConversationOrchestrator {
         }
     }
 
-    pub(crate) fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
+    /// Check the selected profile and model before enabling SDK-only wire behavior.
+    pub fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
         self.config.print && !self.side_chat && self.api.uses_headless_system_prompt(model, profile)
     }
 
     fn mcp_resource_helper(name: &str) -> bool {
         tool_mcp::mcp_tool::headless_resource_schema(name).is_some()
+    }
+
+    /// The SDK and model-facing tools share the same route and product policy.
+    /// Embedded, interactive, bare, side-chat and portable routes opt out.
+    pub async fn uses_headless_agent_catalog(&self) -> bool {
+        if !self.config.print || self.config.bare || self.side_chat {
+            return false;
+        }
+        let (model, profile) = self.current_prompt_route().await;
+        self.use_headless_tools_for(&model, profile.as_deref())
+            && self
+                .current_prompt_policy()
+                .await
+                .is_ok_and(|policy| policy.tools.is_native())
     }
 
     pub(crate) async fn filtered_available_tools(

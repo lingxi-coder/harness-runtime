@@ -41,7 +41,7 @@ pub const FORK_SUBAGENT_TYPE: &str = "fork";
 /// Placeholder text used for ALL `tool_result` blocks in the fork prefix
 /// (claude `forkSubagent.ts:93`). Must be identical across all fork children for
 /// prompt-cache sharing. Byte-exact: contains an em-dash (U+2014).
-const FORK_PLACEHOLDER_RESULT: &str = "Fork started — processing in background";
+const FORK_PLACEHOLDER_RESULT: &str = "Fork started — that fork is you.";
 
 /// Native `C_n` provenance. The owning session supplies any previously cached source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,9 +164,9 @@ pub fn is_in_fork_child(messages: &[ConversationMessage]) -> bool {
     })
 }
 
-/// Build the fork child's first-message boilerplate (claude-code 2.1.232 `zCn`).
+/// Build the fork child's first-message boilerplate (claude-code 2.1.347).
 ///
-/// Byte-exact against the 2.1.232 Mach-O: `<fork-boilerplate>` wrap, the
+/// Byte-exact against the 2.1.347 CLI: `<fork-boilerplate>` wrap, the
 /// worker-fork hard rules / guidelines, two em-dashes (U+2014), and the
 /// trailing `{N5t}{directive}` (`Your directive: `).
 #[must_use]
@@ -174,15 +174,18 @@ pub fn build_child_message(directive: &Utf16JsonProjection) -> Utf16JsonProjecti
     let prefix = format!(
         "<{FORK_BOILERPLATE_TAG}>
 You are a worker fork. The transcript above is the parent's history — inherited reference, not your situation. You are NOT a continuation of that agent. Execute ONE directive, then stop.
+
 Hard rules:
 - Do NOT spawn subagents with the Agent tool. The \"default to forking\" guidance is for the parent; you ARE the fork, execute directly.
 - One shot: report once and stop. No follow-up questions, no proposed next steps, no waiting for the user.
+
 Guidelines (your directive may override any of these):
 - Stay in scope. Other forks may be handling adjacent work; if you spot something outside your directive, note it in a sentence and move on.
 - Open with one line restating your task, so the parent can spot scope drift at a glance.
 - Be concise — as short as the answer allows, no shorter. Plain text, no preamble, no meta-commentary.
 - If you committed changes, list the paths and commit hashes in your report.
 </{FORK_BOILERPLATE_TAG}>
+
 {FORK_DIRECTIVE_PREFIX}"
     );
     let mut units = prefix.encode_utf16().collect::<Vec<_>>();
@@ -304,9 +307,11 @@ pub fn build_forked_messages(
                 FORK_PLACEHOLDER_RESULT.encode_utf16().collect(),
             )
             .expect("generated fork placeholder is Unicode text"),
-            is_error: Some(false),
+            is_error: None,
             provider_tool_use_id: (*provider_id).clone(),
-            content_blocks: None,
+            content_blocks: Some(Utf16JsonProjection::plain(serde_json::json!([
+                {"type": "text", "text": FORK_PLACEHOLDER_RESULT}
+            ]))),
         });
     }
     content.push(child_message_block(directive));
@@ -436,10 +441,7 @@ mod tests {
         assert_eq!(FORK_DIRECTIVE_PREFIX, "Your directive: ");
         assert_eq!(FORK_SUBAGENT_TYPE, "fork");
         // em-dash, byte-exact (U+2014).
-        assert_eq!(
-            FORK_PLACEHOLDER_RESULT,
-            "Fork started — processing in background"
-        );
+        assert_eq!(FORK_PLACEHOLDER_RESULT, "Fork started — that fork is you.");
         assert!(FORK_PLACEHOLDER_RESULT.contains('\u{2014}'));
     }
 
@@ -560,18 +562,21 @@ mod tests {
     #[test]
     fn build_child_message_is_byte_exact() {
         let got = build_child_message(&source_text("Fix the bug in foo.rs"));
-        // Whole-string byte-exact port of claude-code 2.1.232 `zCn`.
+        // Whole-string byte-exact port of claude-code 2.1.347.
         let expected = "<fork-boilerplate>
 You are a worker fork. The transcript above is the parent's history — inherited reference, not your situation. You are NOT a continuation of that agent. Execute ONE directive, then stop.
+
 Hard rules:
 - Do NOT spawn subagents with the Agent tool. The \"default to forking\" guidance is for the parent; you ARE the fork, execute directly.
 - One shot: report once and stop. No follow-up questions, no proposed next steps, no waiting for the user.
+
 Guidelines (your directive may override any of these):
 - Stay in scope. Other forks may be handling adjacent work; if you spot something outside your directive, note it in a sentence and move on.
 - Open with one line restating your task, so the parent can spot scope drift at a glance.
 - Be concise — as short as the answer allows, no shorter. Plain text, no preamble, no meta-commentary.
 - If you committed changes, list the paths and commit hashes in your report.
 </fork-boilerplate>
+
 Your directive: Fix the bug in foo.rs";
         assert_eq!(got.string_at(""), Some(expected));
         assert_eq!(
@@ -699,10 +704,7 @@ Your directive: Fix the bug in foo.rs";
                             provider_tool_use_id,
                             ..
                         } => {
-                            assert_eq!(
-                                c.string_at(""),
-                                Some("Fork started — processing in background")
-                            );
+                            assert_eq!(c.string_at(""), Some("Fork started — that fork is you."));
                             assert!(!is_error.unwrap_or(false));
                             assert_eq!(provider_tool_use_id.as_deref(), Some(prov));
                         }

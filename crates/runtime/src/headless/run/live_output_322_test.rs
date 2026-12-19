@@ -309,6 +309,7 @@ async fn run_live(config: LiveConfig) {
         inner,
         services,
         prompt_suggestions: suggestions::SdkPromptSuggestions::new(false),
+        native_endpoint_is_first_party: false,
         native_catalog_user_agent: user_agent,
         output: Output::new(tokio::io::sink()),
         stdout,

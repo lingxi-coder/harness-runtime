@@ -190,6 +190,7 @@ pub(crate) struct HeadlessRuntime {
     inner: crate::desktop::DesktopRuntime,
     pub(crate) services: Arc<dyn HeadlessHostServices>,
     prompt_suggestions: Arc<run::suggestions::SdkPromptSuggestions>,
+    native_endpoint_is_first_party: bool,
     native_catalog_user_agent: Option<llm_runtime::model::user_agent::UserAgentEnv>,
     pub(crate) output: io::Output,
     pub(crate) stdout: io::Output,
@@ -722,6 +723,10 @@ async fn run_owned(
         None
     };
     config.desktop.diagnostics = Some(Arc::new(HeadlessDesktopDiagnostics(io.stderr.clone())));
+    // A first-party protocol profile may point at a local gateway. The SDK
+    // reports the selected host separately from the protocol and pricing.
+    let native_endpoint_is_first_party = url::Url::parse(&config.desktop.api_base)
+        .is_ok_and(|url| url.host_str() == Some("api.anthropic.com") && url.port().is_none());
     let native_catalog_user_agent = config.desktop.user_agent_environment.clone();
     let inner = match session::build_prepared(
         config.desktop,
@@ -764,6 +769,7 @@ async fn run_owned(
         prompt_suggestions: run::suggestions::SdkPromptSuggestions::new(
             options.prompt_suggestions_enabled(),
         ),
+        native_endpoint_is_first_party,
         native_catalog_user_agent: native_catalog_user_agent.clone(),
         output: io.stderr.clone(),
         stdout: io.stdout.clone(),

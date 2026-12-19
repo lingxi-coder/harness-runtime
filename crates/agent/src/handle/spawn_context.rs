@@ -268,6 +268,18 @@ pub fn agent_listing_candidates(defs: &[AgentDefinition]) -> Vec<AgentOfferCandi
     entries
 }
 
+/// Use the same locale ordering as the native tool catalog. The wildcard
+/// spelling belongs to the headless description, not to the underlying policy.
+pub fn order_headless_candidates(entries: &mut [AgentOfferCandidate]) {
+    for entry in entries.iter_mut() {
+        if entry.listing.tools_description == "All tools" {
+            entry.listing.tools_description = "*".to_string();
+        }
+    }
+    entries
+        .sort_by(|a, b| tool_api::wire::locale_cmp(&a.listing.agent_type, &b.listing.agent_type));
+}
+
 /// The raw model-facing listing before any `agent.offer` decision. Kept as the
 /// compatibility view for callers that only need rendered rows; filtering is
 /// a separate host operation so dispatch continues to resolve against the raw
@@ -319,13 +331,24 @@ pub fn tools_denied_agent_types(
     defs: &[AgentDefinition],
     deny_context: &lingxi_core::host::permission_gate::NativeMcpDenyContext,
 ) -> Vec<String> {
+    tools_denied_agent_types_in_pool(defs, deny_context, None)
+}
+
+/// A builtin with an explicit allow-list must have an admitted tool in the
+/// actual session pool. User definitions retain their own dispatch semantics.
+#[must_use]
+pub fn tools_denied_agent_types_in_pool(
+    defs: &[AgentDefinition],
+    deny_context: &lingxi_core::host::permission_gate::NativeMcpDenyContext,
+    registry: Option<&tool_api::ToolRegistry>,
+) -> Vec<String> {
     let mut by_type: HashMap<String, &AgentDefinition> = HashMap::new();
     for def in defs {
         by_type.insert(def.agent_type.clone(), def);
     }
     let mut out: Vec<String> = by_type
         .into_values()
-        .filter(|def| every_tool_denied(def, deny_context))
+        .filter(|def| every_tool_denied_in_pool(def, deny_context, registry))
         .map(|def| def.agent_type.clone())
         .collect();
     out.sort();
@@ -337,6 +360,14 @@ pub fn tools_denied_agent_types(
 pub(super) fn every_tool_denied(
     def: &AgentDefinition,
     deny_context: &lingxi_core::host::permission_gate::NativeMcpDenyContext,
+) -> bool {
+    every_tool_denied_in_pool(def, deny_context, None)
+}
+
+fn every_tool_denied_in_pool(
+    def: &AgentDefinition,
+    deny_context: &lingxi_core::host::permission_gate::NativeMcpDenyContext,
+    registry: Option<&tool_api::ToolRegistry>,
 ) -> bool {
     // `r.source!=="built-in"` ⇒ kept (never withheld).
     if !matches!(def.source, AgentSource::BuiltIn) {
@@ -356,7 +387,7 @@ pub(super) fn every_tool_denied(
         // `_Tv(o) = o !== cm || Vs(wjr)`
         let usable = tool != crate::builtins::WEB_FETCH_TOOL_NAME
             || crate::builtins::web_fetch_policy_allowed();
-        !denied && usable
+        !denied && usable && registry.is_none_or(|tools| tools.find_by_name(tool).is_some())
     })
 }
 
@@ -788,12 +819,26 @@ impl PoolSubagentSpawner {
             .coordinator_mode
             .get()
             .is_some_and(|mode| mode.is_enabled());
-        crate::tool_resolver::resolve_subagent_tools_with_handback_and_policy(
+        let native_headless = prompt_policy
+            .as_ref()
+            .is_some_and(|policy| policy.tools.is_native())
+            && self
+                .api_client
+                .as_ref()
+                .zip(child_selection)
+                .is_some_and(|(api, selection)| {
+                    api.uses_headless_system_prompt(
+                        &selection.model,
+                        selection.model_profile.as_deref(),
+                    )
+                });
+        crate::tool_resolver::resolve_subagent_tools_for_route(
             registry.as_ref(),
             agent_def,
             &deny_context,
             child_selection,
             prompt_policy,
+            native_headless,
             depth,
             coordinator_mode,
             agent_mcp_tools,
@@ -995,6 +1040,21 @@ impl PoolSubagentSpawner {
             handback_restore_start: None,
         }
     }
+    pub(super) fn uses_headless_catalog(&self) -> bool {
+        self.session_interactive == Some(false)
+            && self.api_client.as_ref().is_some_and(|api| {
+                self.resolved_default_selection()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|selection| {
+                        api.uses_headless_system_prompt(
+                            &selection.model,
+                            selection.model_profile.as_deref(),
+                        )
+                    })
+            })
+    }
+
     fn is_coordinator_mode(&self) -> bool {
         self.coordinator_mode
             .get()
@@ -1020,7 +1080,12 @@ impl PoolSubagentSpawner {
         // Snapshot built-ins + any wired catalog into one slice, then run the
         // shared merge. Built-ins are listed first; the shared fn applies
         // later-wins precedence so a same-named catalog entry overrides them.
-        crate::agent_listing_candidates(&self.active_agent_definitions().await)
+        let mut candidates =
+            crate::agent_listing_candidates(&self.active_agent_definitions().await);
+        if self.uses_headless_catalog() {
+            order_headless_candidates(&mut candidates);
+        }
+        candidates
     }
 
     /// Render-only view retained for callers that do not own Mod filtering.
@@ -1409,7 +1474,8 @@ impl PoolSubagentSpawner {
             model_profile,
             prompt_mode,
         )
-        .map_err(|error| SubagentSpawnError::Runtime(error.to_string()))?;
+        .map_err(|error| SubagentSpawnError::Runtime(error.to_string()))?
+        .for_definition(&ctx.agent_definition, self.tool_registry.get().as_deref());
         let fork_policy = is_fork_spawn
             .then(|| request.fork_prompt_policy.clone())
             .flatten();

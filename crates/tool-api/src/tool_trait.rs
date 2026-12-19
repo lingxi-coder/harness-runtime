@@ -310,6 +310,12 @@ pub trait Tool: Send + Sync {
         self.input_schema()
     }
 
+    /// Optional native headless parser contract. The calling host must
+    /// establish the request route, never infer it from model-supplied input.
+    fn headless_validation_schema(&self, _input: &Utf16JsonProjection) -> &Utf16JsonProjection {
+        self.input_validation_schema()
+    }
+
     /// Native Zod-v4 issues for checks absent from exported JSON Schema.
     /// Preserve declaration order and object key insertion order: the fallback
     /// diagnostic is ZodError.message (JSON.stringify(issues, null, 2)).
@@ -819,6 +825,9 @@ pub struct PromptOptions {
     pub bash_precommit_session_generation: u64,
     /// Selected headless shell template only. Some(false) omits Git guidance.
     pub headless_git_instructions: Option<bool>,
+    /// Native headless Agent template only. The value reflects SendMessage
+    /// availability in this exact tool pool, after policy filtering.
+    pub headless_agent_can_continue: Option<bool>,
 }
 
 /// Information returned by [`Tool::is_search_or_read`] describing how an

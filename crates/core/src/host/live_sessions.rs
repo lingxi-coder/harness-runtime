@@ -213,6 +213,10 @@ pub struct PeerMessage {
     /// Attested permission class (`bypass` / `prompting`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_mode: Option<String>,
+    /// Assigned only from local socket credentials. A wire or file sender
+    /// cannot provide this value, including in a replayed inbox record.
+    #[serde(skip)]
+    pub verified_peer_pid: Option<u32>,
     /// Local inbox bookkeeping: this delivery already passed the Mod receive
     /// gate before the inbound policy and queue. This is never accepted from
     /// or emitted to a peer transport.
@@ -230,6 +234,7 @@ impl Default for PeerMessage {
             msg_id: None,
             from_addr: None,
             from_mode: None,
+            verified_peer_pid: None,
             mod_screened: false,
         }
     }
@@ -1674,6 +1679,7 @@ pub fn outbound_peer_message(
         msg_id: Some(uuid::Uuid::new_v4().to_string()),
         from_addr: crate::host::uds_inbox::process_uds_address(),
         from_mode,
+        verified_peer_pid: None,
         mod_screened: false,
     }
 }

@@ -733,7 +733,16 @@ fn trimmed_end_source(value: &Utf16JsonProjection) -> Utf16JsonProjection {
     root_string_from_units(units)
 }
 
+#[cfg(test)]
 fn render_one_with_options(n: &TaskNotification, push_enabled: bool) -> Utf16JsonProjection {
+    render_for_tools(n, push_enabled, true)
+}
+
+fn render_for_tools(
+    n: &TaskNotification,
+    push_enabled: bool,
+    agent_output_visible: bool,
+) -> Utf16JsonProjection {
     let output_file = n
         .output_path
         .clone()
@@ -791,9 +800,12 @@ fn render_one_with_options(n: &TaskNotification, push_enabled: bool) -> Utf16Jso
             output.text(&n.task_id);
             output.text("</task-id>");
             output.text(&tool_use_id_line);
-            output.text("\n<output-file>");
-            output.text(&output_file);
-            output.text("</output-file>\n<status>");
+            if agent_output_visible {
+                output.text("\n<output-file>");
+                output.text(&output_file);
+                output.text("</output-file>");
+            }
+            output.text("\n<status>");
             output.text(&n.status);
             output.text("</status>\n");
             append_summary(&mut output, &summary);
@@ -1304,11 +1316,26 @@ pub fn render_reminder_sources_with_options(
     in_human_turn: bool,
     push_enabled: bool,
 ) -> Vec<(Utf16JsonProjection, Utf16JsonProjection)> {
+    render_reminder_sources_for_tools(notifications, in_human_turn, push_enabled, true)
+}
+
+/// An Agent output path is useful only when the receiving tool pool can
+/// read it. Keep the durable task path and all other task types unchanged.
+#[must_use]
+pub fn render_reminder_sources_for_tools(
+    notifications: &[TaskNotification],
+    in_human_turn: bool,
+    push_enabled: bool,
+    agent_output_visible: bool,
+) -> Vec<(Utf16JsonProjection, Utf16JsonProjection)> {
     notifications
         .iter()
         .map(|notification| {
-            let body =
-                truncate_task_notification(&render_one_with_options(notification, push_enabled));
+            let body = truncate_task_notification(&render_for_tools(
+                notification,
+                push_enabled,
+                agent_output_visible,
+            ));
             let rendered = if in_human_turn {
                 let sanitized = escape_closing_system_reminder_source(&body);
                 let mut output = SourceStringBuilder::default();
@@ -2178,6 +2205,27 @@ mod tests {
         for block in &rendered {
             assert_eq!(block.matches("<task-notification>").count(), 1);
         }
+    }
+
+    #[test]
+    fn agent_output_path_depends_on_the_recipient_tool_pool() {
+        let notes = [base("a12345678", "local_agent", "completed", "scan <repo>")];
+        let hidden = render_reminder_sources_for_tools(&notes, false, false, false);
+        let visible = render_reminder_sources_for_tools(&notes, false, false, true);
+        assert_eq!(
+            hidden[0].0.string_at("").unwrap(),
+            visible[0].0.string_at("").unwrap().replace(
+                "\n<output-file>/tmp/tasks/a12345678.output</output-file>",
+                ""
+            )
+        );
+        assert!(!hidden[0].1.string_at("").unwrap().contains("<output-file>"));
+        assert!(hidden[0]
+            .1
+            .string_at("")
+            .unwrap()
+            .contains(NON_USER_INPUT_HEADER));
+        assert!(notes[0].output_path.is_some());
     }
 
     #[test]

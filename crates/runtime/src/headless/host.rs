@@ -88,6 +88,23 @@ pub trait HeadlessHostServices: Send + Sync {
         None
     }
 
+    /// The process CLI can request the native SDK event contract. Embedded
+    /// hosts keep their independent routing events and tool heartbeats.
+    fn native_agent_sdk(&self) -> bool {
+        false
+    }
+
+    /// Optional explicit CLI title, independent of the auto-assigned peer name.
+    fn agent_session_title(&self) -> Option<&str> {
+        None
+    }
+
+    /// An explicit messaging socket requests a replay acknowledgement for
+    /// each SDK input, even without the separate replay switch.
+    fn explicit_messaging_socket(&self) -> bool {
+        false
+    }
+
     /// Opt in to an OS-backed staging lane for a real local workspace. Hosts
     /// with a virtual FileSystem leave this absent and supply the service
     /// above. `session_cwd` has already been resolved by the embedding.
@@ -406,7 +423,7 @@ mod tests {
                 ua,
                 config.anthropic_compatible_version.as_deref().unwrap()
             ),
-            "claude-cli/2.1.347 (external, sdk-cli, agent-sdk/fixture, client-app/embedding)"
+            "claude-cli/2.1.348 (external, sdk-cli, agent-sdk/fixture, client-app/embedding)"
         );
         let identity = config.request_identity.unwrap();
         assert_eq!(
@@ -505,7 +522,7 @@ mod tests {
                 config.user_agent_environment.as_ref().unwrap(),
                 super::super::CLAUDE_CODE_REFERENCE_VERSION
             ),
-            "claude-cli/2.1.347 (external, sdk-cli)"
+            "claude-cli/2.1.348 (external, sdk-cli)"
         );
     }
     #[test]

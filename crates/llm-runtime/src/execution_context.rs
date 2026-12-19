@@ -485,6 +485,8 @@ pub struct ExecutionContext {
     /// Current Native thinking state admitted before request preparation.
     pub anthropic_context_management:
         Option<lingxi_llm_client::providers::anthropic::request_policy::AnthropicContextManagement>,
+    /// Captured Agent facts for native child tool lists and fork history.
+    pub headless_agent: Option<crate::service::AgentRequestOptions>,
     /// Host-selected thinking display policy for an explicitly admitted Native route.
     pub native_thinking_display:
         Option<lingxi_llm_client::providers::anthropic::thinking_display::ThinkingDisplayPolicy>,

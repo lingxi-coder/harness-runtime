@@ -154,6 +154,11 @@ pub trait SubagentApiClient: Send + Sync {
         ))
     }
 
+    /// Host-selected compatibility policy, re-evaluated on model or profile changes.
+    fn uses_headless_system_prompt(&self, _model: &str, _profile: Option<&str>) -> bool {
+        false
+    }
+
     /// Whether this route accepts Native mid-conversation system messages.
     fn supports_system_turns(&self, model: &str, _profile: Option<&str>) -> bool {
         lingxi_core::host::model_capabilities::prompt_system_turns_for(model)
@@ -239,6 +244,8 @@ pub struct SubagentApiRequest {
 /// Optional per-round-trip Fusion / COGS knobs.
 #[derive(Debug, Clone, Default)]
 pub struct SubagentApiCallOpts {
+    /// Trusted assignment identity, scheduling mode and tool policy.
+    pub agent_request: Option<llm_runtime::service::AgentRequestOptions>,
     /// Runner notice enabled only for child calls, evaluated for the signing credential.
     pub wrap_up: Option<llm_runtime::service::SubagentWrapUpHint>,
     /// Exact parent wire inputs for a host-owned memory fork only.
@@ -296,6 +303,10 @@ impl SubagentApiClient for WorkflowWatchdogApiClient {
 
     fn supports_system_turns(&self, model: &str, profile: Option<&str>) -> bool {
         self.inner.supports_system_turns(model, profile)
+    }
+
+    fn uses_headless_system_prompt(&self, model: &str, profile: Option<&str>) -> bool {
+        self.inner.uses_headless_system_prompt(model, profile)
     }
 
     fn refusal_api_text_snapshot(
@@ -405,6 +416,7 @@ mod tests {
                 forced_tool,
                 effort: Some(serde_json::json!(8192)),
                 opts: SubagentApiCallOpts {
+                    agent_request: None,
                     wrap_up: None,
                     memory_fork_wire: None,
                     model_attempt: Some(attempt.clone()),

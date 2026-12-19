@@ -1638,6 +1638,14 @@ pub(crate) fn is_coordinator_redirect_excluded(name: &str) -> bool {
 
 #[must_use]
 pub(crate) fn unknown_tool_suffix_for(name: &str, orch: &ConversationOrchestrator) -> String {
+    if name == "SendMessage" && orch.output.wants_native_agent_sdk() {
+        return ". SendMessage is not among the tools available here. An agent cannot be continued from this context. To message another session, use your host application's own messaging tool if it provides one; otherwise that is not possible from here. To follow up on an agent's work, start a new Agent call with everything it needs in its prompt.".into();
+    }
+    if orch.config.print && orch.config.bare && matches!(name, "Agent" | "Task") {
+        return format!(
+            ". {name} is not among the tools available here. Continue with the tools you have."
+        );
+    }
     let src = crate::config::sanitize_query_source(&orch.config.query_source);
     let is_subagent = src.starts_with("agent") || src == "subagent";
     let may_redirect = orch.is_coordinator_session()
