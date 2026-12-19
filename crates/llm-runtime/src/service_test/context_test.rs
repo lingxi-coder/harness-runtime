@@ -1,5 +1,107 @@
 use super::*;
 
+#[tokio::test]
+async fn recorded_prompt_scopes_audio_to_one_main_projection() {
+    use crate::recorded_prompt::{bind, stage};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use lingxi_core::types::MessageId;
+    use lingxi_llm_client::protocol::ContentBlock;
+    let service = make_adapter_for_protocol_with_transport(
+        ProtocolFamily::GeminiGenerateContent,
+        ProviderId::Gemini,
+        "https://generativelanguage.googleapis.com",
+        "fixture",
+        "gemini-fixture",
+        FakeTransport::always(ProviderResponse::json(200, ok_response_json())),
+    );
+    let mut bytes = b"RIFF&\x00\x00\x00WAVEfmt ".to_vec();
+    for n in [16u32, 65537, 16000, 32000, 1048578] {
+        bytes.extend(n.to_le_bytes());
+    }
+    bytes.extend(b"data\x02\0\0\0ab");
+    let wav = STANDARD.encode(&bytes);
+    for i in 0..44 {
+        let mut broken = bytes.clone();
+        broken[i] ^= 1;
+        assert!(
+            stage(
+                "session".into(),
+                "fixture".into(),
+                "gemini-fixture".into(),
+                String::new(),
+                STANDARD.encode(broken)
+            )
+            .is_err()
+        );
+    }
+    for question in ["", "identify this"] {
+        let row = MessageId::new();
+        let caption = stage(
+            "session".into(),
+            "fixture".into(),
+            "gemini-fixture".into(),
+            question.into(),
+            wav.clone(),
+        )
+        .unwrap();
+        assert!(!caption.contains(&wav));
+        assert!(bind("other", &caption, row).is_none());
+        let guard = bind("session", &caption, row).unwrap();
+        let build = |id, main: bool| {
+            let mut request = MessagesCreateRequest::new(
+                "gemini-fixture",
+                None,
+                None,
+                vec![ConversationMessage::user(id, caption.clone())],
+                vec![],
+            );
+            request.opts.query_source = main.then(|| "sdk".to_string());
+            service
+                .build_main_message_request(request, false)
+                .unwrap()
+                .0
+        };
+        assert!(build(row, false).execution.recorded_destination.is_none());
+        assert!(
+            build(MessageId::new(), true)
+                .execution
+                .recorded_destination
+                .is_none()
+        );
+        let mut req = build(row, true);
+        let runtime = service.client();
+        let route = runtime.resolve_media_route(&req.input.model, req.profile.as_deref()).unwrap().main;
+        let target = req.execution.recorded_destination.as_mut().unwrap();
+        target.1 = route.profile_name;
+        target.2 = route.request_model;
+        req.execution.request_session_id = Some("other".into());
+        assert!(crate::recorded_prompt::validate_attempt(&mut req, &runtime).is_err());
+        req.execution.request_session_id = Some("session".into());
+        crate::recorded_prompt::validate_attempt(&mut req, &runtime).unwrap();
+        req.execution.recorded_destination.as_mut().unwrap().1 = "other".into();
+        assert!(crate::recorded_prompt::validate_attempt(&mut req, &runtime).is_err());
+        assert!(req.execution.recorded_destination.is_some());
+        let content = &req.input.messages.last().unwrap().content;
+        assert!(matches!(content.last(),Some(ContentBlock::Audio{data,..}) if data==&wav));
+        assert_eq!(content.len(), if question.is_empty() { 1 } else { 2 });
+        if !question.is_empty() {
+            assert!(matches!(&content[0],ContentBlock::Text{text,..} if text==question));
+        }
+        assert!(build(row, true).execution.recorded_destination.is_none());
+        drop(guard);
+        let cancelled = stage(
+            "session".into(),
+            "fixture".into(),
+            "gemini-fixture".into(),
+            question.into(),
+            wav.clone(),
+        )
+        .unwrap();
+        drop(bind("session", &cancelled, row).unwrap());
+        assert!(bind("session", &cancelled, row).is_none());
+    }
+}
+
 #[test]
 fn scoped_team_media_reaches_only_the_authorized_source_in_the_main_request() {
     use lingxi_core::types::MessageId;

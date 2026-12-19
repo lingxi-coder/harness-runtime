@@ -8667,6 +8667,7 @@ impl MobileEngineHandle {
         // the owned-runtime worker or a session transition. A specific cancel
         // fences the same identity even if the send has not been polled yet.
         let source_session = match &command {
+            ClientCommand::SendAudioPrompt { .. } => Some(self.active_session_id()),
             ClientCommand::SendPrompt {
                 turn_id: Some(_), ..
             }
@@ -8921,6 +8922,42 @@ impl MobileEngineHandle {
             self.reload_scheduled_if_needed().await?;
         }
 
+        let command = match command {
+            ClientCommand::SendAudioPrompt {
+                session_id,
+                profile_id,
+                model,
+                text,
+                wav_base64,
+                turn_id,
+            } => {
+                let bound = self.inner.orchestrator.current_audio_binding().await.ok();
+                if session_id != current_id
+                    || self.active_cancel.lock().await.is_some()
+                    || bound.as_ref() != Some(&(session_id.clone(), profile_id.clone()))
+                {
+                    return Err(ClientError::Rejected {
+                        message: "Open the original idle conversation before sending audio.".into(),
+                    });
+                }
+                self.turn_admission
+                    .with_allowed(&session_id, Some(turn_id), || Ok(()))?;
+                let caption = llm_runtime::recorded_prompt::stage(
+                    session_id, profile_id, model, text, wav_base64,
+                )
+                .map_err(|e| ClientError::Rejected {
+                    message: e.to_string(),
+                })?;
+                ClientCommand::SendPrompt {
+                    text: caption.into(),
+                    prompt_mode: None,
+                    images: Vec::new(),
+                    turn_id: Some(turn_id),
+                    visualization_context: None,
+                }
+            }
+            other => other,
+        };
         if matches!(
             &command,
             ClientCommand::SendPrompt { .. } | ClientCommand::RunSlashCommand { .. }

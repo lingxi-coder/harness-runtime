@@ -1030,6 +1030,13 @@ fn current_contract_index() -> ContractIndex {
     put("AccountUsageRowDto.request_count", "u64");
 
     // ── ClientCommand (commands.rs) ───────────────────────────────────────
+    put("ClientCommand::SendAudioPrompt", "send_audio_prompt");
+    put("ClientCommand::SendAudioPrompt.session_id", "String");
+    put("ClientCommand::SendAudioPrompt.profile_id", "String");
+    put("ClientCommand::SendAudioPrompt.model", "String");
+    put("ClientCommand::SendAudioPrompt.turn_id", "u64");
+    put("ClientCommand::SendAudioPrompt.text", "String");
+    put("ClientCommand::SendAudioPrompt.wav_base64", "String");
     put("ClientCommand::SendPrompt", "send_prompt");
     put("ClientCommand::SendPrompt.text", "ClientTextDto");
     put(

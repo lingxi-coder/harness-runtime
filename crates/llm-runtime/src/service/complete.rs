@@ -247,6 +247,14 @@ impl ApiService {
             let previous_account = req.execution.selected_account.clone();
             self.select_attempt_account(account_coordinator.as_mut(), &retry_scope, &mut req)
                 .await?;
+            if req.execution.recorded_destination.is_some() {
+                if any_dispatched {
+                    return Err(LlmError::InvalidRequest {
+                        message: "A recording cannot be replayed automatically".into(),
+                    });
+                }
+                crate::recorded_prompt::validate_attempt(&mut req, &self.client())?;
+            }
             if previous_account.is_some() && previous_account != req.execution.selected_account {
                 logical_reasoning.restore(&mut req);
             }

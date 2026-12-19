@@ -924,6 +924,9 @@ impl ApiService {
         if matches!(query_source, PromptCacheQuerySource::Named(source)
             if query_source_category(Some(source)) == Some(QuerySourceCategory::Main))
         {
+            if self.scoped_user_media.is_none() {
+                crate::recorded_prompt::project(&mut req)?;
+            }
             if let Some((id, media)) = &self.scoped_user_media {
                 if let Some(index) = req
                     .execution

@@ -5116,6 +5116,20 @@ impl StreamingTurnDriver<'_> {
             .position(|(input, _)| !input.is_meta)
             .unwrap_or(0);
         let user_msg = &submissions[primary].1;
+        let _recording = if !submissions[primary].0.is_meta {
+            let caption = submissions[primary].0.text.string_at("").unwrap_or_default();
+            if llm_runtime::recorded_prompt::is_recording_caption(caption) {
+                let session_id = orch.session.lock().await.session_id.as_uuid().to_string();
+                Some(llm_runtime::recorded_prompt::bind(&session_id, caption, user_msg.id())
+                    .ok_or_else(|| OrchestratorError::Internal(
+                        "The recording expired. Record or import it again.".into()
+                    ))?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let empty_mod_turn_text = super::source_string_projection("");
         let mod_turn_text = if submissions[primary].0.is_meta {
             &empty_mod_turn_text

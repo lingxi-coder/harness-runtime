@@ -1447,6 +1447,17 @@ fn command_goldens() -> Vec<(&'static str, ClientCommand)> {
             },
         }),
         (
+            "command/send_audio_prompt.json",
+            ClientCommand::SendAudioPrompt {
+                session_id: "session-1".into(),
+                profile_id: "fixture".into(),
+                model: "glm-4-voice".into(),
+                turn_id: 17,
+                text: "".into(),
+                wav_base64: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==".into(),
+            },
+        ),
+        (
             "command/send_prompt.json",
             ClientCommand::SendPrompt {
                 text: "summarize the diff".into(),

@@ -386,6 +386,8 @@ impl PartialEq for RequestCredentials {
 /// recovery scope; it does not authorize another physical dispatch.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExecutionContext {
+    /// Pinned recording target. Bytes are kept out of this sidecar.
+    pub recorded_destination: Option<(String, String, String)>,
     /// Last provider usage plus new content, bound to this request's input.
     /// Host-only; never serialized into model input or carried across reroutes.
     pub context_usage_estimate: Option<crate::context_usage::ContextUsageEstimate>,

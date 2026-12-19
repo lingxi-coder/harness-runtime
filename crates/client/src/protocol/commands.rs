@@ -926,6 +926,15 @@ define_client_command! {
     /// Appended to preserve existing UniFFI variant ordinals.
     DataResponse { request_id: String, result_json: String },
 
+    // Local-only raw audio. Never serialize these bytes into a queued turn or a transcript.
+    SendAudioPrompt {
+        session_id: String,
+        profile_id: String,
+        model: String,
+        turn_id: u64,
+        text: String,
+        wav_base64: String,
+    },
 }
 
 impl From<ClientCommandWire> for ClientCommand {
@@ -985,6 +994,8 @@ impl From<ClientCommandWire> for ClientCommand {
             ClientCommandWire::GetAudioSessionContext { request_id } => {
                 Self::GetAudioSessionContext { request_id }
             }
+            ClientCommandWire::SendAudioPrompt { session_id, profile_id, model, turn_id, text, wav_base64 } =>
+                Self::SendAudioPrompt { session_id, profile_id, model, turn_id, text, wav_base64 },
             ClientCommandWire::SendPrompt {
                 text,
                 prompt_mode,

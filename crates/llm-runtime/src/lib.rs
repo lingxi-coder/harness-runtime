@@ -219,3 +219,6 @@ pub use history::{
 };
 
 pub use lingxi_llm_client::client::context::ResolvedContext;
+
+/// One-turn, memory-only user recordings.
+pub mod recorded_prompt;

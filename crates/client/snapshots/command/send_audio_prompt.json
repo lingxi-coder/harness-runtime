@@ -1,0 +1,9 @@
+{
+  "type": "send_audio_prompt",
+  "session_id": "session-1",
+  "profile_id": "fixture",
+  "model": "glm-4-voice",
+  "turn_id": 17,
+  "text": "",
+  "wav_base64": "UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=="
+}
