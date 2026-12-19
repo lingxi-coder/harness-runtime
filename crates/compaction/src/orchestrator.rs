@@ -261,15 +261,44 @@ impl CompactionOrchestrator {
         custom_instructions: Option<&Utf16JsonProjection>,
         api_attempts_left: Option<ApiAttemptsLeft>,
     ) -> Result<IterationCompactionResult, CompactionError> {
+        self.process_forced_for_command(
+            messages,
+            custom_instructions,
+            api_attempts_left,
+            sidequery::provider_side_query::has_sdk_manual_sources(),
+        )
+        .await
+    }
+
+    /// Explicit SDK commands return control to the caller. A host forcing
+    /// compaction without a command still needs the continuation instruction.
+    /// Both use the same manual prefix/tail split and the same request budget.
+    pub async fn process_forced_for_command(
+        &self,
+        messages: Vec<ConversationMessage>,
+        custom_instructions: Option<&Utf16JsonProjection>,
+        api_attempts_left: Option<ApiAttemptsLeft>,
+        explicit_command: bool,
+    ) -> Result<IterationCompactionResult, CompactionError> {
         if crate::grouping::api_round_count(&messages) < 2 {
             return Err(CompactionError::NotEnoughMessages);
         }
 
         let media_analysis_to_preserve = media_analysis_messages(&messages);
-        let result = self
-            .auto
-            .compact_manual_with_instructions(messages, custom_instructions, api_attempts_left)
-            .await?;
+        let result = if explicit_command {
+            self.auto
+                .compact_manual_with_instructions(messages, custom_instructions, api_attempts_left)
+                .await?
+        } else {
+            self.auto
+                .compact_reactive_with_instructions(
+                    messages,
+                    custom_instructions,
+                    None,
+                    api_attempts_left,
+                )
+                .await?
+        };
         let total_tokens_freed = result
             .pre_compact_token_count
             .saturating_sub(result.post_compact_token_count);
@@ -1137,6 +1166,30 @@ mod tests {
         assert_eq!(tracking.turn_counter, 0);
         assert_eq!(tracking.consecutive_rapid_refills, 1);
         assert!(result.was_compacted);
+    }
+
+    #[tokio::test]
+    async fn only_explicit_compact_commands_omit_the_continuation_instruction() {
+        let messages = vec![
+            long_user(0),
+            assistant("first"),
+            long_user(1),
+            assistant("second"),
+        ];
+        for command in [false, true] {
+            let orch = forced_orchestrator(u64::MAX).await;
+            let result = orch
+                .process_forced_for_command(messages.clone(), None, None, command)
+                .await
+                .unwrap();
+            assert_eq!(result.messages_to_preserve, messages[3..]);
+            assert_eq!(
+                result.messages[0]
+                    .text_content()
+                    .contains("Continue the conversation from where it left off"),
+                !command
+            );
+        }
     }
 
     /// Binary-verified: the manual path preserves the LAST API-round group
