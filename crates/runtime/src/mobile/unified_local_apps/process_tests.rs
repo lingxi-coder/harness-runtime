@@ -193,6 +193,26 @@ impl MobileLinuxRuntime for ControlledRuntime {
     async fn close_pty(&self, h: &PtySessionHandle) -> Result<(), MobileLinuxError> {
         self.base.close_pty(h).await
     }
+    async fn stop_raw_stdio(
+        &self,
+        handle: &RawStdioSessionHandle,
+        max_bytes_per_stream: usize,
+    ) -> Result<RawStdioStopResult, MobileLinuxError> {
+        assert_eq!(max_bytes_per_stream, 3);
+        Ok(RawStdioStopResult {
+            session_id: handle.id.clone(),
+            stdout: b"end".to_vec(),
+            stderr: Vec::new(),
+            stdout_truncated: true,
+            stderr_truncated: false,
+            stdout_eof: true,
+            stderr_eof: false,
+            exit_code: None,
+            termination_requested: Some(true),
+            cleanup: RawStdioTreeStatus::Unverified("no tree proof".into()),
+            failure: Some(MobileLinuxError::Timeout),
+        })
+    }
     async fn rootfs_status(&self) -> Result<RootfsStatus, MobileLinuxError> {
         self.base.rootfs_status().await
     }
@@ -224,6 +244,27 @@ impl MobileLinuxRuntime for ControlledRuntime {
         Ok(self.tasks.lock().unwrap().clone())
     }
 }
+
+#[tokio::test]
+async fn coordinated_raw_stop_preserves_session_limit_and_cleanup_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let shared = super::super::linux_maintenance::coordinate_runtime(
+        root.path(),
+        Arc::new(ControlledRuntime::new(false)),
+    );
+    let handle = RawStdioSessionHandle {
+        id: "session-under-test".into(),
+        enforcement: LinuxEnforcementReceipt::default(),
+    };
+    let result = shared.stop_raw_stdio(&handle, 3).await.unwrap();
+    assert_eq!(result.session_id, handle.id);
+    assert_eq!(result.stdout, b"end");
+    assert!(result.stdout_truncated && result.stdout_eof && !result.stderr_eof);
+    assert_eq!(result.exit_code, None);
+    assert!(matches!(result.failure, Some(MobileLinuxError::Timeout)));
+    assert!(matches!(result.cleanup, RawStdioTreeStatus::Unverified(_)));
+}
+
 async fn setup(
     blocked: bool,
 ) -> (

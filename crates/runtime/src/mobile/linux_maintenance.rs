@@ -429,6 +429,17 @@ impl MobileLinuxRuntime for CoordinatedRuntime {
     ) -> Result<(), MobileLinuxError> {
         self.inner.close_raw_stdio(handle).await
     }
+    async fn stop_raw_stdio(
+        &self,
+        handle: &RawStdioSessionHandle,
+        max_bytes_per_stream: usize,
+    ) -> Result<RawStdioStopResult, MobileLinuxError> {
+        // Like close, stop must remain available during maintenance. Preserve
+        // the SDK's evidence, including unverified process-tree status.
+        self.inner
+            .stop_raw_stdio(handle, max_bytes_per_stream)
+            .await
+    }
     async fn rootfs_status(&self) -> Result<RootfsStatus, MobileLinuxError> {
         self.inner.rootfs_status().await
     }
