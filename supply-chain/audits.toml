@@ -205,6 +205,12 @@ criteria = "safe-to-deploy"
 version = "0.10.3"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
 
+[[audits.serde_repr]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.20"
+notes = "Single AI source review, supply-chain/reviews/2026-12-19/serde_repr.md (SHA-256 68251f3e75d687653091e80a98b9648499f55f03b5c9ffa6e316970a875ba613). Unit enum derives only. Verify application default handling separately."
+
 [[audits.serde_spanned]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
