@@ -37,6 +37,7 @@ pub fn configure_mcp_client_tls(
 
 mod monitor_websocket;
 mod native_proxy;
+mod provider_connect;
 
 /// Construct provider networking using the SDK; general-purpose HTTP stays separate.
 pub fn provider_transport(
@@ -60,15 +61,17 @@ fn build_provider_transport(
     helper: Option<std::sync::Arc<dyn lingxi_llm_client::transport::ProxyAuthHelper>>,
     tls: tls_config::TlsSettings,
 ) -> Result<lingxi_llm_client::HttpTransport, lingxi_llm_client::protocol::LlmError> {
+    let configure = |builder: lingxi_llm_client::transport::http_backend::ClientBuilder| {
+        tls.apply_to_builder(builder)
+            .connector_layer(tower::layer::layer_fn(provider_connect::ProviderConnect))
+    };
     // Keep the SDK's connection budget for both pools. Cold proxy and TLS
     // handshakes can exceed the general HTTP client's 10s limit. A shorter
     // request deadline still wins, and no model request is replayed.
     lingxi_llm_client::HttpTransport::with_read_timeout_and_native_proxy(
         None,
         helper,
-        |builder| tls.apply_to_builder(builder),
-        |builder, helper| {
-            native_proxy::install_process_proxy(tls.apply_to_builder(builder), helper)
-        },
+        configure,
+        |builder, helper| native_proxy::install_process_proxy(configure(builder), helper),
     )
 }
