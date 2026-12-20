@@ -60,21 +60,15 @@ fn build_provider_transport(
     helper: Option<std::sync::Arc<dyn lingxi_llm_client::transport::ProxyAuthHelper>>,
     tls: tls_config::TlsSettings,
 ) -> Result<lingxi_llm_client::HttpTransport, lingxi_llm_client::protocol::LlmError> {
-    let configure_default = |builder: lingxi_llm_client::transport::http_backend::ClientBuilder| {
-        tls.apply_to_builder(builder.connect_timeout(std::time::Duration::from_secs(10)))
-    };
-    let configure_native = |builder: lingxi_llm_client::transport::http_backend::ClientBuilder,
-                            helper: Option<
-        std::sync::Arc<dyn lingxi_llm_client::transport::ProxyAuthHelper>,
-    >| {
-        let builder =
-            tls.apply_to_builder(builder.connect_timeout(std::time::Duration::from_secs(10)));
-        native_proxy::install_process_proxy(builder, helper)
-    };
+    // Keep the SDK's connection budget for both pools. Cold proxy and TLS
+    // handshakes can exceed the general HTTP client's 10s limit. A shorter
+    // request deadline still wins, and no model request is replayed.
     lingxi_llm_client::HttpTransport::with_read_timeout_and_native_proxy(
         None,
         helper,
-        configure_default,
-        configure_native,
+        |builder| tls.apply_to_builder(builder),
+        |builder, helper| {
+            native_proxy::install_process_proxy(tls.apply_to_builder(builder), helper)
+        },
     )
 }

@@ -51,3 +51,51 @@ async fn provider_http_keeps_reading_past_the_sdk_default_idle_limit() {
     assert_eq!(next.await.unwrap().unwrap(), "b");
     server.await.unwrap();
 }
+
+/// A cold proxy tunnel or TLS handshake may outlast ten seconds. Keep the
+/// connection pending until the SDK limit, unless the caller expires first.
+async fn stalled_provider_handshake(request_timeout: Option<Duration>, expected: Duration) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/v1/responses", listener.local_addr().unwrap());
+    let transport = http_client::provider_transport().unwrap();
+    let mut task = tokio::spawn(async move {
+        transport
+            .send(HttpRequest {
+                http1_header_layout: None,
+                method: "POST".into(),
+                url,
+                headers: vec![],
+                body: Default::default(),
+                timeout: request_timeout,
+            })
+            .await
+    });
+    let (mut socket, _) = listener.accept().await.unwrap();
+    // Wait for TLS ClientHello, but never send a ServerHello.
+    assert_eq!(socket.read_u8().await.unwrap(), 0x16);
+    tokio::time::pause();
+    assert!(
+        tokio::time::timeout(expected - Duration::from_secs(1), &mut task)
+            .await
+            .is_err(),
+        "provider connection expired before its budget"
+    );
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("provider handshake must stay bounded")
+        .unwrap();
+    assert!(matches!(
+        result,
+        Err(lingxi_llm_client::protocol::LlmError::TransportTimeout { .. })
+    ));
+}
+
+#[tokio::test]
+async fn cold_provider_connection_keeps_sdk_connect_budget() {
+    stalled_provider_handshake(None, Duration::from_secs(30)).await;
+}
+
+#[tokio::test]
+async fn shorter_provider_request_deadline_still_wins() {
+    stalled_provider_handshake(Some(Duration::from_secs(4)), Duration::from_secs(4)).await;
+}
