@@ -1,0 +1,17 @@
+# Lightweight, offline execution of the production gate against a fake desktop.
+[workspace]
+
+[package]
+name = "desktop-gate-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "desktop-gate-fixture"
+path = "main.rs"
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time", "macros", "sync", "io-std", "io-util", "test-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }

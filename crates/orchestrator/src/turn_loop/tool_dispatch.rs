@@ -4709,7 +4709,9 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
             context.options.read_context_room = read_context_room.clone();
             context
         });
-        let mod_host = if let Some(registry) = &orch.lifecycle_runtime.hook_registry {
+        let mod_host = if orch.desktop_assistance().is_active() {
+            None // do not hand desktop calls to Mod interception or replacement tools
+        } else if let Some(registry) = &orch.lifecycle_runtime.hook_registry {
             registry.read().await.mod_host()
         } else {
             None
@@ -5929,12 +5931,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             Some(_) => None,
             None => orch.find_tool_for_dispatch(name),
         };
+        let desktop = crate::desktop_assistance::Restriction::capture(orch);
+        let restricted = tool_handle
+            .as_ref()
+            .is_some_and(|tool| !desktop.permits(orch, tool, input));
         let tool_handle = tool_handle
+            .filter(|_| !restricted)
             .filter(|tool| !orch.is_persistent_app_chat() || tool.supports_persistent_chat());
         let Some(tool_handle) = tool_handle else {
             // Shared builder so this parity-critical string lives in one place
             // (also used by the streaming executor's add_tool).
-            let suffix = crate::streaming_executor::unknown_tool_suffix_for(name, orch);
+            let suffix = if restricted {
+                " Desktop assistance blocked this action. Use only permitted app-scoped tools or stop and report the restriction.".to_owned()
+            } else {
+                crate::streaming_executor::unknown_tool_suffix_for(name, orch)
+            };
             let result_block = crate::streaming_executor::synthetic_unknown_tool(
                 tool_use_id.clone(),
                 name,
@@ -8020,6 +8031,18 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         tool_api::ToolError::InvalidInput(message)
                     }),
             };
+            let final_validation = match final_validation {
+                Ok(()) => {
+                    Box::pin(desktop.authorize(
+                        orch,
+                        &tool_handle,
+                        &effective_input,
+                        ctx.cancel.as_ref(),
+                    ))
+                    .await
+                }
+                Err(error) => Err(error),
+            };
             let execution_record = match final_validation {
                 Ok(()) => {
                     Box::pin(crate::native_computer::before_execution(
@@ -8055,6 +8078,12 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         async {
                             // Recheck live authority after approvals and input hooks.
                             let physical_call = async {
+                                desktop.check_live(orch)?;
+                                if orch.desktop_assistance().is_active()
+                                    && ctx.cancel.as_ref().is_some_and(|token| token.is_cancelled())
+                                {
+                                    return Err(tool_api::ToolError::Aborted);
+                                }
                                 orch.tools.check_session_tool_access(tool_handle.as_ref())?;
                                 if tool_dispatch_facts
                                     .as_ref()

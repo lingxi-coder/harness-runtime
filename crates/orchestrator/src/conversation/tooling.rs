@@ -1556,6 +1556,7 @@ impl ConversationOrchestrator {
             registry.refresh_pending_servers().await;
         }
         let mut tools = self.tools.available_tools(ctx);
+        crate::desktop_assistance::Restriction::filter_catalog(self, &mut tools);
         // Resource helpers arrive through the dynamic registry but are builtins
         // for --tools. Do not filter server-provided tools or disconnect MCP:
         // the SDK's direct resource control is independent of model visibility.

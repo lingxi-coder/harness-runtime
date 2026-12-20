@@ -176,6 +176,7 @@ struct RoundState {
 
 #[derive(Default)]
 pub(crate) struct ComputerRuntime {
+    pub(crate) desktop: crate::desktop_assistance::DesktopAssistance,
     verified: RwLock<Vec<VerifiedComputerProfile>>,
     state: Mutex<RoundState>,
     work: Mutex<HashMap<ToolUseId, Work>>,

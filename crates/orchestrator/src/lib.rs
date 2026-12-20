@@ -38,6 +38,7 @@ pub mod conversation;
 pub(crate) mod cost_lines;
 pub mod cost_wiring;
 pub mod cwd_changed_firer;
+pub mod desktop_assistance;
 pub mod diagnostics;
 pub mod end_conversation_tool;
 pub mod error;
