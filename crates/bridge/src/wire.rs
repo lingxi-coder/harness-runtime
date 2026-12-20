@@ -252,6 +252,8 @@ pub enum Frame {
     /// `ApproveComputerAccess`/`DenyComputerAccess` correlated by
     /// [`ComputerAccessRequestDto::request_id`].
     ComputerAccessRequest(ComputerAccessRequestDto),
+    /// Private host-only desktop review snapshot, outside the chat event log.
+    DesktopStatus(serde_json::Value),
 }
 
 /// `Option<Value>` historically treated both an absent `result` and an
@@ -375,6 +377,9 @@ impl<'de> Deserialize<'de> for Frame {
             "permission_request" => serde_json::from_str(payload)
                 .map(Self::PermissionRequest)
                 .map_err(serde::de::Error::custom),
+            "desktop_status" => serde_json::from_str(payload)
+                .map(Self::DesktopStatus)
+                .map_err(serde::de::Error::custom),
             "computer_access_request" => serde_json::from_str(payload)
                 .map(Self::ComputerAccessRequest)
                 .map_err(serde::de::Error::custom),
@@ -386,6 +391,7 @@ impl<'de> Deserialize<'de> for Frame {
                     "event",
                     "permission_request",
                     "computer_access_request",
+                    "desktop_status",
                 ],
             )),
         }

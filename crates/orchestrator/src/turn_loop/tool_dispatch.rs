@@ -8032,6 +8032,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     }),
             };
             let final_validation = match final_validation {
+                Ok(()) if !desktop.restricted() => desktop.check_live(orch),
                 Ok(()) => {
                     Box::pin(desktop.authorize(
                         orch,
@@ -8079,8 +8080,11 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                             // Recheck live authority after approvals and input hooks.
                             let physical_call = async {
                                 desktop.check_live(orch)?;
-                                if orch.desktop_assistance().is_active()
-                                    && ctx.cancel.as_ref().is_some_and(|token| token.is_cancelled())
+                                if desktop.restricted()
+                                    && ctx
+                                        .cancel
+                                        .as_ref()
+                                        .is_some_and(|token| token.is_cancelled())
                                 {
                                     return Err(tool_api::ToolError::Aborted);
                                 }

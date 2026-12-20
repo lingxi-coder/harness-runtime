@@ -4,12 +4,12 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
-// The authenticated execution host renews the turn from its status loop.
+// The authenticated execution host renews the turn with a dedicated heartbeat.
 // This deadline is independent of the viewer-to-host connection and the
-// individual action timeout. A late poll must never revive an expired turn.
+// individual action timeout. A late heartbeat cannot revive an expired turn.
 const HOST_TTL: Duration = Duration::from_secs(12);
 const REVIEW_TTL: Duration = Duration::from_secs(90);
 use tokio_util::sync::CancellationToken;
@@ -37,6 +37,7 @@ pub(super) struct Turn {
     pending: Mutex<Option<Review>>,
     blocked: AtomicU64,
     deadline: Mutex<Instant>,
+    changes: watch::Sender<()>,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -58,6 +59,7 @@ impl DesktopAssistance {
             observe_only,
             cancel,
             pending: Mutex::default(),
+            changes: watch::channel(()).0,
             blocked: AtomicU64::new(0),
             deadline: Mutex::new(Instant::now() + HOST_TTL),
         });
@@ -88,18 +90,28 @@ impl DesktopAssistance {
         self.current().is_some()
     }
 
+    /// A heartbeat acknowledges supervision but carries no approval payload.
+    pub fn renew(&self, turn_id: u64) -> bool {
+        self.current()
+            .is_some_and(|t| t.id == turn_id && t.host_present(true))
+    }
+
+    /// The caller must serialize this with admission on the same connection.
+    /// A cancellation request is not proof of termination.
+    pub fn request_stop(&self, turn_id: u64) -> bool {
+        if let Some(turn) = self.current().filter(|t| t.id == turn_id) {
+            turn.cancel.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(test)]
     pub fn status(&self, turn_id: u64) -> Option<Value> {
-        let turn = self
-            .current()
-            .filter(|t| t.id == turn_id && t.host_present(true))?;
-        let pending = turn.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let review = pending
-            .as_ref()
-            .filter(|r| !r.reply.is_closed())
-            .map(|r| json!({"id": r.id, "action": r.action, "input": r.input}));
-        Some(
-            json!({"turn_id": turn_id, "review": review, "blocked": turn.blocked.load(Ordering::Relaxed)}),
-        )
+        self.current()
+            .filter(|t| t.id == turn_id && t.live())
+            .map(|t| t.snapshot())
     }
 
     pub fn decide(&self, turn_id: u64, id: u64, allow: bool) -> bool {
@@ -110,6 +122,7 @@ impl DesktopAssistance {
         let Some(request) = pending.take_if(|r| r.id == id) else {
             return false;
         };
+        turn.changes.send_replace(());
         if Instant::now() >= request.deadline {
             turn.cancel.cancel();
             return false;
@@ -118,6 +131,39 @@ impl DesktopAssistance {
             turn.cancel.cancel();
         }
         request.reply.send(allow).is_ok()
+    }
+}
+
+/// Only the supervising host receives this stream. A slow consumer reads the
+/// latest snapshot, never a backlog of superseded approvals. Reading a change
+/// cannot renew a lease or transfer ownership to a subsequent turn.
+pub struct DesktopUpdates {
+    turn: std::sync::Weak<Turn>,
+    rx: watch::Receiver<()>,
+}
+
+impl DesktopLease {
+    pub fn subscribe(&self) -> DesktopUpdates {
+        let mut rx = self.turn.changes.subscribe();
+        rx.mark_changed();
+        DesktopUpdates {
+            turn: Arc::downgrade(&self.turn),
+            rx,
+        }
+    }
+}
+
+impl DesktopUpdates {
+    pub async fn next(&mut self) -> Option<Value> {
+        let turn = self.turn.upgrade()?;
+        tokio::select! {
+            biased;
+            () = turn.cancel.cancelled() => None,
+            change = self.rx.changed() => {
+                change.ok()?;
+                turn.live().then(|| turn.snapshot())
+            }
+        }
     }
 }
 
@@ -132,11 +178,16 @@ impl Drop for DesktopLease {
 struct Waiting<'a>(&'a Turn, u64);
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        self.0
+        if self
+            .0
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take_if(|r| r.id == self.1);
+            .take_if(|r| r.id == self.1)
+            .is_some()
+        {
+            self.0.changes.send_replace(());
+        }
     }
 }
 
@@ -296,6 +347,15 @@ fn classify(action: &str, raw: &str, observe: bool) -> Disposition {
 }
 
 impl Turn {
+    fn snapshot(&self) -> Value {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let review = pending
+            .as_ref()
+            .filter(|r| !r.reply.is_closed() && Instant::now() < r.deadline)
+            .map(|r| json!({"id": r.id, "action": r.action, "input": r.input}));
+        json!({"turn_id": self.id, "review": review, "blocked": self.blocked.load(Ordering::Relaxed)})
+    }
+
     pub(super) fn offers(&self, action: &str) -> bool {
         matches!(
             action,
@@ -325,6 +385,7 @@ impl Turn {
     }
     pub(super) fn block(&self) {
         self.blocked.fetch_add(1, Ordering::Relaxed);
+        self.changes.send_replace(());
     }
     pub(super) fn live(&self) -> bool {
         self.host_present(false)
@@ -335,6 +396,9 @@ impl Turn {
         if now >= *deadline {
             drop(deadline);
             self.cancel.cancel();
+            return false;
+        }
+        if self.cancel.is_cancelled() {
             return false;
         }
         if renew {
@@ -379,6 +443,7 @@ impl Turn {
             });
         }
         let _waiting = Waiting(self, id);
+        self.changes.send_replace(());
         let allowed = tokio::select! {
             biased;
             () = self.cancel.cancelled() => false,
@@ -529,7 +594,7 @@ mod tests {
         let _lease = gate.begin(42, true, cancel.clone()).unwrap();
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(9)).await;
-        assert!(gate.status(42).is_some());
+        assert!(gate.renew(42));
         tokio::time::advance(Duration::from_secs(9)).await;
         assert!(gate.status(7).is_none());
         assert!(!cancel.is_cancelled());
@@ -549,7 +614,7 @@ mod tests {
         tokio::task::yield_now().await;
         let id = gate.status(42).unwrap()["review"]["id"].as_u64().unwrap();
         for _ in 0..9 {
-            assert!(gate.status(42).is_some());
+            assert!(gate.renew(42));
             tokio::time::advance(Duration::from_secs(10)).await;
         }
         assert!(!gate.decide(42, id, true));
@@ -616,5 +681,79 @@ mod tests {
             assert!(!task.await.unwrap(), "{reason}");
             assert!(!gate.decide(1, id, true));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordered_stop_retires_review_without_claiming_early_completion() {
+        let gate = DesktopAssistance::default();
+        let lease = gate.begin(50, false, CancellationToken::new()).unwrap();
+        let mut stream = lease.subscribe();
+        stream.next().await.unwrap();
+        let turn = gate.current().unwrap();
+        let worker =
+            tokio::spawn(async move { turn.authorize("app_click", CLICK.into(), None).await });
+        let request = stream.next().await.unwrap()["review"]["id"]
+            .as_u64()
+            .unwrap();
+        assert!(!gate.request_stop(49));
+        assert!(gate.renew(50));
+        assert!(gate.request_stop(50));
+        assert!(!gate.renew(50));
+        assert!(!gate.decide(50, request, true));
+        assert!(stream.next().await.is_none());
+        assert!(!worker.await.unwrap());
+        // The driver still holds the lease while finishing cleanup.
+        assert!(gate.request_stop(50));
+        assert!(gate.begin(51, true, CancellationToken::new()).is_none());
+        drop(lease);
+        assert!(!gate.request_stop(50));
+        let _next = gate.begin(51, true, CancellationToken::new()).unwrap();
+        assert!(!gate.request_stop(50));
+        assert!(gate.renew(51));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn snapshots_coalesce_and_never_renew_supervision() {
+        let gate = DesktopAssistance::default();
+        let lease = gate.begin(41, false, CancellationToken::new()).unwrap();
+        let mut stream = lease.subscribe();
+        assert_eq!(stream.next().await.unwrap()["blocked"], 0);
+        let turn = gate.current().unwrap();
+        tokio::time::advance(Duration::from_secs(9)).await;
+        turn.block();
+        turn.block();
+        assert_eq!(stream.next().await.unwrap()["blocked"], 2);
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert!(!gate.renew(41));
+        assert!(stream.next().await.is_none());
+        assert!(!gate.request_stop(9));
+        assert!(gate.request_stop(41));
+        drop(lease);
+        assert!(!gate.request_stop(41));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn review_open_and_withdrawal_are_pushed_but_heartbeats_are_silent() {
+        let gate = DesktopAssistance::default();
+        let lease = gate.begin(17, false, CancellationToken::new()).unwrap();
+        let mut stream = lease.subscribe();
+        stream.next().await.unwrap();
+        assert!(gate.renew(17));
+        assert!(tokio::time::timeout(Duration::from_secs(1), stream.next())
+            .await
+            .is_err());
+        let turn = gate.current().unwrap();
+        let worker =
+            tokio::spawn(async move { turn.authorize("app_click", CLICK.into(), None).await });
+        let review = stream.next().await.unwrap();
+        assert_eq!(review["review"]["input"], CLICK);
+        worker.abort();
+        let _ = worker.await;
+        assert!(stream.next().await.unwrap()["review"].is_null());
+        drop(lease);
+        let _next = gate.begin(18, false, CancellationToken::new()).unwrap();
+        assert!(stream.next().await.is_none());
+        assert!(!gate.request_stop(17));
+        assert!(gate.renew(18));
     }
 }

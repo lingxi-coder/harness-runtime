@@ -23,9 +23,22 @@ async fn main() {
                     r["observe_only"].as_bool().unwrap(),
                     CancellationToken::new(),
                 );
-                json!({"accepted":id})
+                let mut updates = live.as_ref().unwrap().subscribe();
+                tokio::spawn(async move {
+                    while let Some(update) = updates.next().await {
+                        println!("{}", json!({"desktop_status": update}));
+                    }
+                });
+                json!({"accepted":id,"events":true})
             }
-            "status" => gate.status(id).unwrap_or(Value::Null),
+            "renew" => {
+                if gate.renew(id) {
+                    json!({"renewed": id})
+                } else {
+                    Value::Null
+                }
+            }
+            "stop" => json!({"turn_id":id,"inactive":!gate.request_stop(id)}),
             "decide" => {
                 let rid = r["id"].as_u64().unwrap();
                 if gate.decide(id, rid, r["allow"].as_bool().unwrap()) {
