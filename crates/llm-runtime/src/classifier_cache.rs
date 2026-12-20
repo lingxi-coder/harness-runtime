@@ -12,6 +12,81 @@ use lingxi_llm_client::{
     RequestMode,
 };
 
+pub(crate) fn enabled(request: &crate::LlmRequest) -> bool {
+    request.execution.enable_prompt_caching != Some(false)
+        && !lingxi_core::host::env::is_env_truthy(
+            std::env::var("DISABLE_PROMPT_CACHING").ok().as_deref(),
+        )
+}
+
+// A local permission decision may append several lines without a model call.
+// Remember only a fingerprint and position, never a verdict or transcript.
+// This is a routing hint. Authorization always sees every line and current action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Anchor {
+    index: usize,
+    block: usize,
+    digest: [u8; 32],
+}
+
+impl Anchor {
+    pub(crate) fn action(request: &crate::LlmRequest) -> Option<Self> {
+        let CachePosition::Message { index, block } =
+            request.execution.classifier_cache_layout.as_ref()?.action?
+        else {
+            return None;
+        };
+        Self::at(request, index, block)
+    }
+
+    fn at(request: &crate::LlmRequest, index: usize, block: usize) -> Option<Self> {
+        use lingxi_llm_client::protocol::ContentBlock;
+        use sha2::{Digest, Sha256};
+        let session = request
+            .execution
+            .request_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        // A lossy display string is insufficient to identify an exact override.
+        if !request.execution.message_json_string_overrides.is_empty() {
+            return None;
+        }
+        let prefix = request.input.messages.get(index)?.content.get(..=block)?;
+        let mut hash = Sha256::new();
+        for text in [
+            session,
+            request.profile.as_deref().unwrap_or_default(),
+            &request.input.model,
+        ] {
+            hash.update(text.len().to_le_bytes());
+            hash.update(text.as_bytes());
+        }
+        hash.update(request.input.system.len().to_le_bytes());
+        for system in &request.input.system {
+            let source = system.text_payload().as_json_source();
+            hash.update(source.len().to_le_bytes());
+            hash.update(source.as_bytes());
+        }
+        // Include the optional user configuration before the transcript.
+        for part in request.input.messages[..index]
+            .iter()
+            .flat_map(|m| &m.content)
+            .chain(prefix)
+        {
+            let ContentBlock::Text { text, .. } = part else {
+                return None;
+            };
+            hash.update(text.len().to_le_bytes());
+            hash.update(text.as_bytes());
+        }
+        Some(Self {
+            index,
+            block,
+            digest: hash.finalize().into(),
+        })
+    }
+}
+
 /// Keep each classifier history line at an immutable Responses message end.
 /// Moving a breakpoint inside one growing user message cannot reuse the old
 /// line's implicit message boundary. Work on a route-local copy so fallback
@@ -108,7 +183,28 @@ pub(crate) fn project_request<'a>(
     let mut projected = request.clone();
     projected.input.messages = messages;
     if crate::request_projection::apply(request, &mut projected, &positions).is_err() {
+        tracing::debug!(target:"lingxi::prompt_cache", "Classifier cache projection rejected inconsistent source positions");
         return Cow::Borrowed(request);
+    }
+    if let (Some(old), Some(CachePosition::Message { index, block })) =
+        (request.execution.classifier_anchor, layout.history)
+    {
+        // Re-mark the previous action when local steps pushed it behind the
+        // latest history line. Never move the current-action or system marks.
+        if old.index == index
+            && old.block < block
+            && Anchor::at(request, index, old.block) == Some(old)
+        {
+            if let Ok(Some(position)) = positions.cache_position(CachePosition::Message {
+                index,
+                block: old.block,
+            }) {
+                if let Some(projected_layout) = &mut projected.execution.classifier_cache_layout {
+                    projected_layout.history = Some(position);
+                    tracing::debug!(target:"lingxi::prompt_cache", skipped = block - old.block, "Classifier reused previous action boundary");
+                }
+            }
+        }
     }
     Cow::Owned(projected)
 }

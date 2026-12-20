@@ -342,13 +342,19 @@ pub(crate) async fn prepare(
             .clone()
     });
     let client = cache.get(&profile, transport)?;
-    let classifier_input = crate::classifier_cache::project_request(
-        request,
-        &profile,
-        &route.request_model,
-        body_auth_strategy,
-        mode,
-    );
+    let classifier_enabled = request.execution.classifier_cache_layout.is_some()
+        && crate::classifier_cache::enabled(request);
+    let classifier_input = if classifier_enabled {
+        crate::classifier_cache::project_request(
+            request,
+            &profile,
+            &route.request_model,
+            body_auth_strategy,
+            mode,
+        )
+    } else {
+        std::borrow::Cow::Borrowed(request)
+    };
     let request = classifier_input.as_ref();
     let mut input = crate::upstream::request(request, profile.protocol)?;
     input.model =
@@ -364,7 +370,7 @@ pub(crate) async fn prepare(
             mode,
             layout,
             request.execution.request_session_id.as_deref(),
-            request.execution.enable_prompt_caching.unwrap_or(true),
+            classifier_enabled,
         );
     } else {
         crate::service::project_main_cache(

@@ -80,6 +80,19 @@ impl ApiService {
             self.settings_max_retries,
         );
         control.max_retries = max_retries;
+        let anchor = if request.execution.classifier_cache_layout.is_some()
+            && request.execution.input_protocol == Some(crate::ProtocolFamily::OpenAiResponses)
+            && crate::classifier_cache::enabled(&request)
+        {
+            self.capture_request_session_id(&mut request).await;
+            request.execution.classifier_anchor = *self
+                .classifier_anchor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            crate::classifier_cache::Anchor::action(&request)
+        } else {
+            None
+        };
         let scope = ModelCallRetryScope::default().with_private_output();
         let mut state = RetryState::default();
         let control = scope.configure(&control, &mut state);
@@ -94,7 +107,15 @@ impl ApiService {
                     let error = match crate::stream_accumulator::accumulate_stream_salvaging(stream)
                         .await
                     {
-                        Ok(response) => return Ok(response),
+                        Ok(response) => {
+                            if let Some(anchor) = anchor {
+                                *self
+                                    .classifier_anchor
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = Some(anchor);
+                            }
+                            return Ok(response);
+                        }
                         Err((_, error)) => error,
                     };
                     if !error.allows_automatic_replay() {

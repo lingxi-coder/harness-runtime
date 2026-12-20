@@ -124,6 +124,7 @@ pub struct ApiService {
     session_effort: RwLock<lingxi_core::host::effort_table::SessionEffort>,
     model_attempt_hooks: RwLock<Option<Arc<dyn crate::ModelAttemptHooks>>>,
     request_session_id_source: RwLock<Option<RequestSessionIdSource>>,
+    classifier_anchor: std::sync::Mutex<Option<crate::classifier_cache::Anchor>>,
     client: Arc<ModelRuntime>,
     deepseek_fetch_cache: tokio::sync::Mutex<hosted_search::DeepSeekFetchCache>,
     transport: Arc<dyn Transport>,

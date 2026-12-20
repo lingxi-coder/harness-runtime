@@ -740,3 +740,66 @@ fn unsupported_routes_and_untrusted_or_inconsistent_layouts_remain_unchanged() {
     assert_eq!(fallback.input, request.input);
     assert_eq!(request.input.messages.len(), 2);
 }
+
+#[tokio::test]
+async fn previous_authorized_action_is_re_marked_across_local_steps_only_for_the_same_prefix() {
+    let rt = fresh_runtime();
+    let first = classifier_request(true, &history(false), FIRST_ACTION, "fast");
+    let mut next = classifier_request(true, &history(true), SECOND_ACTION, "fast");
+    let unmarked = body(&rt, &next).await;
+    next.execution.classifier_anchor = super::Anchor::action(&first);
+    let marked = body(&rt, &next).await;
+    assert!(explicitly_marked_line(&marked, FIRST_ACTION));
+    assert!(explicitly_marked_line(&marked, SECOND_ACTION));
+    assert_eq!(without_markers(&marked), without_markers(&unmarked));
+    assert!(!explicitly_marked_line(&unmarked, FIRST_ACTION));
+
+    let mut switched = next.clone();
+    switched.execution.request_session_id = Some("other".into());
+    assert!(!explicitly_marked_line(
+        &body(&rt, &switched).await,
+        FIRST_ACTION
+    ));
+    let mut configured = next.clone();
+    configured.input.messages[0] = ConversationMessage::user_text("new configuration");
+    assert!(!explicitly_marked_line(
+        &body(&rt, &configured).await,
+        FIRST_ACTION
+    ));
+    let mut changed_policy = next.clone();
+    changed_policy.input.system = vec![SystemBlock::new("revised policy")];
+    assert!(!explicitly_marked_line(
+        &body(&rt, &changed_policy).await,
+        FIRST_ACTION
+    ));
+    next.input.messages[1].content[1] = text("updated user constraint");
+    assert!(!explicitly_marked_line(
+        &body(&rt, &next).await,
+        FIRST_ACTION
+    ));
+}
+
+#[tokio::test]
+async fn classifier_global_opt_out_keeps_composite_input_without_cache_hints() {
+    // Avoid changing a process-wide setting under unrelated parallel tests.
+    if std::env::var_os("LINGXI_TEST_CLASSIFIER_CACHE_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("classifier_global_opt_out_keeps_composite_input_without_cache_hints")
+            .env("LINGXI_TEST_CLASSIFIER_CACHE_CHILD", "1")
+            .env("DISABLE_PROMPT_CACHING", "true")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    for stream in [false, true] {
+        let mut r = classifier_request(stream, &history(false), FIRST_ACTION, "fast");
+        r.execution.enable_prompt_caching = Some(true);
+        assert!(!super::enabled(&r));
+        let wire = body(&fresh_runtime(), &r).await;
+        assert!(wire.get("prompt_cache_key").is_none());
+        assert!(wire.get("prompt_cache_options").is_none());
+        assert_eq!(wire, without_markers(&wire));
+        assert_eq!(wire["input"].as_array().unwrap().len(), 2);
+    }
+}

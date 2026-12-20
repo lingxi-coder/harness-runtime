@@ -193,6 +193,7 @@ impl ApiService {
             client,
             model_attempt_hooks: RwLock::new(None),
             request_session_id_source: RwLock::new(None),
+            classifier_anchor: Default::default(),
             effort_settings_source: None,
             inherited_effort_settings: None,
             effort_table_options: Default::default(),

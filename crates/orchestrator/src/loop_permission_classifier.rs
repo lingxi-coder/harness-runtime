@@ -777,10 +777,10 @@ impl Transport for ProviderTransport {
                 Some(system),
                 None,
                 false,
-                vec![ConversationMessage::user(
-                    lingxi_core::types::MessageId::new(),
-                    String::new(),
-                )],
+                // The classifier supplies its own messages and exact text below.
+                // A dummy row leaves stale per-block source coordinates, causing
+                // the selected route to reject the transcript split.
+                vec![],
                 vec![],
                 Some(query.max_tokens + reasoning_overhead),
                 None,
@@ -1062,17 +1062,93 @@ mod tests {
 
         fn open_stream<'a>(
             &'a self,
-            _: &'a llm_runtime::ProviderRequest,
+            request: &'a llm_runtime::ProviderRequest,
         ) -> llm_runtime::BoxFuture<'a, Result<llm_runtime::StreamingResponse, llm_runtime::LlmError>>
         {
+            self.seen.lock().unwrap().push(request.clone());
             Box::pin(async {
                 Err(llm_runtime::LlmError::InvalidRequest {
-                    message: "report review is not a streaming request".into(),
+                    message: "fixture stops at stream dispatch".into(),
                 })
             })
         }
     }
     llm_runtime::impl_fixture_transport!(ReportQueryTransport);
+
+    #[tokio::test]
+    async fn responses_classifier_builder_keeps_each_history_line_cacheable() {
+        use llm_runtime::{ApiService, Credential, ModelRuntime, StaticCredentialProvider};
+        let model = "gpt-6.3-astra";
+        let cfg = serde_json::from_value(json!({"providers":[{
+            "provider_id":"open_ai", "profile_name":"classifier-fixture",
+            "base_url":"https://api.openai.com/v1", "protocol":"open_ai_responses",
+            "auth":"api_key","credential":{"type":"host_managed","id":"fixture"},
+            "models":[{"display_model":model,"request_model":model,"billing_model":model,
+                "capabilities":{"streaming":true,"tools":true,"vision":false,"documents":false,"reasoning":true,"structured_output":true}}]
+        }]}))
+        .unwrap();
+        let client = ModelRuntime::from_config(cfg)
+            .unwrap()
+            .with_credential_provider(Arc::new(StaticCredentialProvider::new(Credential::ApiKey(
+                "fixture".into(),
+            ))));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let service = Arc::new(ApiService::new(
+            Arc::new(client),
+            Arc::new(ReportQueryTransport { seen: seen.clone() }),
+            Default::default(),
+            Default::default(),
+            "0.0.0",
+            None,
+            None,
+        ));
+        let transport = ProviderTransport {
+            logical_id: "fixture".into(),
+            service,
+            model: model.into(),
+            profile: Some("classifier-fixture".into()),
+            system: "policy".into(),
+            user_configuration: Some("config".into()),
+            main_loop_tokens: 0,
+        };
+        let result = transport
+            .query(Query {
+                stage: loop_llm::ClassifierStage::Fast,
+                blocks: [
+                    "<transcript>",
+                    "history",
+                    "action",
+                    "</transcript>",
+                    "suffix",
+                ]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+                max_tokens: 64,
+                stop_sequences: vec![],
+                temperature: 1.0,
+                max_retries: 0,
+                timeout_ms: 10000,
+                attempt_timeout_ms: 10000,
+                max_duration_ms: 10000,
+            })
+            .await;
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1, "{result:?}");
+        let body: Value = serde_json::from_str(requests[0].body_json.as_json_source()).unwrap();
+        let items = body["input"].as_array().unwrap();
+        for line in ["history", "action"] {
+            let item = items
+                .iter()
+                .find(|item| item["content"][0]["text"] == line)
+                .unwrap();
+            assert_eq!(item["content"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                item["content"][0]["prompt_cache_breakpoint"]["mode"],
+                "explicit"
+            );
+        }
+    }
 
     fn cache_marked_texts(body: &str) -> Vec<String> {
         fn collect(value: &serde_json::Value, marked: &mut Vec<String>) {

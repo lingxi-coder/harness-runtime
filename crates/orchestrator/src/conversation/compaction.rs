@@ -2926,6 +2926,11 @@ impl ConversationOrchestrator {
         // FRESH content; a deleted/unreadable file is dropped (never restoring the
         // stale snapshot content the model would otherwise have carried across the
         // boundary).
+        // Unchanged bodies are recoverable via Read. Share one full-file
+        // allowance across them, in selection order, rather than replaying
+        // five near-limit files after replacing the conversation prefix.
+        // Changed content still receives the original per-file allowance.
+        let mut replay_remaining = compaction::POST_COMPACT_MAX_TOKENS_PER_FILE;
         let mut fresh = Vec::with_capacity(selected.len());
         let reader = self.tools.find_by_name("Read");
         for candidate in selected {
@@ -2962,9 +2967,12 @@ impl ConversationOrchestrator {
                         Some("json" | "jsonl" | "jsonc") => 2,
                         _ => 4,
                     };
+                    let cost = (units + divisor / 2) / divisor;
+                    let unchanged =
+                        !truncated && candidate.content.encode_utf16().eq(content.iter().copied());
                     if truncated
-                        || (units + divisor / 2) / divisor
-                            > compaction::POST_COMPACT_MAX_TOKENS_PER_FILE
+                        || cost > compaction::POST_COMPACT_MAX_TOKENS_PER_FILE
+                        || (unchanged && cost > replay_remaining)
                     {
                         // y5e's compact-reference fallback returns directly,
                         // before emitting the successful-file-read event.
@@ -2972,6 +2980,9 @@ impl ConversationOrchestrator {
                             path: candidate.path,
                         });
                     } else {
+                        if unchanged {
+                            replay_remaining -= cost;
+                        }
                         self.fire_post_compact_file_restore(true).await;
                         fresh.push(FreshFileAttachment::Content {
                             path: candidate.path,

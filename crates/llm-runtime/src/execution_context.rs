@@ -529,6 +529,7 @@ pub struct ExecutionContext {
     pub request_message_source_ids: std::collections::HashSet<lingxi_core::types::MessageId>,
     /// Conversation-local memo for Responses tool output encoding.
     pub(crate) tool_arrays: Option<crate::service::ToolArrays>,
+    pub(crate) classifier_anchor: Option<crate::classifier_cache::Anchor>,
     /// Host-identified attachment sources. User text alone must never authorize
     /// reordering a reminder around a user message.
     pub(crate) cache_attachment_ids: std::collections::HashSet<lingxi_core::types::MessageId>,

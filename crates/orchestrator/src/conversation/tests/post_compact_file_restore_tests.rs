@@ -1601,3 +1601,30 @@ async fn subagent_skill_not_restored_on_main_thread() {
         "subagent skill must not restore on the main thread"
     );
 }
+
+#[tokio::test]
+async fn unchanged_files_share_replay_budget_but_changed_content_still_restores() {
+    let _rg = registry_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let map = tool_api::read_file_state::new_read_file_state_map();
+    let body = "a".repeat(16_000);
+    let mut paths = Vec::new();
+    for (i, text) in [&body, &body, &"b".repeat(16_000)].into_iter().enumerate() {
+        let path = dir.path().join(format!("{i}.txt"));
+        std::fs::write(&path, text).unwrap();
+        let mut entry = stale_entry(&body);
+        entry.mtime_ms = 10 - i as i64;
+        set(&map, path.clone(), entry);
+        paths.push(path);
+    }
+    let sink = Arc::new(telemetry::InMemorySink::new());
+    let orch = orch_with_bus(dir.path().to_path_buf(), map.clone(), sink).await;
+    let restored = orch.restore_post_compact_attachments().await;
+    assert_eq!(restored.len(), 3);
+    assert!(restored[0].text_content().contains(&body));
+    assert!(restored[1].text_content().contains("Use Read tool"));
+    assert!(restored[2].text_content().contains(&"b".repeat(16_000)));
+    // A path-only hint must not authorize edits or an unchanged-file stub.
+    assert!(tool_api::read_file_state::get(&map, &paths[1]).is_none());
+    assert!(tool_api::read_file_state::get(&map, &paths[2]).is_some());
+}

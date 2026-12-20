@@ -21,13 +21,17 @@ pub(crate) fn project_main_cache(
     auth: AuthStrategy,
     mode: RequestMode,
 ) {
+    // A summarizer replays the parent before appending its own instructions.
+    // It must use the same developer and tool-result encoding to reuse that prefix.
+    let compact = request.execution.query_source.as_deref() == Some("compaction")
+        && request.execution.enable_prompt_caching == Some(true);
     if profile.protocol != ProtocolFamily::OpenAiResponses
         || profile.provider_id.as_str() != "openai"
         || !matches!(auth, AuthStrategy::ApiKey | AuthStrategy::Bearer)
         || !matches!(mode, RequestMode::Complete | RequestMode::Stream)
-        || request_query_source_category(request) != Some(QuerySourceCategory::Main)
+        || (!compact && request_query_source_category(request) != Some(QuerySourceCategory::Main))
         || request.execution.enable_prompt_caching == Some(false)
-        || request.execution.sdk_manual_compaction
+        || (request.execution.sdk_manual_compaction && !compact)
         || input.prompt_cache != PromptCachePolicy::default()
         || input.controls.responses.prompt_cache_key.is_some()
         || ["instructions", "input", "previous_response_id"]
@@ -46,6 +50,15 @@ pub(crate) fn project_main_cache(
     let mut probe = ChatRequest::new(model);
     probe.messages.push(ConversationMessage::user_text("cache"));
     probe.prompt_cache = PromptCachePolicy {
+        // Session UUID survives restart. Never send arbitrary host strings or
+        // generate a fresh routing key when there is no stable owner.
+        prompt_cache_key: request
+            .execution
+            .request_session_id
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .filter(|id| !id.is_nil())
+            .map(|id| format!("main:{id}")),
         prompt_cache_options: Some(OpenAiPromptCacheOptions {
             mode: Some(OpenAiPromptCacheMode::Implicit),
             ttl: Some(OpenAiPromptCacheTtl::ThirtyMinutes),
@@ -647,5 +660,41 @@ mod tests {
         r.input.messages[0].content.pop();
         let b = body(&rt, &r).await;
         assert_eq!(a["input"][1], b["input"][1]);
+    }
+
+    #[tokio::test]
+    async fn main_and_summary_share_routing_and_wire_layout_after_restart() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut r = request();
+        r.execution.request_session_id = Some(id.clone());
+        let first = body(&runtime(MODEL, "https://api.openai.com/v1"), &r).await;
+        assert_eq!(first["prompt_cache_key"], format!("main:{id}"));
+        let rt = runtime(MODEL, "https://api.openai.com/v1");
+        assert_eq!(
+            body(&rt, &r).await["prompt_cache_key"],
+            first["prompt_cache_key"]
+        );
+        r.execution.query_source = Some("compaction".into());
+        assert!(body(&rt, &r).await.get("prompt_cache_key").is_none());
+        r.execution.enable_prompt_caching = Some(true);
+        r.input
+            .messages
+            .push(ConversationMessage::user_text("summarize"));
+        for manual in [true, false] {
+            r.execution.sdk_manual_compaction = manual;
+            let compact = body(&rt, &r).await;
+            assert_eq!(compact["input"][0], first["input"][0]);
+            assert_eq!(compact["input"][1], first["input"][1]);
+            assert_eq!(compact["prompt_cache_key"], first["prompt_cache_key"]);
+        }
+        r.execution.request_session_id = Some("arbitrary host string".into());
+        assert!(body(&rt, &r).await.get("prompt_cache_key").is_none());
+        r.execution.request_session_id = Some(uuid::Uuid::new_v4().to_string());
+        assert_ne!(
+            body(&rt, &r).await["prompt_cache_key"],
+            first["prompt_cache_key"]
+        );
+        r.execution.enable_prompt_caching = Some(false);
+        assert!(body(&rt, &r).await.get("prompt_cache_key").is_none());
     }
 }
