@@ -662,6 +662,20 @@ fn apply_exact_model_source(
     Ok(())
 }
 
+// Only explicit, ordered effort levels can be lowered. Keep provider defaults,
+// fixed modes, numeric budgets and mandatory selections intact.
+fn compact_effort<'a>(parent: &'a str, controls: &llm_runtime::ReasoningControlSpec) -> &'a str {
+    let levels = lingxi_core::host::effort::LEVELS;
+    let Some(rank) = levels.iter().position(|level| *level == parent) else {
+        return parent;
+    };
+    levels[..rank]
+        .iter()
+        .copied()
+        .find(|level| controls.supports(&llm_runtime::ReasoningSelection::Level((*level).into())))
+        .unwrap_or(parent)
+}
+
 impl ProviderSideQueryClient {
     async fn query_fork_with_admission(
         &self,
@@ -691,6 +705,26 @@ impl ProviderSideQueryClient {
                         .messages
                         .last()
                         .map(lingxi_core::types::ConversationMessage::id);
+                    let mut effort = request.effort;
+                    let streaming_compaction = if compaction {
+                        let route = service
+                            .resolve_media_route(&request.model, request.profile.as_deref())?
+                            .main;
+                        if let Some(serde_json::Value::String(parent)) = &mut effort {
+                            if let Some(selected) =
+                                service.model_listings().into_iter().find(|entry| {
+                                    entry.profile_name == route.profile_name
+                                        && entry.request_model == route.request_model
+                                        && entry.display_model == route.display_model
+                                })
+                            {
+                                *parent = compact_effort(parent, &selected.reasoning).to_owned();
+                            }
+                        }
+                        route.capabilities.streaming
+                    } else {
+                        false
+                    };
                     let mut canonical = service.build_side_query_request_with_thinking(
                         &request.model,
                         request.profile.as_deref(),
@@ -709,7 +743,7 @@ impl ProviderSideQueryClient {
                         } else {
                             request.thinking
                         },
-                        request.effort,
+                        effort,
                         request.temperature,
                         Some(query_source),
                         request.typed_attachment_ids,
@@ -771,15 +805,6 @@ impl ProviderSideQueryClient {
                             query_source,
                         )?;
                     }
-                    let streaming_compaction = compaction
-                        && service
-                            .resolve_media_route(
-                                &canonical.input.model,
-                                canonical.profile.as_deref(),
-                            )?
-                            .main
-                            .capabilities
-                            .streaming;
                     let resp = if prompt_suggestion || streaming_compaction {
                         // Native I -> runForkedAgent -> query uses the main streaming
                         // request policy, with auxiliary ownership and no transcript writes.
@@ -2345,7 +2370,7 @@ mod tests {
         assert_eq!(body["model"], "uncatalogued-claude-id");
         assert_eq!(body["tools"], serde_json::to_value(parent_tools).unwrap());
         assert_eq!(body["thinking"], serde_json::json!({"type": "adaptive"}));
-        assert_eq!(body["output_config"]["effort"], "high");
+        assert_eq!(body["output_config"]["effort"], "low");
         assert!(
             body.get("tool_choice")
                 .is_none_or(|choice| choice == &serde_json::json!({"type":"auto"})),
@@ -3693,19 +3718,42 @@ mod tests {
             "unknown usage must remain unknown"
         );
     }
+    #[test]
+    fn compact_effort_uses_only_lower_levels_allowed_by_the_route() {
+        let mut spec = llm_runtime::ReasoningControlSpec::default();
+        assert_eq!(compact_effort("high", &spec), "high");
+        spec.levels = vec!["high".into(), "medium".into()];
+        assert_eq!(compact_effort("max", &spec), "medium");
+        assert_eq!(compact_effort("low", &spec), "low");
+        spec.levels.push("low".into());
+        for level in ["medium", "high", "xhigh", "max"] {
+            assert_eq!(compact_effort(level, &spec), "low");
+        }
+        for unchanged in ["none", "minimal", "disabled", "enabled", "custom"] {
+            assert_eq!(compact_effort(unchanged, &spec), unchanged);
+        }
+        spec.mandatory_selection = Some(llm_runtime::ReasoningSelection::Level("high".into()));
+        assert_eq!(compact_effort("high", &spec), "high");
+    }
+
     #[tokio::test]
     async fn responses_compaction_http_preserves_the_last_summary_request() {
         let summary = "<summary>dictionary: p9l4s=m6q1z; h1y6d=f8p2w</summary>";
         let output = serde_json::json!({"type":"message","id":"msg_summary","role":"assistant","status":"completed","content":[{"type":"output_text","text":summary,"annotations":[]}]});
-        for provider_name in ["openai", "openai-chatgpt"] {
+        for (provider_name, model) in [
+            ("openai", "gpt-6-luna"),
+            ("openai-chatgpt", "gpt-6-luna"),
+            ("openai", "gpt-6.3-astra"),
+            ("openai-chatgpt", "gpt-6.3-astra"),
+        ] {
             let transport = Arc::new(StreamStubTransport {
             frames: vec![
-                serde_json::json!({"type":"response.created","response":{"id":"resp_summary","model":"gpt-6-luna","status":"in_progress","output":[]}}).to_string(),
+                serde_json::json!({"type":"response.created","response":{"id":"resp_summary","model":model,"status":"in_progress","output":[]}}).to_string(),
                 serde_json::json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_summary","role":"assistant","content":[]}}).to_string(),
                 serde_json::json!({"type":"response.content_part.added","output_index":0,"content_index":0,"item_id":"msg_summary","part":{"type":"output_text","text":"","annotations":[]}}).to_string(),
                 serde_json::json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_summary","delta":summary}).to_string(),
                 serde_json::json!({"type":"response.output_item.done","output_index":0,"item":output}).to_string(),
-                serde_json::json!({"type":"response.completed","response":{"id":"resp_summary","model":"gpt-6-luna","status":"completed","output":[output],"usage":{"input_tokens":10,"output_tokens":10,"total_tokens":20}}}).to_string(),
+                serde_json::json!({"type":"response.completed","response":{"id":"resp_summary","model":model,"status":"completed","output":[output],"usage":{"input_tokens":10,"output_tokens":10,"total_tokens":20}}}).to_string(),
             ],
             received_bodies: Mutex::new(Vec::new()),
         });
@@ -3735,8 +3783,10 @@ mod tests {
             );
             let client = ProviderSideQueryClient::from_service(Arc::new(service));
             let mut request = req(None);
-            request.model = "gpt-6-luna".into();
+            request.model = model.into();
             request.query_source = QuerySource::Compaction;
+            request.max_tokens = None;
+            request.effort = Some("max".into());
             let fixture: serde_json::Value = serde_json::from_str(include_str!(
                 "../../compaction/tests/fixtures/claude_2_1_318_compact.json"
             ))
@@ -3765,6 +3815,9 @@ mod tests {
             assert_eq!(response.text.unwrap().string_at(""), Some(summary));
             let bodies = transport.received_bodies.lock().unwrap();
             assert_eq!(bodies.len(), 1);
+            assert_eq!(bodies[0]["model"], model);
+            assert_eq!(bodies[0]["reasoning"]["effort"], "low", "{provider_name}");
+            assert!(bodies[0].get("max_output_tokens").is_none());
             let input = bodies[0]["input"].as_array().unwrap();
             assert_eq!(
                 input.last().unwrap()["content"]
