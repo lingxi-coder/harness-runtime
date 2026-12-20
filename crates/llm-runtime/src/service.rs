@@ -28,6 +28,8 @@ mod configuration;
 mod conversation;
 mod count;
 mod hosted_search;
+mod main_cache;
+pub(crate) use main_cache::{project_main_cache, ToolArrays};
 mod request;
 mod request_telemetry;
 mod response;

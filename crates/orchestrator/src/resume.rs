@@ -1294,6 +1294,97 @@ fn build_state_from_jsonl_with_text_projection(
     (state, last_uuid, runtime_metadata)
 }
 
+// The streaming writer can finish a fast tool while its assistant's final
+// Responses phase block is still in flight. The physical append order is
+// call -> result -> phase. Only rejoin the phase to the original assistant
+// for an unambiguous pair. Do not reorder journal rows or the append cursor.
+fn rejoin_responses_phase(
+    state: &mut SessionState,
+    previous: (Option<&JsonlMessage>, Option<&JsonlMessage>),
+    phase: &JsonlMessage,
+    blocks: &mut Vec<ContentBlock>,
+) -> bool {
+    let [ContentBlock::ProviderContent { protocol, value }] = blocks.as_slice() else {
+        return false;
+    };
+    if protocol != "open_ai_responses"
+        || value.string_at("/type") != Some("responses_message_phase")
+        || value.string_at("/phase") != Some("commentary")
+    {
+        return false;
+    }
+    let (Some(call), Some(result)) = previous else {
+        return false;
+    };
+    let Some(id) = call
+        .message
+        .string_at("/content/0/id")
+        .filter(|id| !id.is_empty())
+    else {
+        return false;
+    };
+    if call.message_type != "assistant"
+        || result.message_type != "user"
+        || call.session_id != phase.session_id
+        || result.session_id != phase.session_id
+        || result.parent_uuid.as_deref() != Some(call.uuid.as_str())
+        || phase.parent_uuid.as_deref() != Some(result.uuid.as_str())
+        || result.extra.string_at("/sourceToolAssistantUUID") != Some(call.uuid.as_str())
+        || call.message.array_len("/content") != Some(1)
+        || call.message.string_at("/content/0/type") != Some("tool_use")
+        || result.message.array_len("/content") != Some(1)
+        || result.message.string_at("/content/0/type") != Some("tool_result")
+        || result.message.string_at("/content/0/tool_use_id") != Some(id)
+        || !call
+            .message
+            .string_at("/id")
+            .is_some_and(|key| !key.is_empty() && Some(key) == phase.message.string_at("/id"))
+        || !call
+            .extra
+            .string_at("/logicalMessageId")
+            .is_some_and(|key| {
+                !key.is_empty() && Some(key) == phase.extra.string_at("/logicalMessageId")
+            })
+        || [call, result, phase].iter().any(|row| {
+            row.is_sidechain
+                || row
+                    .extra
+                    .at_pointer("/isModelContextExcluded")
+                    .and_then(JsonValueView::as_bool)
+                    == Some(true)
+        })
+    {
+        return false;
+    }
+    let [.., ConversationMessage::Assistant {
+        content,
+        per_turn_effort,
+        stop_reason,
+        resumable,
+        ..
+    }, ConversationMessage::User { id: result_id, .. }] = state.history.as_mut_slice()
+    else {
+        return false;
+    };
+    if Uuid::parse_str(&result.uuid).ok() != Some(result_id.as_uuid())
+        || !matches!(content.last(), Some(ContentBlock::ToolUse { id: local, provider_id, .. })
+            if provider_id.as_deref().unwrap_or_else(|| local.as_str()) == id)
+    {
+        return false;
+    }
+    content.append(blocks);
+    if let Some(effort) = assistant_effort(phase) {
+        *per_turn_effort = Some(effort);
+    }
+    if let Some(reason) = phase.message.string_at("/stop_reason") {
+        *stop_reason = Some(reason.to_owned());
+    }
+    if let Ok(value) = phase.message.subprojection("/resumable") {
+        *resumable = Some(value);
+    }
+    true
+}
+
 /// Decode history with the same grouping and text projection for canonical and display rows.
 fn replay_message_rows<'a>(
     session_id: Uuid,
@@ -1307,7 +1398,10 @@ fn replay_message_rows<'a>(
     let mut last_uuid: Option<Uuid> = None;
     let mut pending_assistant: Option<PendingAssistant> = None;
     let mut ultracode_state = tool_workflow::UltracodeState::default();
+    let mut previous = (None, None);
     for m in messages {
+        let preceding = previous;
+        previous = (previous.1, Some(m));
         let Ok(msg_uuid) = Uuid::parse_str(&m.uuid) else {
             tracing::warn!(
                 message_type = %m.message_type,
@@ -1481,6 +1575,12 @@ fn replay_message_rows<'a>(
                     .map(str::to_string)
                     .unwrap_or_else(|| m.uuid.clone());
                 match &mut pending_assistant {
+                    None if rejoin_responses_phase(
+                        &mut state,
+                        preceding,
+                        m,
+                        &mut content_blocks,
+                    ) => {}
                     Some(pending) if pending.inner_key == inner_key => {
                         pending.content.extend(content_blocks);
                         if let Some(effort) = assistant_effort(m) {
@@ -4718,6 +4818,67 @@ mod exact_history_string_tests {
         assert_eq!(loaded.malformed_line_count, 0);
         assert_eq!(loaded.messages_in_order.len(), 1);
         loaded.messages_in_order.pop().unwrap()
+    }
+
+    #[test]
+    fn responses_phase_after_fast_tool_recovers_live_order_and_physical_tail() {
+        let session = Uuid::new_v4();
+        let call = Uuid::new_v4();
+        let result = Uuid::new_v4();
+        let phase = Uuid::new_v4();
+        let logical = Uuid::new_v4();
+        let rows = [
+            serde_json::json!({"type":"assistant","sessionId":session,"uuid":call,"parentUuid":null,"logicalMessageId":logical,
+                "message":{"role":"assistant","id":"resp_x","content":[{"type":"tool_use","id":"call_x","name":"Read","input":{}}]}}),
+            serde_json::json!({"type":"user","sessionId":session,"uuid":result,"parentUuid":call,"sourceToolAssistantUUID":call,
+                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_x","content":"ok"}]}}),
+            serde_json::json!({"type":"assistant","sessionId":session,"uuid":phase,"parentUuid":result,"logicalMessageId":logical,"perTurnEffort":"high",
+                "message":{"role":"assistant","id":"resp_x","stop_reason":"tool_use","resumable":{"cursor":"next"},"content":[{"type":"provider_content","protocol":"open_ai_responses","value":{"type":"responses_message_phase","phase":"commentary"}}]}}),
+        ];
+        let replay = |rows: &[serde_json::Value]| {
+            let messages: Vec<_> = rows
+                .iter()
+                .map(|x| parsed_jsonl_row(&x.to_string()))
+                .collect();
+            let (state, tail) = replay_message_rows(session, &messages, true);
+            assert_eq!(tail, Some(phase));
+            state.history
+        };
+        let restored = replay(&rows);
+        assert_eq!(restored.len(), 2);
+        assert!(
+            matches!(&restored[0],ConversationMessage::Assistant{content,..} if matches!(content.as_slice(),[ContentBlock::ToolUse{..},ContentBlock::ProviderContent{..}]))
+        );
+        let ConversationMessage::Assistant {
+            per_turn_effort,
+            stop_reason,
+            resumable,
+            ..
+        } = &restored[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(stop_reason.as_deref(), Some("tool_use"));
+        assert_eq!(
+            per_turn_effort.as_ref().unwrap().string_at(""),
+            Some("high")
+        );
+        assert_eq!(
+            resumable.as_ref().unwrap().string_at("/cursor"),
+            Some("next")
+        );
+        assert!(matches!(restored[1], ConversationMessage::User { .. }));
+        for (i, path) in [
+            (1, "/sourceToolAssistantUUID"),
+            (1, "/message/content/0/tool_use_id"),
+            (2, "/logicalMessageId"),
+            (2, "/message/id"),
+            (2, "/message/content/0/value/phase"),
+        ] {
+            let mut other = rows.clone();
+            *other[i].pointer_mut(path).unwrap() = serde_json::json!("different");
+            assert_eq!(replay(&other).len(), 3, "{path}");
+        }
     }
 
     #[test]

@@ -366,6 +366,15 @@ pub(crate) async fn prepare(
             request.execution.request_session_id.as_deref(),
             request.execution.enable_prompt_caching.unwrap_or(true),
         );
+    } else {
+        crate::service::project_main_cache(
+            request,
+            &mut input,
+            &profile,
+            &route.request_model,
+            body_auth_strategy,
+            mode,
+        );
     }
     let native_anthropic_endpoint_admission = request
         .execution
