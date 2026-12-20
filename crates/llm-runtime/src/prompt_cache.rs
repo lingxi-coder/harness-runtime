@@ -66,7 +66,7 @@ struct CapturedRequest {
     request_anchor_at_ms: Option<u64>,
     // Separate from the Anthropic TTL ledger: Responses diagnostics must not
     // change idle compaction or pretend that an OpenAI cache has a 5m TTL.
-    openai_prefix: Arc<Mutex<Option<OpenAiPrefixSnapshot>>>,
+    openai_prefix: Arc<Mutex<Option<Arc<OpenAiPrefixSnapshot>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -191,26 +191,31 @@ pub(crate) fn snapshot_prepared(prepared: &crate::PreparedLlmCall) -> Option<Req
 
 pub(crate) fn openai_snapshot_prepared(
     prepared: &crate::PreparedLlmCall,
-) -> Option<OpenAiPrefixSnapshot> {
-    (prepared.route.protocol == crate::ProtocolFamily::OpenAiResponses
+) -> Option<Arc<OpenAiPrefixSnapshot>> {
+    (tracing::enabled!(target: "lingxi::prompt_cache", tracing::Level::INFO)
+        && prepared.route.protocol == crate::ProtocolFamily::OpenAiResponses
         && prepared.route.resolved_route.provider_id == crate::ProviderId::OpenAI
         && CAPTURE.try_with(|_| ()).is_ok())
-    .then(|| OpenAiPrefixSnapshot {
-        session_id: prepared.request_session_id.clone(),
-        continuation: prepared
-            .provider_request
-            .body_json
-            .payload_at("/previous_response_id")
-            .map(|value| fingerprint(&value)),
-        snapshot: RequestSnapshot::from_openai_request(&prepared.provider_request),
+    .then(|| {
+        Arc::new(OpenAiPrefixSnapshot {
+            session_id: prepared.request_session_id.clone(),
+            continuation: prepared
+                .provider_request
+                .body_json
+                .payload_at("/previous_response_id")
+                .map(|value| fingerprint(&value)),
+            snapshot: RequestSnapshot::from_openai_request(&prepared.provider_request),
+        })
     })
 }
 
-pub(crate) fn observe_openai_snapshot(current: Option<OpenAiPrefixSnapshot>) {
+pub(crate) fn observe_openai_snapshot(current: Option<Arc<OpenAiPrefixSnapshot>>) {
     let _ = CAPTURE.try_with(|capture| {
         let baseline = capture.0.lock().unwrap_or_else(|e| e.into_inner()).openai_prefix.clone();
-        let mut baseline = baseline.lock().unwrap_or_else(|e| e.into_inner());
-        let previous = std::mem::replace(&mut *baseline, current.clone());
+        let previous = {
+            let mut slot = baseline.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *slot, current.clone())
+        };
         let Some(current) = current else { return };
         let previous = previous.filter(|previous| previous.session_id == current.session_id);
         let now = &current.snapshot;
@@ -602,21 +607,30 @@ fn openai_without_breakpoints(
     value: &JsonPayload,
     encoding: lingxi_llm_client::exact_json::JsonEncoding,
 ) -> JsonPayload {
+    // Unmarked history is already immutable and shared. Do not parse and
+    // rebuild every block on every dispatch.
+    if !value.as_json_source().contains("prompt_cache_breakpoint") {
+        return value.clone();
+    }
     let mut clean = value
         .without_object_field("prompt_cache_breakpoint")
-        .expect("input items are objects");
-    if let Some(length) = value.array_len("/content") {
-        let blocks: Vec<_> = (0..length)
-            .filter_map(|index| value.array_item_at("/content", index))
-            .map(|block| {
-                block
-                    .without_object_field("prompt_cache_breakpoint")
-                    .expect("content blocks are objects")
-            })
-            .collect();
+        .unwrap_or_else(|_| value.clone());
+    let field = if value.string_at("/type").as_deref() == Some("function_call_output") {
+        "output"
+    } else {
+        "content"
+    };
+    if let Some(mut blocks) = json_array_items(value, &format!("/{field}")) {
+        for block in &mut blocks {
+            if block.as_json_source().contains("prompt_cache_breakpoint") {
+                if let Ok(stripped) = block.without_object_field("prompt_cache_breakpoint") {
+                    *block = stripped;
+                }
+            }
+        }
         clean = clean
             .with_object_field(
-                "content",
+                field,
                 &JsonPayload::array_from_items(&blocks, encoding).expect("valid blocks"),
             )
             .expect("input item is an object");
@@ -655,6 +669,16 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_marker_moves_without_masking_content_or_identity() {
+        let marked = r#"{"input":[{"type":"function_call_output","call_id":"a","output":[{"type":"input_text","text":"result","prompt_cache_breakpoint":{"mode":"explicit"}}]}]}"#;
+        let plain = marked.replace(r#","prompt_cache_breakpoint":{"mode":"explicit"}"#, "");
+        let hashes = |body: &str| RequestSnapshot::from_openai_request(&request(body)).messages;
+        assert_eq!(hashes(marked), hashes(&plain));
+        assert_ne!(hashes(marked), hashes(&plain.replace("result", "changed")));
+        assert_ne!(hashes(marked), hashes(&plain.replace(r#""a""#, r#""b""#)));
+    }
+
+    #[test]
     fn responses_observation_hashes_exact_utf16_and_preserves_schema_marker_properties() {
         let mut request = request(
             r#"{"input":[{"role":"user","content":[{"type":"input_text","text":"�"}]}],"tools":[{"type":"function","name":"t","parameters":{"properties":{"prompt_cache_breakpoint":{"type":"string"}}}}]}"#,
@@ -683,11 +707,11 @@ mod tests {
         let result = tokio::time::timeout(
             std::time::Duration::from_millis(10),
             capture.scope(async {
-                observe_openai_snapshot(Some(OpenAiPrefixSnapshot {
+                observe_openai_snapshot(Some(Arc::new(OpenAiPrefixSnapshot {
                     session_id: Some("test".into()),
                     continuation: None,
                     snapshot: physical.clone(),
-                }));
+                })));
                 std::future::pending::<()>().await;
             }),
         )

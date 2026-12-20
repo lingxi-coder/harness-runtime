@@ -131,7 +131,7 @@ impl<'a> AttemptAdmission<'a> {
 /// physical dispatch, including when the SDK switches transports.
 pub(super) struct DispatchObservations {
     cache: Option<crate::prompt_cache::RequestSnapshot>,
-    openai_cache: Option<crate::prompt_cache::OpenAiPrefixSnapshot>,
+    openai_cache: Option<Arc<crate::prompt_cache::OpenAiPrefixSnapshot>>,
     tool_change_scope: Option<crate::thinking_scope::ThinkingRecoveryScope>,
 }
 

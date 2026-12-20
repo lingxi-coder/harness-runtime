@@ -527,6 +527,11 @@ pub struct ExecutionContext {
     /// Host message sources whose content contributes to the canonical request.
     /// Used to project row-scoped admission only after all normalization passes.
     pub request_message_source_ids: std::collections::HashSet<lingxi_core::types::MessageId>,
+    /// Conversation-local memo for Responses tool output encoding.
+    pub(crate) tool_arrays: Option<crate::service::ToolArrays>,
+    /// Host-identified attachment sources. User text alone must never authorize
+    /// reordering a reminder around a user message.
+    pub(crate) cache_attachment_ids: std::collections::HashSet<lingxi_core::types::MessageId>,
     /// Original user rows whose content root was a JSON string. Final wire
     /// projection requires an unambiguous source after all message merges.
     pub scalar_user_content_ids: std::collections::HashSet<lingxi_core::types::MessageId>,

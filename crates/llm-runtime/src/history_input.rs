@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// authorize reuse. Computer receipt projection remains request-context dependent.
 #[derive(Default)]
 pub(crate) struct MessageProjectionCache {
+    pub(crate) tool_arrays: crate::service::ToolArrays,
     protocol: Option<wire::ProtocolFamily>,
     entries: Vec<(Message, Vec<(usize, wire::ContentBlock)>, usize)>,
     bytes: usize,

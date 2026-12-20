@@ -918,6 +918,24 @@ impl ApiService {
                 projection_cache.as_deref_mut(),
             )?;
         if let Some(cache) = &projection_cache {
+            // Route selection (including fallback) happens later. Retain only
+            // unambiguous sources from the current user turn, never all history.
+            req.execution.tool_arrays = Some(cache.tool_arrays.clone());
+            if !typed_attachment_ids.is_empty()
+                && input.messages.last().is_some_and(|m| {
+                    m.role == lingxi_llm_client::protocol::MessageRole::User && m.content.len() > 1
+                })
+            {
+                if let Some(row) = request_content_source_ids.last() {
+                    req.execution.cache_attachment_ids.extend(
+                        row.iter()
+                            .filter(|ids| ids.len() == 1)
+                            .flatten()
+                            .filter(|id| typed_attachment_ids.contains(*id))
+                            .copied(),
+                    );
+                }
+            }
             tracing::debug!(target: "llm_runtime::history_cache", messages = messages.len(), hits = cache.hits,
                 misses = cache.misses, retained_bytes = cache.retained_bytes(),
                 projection_us = projection_started.elapsed().as_micros() as u64);
