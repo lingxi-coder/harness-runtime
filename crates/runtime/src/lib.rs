@@ -4,6 +4,8 @@
 //! lifecycle. Desktop and mobile features select their platform assemblies.
 
 #![forbid(unsafe_code)]
+// Checking Send on the nested mobile cron and prompt futures exceeds 128.
+#![cfg_attr(feature = "mobile", recursion_limit = "256")]
 
 /// Supported stack budget for host threads polling complete Harness sessions.
 /// Configure Tokio workers with this size when embedding the desktop/headless
