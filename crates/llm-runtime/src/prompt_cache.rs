@@ -58,12 +58,21 @@ pub struct SessionRequestSettings {
     pub effort: Option<&'static str>,
 }
 
+/// Physical Responses request timing, independent of optional prefix tracing.
+#[derive(Debug, Clone, Copy)]
+pub struct ResponsesDispatch {
+    pub at_ms: u64,
+    pub requested_30m: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 struct CapturedRequest {
     snapshot: Option<RequestSnapshot>,
     pending_record: Option<SessionRecord>,
     accepted_record: Option<SessionRecord>,
     request_anchor_at_ms: Option<u64>,
+    // Physical dispatch only. Responses has no guaranteed expiry timestamp.
+    responses_dispatch: Option<ResponsesDispatch>,
     // Separate from the Anthropic TTL ledger: Responses diagnostics must not
     // change idle compaction or pretend that an OpenAI cache has a 5m TTL.
     openai_prefix: Arc<Mutex<Option<Arc<OpenAiPrefixSnapshot>>>>,
@@ -110,6 +119,7 @@ impl RequestCapture {
         let request = Self(
             Arc::new(Mutex::new(CapturedRequest {
                 snapshot: None,
+                responses_dispatch: None,
                 pending_record: None,
                 accepted_record: None,
                 request_anchor_at_ms: Some(anchor_at_ms),
@@ -128,6 +138,15 @@ impl RequestCapture {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) =
             request.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
         output
+    }
+
+    /// Consume the dispatch time independently of optional prefix diagnostics.
+    pub fn take_responses_dispatch(&self) -> Option<ResponsesDispatch> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .responses_dispatch
+            .take()
     }
 
     pub fn take(&self) -> Option<RequestSnapshot> {
@@ -256,13 +275,18 @@ fn inherit_request_anchor(mut snapshot: RequestSnapshot) -> RequestSnapshot {
 }
 
 /// Record a request only after the SDK dispatch marker accepts the attempt.
-pub(crate) fn observe_snapshot(mut snapshot: Option<RequestSnapshot>) {
+pub(crate) fn observe_snapshot(mut snapshot: Option<RequestSnapshot>, responses_30m: Option<bool>) {
     let _ = CAPTURE.try_with(|capture| {
+        let now = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
         if let Some(snapshot) = snapshot.as_mut() {
-            snapshot.at_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
+            snapshot.at_ms = now;
         }
         let mut state = capture.0.lock().unwrap_or_else(|e| e.into_inner());
         state.accepted_record = state.pending_record.take().filter(|_| snapshot.is_some());
+        state.responses_dispatch = responses_30m.map(|requested_30m| ResponsesDispatch {
+            at_ms: now,
+            requested_30m,
+        });
         state.snapshot = snapshot;
     });
 }
@@ -801,6 +825,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn responses_idle_anchor_is_dispatch_scoped_without_debug_tracing() {
+        let capture = RequestCapture::default();
+        capture
+            .scope(async { observe_snapshot(None, Some(true)) })
+            .await;
+        assert!(capture.take().is_none());
+        assert!(capture.take_responses_dispatch().unwrap().requested_30m);
+        assert!(capture.take_responses_dispatch().is_none());
+        capture
+            .scope(async {
+                observe_snapshot(None, Some(true));
+                observe_snapshot(None, None);
+            })
+            .await;
+        assert!(capture.take_responses_dispatch().is_none());
+    }
+
+    #[tokio::test]
     async fn nested_capture_does_not_replace_the_parent_request() {
         let parent = RequestCapture::default();
         let child = RequestCapture::default();
@@ -832,7 +874,7 @@ mod tests {
                 for _retry in 0..2 {
                     let snapshot = inherit_request_anchor(base.clone());
                     attempt_anchors.push(snapshot.request_anchor_at_ms);
-                    observe_snapshot(Some(snapshot));
+                    observe_snapshot(Some(snapshot), None);
                 }
             })
             .await;
@@ -843,7 +885,7 @@ mod tests {
         capture
             .scope_at(250, async {
                 let next = inherit_request_anchor(base);
-                observe_snapshot(Some(next));
+                observe_snapshot(Some(next), None);
             })
             .await;
         let next_request = capture.take().expect("next logical request snapshot");

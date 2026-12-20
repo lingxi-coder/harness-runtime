@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 const ONE_HOUR_MS: u64 = 60 * 60 * 1_000;
 const IDLE_FIRE_FRACTION_NUMERATOR: u64 = 9;
 const IDLE_FIRE_FRACTION_DENOMINATOR: u64 = 10;
@@ -24,7 +25,8 @@ struct IdleCompactionTicket {
     session_id: SessionId,
     model: String,
     model_profile: Option<String>,
-    request: RequestSnapshot,
+    request: Option<RequestSnapshot>,
+    dispatch_ms: u64,
     fire_at_ms: u64,
 }
 
@@ -147,15 +149,21 @@ fn request_context_tokens(summary: &cost::prompt_cache_ledger::CacheSummary) -> 
     )
 }
 
+fn eligible_cache(summary: &cost::prompt_cache_ledger::CacheSummary, responses: bool) -> bool {
+    summary.warm
+        && request_context_tokens(summary).unwrap_or(0) >= MIN_CONTEXT_TOKENS
+        && summary.last_request.as_ref().is_some_and(|entry| {
+            entry.facts.cache_read_tokens > 0
+                || (!responses && entry.facts.cache_creation_tokens > 0)
+        })
+}
+
 fn fire_at_ms(summary: &cost::prompt_cache_ledger::CacheSummary) -> Option<u64> {
     let request = summary.last_request.as_ref()?;
-    if request.facts.ttl != cost::prompt_cache_ledger::CacheTtl::OneHour {
-        return None;
-    }
     let activity_at = summary.last_activity_at?;
     let expires_at = summary.expires_at?;
     let ttl_window = expires_at.checked_sub(activity_at)?;
-    if ttl_window != ONE_HOUR_MS {
+    if ttl_window != request.facts.ttl.window_ms() {
         return None;
     }
     Some(activity_at.saturating_add(
@@ -188,12 +196,20 @@ impl ConversationOrchestrator {
     /// Arm from a completed main-request usage record. The logical request
     /// anchor is carried separately from ledger `at_ms`: the latter measures
     /// cache activity; the former fences a newer request at timer fire.
-    pub(crate) async fn arm_idle_compaction_after_request(&self, request: Option<RequestSnapshot>) {
+    pub(crate) async fn arm_idle_compaction_after_request(
+        &self,
+        request: Option<RequestSnapshot>,
+        responses_dispatch_ms: Option<u64>,
+    ) {
         if !self.idle_compaction_enabled || self.side_chat {
             return;
         }
-        let Some(request) = request.filter(|request| request.request_anchor_at_ms.is_some()) else {
-            return;
+        // Responses uses the wire TTL when present, otherwise the short ledger
+        // window is a heuristic. Require a real cache hit on this dispatch.
+        let dispatch_ms = match (&request, responses_dispatch_ms) {
+            (Some(snapshot), None) if snapshot.request_anchor_at_ms.is_some() => snapshot.at_ms,
+            (None, Some(at)) => at,
+            _ => return,
         };
 
         let (session_id, model, model_profile) = {
@@ -210,7 +226,8 @@ impl ConversationOrchestrator {
             return;
         };
         if latest != request
-            || summary.last_request.as_ref().map(|entry| entry.facts.at_ms) != Some(request.at_ms)
+            || summary.last_request.as_ref().map(|entry| entry.facts.at_ms) != Some(dispatch_ms)
+            || !eligible_cache(&summary, request.is_none())
         {
             return;
         }
@@ -227,6 +244,7 @@ impl ConversationOrchestrator {
             model,
             model_profile,
             request,
+            dispatch_ms,
             fire_at_ms,
         };
         let wait_ms = fire_at_ms.saturating_sub(now_ms);
@@ -280,8 +298,9 @@ impl ConversationOrchestrator {
         if latest != ticket.request
             || fire_at_ms(&summary) != Some(ticket.fire_at_ms)
             || idle_timer_is_late(now_ms, ticket.fire_at_ms)
-            || !summary.warm
-            || request_context_tokens(&summary).unwrap_or(0) < MIN_CONTEXT_TOKENS
+            || summary.last_request.as_ref().map(|entry| entry.facts.at_ms)
+                != Some(ticket.dispatch_ms)
+            || !eligible_cache(&summary, ticket.request.is_none())
             || !rate_limit_status_allows_idle_compaction(self.api.last_rate_limit_full())
         {
             return;
@@ -427,6 +446,40 @@ mod tests {
     }
 
     #[test]
+    fn responses_explicit_half_hour_window_fires_at_27_minutes() {
+        let mut ledger = PromptCacheLedger::new();
+        ledger.record(RequestFacts {
+            at_ms: 10_000,
+            input_tokens: 509,
+            cache_read_tokens: 199_239,
+            cache_creation_tokens: 828,
+            ttl: cost::prompt_cache_ledger::CacheTtl::ThirtyMinutes,
+        });
+        let summary = ledger.summary(10_000);
+        assert_eq!(fire_at_ms(&summary), Some(10_000 + 27 * 60_000));
+        assert!(eligible_cache(&summary, true));
+    }
+
+    #[test]
+    fn short_cache_fires_before_expiry_only_for_a_consistent_window() {
+        let mut ledger = PromptCacheLedger::new();
+        ledger.record(RequestFacts {
+            at_ms: 10_000,
+            input_tokens: 600,
+            cache_read_tokens: 200_000,
+            cache_creation_tokens: 0,
+            ttl: cost::prompt_cache_ledger::CacheTtl::FiveMinutes,
+        });
+        let mut summary = ledger.summary(10_000);
+        assert_eq!(fire_at_ms(&summary), Some(280_000));
+        assert_eq!(request_context_tokens(&summary), Some(200_600));
+        assert!(eligible_cache(&summary, true));
+        assert!(!eligible_cache(&ledger.summary(310_001), true));
+        summary.expires_at = Some(310_001);
+        assert_eq!(fire_at_ms(&summary), None);
+    }
+
+    #[test]
     fn one_hour_fire_target_is_based_on_cache_activity_not_request_anchor() {
         let mut ledger = PromptCacheLedger::new();
         ledger.record(RequestFacts {
@@ -440,6 +493,8 @@ mod tests {
         assert_eq!(fire_at_ms(&summary), Some(10_000 + 3_600_000 * 9 / 10));
         assert!(summary.warm);
         assert_eq!(request_context_tokens(&summary), Some(200_002));
+        assert!(!eligible_cache(&summary, true));
+        assert!(eligible_cache(&summary, false));
     }
 
     #[test]

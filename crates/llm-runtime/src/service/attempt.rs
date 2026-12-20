@@ -131,6 +131,7 @@ impl<'a> AttemptAdmission<'a> {
 /// physical dispatch, including when the SDK switches transports.
 pub(super) struct DispatchObservations {
     cache: Option<crate::prompt_cache::RequestSnapshot>,
+    responses_30m: Option<bool>,
     openai_cache: Option<Arc<crate::prompt_cache::OpenAiPrefixSnapshot>>,
     tool_change_scope: Option<crate::thinking_scope::ThinkingRecoveryScope>,
 }
@@ -139,6 +140,15 @@ impl DispatchObservations {
     pub(super) fn capture(prepared: &crate::PreparedLlmCall) -> Self {
         Self {
             cache: crate::prompt_cache::snapshot_prepared(prepared),
+            responses_30m: (prepared.route.protocol == crate::ProtocolFamily::OpenAiResponses)
+                .then(|| {
+                    prepared
+                        .provider_request
+                        .body_json
+                        .string_at("/prompt_cache_options/ttl")
+                        .as_deref()
+                        == Some("30m")
+                }),
             openai_cache: crate::prompt_cache::openai_snapshot_prepared(prepared),
             tool_change_scope: ApiService::tool_change_dispatch_observation(prepared),
         }
@@ -151,7 +161,7 @@ impl DispatchObservations {
     }
 
     fn publish_cache(&self) {
-        crate::prompt_cache::observe_snapshot(self.cache.clone());
+        crate::prompt_cache::observe_snapshot(self.cache.clone(), self.responses_30m);
         crate::prompt_cache::observe_openai_snapshot(self.openai_cache.clone());
     }
 }

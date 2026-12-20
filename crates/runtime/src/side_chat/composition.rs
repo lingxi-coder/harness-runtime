@@ -3,6 +3,42 @@ use command_api::{CommandRegistry, CommandSource, SlashCommandKind};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
+/// Bind the classifier to the child's transcript, account scope and model.
+/// Only copy settings from the parent, never its classifier or denial counters.
+pub(crate) fn bind_permission_classifier(
+    gate: &permission::PolicyPermissionGate,
+    parent: Option<&dyn lingxi_core::host::PermissionGate>,
+    orch: &Arc<orchestrator::ConversationOrchestrator>,
+    api: Arc<llm_runtime::ApiService>,
+) {
+    use lingxi_core::host::PermissionGate;
+    let Some(parent) = parent else { return };
+    let Some(settings) = parent.permission_policy_snapshot() else {
+        return;
+    };
+    gate.update_auto_mode_during_plan(parent.auto_mode_during_plan_enabled());
+    gate.update_auto_mode_disabled(
+        settings.auto_mode_disabled || settings.native_auto_mode_circuit_broken,
+    );
+    gate.set_classifier_auto_mode_settings(settings.classifier_auto_mode_settings);
+    gate.set_classifier_host_capabilities(settings.classifier_host_capabilities);
+    let session = orch.session();
+    let route = api.clone();
+    let _ = gate.live_model_provider_handle().set(Arc::new(move || {
+        let state = session.try_lock().ok()?;
+        let first_party = route
+            .is_first_party_route(&state.model, state.model_profile.as_deref())
+            .ok()?;
+        Some(permission::LiveModelContext {
+            model: state.model.clone(),
+            provider: if first_party { "firstParty" } else { "gateway" }.into(),
+        })
+    }));
+    let _ = gate.loop_classifier_handle().set(Arc::new(
+        orchestrator::loop_permission_classifier::SessionLoopClassifier::new(orch, api),
+    ));
+}
+
 /// Build independent RAM-only compaction and its cache-safe request slot.
 pub fn compaction(
     api: Arc<llm_runtime::ApiService>,
@@ -352,6 +388,66 @@ mod tests {
             other => panic!("unexpected fork error: {other:?}"),
         };
         assert_eq!(actual, expected);
+        assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn side_plan_has_its_own_classifier_and_restores_auto() {
+        use lingxi_core::host::PermissionGate;
+        use orchestrator::{test_support::*, ConversationOrchestrator};
+        use permission::{PermissionMode, PermissionPolicy, PolicyPermissionGate};
+        let (api, transport) = api();
+        let gate = || {
+            Arc::new(PolicyPermissionGate::new(
+                Arc::new(PermissionPolicy::from_rules(
+                    PermissionMode::Auto,
+                    Vec::new(),
+                )),
+                Arc::new(NoOpPermissionGate),
+            ))
+        };
+        let parent = gate();
+        for enabled in [false, true] {
+            parent.update_auto_mode_during_plan(enabled);
+            let child = gate();
+            let orch =
+                ConversationOrchestrator::into_shared(ConversationOrchestrator::new_side_chat(
+                    orchestrator::OrchestratorConfig {
+                        model: "claude-opus-4-6".into(),
+                        ..Default::default()
+                    },
+                    Arc::new(MockApiClient::new(vec![])),
+                    Arc::new(MockStreamingApiClient::with_turns(vec![])),
+                    Arc::new(tool_api::ToolRegistry::new()),
+                    noop_hook_executor(),
+                    child.clone(),
+                    Arc::new(MockOutputStream::new()),
+                    Arc::new(StaticMemoryProvider::empty()),
+                    std::env::temp_dir(),
+                ));
+            super::bind_permission_classifier(&child, Some(parent.as_ref()), &orch, api.clone());
+            assert!(child.loop_classifier_handle().get().is_some());
+            assert!(parent.loop_classifier_handle().get().is_none());
+            child.set_permission_mode("plan").await.unwrap();
+            child.set_permission_mode("plan").await.unwrap();
+            let snapshot = orch.side_chat_parent_snapshot().await;
+            assert_eq!(snapshot.permission_mode, "plan");
+            assert_eq!(snapshot.pre_plan_mode.as_deref(), Some("auto"));
+            assert_eq!(
+                child.permission_policy_snapshot().unwrap().active_auto_mode,
+                enabled
+            );
+            child.exit_plan_mode().await.unwrap();
+            assert_eq!(child.permission_mode().as_deref(), Some("auto"));
+            // Recovery must synchronize the tool dispatch flag as well as
+            // the policy gate. No model request is needed to restore Plan.
+            orch.seed_side_chat(&snapshot).await.unwrap();
+            assert!(orch.session().lock().await.plan_mode);
+            assert_eq!(child.permission_mode().as_deref(), Some("plan"));
+            child.exit_plan_mode().await.unwrap();
+            assert_eq!(child.permission_mode().as_deref(), Some("auto"));
+            assert_eq!(parent.permission_mode().as_deref(), Some("auto"));
+        }
         assert_eq!(transport.0.load(Ordering::SeqCst), 0);
     }
 

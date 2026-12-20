@@ -642,6 +642,41 @@ impl OrchestratorApiClient for ProviderApiAdapter {
         self.service.uses_headless_announcement_row(model, profile)
     }
 
+    fn compact_prefix_estimate(&self, params: sidequery::CacheSafeParams) -> Option<u64> {
+        let mut messages = params.fork_context_messages;
+        if let Some(context) = params.user_context_message {
+            messages.insert(0, context);
+        }
+        let mut request = self
+            .service
+            .build_side_query_request_with_thinking(
+                &params.tool_use_options.main_loop_model,
+                params.tool_use_options.model_profile.as_deref(),
+                Some(&params.system_prompt),
+                params.system_prompt_input.as_ref(),
+                false,
+                messages,
+                llm_runtime::convert::to_tool_declarations(params.tools).ok()?,
+                None,
+                None,
+                Vec::new(),
+                Some(self.service.thinking().ok()?),
+                params.effort,
+                None,
+                Some("compaction"),
+                params.typed_attachment_ids,
+                params.task_deliveries,
+            )
+            .ok()?;
+        if let Some(source) = params.model_source {
+            let units = source.string_units("")?;
+            request.input.model_source = Some(
+                lingxi_llm_client::protocol::JsonPayload::string_from_utf16_code_units(&units),
+            );
+        }
+        self.service.estimate_input_tokens(&request).ok()
+    }
+
     fn protocol_for_model(
         &self,
         model: &str,

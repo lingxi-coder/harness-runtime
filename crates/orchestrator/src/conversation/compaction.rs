@@ -4397,7 +4397,39 @@ impl ConversationOrchestrator {
                 &usage_metadata,
                 Some((&model, model_profile.as_deref())),
             );
-            let estimate = usage.admission;
+            // A changed prompt can invalidate the measured prefix at dispatch.
+            // Only pay for a second projection near the selected route's limit.
+            let mut estimate = usage.admission;
+            if !force_idle
+                && estimate < threshold
+                && estimate >= threshold / 2
+                && self
+                    .api
+                    .protocol_for_model(&model, model_profile.as_deref())
+                    == Some(llm_runtime::ProtocolFamily::OpenAiResponses)
+            {
+                if let Some(slot) = &self.model_runtime.cache_safe_slot {
+                    if let Some(params) = slot.get_last().await.filter(|params| {
+                        let selected = &params.tool_use_options;
+                        selected.main_loop_model == model
+                            && (selected.model_profile == model_profile
+                                || (model_profile.is_none()
+                                    && self
+                                        .api
+                                        .context_budget(&model, None)
+                                        .ok()
+                                        .flatten()
+                                        .is_some_and(|context| {
+                                            selected.model_profile.as_deref()
+                                                == Some(context.profile_name.as_str())
+                                        })))
+                    }) {
+                        if let Some(projected) = self.api.compact_prefix_estimate(params) {
+                            estimate = estimate.max(projected);
+                        }
+                    }
+                }
+            }
             // hxr includes server-cleared context in its larger-model test;
             // reactive allowLastResort below deliberately uses retained Ff.
             let candidate_blocking = self
@@ -4625,9 +4657,9 @@ impl ConversationOrchestrator {
             .source;
             // Native Zno routes configured and model-default windows through Hre
             // so the latest API round remains available after threshold compaction.
-            let threshold_reactive = threshold_source
-                != compaction::thresholds::AutoCompactWindowSource::Auto
-                && !self.config.query_source.is_empty();
+            let threshold_reactive = estimate > usage.admission
+                || (threshold_source != compaction::thresholds::AutoCompactWindowSource::Auto
+                    && !self.config.query_source.is_empty());
             // Native cWe @274520856 guards queued human input independently of
             // tool calls. Typed attachment payloads live beside the rendered rows.
             let queued_human_commands: std::collections::HashSet<_> = self
@@ -5342,6 +5374,22 @@ mod larger_compact_model_tests {
 
     #[async_trait::async_trait]
     impl crate::OrchestratorApiClient for RouteApi {
+        fn protocol_for_model(
+            &self,
+            model: &str,
+            _: Option<&str>,
+        ) -> Option<llm_runtime::ProtocolFamily> {
+            (model == "projection").then_some(llm_runtime::ProtocolFamily::OpenAiResponses)
+        }
+
+        fn compact_prefix_estimate(&self, params: sidequery::CacheSafeParams) -> Option<u64> {
+            assert_eq!(
+                params.tool_use_options.model_profile.as_deref(),
+                Some("same-provider")
+            );
+            Some(1_050)
+        }
+
         async fn messages_create(
             &self,
             _request: crate::OrchestratorApiRequest,
@@ -5382,7 +5430,7 @@ mod larger_compact_model_tests {
 
         fn context_window_tokens(&self, model: &str, _profile: Option<&str>) -> Option<u64> {
             match model {
-                "small" => Some(200_000),
+                "small" | "projection" => Some(200_000),
                 "large" | "foreign" => Some(1_000_000),
                 _ => None,
             }
@@ -5583,6 +5631,30 @@ mod larger_compact_model_tests {
         )
         .await;
         (orch, client, slot, history)
+    }
+
+    #[tokio::test]
+    async fn responses_projection_crosses_threshold_before_measured_usage() {
+        let (orch, summaries, slot, history) = fixture(0).await;
+        let mut params = slot.get_last().await.unwrap();
+        params.tool_use_options.main_loop_model = "projection".into();
+        slot.save(params).await;
+        orch.session.lock().await.model = "projection".into();
+        orch.record_main_loop_assistant_usage_for_request(
+            &history[3],
+            "projection",
+            "projection",
+            Some("same-provider"),
+            Some(&llm_runtime::ExecutionUsage::from_counts(
+                lingxi_llm_client::protocol::Usage {
+                    input_tokens: 740,
+                    ..Default::default()
+                },
+            )),
+        )
+        .await;
+        orch.maybe_compact_before_call(None).await;
+        assert_eq!(summaries.seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

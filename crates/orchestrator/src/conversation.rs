@@ -109,6 +109,12 @@ pub trait OrchestratorApiClient: Send + Sync {
         false
     }
 
+    /// Local projection of the upcoming request when measured usage may
+    /// understate the provider's application input estimate.
+    fn compact_prefix_estimate(&self, _params: sidequery::CacheSafeParams) -> Option<u64> {
+        None
+    }
+
     /// Exact selected wire protocol for this model/profile route. Unknown
     /// routes do not admit Native-only request context.
     fn protocol_for_model(

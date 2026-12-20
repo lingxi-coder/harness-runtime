@@ -170,12 +170,8 @@ pub fn render_sparse(p: &PlanReminderParams<'_>) -> String {
     )
 }
 
-/// 206 `LU_(e)` — full (default) plan-mode reminder.
-#[must_use]
-pub fn render_full(p: &PlanReminderParams<'_>) -> String {
-    // 206 `t` — the LU_ Plan File Info line (differs from NU_: no "if you need
-    // to." suffix).
-    let t = if p.plan_exists {
+fn plan_file_info(p: &PlanReminderParams<'_>) -> String {
+    if p.plan_exists {
         format!(
             "A plan file already exists at {}. You can read it and make incremental edits using the Edit tool.",
             p.plan_file_path
@@ -185,7 +181,37 @@ pub fn render_full(p: &PlanReminderParams<'_>) -> String {
             "No plan file exists yet. You should create your plan at {} using the Write tool.",
             p.plan_file_path
         )
-    };
+    }
+}
+
+/// Claude Code 2.1.353 without EnterPlanMode/ExitPlanMode, as in Side Chat.
+pub(crate) fn render_side_plan_reminder(p: &PlanReminderParams<'_>) -> String {
+    if p.reminder_type_sparse {
+        return format!("Plan mode still active (see full instructions earlier in conversation). Read-only except plan file ({}). When the plan is final, give it in your reply. Only the user can end plan mode, by changing the session's permission mode.", p.plan_file_path);
+    }
+    let info = plan_file_info(p);
+    let workflow = p.custom_instructions.filter(|s| !s.is_empty()).unwrap_or(r#"Explore the code before you plan.
+
+Ask the user with AskUserQuestion rather than assume what they want.
+
+If the user asks you to change something now, even something small or unrelated, do not: plan mode is still on. Add it to the plan.
+
+What the plan file holds:
+- Begin with a **Context** section: explain why this change is being made — the problem or need it addresses, what prompted it, and the intended outcome
+- Include only your recommended approach, not all alternatives
+- Ensure that the plan file is concise enough to scan quickly, but detailed enough to execute effectively
+- Name the critical files to be modified. For changes that repeat a pattern across many files, describe the pattern once and list a few representative paths — do not enumerate every file or line number
+- Reference existing functions and utilities you found that should be reused, with their file paths
+- Include a verification section describing how to test the changes end-to-end (run the code, use MCP tools, run tests)"#);
+    format!("{AIP_BANNER}\n\n## Plan File Info:\n{info}\n{INCREMENTAL_LINE}\n\n## Plan Workflow\n\n{workflow}\n\n### End Your Turn\nIf the user asked for something other than a plan or a change, such as an answer, a review or a text, give just that, in the form they asked for, and make no plan. Otherwise, when the plan is final, give it in your reply. Only the user can end plan mode, by changing the session's permission mode.")
+}
+
+/// 206 `LU_(e)` — full (default) plan-mode reminder.
+#[must_use]
+pub fn render_full(p: &PlanReminderParams<'_>) -> String {
+    // 206 `t` — the LU_ Plan File Info line (differs from NU_: no "if you need
+    // to." suffix).
+    let t = plan_file_info(p);
 
     // Custom-instructions branch (`e.customInstructions`).
     if let Some(custom) = p.custom_instructions.filter(|custom| !custom.is_empty()) {
@@ -297,6 +323,28 @@ mod tests {
             is_subagent: false,
             reminder_type_sparse: false,
             output_style_is_default: true,
+        }
+    }
+
+    #[test]
+    fn side_plan_matches_353_without_plan_tools() {
+        use sha2::{Digest, Sha256};
+        // Stream-json capture with the generated plan path replaced by <plan>.
+        for (sparse, digest) in [
+            (
+                false,
+                "5ba1912281795fb6ffbf92861dfad0ba9b46d31587352a8035a9f9929635658c",
+            ),
+            (
+                true,
+                "eb8465585913a96953e9341c8c831c7d114b1f75dc00c27782425ae9c2db37d7",
+            ),
+        ] {
+            let mut params = base("<plan>");
+            params.reminder_type_sparse = sparse;
+            let body = render_side_plan_reminder(&params);
+            let wire = format!("<system-reminder>\n{body}\n</system-reminder>");
+            assert_eq!(format!("{:x}", Sha256::digest(wire)), digest);
         }
     }
 

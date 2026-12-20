@@ -37,11 +37,14 @@ impl PromptCacheDiagnostics {
         &self,
         session_id: lingxi_core::types::SessionId,
         now_ms: u64,
-    ) -> Option<(RequestSnapshot, cost::prompt_cache_ledger::CacheSummary)> {
+    ) -> Option<(
+        Option<RequestSnapshot>,
+        cost::prompt_cache_ledger::CacheSummary,
+    )> {
         if self.session_id != Some(session_id) {
             return None;
         }
-        Some((self.baseline.clone()?, self.ledger.summary(now_ms)))
+        Some((self.baseline.clone(), self.ledger.summary(now_ms)))
     }
 
     fn select_session(&mut self, session_id: lingxi_core::types::SessionId) {
@@ -124,11 +127,9 @@ fn changes(previous: &RequestSnapshot, current: &RequestSnapshot) -> MissAttribu
 
 impl ConversationOrchestrator {
     pub(crate) async fn record_prompt_cache_usage(&self, usage: &llm_runtime::ExecutionUsage) {
-        self.record_prompt_cache_usage_for_request(
-            usage,
-            self.model_runtime.prompt_cache_capture.take(),
-        )
-        .await;
+        let capture = &self.model_runtime.prompt_cache_capture;
+        self.record_cache_observation(usage, capture.take(), capture.take_responses_dispatch())
+            .await;
     }
 
     pub(crate) async fn record_prompt_cache_usage_for_request(
@@ -136,10 +137,24 @@ impl ConversationOrchestrator {
         usage: &llm_runtime::ExecutionUsage,
         current: Option<llm_runtime::prompt_cache::RequestSnapshot>,
     ) {
+        self.record_cache_observation(usage, current, None).await;
+    }
+
+    async fn record_cache_observation(
+        &self,
+        usage: &llm_runtime::ExecutionUsage,
+        current: Option<RequestSnapshot>,
+        responses: Option<llm_runtime::prompt_cache::ResponsesDispatch>,
+    ) {
         let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
-        let at_ms = current.as_ref().map_or(now_ms, |request| request.at_ms);
+        let at_ms = current.as_ref().map_or(
+            responses.map_or(now_ms, |dispatch| dispatch.at_ms),
+            |request| request.at_ms,
+        );
         let counts = usage.counts();
-        let ttl = if counts.cache_write_1h_tokens > 0 {
+        let ttl = if responses.is_some_and(|dispatch| dispatch.requested_30m) {
+            CacheTtl::ThirtyMinutes
+        } else if counts.cache_write_1h_tokens > 0 {
             CacheTtl::OneHour
         } else if usage
             .provider_metadata
@@ -183,6 +198,7 @@ impl ConversationOrchestrator {
                 attribution.causes.push(if expired {
                     match prior_ttl {
                         CacheTtl::FiveMinutes => MissCause::TtlExpired5m,
+                        CacheTtl::ThirtyMinutes => MissCause::TtlExpired30m,
                         CacheTtl::OneHour => MissCause::TtlExpired1h,
                     }
                 } else {
@@ -199,7 +215,8 @@ impl ConversationOrchestrator {
             ttl,
         });
         drop(diagnostics);
-        self.arm_idle_compaction_after_request(current).await;
+        self.arm_idle_compaction_after_request(current, responses.map(|dispatch| dispatch.at_ms))
+            .await;
     }
 
     pub(crate) async fn expect_prompt_cache_rebuild(&self) {

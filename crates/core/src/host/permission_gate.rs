@@ -1869,6 +1869,16 @@ pub trait PermissionGate: Send + Sync {
         let _ = disabled;
     }
 
+    /// Capture the visible mode and the return mode for a child session together.
+    fn permission_mode_with_plan_origin(&self) -> (Option<String>, Option<String>) {
+        (self.permission_mode(), None)
+    }
+
+    /// Capture the live Plan preference when creating an independent child gate.
+    fn auto_mode_during_plan_enabled(&self) -> bool {
+        false
+    }
+
     /// Update the effective `useAutoModeDuringPlan` value for this session.
     fn update_auto_mode_during_plan(&self, enabled: bool) {
         let _ = enabled;

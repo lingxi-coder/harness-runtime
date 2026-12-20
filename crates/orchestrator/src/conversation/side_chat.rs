@@ -26,6 +26,9 @@ pub struct SideChatParentSnapshot {
     pub reasoning: lingxi_core::host::ReasoningSelection,
     /// Acknowledged permission control mode.
     pub permission_mode: String,
+    /// Restored through the normal permission checks before re-entering Plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_plan_mode: Option<String>,
     /// Independent initial working directory.
     pub cwd: std::path::PathBuf,
     /// Fixed parent instruction-file context kept in RAM.
@@ -125,6 +128,7 @@ impl ConversationOrchestrator {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let (permission_mode, pre_plan_mode) = self.perms.permission_mode_with_plan_origin();
         let mut snapshot = SideChatParentSnapshot {
             auto_compact: self
                 .model_runtime
@@ -140,10 +144,8 @@ impl ConversationOrchestrator {
             user_model_setting: session.user_model_setting.clone(),
             user_model_setting_source: session.user_model_setting_source,
             reasoning: self.current_reasoning_selection(),
-            permission_mode: self
-                .perms
-                .permission_mode()
-                .unwrap_or_else(|| "default".into()),
+            permission_mode: permission_mode.unwrap_or_else(|| "default".into()),
+            pre_plan_mode,
             cwd: self.current_cwd(),
             memory_files: Vec::new(),
             restored: self.side_chat,
@@ -179,6 +181,14 @@ impl ConversationOrchestrator {
         session.user_model_setting = snapshot.user_model_setting.clone();
         session.user_model_setting_source = snapshot.user_model_setting_source;
         drop(session);
+        // An old checkpoint has no origin. Never grant an unavailable mode
+        // from a checkpoint, even transiently while the child is being built.
+        if snapshot.permission_mode == "plan" {
+            if let Some(origin) = snapshot.pre_plan_mode.as_deref() {
+                let _ = self.perms.set_permission_mode(origin).await;
+            }
+            self.set_permission_mode("plan").await?;
+        }
         self.refresh_auto_compact_settings(snapshot.auto_compact.clone());
         *self
             .model_runtime

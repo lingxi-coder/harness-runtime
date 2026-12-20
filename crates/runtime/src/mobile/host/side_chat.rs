@@ -60,7 +60,8 @@ impl SideChatFactory for MobileSideChatFactory {
         .with_path_translator(Arc::new(permission::FileSystemPathTranslator(
             ctx.fs.clone(),
         )));
-        let perms: Arc<dyn PermissionGate> = Arc::new(policy_gate);
+        let policy_gate = Arc::new(policy_gate);
+        let perms: Arc<dyn PermissionGate> = policy_gate.clone();
         ctx.permission_gate = Some(perms.clone());
         ctx.sandbox_enabled_override = None;
         ctx.subagent_spawner = None;
@@ -159,7 +160,7 @@ impl SideChatFactory for MobileSideChatFactory {
         );
         let output = Arc::new(AdapterOutputStream::new(sink));
         let (compactor, cache_slot) =
-            crate::side_chat::composition::compaction(api, &snapshot.config.model);
+            crate::side_chat::composition::compaction(api.clone(), &snapshot.config.model);
         let skill_listing = crate::side_chat::composition::skill_listing(
             commands.clone(),
             ctx.read_file_state.clone(),
@@ -188,6 +189,12 @@ impl SideChatFactory for MobileSideChatFactory {
             .with_cache_safe_slot(cache_slot)
             .with_skill_listing(skill_listing)
             .with_side_chat_model_refs(ready_models),
+        );
+        crate::side_chat::composition::bind_permission_classifier(
+            &policy_gate,
+            self.context.permission_gate.as_deref(),
+            &orch,
+            api,
         );
         orch.seed_side_chat(&snapshot).await?;
         {

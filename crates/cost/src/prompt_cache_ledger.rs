@@ -40,6 +40,8 @@ const HIT_COVERAGE: f64 = 0.95;
 pub enum CacheTtl {
     /// `"5m"`.
     FiveMinutes,
+    /// Responses cache policy.
+    ThirtyMinutes,
     /// `"1h"`.
     OneHour,
 }
@@ -50,6 +52,7 @@ impl CacheTtl {
     pub fn window_ms(self) -> u64 {
         match self {
             Self::FiveMinutes => TTL_5M_MS,
+            Self::ThirtyMinutes => 1_800_000,
             Self::OneHour => TTL_1H_MS,
         }
     }
@@ -59,6 +62,7 @@ impl CacheTtl {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::FiveMinutes => "5m",
+            Self::ThirtyMinutes => "30m",
             Self::OneHour => "1h",
         }
     }
@@ -113,6 +117,8 @@ pub enum MissCause {
     MessagesRewritten,
     /// `ttl_expired_5m`
     TtlExpired5m,
+    /// `ttl_expired_30m`
+    TtlExpired30m,
     /// `ttl_expired_1h`
     TtlExpired1h,
     /// `likely_server_side` — the prompt did not change and it missed anyway.
@@ -141,6 +147,7 @@ impl MissCause {
             Self::DeferLoadingChanged => "defer_loading_changed",
             Self::MessagesRewritten => "messages_rewritten",
             Self::TtlExpired5m => "ttl_expired_5m",
+            Self::TtlExpired30m => "ttl_expired_30m",
             Self::TtlExpired1h => "ttl_expired_1h",
             Self::LikelySeverSide => "likely_server_side",
             Self::Unknown => "unknown",
@@ -166,6 +173,7 @@ impl MissCause {
             Self::DeferLoadingChanged => "deferred tool loading changed",
             Self::MessagesRewritten => "earlier messages changed",
             Self::TtlExpired5m => "idle past the 5m TTL",
+            Self::TtlExpired30m => "idle past the 30m TTL",
             Self::TtlExpired1h => "idle past the 1h TTL",
             // U+2014 em dash, as upstream.
             Self::LikelySeverSide => "prompt unchanged \u{2014} likely server-side",

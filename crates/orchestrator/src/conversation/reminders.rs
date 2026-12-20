@@ -1159,7 +1159,11 @@ impl ConversationOrchestrator {
         // (@296673554) over every message and marks it `isMeta:!0`. The body
         // renderer stays pure (its byte-exact unit tests pin the bare body); the
         // envelope is applied here, exactly as the other per-turn reminders do.
-        let body = crate::prompt::plan_reminder::render_plan_mode_reminder(&params);
+        let body = if self.side_chat {
+            crate::prompt::plan_reminder::render_side_plan_reminder(&params)
+        } else {
+            crate::prompt::plan_reminder::render_plan_mode_reminder(&params)
+        };
         let content = format!("<system-reminder>\n{body}\n</system-reminder>");
         let mut out = Vec::with_capacity(2);
         if reentry {

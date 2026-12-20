@@ -80,10 +80,11 @@ impl SideChatFactory for DesktopSideChatFactory {
             sandbox.detach_toggle(ctx.sandbox_available && ctx.effective_sandbox_runtime().enabled);
         }
         ctx.permission_policy = Arc::new(policy);
-        let perms: Arc<dyn PermissionGate> = Arc::new(permission::PolicyPermissionGate::new(
+        let policy_gate = Arc::new(permission::PolicyPermissionGate::new(
             ctx.permission_policy.clone(),
             permission_gate.clone(),
         ));
+        let perms: Arc<dyn PermissionGate> = policy_gate.clone();
         ctx.permission_gate = Some(perms.clone());
         ctx.sandbox_runner = super::new_live_sandbox_runner_with_permission_gate(perms.clone());
         ctx.subagent_spawner = None;
@@ -184,7 +185,7 @@ impl SideChatFactory for DesktopSideChatFactory {
         );
         let output = Arc::new(AdapterOutputStream::new(sink));
         let (compactor, cache_safe_slot) =
-            crate::side_chat::composition::compaction(api, &snapshot.config.model);
+            crate::side_chat::composition::compaction(api.clone(), &snapshot.config.model);
         let skill_listing = crate::side_chat::composition::skill_listing(
             commands.clone(),
             ctx.read_file_state.clone(),
@@ -214,6 +215,12 @@ impl SideChatFactory for DesktopSideChatFactory {
             .with_compaction(compactor)
             .with_cache_safe_slot(cache_safe_slot)
             .with_skill_listing(skill_listing),
+        );
+        crate::side_chat::composition::bind_permission_classifier(
+            &policy_gate,
+            self.context.permission_gate.as_deref(),
+            &orch,
+            api,
         );
         orch.seed_side_chat(&snapshot).await?;
         {

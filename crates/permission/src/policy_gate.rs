@@ -4405,6 +4405,22 @@ impl PermissionGate for PolicyPermissionGate {
         self.update_auto_mode_disabled_from_settings(disabled);
     }
 
+    fn permission_mode_with_plan_origin(&self) -> (Option<String>, Option<String>) {
+        let guard = self.mode_override.read().unwrap_or_else(|e| e.into_inner());
+        let mode = guard.unwrap_or(self.policy.mode);
+        let origin = self.pre_plan_mode.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            Some(mode.wire_str().into()),
+            origin.map(|mode| mode.wire_str().into()),
+        )
+    }
+
+    /// Capture the live Plan preference when creating an independent child gate.
+    fn auto_mode_during_plan_enabled(&self) -> bool {
+        self.auto_mode_during_plan
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn update_auto_mode_during_plan(&self, enabled: bool) {
         self.auto_mode_during_plan
             .store(enabled, std::sync::atomic::Ordering::Release);
