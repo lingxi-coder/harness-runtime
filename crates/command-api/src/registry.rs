@@ -159,7 +159,7 @@ impl CommandRegistry {
         &mut self,
         parent: &Self,
         cwd: &std::path::Path,
-        mut files: Vec<crate::markdown_loader::SkillMarkdownCommandFile>,
+        files: Vec<crate::markdown_loader::SkillMarkdownCommandFile>,
     ) {
         let mut child = Self::new();
         child.set_side_chat(true);
@@ -188,7 +188,11 @@ impl CommandRegistry {
         for handler in self.builtin_handlers.values() {
             child.register_builtin_handler(handler.clone());
         }
+        #[cfg(not(feature = "builtin-handlers"))]
+        let _ = (cwd, files);
+        #[cfg(feature = "builtin-handlers")]
         if !files.is_empty() {
+            let mut files = files;
             let known = child
                 .list_all()
                 .into_iter()

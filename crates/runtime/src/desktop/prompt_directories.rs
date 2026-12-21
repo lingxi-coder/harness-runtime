@@ -75,6 +75,7 @@ impl DesktopRuntime {
 #[derive(Default)]
 pub(super) struct NestedDiscovery {
     visited: std::collections::HashSet<PathBuf>,
+    parsed: command_api::builtins::reload_skills::NestedSkillSnapshot,
     pub(super) roots: Vec<PathBuf>,
     revision: std::sync::Weak<()>,
     disabled: bool,
@@ -183,17 +184,17 @@ impl DesktopRepoRootReloader {
                     .update(&live.cwd, &files, sandbox.load(Ordering::Acquire), revision)
                     .await
                 {
-                    live.discover_nested_skills(&state.roots).await;
+                    live.discover_nested_skills(&mut state).await;
                 }
             })
         })
     }
 
-    async fn discover_nested_skills(&self, candidates: &[PathBuf]) {
+    async fn discover_nested_skills(&self, state: &mut NestedDiscovery) {
         let _reload = self.catalog_reload_lock.lock().await;
         let mut nested = self.nested_skill_roots.read().await.clone();
         let count = nested.len();
-        for root in candidates {
+        for root in &state.roots {
             if !nested.contains(root) {
                 nested.push(root.clone());
             }
@@ -207,21 +208,22 @@ impl DesktopRepoRootReloader {
         let commands = extension_directories(&roots, "commands");
         roots.extend(nested.iter().cloned());
         let skills = extension_directories(&roots, "skills");
-        let handler = self.live_prompt_reload_handler(self.registry.clone(), &skills, &commands);
-        let Some(parsed) = command_api::parse_slash_command(&"/reload-skills".into()) else {
-            return;
-        };
-        if matches!(handler.handle(&parsed).await, CommandResult::Done { .. }) {
-            let mut registry = self.registry.write().await;
-            registry.register_builtin_handler(Arc::new(handler));
-            registry.register_builtin_handler(Arc::new(
-                command_api::builtins::SkillsHandler::with_all_roots(
-                    self.cwd.clone(),
-                    self.lingxi_home.clone(),
-                    self.managed_dir.clone(),
-                    skills,
-                ),
-            ));
+        let handler =
+            Arc::new(self.live_prompt_reload_handler(self.registry.clone(), &skills, &commands));
+        let result = handler
+            .discover_nested(&mut state.parsed, |registry| {
+                registry.register_builtin_handler(handler.clone());
+                registry.register_builtin_handler(Arc::new(
+                    command_api::builtins::SkillsHandler::with_all_roots(
+                        self.cwd.clone(),
+                        self.lingxi_home.clone(),
+                        self.managed_dir.clone(),
+                        skills,
+                    ),
+                ));
+            })
+            .await;
+        if matches!(result, CommandResult::Done { .. }) {
             *self.nested_skill_roots.write().await = nested;
         }
     }

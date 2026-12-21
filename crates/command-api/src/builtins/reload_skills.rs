@@ -31,29 +31,11 @@
 //!
 //! ## Port mapping
 //!
-//! LingXi has no separate skill-list cache to invalidate: the skill loader
-//! ([`crate::builtins::custom_commands::load_and_register_skill_commands_with_roots`])
-//! already re-walks the filesystem on every call, so there is no `GI()`
-//! equivalent — this handler goes straight from "read the registry" to
-//! "reload it". The before/after snapshots instead come from the live
-//! [`crate::CommandRegistry`] itself, filtered to entries whose
-//! [`SlashCommand::loaded_from`](crate::model::SlashCommand::loaded_from)
-//! is `Some("skills")` (set by
-//! [`crate::markdown_loader::build_skill_command`]):
-//!
-//! 1. Read-lock the registry and collect `before` = skill-loaded names.
-//! 2. Write-lock the registry and call
-//!    [`load_and_register_skill_commands_with_roots`](crate::builtins::custom_commands::load_and_register_skill_commands_with_roots)
-//!    with the handler's roots (mirrors [`crate::builtins::skills::SkillsHandler`]'s
-//!    `cwd` / `lingxi_home` / `managed_dir` / `additional_skill_dirs`, plus the
-//!    `home` upward-walk boundary the loader itself requires).
-//! 3. Read-lock again and collect `after` = skill-loaded names.
-//! 4. `added = |after − before|`, `removed = |before − after|`.
-//! 5. Render the locked message via [`format_reload_message`].
-//!
-//! The registry's skill partition is cleared before the re-scan. This is what
-//! makes removals observable and keeps completion/model snapshots from
-//! retaining deleted skill files.
+//! Explicit reloads always read a fresh disk snapshot. Nested discovery can
+//! extend the last snapshot from this conversation when only roots were
+//! appended. Files are read off-lock. Recheck the registry generation before
+//! atomically resolving collisions, replacing disk rows and publishing the
+//! current handlers. The user-facing delta is computed from registry names.
 
 use crate::model::{BuiltinCommandHandler, CommandResult};
 use crate::parser::ParsedSlashCommand;
@@ -82,6 +64,34 @@ struct ReloadSkillsRoots {
     home: PathBuf,
     additional_skill_dirs: Vec<PathBuf>,
     additional_command_dirs: Vec<PathBuf>,
+}
+
+/// Parsed inputs retained by one live conversation during nested discovery.
+/// Never reused across a policy change, an explicit reload or a new registry.
+#[derive(Default)]
+pub struct NestedSkillSnapshot {
+    revision: Weak<()>,
+    roots: ReloadSkillsRoots,
+    legacy: Vec<crate::markdown_loader::MarkdownCommandFile>,
+    skills: Vec<crate::markdown_loader::SkillMarkdownCommandFile>,
+    reload_legacy: bool,
+}
+
+impl NestedSkillSnapshot {
+    fn extends(&self, handler: &ReloadSkillsHandler, revision: &Weak<()>) -> bool {
+        let roots = &handler.roots;
+        self.revision.ptr_eq(revision)
+            && self.reload_legacy == handler.reload_legacy_commands
+            && self.roots.cwd == roots.cwd
+            && self.roots.home == roots.home
+            && self.roots.lingxi_home == roots.lingxi_home
+            && self.roots.managed_dir == roots.managed_dir
+            && self.roots.additional_command_dirs == roots.additional_command_dirs
+            && roots.additional_skill_dirs.len() > self.roots.additional_skill_dirs.len()
+            && roots
+                .additional_skill_dirs
+                .starts_with(&self.roots.additional_skill_dirs)
+    }
 }
 
 /// `/reload-skills` handler — a 1:1 port of `Jtf` (`reload-skills/index.ts`).
@@ -271,9 +281,23 @@ fn format_reload_message(total: usize, added: usize, removed: usize, safe_mode: 
     format!("Reloaded skills: {total} {word} available ({changes}){safe_suffix}")
 }
 
-#[async_trait]
-impl BuiltinCommandHandler for ReloadSkillsHandler {
-    async fn handle(&self, _args: &ParsedSlashCommand) -> CommandResult {
+impl ReloadSkillsHandler {
+    /// Only implicit discovery may reuse parsed files. Explicit user reloads
+    /// and updates from the desktop host always call the normal handler.
+    pub async fn discover_nested(
+        &self,
+        cache: &mut NestedSkillSnapshot,
+        install: impl FnOnce(&mut CommandRegistry) + Send,
+    ) -> CommandResult {
+        let eligible = !self.safe_mode && !self.managed_only && !self.additional_skills_only;
+        self.reload(eligible.then_some(cache), install).await
+    }
+
+    async fn reload(
+        &self,
+        mut cache: Option<&mut NestedSkillSnapshot>,
+        install: impl FnOnce(&mut CommandRegistry) + Send,
+    ) -> CommandResult {
         let Some(registry) = self.registry.upgrade() else {
             return CommandResult::Done {
                 display: Some(
@@ -291,7 +315,17 @@ impl BuiltinCommandHandler for ReloadSkillsHandler {
             let roots = &self.roots;
             let mut legacy = Vec::new();
             let mut skills = Vec::new();
-            if !self.safe_mode {
+            if let Some(prior) = cache.as_deref_mut().filter(|c| c.extends(self, &revision)) {
+                let extra = &roots.additional_skill_dirs[prior.roots.additional_skill_dirs.len()..];
+                let added = disk::load_additional_skill_markdown_files(extra).await;
+                legacy = std::mem::take(&mut prior.legacy);
+                skills = std::mem::take(&mut prior.skills);
+                prior.revision = Weak::new();
+                skills.extend(added);
+                // Reuse the cold loader's physical-file precedence. Rebuild
+                // qualification from the union, as new names can affect old ones.
+                skills = disk::deduplicate_skill_files_by_inode(skills);
+            } else if !self.safe_mode {
                 if self.managed_only {
                     if let Some(dir) = roots
                         .managed_dir
@@ -354,6 +388,16 @@ impl BuiltinCommandHandler for ReloadSkillsHandler {
             if let Some(finalizer) = &self.post_reload_finalizer {
                 finalizer(&mut reg);
             }
+            install(&mut reg);
+            if let Some(snapshot) = cache {
+                *snapshot = NestedSkillSnapshot {
+                    revision: reg.snapshot_revision(),
+                    roots: roots.clone(),
+                    legacy,
+                    skills,
+                    reload_legacy: self.reload_legacy_commands,
+                };
+            }
             break before;
         };
 
@@ -372,6 +416,13 @@ impl BuiltinCommandHandler for ReloadSkillsHandler {
                 (format_reload_message(after.len(), added, removed, self.safe_mode)).into(),
             ),
         }
+    }
+}
+
+#[async_trait]
+impl BuiltinCommandHandler for ReloadSkillsHandler {
+    async fn handle(&self, _args: &ParsedSlashCommand) -> CommandResult {
+        self.reload(None, |_| {}).await
     }
 
     fn name(&self) -> &str {
@@ -603,6 +654,66 @@ mod tests {
             "Reloaded skills: 1 skill available (1 added)"
         );
         fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn nested_skill_discovery_extends_one_snapshot_and_explicit_reload_invalidates_it() {
+        let root = tmp_root("discovery");
+        let cwd = root.join("workspace");
+        let home = root.join("config");
+        let first = cwd.join("frontend/.lingxi/skills");
+        let second = cwd.join("backend/.lingxi/skills");
+        let third = cwd.join("third/.lingxi/skills");
+        write_skill(&first, "notes", "frontend");
+        write_skill(&second, "notes", "backend");
+        write_skill(&third, "extra", "third");
+        write_skill(&home.join("skills"), "base", "initial");
+        let registry = Arc::new(RwLock::new(CommandRegistry::new()));
+        let handler = |dirs| {
+            ReloadSkillsHandler::with_all_roots(
+                registry.clone(),
+                cwd.clone(),
+                home.clone(),
+                None,
+                root.clone(),
+                dirs,
+                false,
+            )
+        };
+        let mut cache = NestedSkillSnapshot::default();
+        handler(vec![first.clone()])
+            .discover_nested(&mut cache, |_| {})
+            .await;
+        assert!(registry.read().await.resolve(&"notes".into()).is_some());
+        write_skill(&home.join("skills"), "base", "edited");
+        let two = handler(vec![first.clone(), second.clone()]);
+        two.discover_nested(&mut cache, |_| {}).await;
+        {
+            let reg = registry.read().await;
+            assert!(reg.resolve(&"frontend:notes".into()).is_some());
+            assert!(reg.resolve(&"backend:notes".into()).is_some());
+            assert_eq!(
+                reg.resolve(&"base".into())
+                    .unwrap()
+                    .description
+                    .string_at(""),
+                Some("initial")
+            );
+        }
+        run(&two).await;
+        handler(vec![first, second, third])
+            .discover_nested(&mut cache, |_| {})
+            .await;
+        let reg = registry.read().await;
+        assert!(reg.resolve(&"extra".into()).is_some());
+        assert_eq!(
+            reg.resolve(&"base".into())
+                .unwrap()
+                .description
+                .string_at(""),
+            Some("edited")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

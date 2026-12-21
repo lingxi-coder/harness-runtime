@@ -648,7 +648,7 @@ fn load_skill_dir(
     out
 }
 
-fn deduplicate_skill_files_by_inode(
+pub(crate) fn deduplicate_skill_files_by_inode(
     all_files: Vec<SkillMarkdownCommandFile>,
 ) -> Vec<SkillMarkdownCommandFile> {
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
