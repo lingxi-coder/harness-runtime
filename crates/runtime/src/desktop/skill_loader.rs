@@ -104,7 +104,9 @@ fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescripto
         } => SkillDescriptor {
             name: cmd.name.clone(),
             description: cmd.description.clone(),
-            body: "".into(),
+            // Account prompts are immutable text. Record the actual definition
+            // for continuity checks without evaluating dynamic builtins.
+            body: cmd.account_instruction_text().unwrap_or_else(|| "".into()),
             disable_model_invocation: cmd.disable_model_invocation,
             command_type: command_type(cmd),
             model: frontmatter.model.clone(),

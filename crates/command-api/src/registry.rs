@@ -16,6 +16,10 @@ use serde_json::{json, Value};
 /// Owns all known slash commands and built-in handler implementations.
 #[derive(Clone)]
 pub struct CommandRegistry {
+    // Weak identity of the parent snapshot copied into a side session. A fresh
+    // token on mutation also distinguishes a full registry replacement.
+    revision: Arc<()>,
+    copied_from: Option<std::sync::Weak<()>>,
     commands: HashMap<Vec<u16>, SlashCommand>,
     // Account prompts are a lower-priority, replaceable in-memory source. None
     // means that the host has not authorized this source for this session.
@@ -77,6 +81,8 @@ impl CommandRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            revision: Arc::new(()),
+            copied_from: None,
             commands: HashMap::new(),
             account_skills: None,
             dynamic_workflow_commands: HashMap::new(),
@@ -109,6 +115,7 @@ impl CommandRegistry {
         name: &str,
         gate: Arc<dyn Fn() -> bool + Send + Sync>,
     ) {
+        self.invalidate_snapshot();
         self.bundled_capability_gates
             .insert(name.encode_utf16().collect(), gate);
     }
@@ -118,9 +125,25 @@ impl CommandRegistry {
         self.side_chat = enabled;
     }
 
+    pub(crate) fn invalidate_snapshot(&mut self) {
+        // A new allocation is needed only if someone retained the old revision.
+        Arc::make_mut(&mut self.revision);
+        self.copied_from = None;
+    }
+
+    /// True when this child already mirrors the current parent command table.
+    pub fn mirrors_parent(&self, parent: &Self) -> bool {
+        self.copied_from
+            .as_ref()
+            .is_some_and(|cached| cached.ptr_eq(&Arc::downgrade(&parent.revision)))
+    }
+
     /// Rebuild a child's descriptors from the live parent. Keep only the child's
     /// own handlers. Replacing the table also drops revoked names and aliases.
     pub fn refresh_side_chat(&mut self, parent: &Self) {
+        if self.mirrors_parent(parent) {
+            return;
+        }
         let mut child = Self::new();
         child.set_side_chat(true);
         child
@@ -134,12 +157,20 @@ impl CommandRegistry {
             .clone_from(&parent.bundled_capability_gates);
         for cmd in parent.list_all() {
             if parent.mod_owner_of(&cmd.name).is_none() && child.execution_allowed(cmd) {
-                child.register_command(cmd.clone());
+                if cmd.loaded_from.as_deref() == Some("syncedSkills") {
+                    child
+                        .account_skills
+                        .get_or_insert_with(Vec::new)
+                        .push(cmd.clone());
+                } else {
+                    child.register_command(cmd.clone());
+                }
             }
         }
         for handler in self.builtin_handlers.values() {
             child.register_builtin_handler(handler.clone());
         }
+        child.copied_from = Some(Arc::downgrade(&parent.revision));
         *self = child;
     }
 
@@ -262,10 +293,12 @@ impl CommandRegistry {
         if !self.commands.contains_key(&name_units) {
             self.registration_order.push(name_units.clone());
         }
+        self.invalidate_snapshot();
         self.commands.insert(name_units, command);
     }
 
     fn remove_command(&mut self, name_units: &[u16]) {
+        self.invalidate_snapshot();
         self.commands.remove(name_units);
         self.registration_order
             .retain(|registered| registered.as_slice() != name_units);
@@ -392,6 +425,7 @@ impl CommandRegistry {
         if self.mod_commands.contains_key(&alias_units) {
             return;
         }
+        self.invalidate_snapshot();
         self.aliases.insert(alias_units, target_units);
     }
 
@@ -447,6 +481,10 @@ impl CommandRegistry {
             }
             order.push(name.clone());
             replacement.insert(name, command);
+        }
+        // Side Chat excludes workflows, but a workflow may shadow a local name.
+        if self.dynamic_workflow_order != order {
+            self.invalidate_snapshot();
         }
         self.dynamic_workflow_commands = replacement;
         self.dynamic_workflow_order = order;
@@ -1001,6 +1039,7 @@ impl CommandRegistry {
     /// Host-owned session skill grants. `None` keeps every eligible skill;
     /// `Some([])` exposes none. Manual slash invocation remains available.
     pub fn set_session_skill_allowlist(&mut self, names: Option<Vec<String>>) {
+        self.invalidate_snapshot();
         self.session_skill_allowlist = names;
     }
 
@@ -1011,6 +1050,7 @@ impl CommandRegistry {
         &mut self,
         filter: impl Fn(&SlashCommand) -> bool + Send + Sync + 'static,
     ) {
+        self.invalidate_snapshot();
         self.session_skill_filter = Some(Arc::new(filter));
     }
 
@@ -3482,6 +3522,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["continue", "unpause"]
         );
+    }
+
+    #[test]
+    fn side_chat_reuses_only_the_same_live_snapshot_and_keeps_account_lookup() {
+        let mut parent = CommandRegistry::new();
+        parent.allow_account_skills();
+        parent
+            .replace_account_skills(
+                r#"[{"name":"reports","description":"Summary","body":"Text only"}]"#,
+            )
+            .unwrap();
+        let mut child = CommandRegistry::new();
+        child.refresh_side_chat(&parent);
+        assert!(child.mirrors_parent(&parent));
+        assert_eq!(
+            child.resolve(&"reports".into()).unwrap().name.string_at(""),
+            Some("lingxi-skills:reports")
+        );
+        let previous = child.revision.clone();
+        child.refresh_side_chat(&parent);
+        assert!(Arc::ptr_eq(&previous, &child.revision));
+        parent.replace_account_skills("[]").unwrap();
+        assert!(!child.mirrors_parent(&parent));
+        child.refresh_side_chat(&parent);
+        assert!(child.resolve(&"reports".into()).is_none());
+        parent.register_command(markdown_cmd("new-skill", vec![]));
+        assert!(!child.mirrors_parent(&parent));
     }
 
     #[test]

@@ -1776,140 +1776,11 @@ impl PluginManager {
         //      Only collected when a registry is actually wired — the common
         //      case (no composition root has called `with_plugin_workflows`
         //      yet) does zero extra file I/O.
-        let mut workflow_entries: Vec<workflow::PluginWorkflowEntry> = Vec::new();
-        if self.plugin_workflows.is_some() {
-            for wp in &manifest.components.workflows {
-                let abs = if wp.path.is_absolute() {
-                    wp.path.clone()
-                } else {
-                    install_dir.join(&wp.path)
-                };
-                // Native checks the discovered filename with `.endsWith(".js")`
-                // before following a symlink to its target (including `.js`).
-                if !abs
-                    .file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .is_some_and(|name| name.ends_with(".js"))
-                {
-                    continue;
-                }
-                // Discovery preserves a workflow's declared spelling so the
-                // `.js` suffix check above happens before following a file
-                // symlink. Re-resolve it here because the link may have
-                // changed since manifest discovery, and only accept a target
-                // still inside this plugin's canonical install root.
-                let Ok(root_metadata) = tokio::fs::symlink_metadata(install_dir).await else {
-                    continue;
-                };
-                if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-                    continue;
-                }
-                let Ok(canonical_root) = tokio::fs::canonicalize(install_dir).await else {
-                    continue;
-                };
-                let Ok(abs) = tokio::fs::canonicalize(&abs).await else {
-                    continue;
-                };
-                if !abs.starts_with(&canonical_root) {
-                    continue;
-                }
-                // Oracle `ZI(c,o,um)`: regular file (or a symlink resolving to
-                // one — `tokio::fs::metadata` follows links, matching `_()`'s
-                // `isFile()||isSymbolicLink()` readdir filter) AND at most
-                // `um` = 524288 bytes.
-                let Ok(metadata) = tokio::fs::metadata(&abs).await else {
-                    continue;
-                };
-                if !metadata.is_file() || metadata.len() > workflow::MAX_WORKFLOW_SCRIPT_BYTES {
-                    tracing::warn!(
-                        path = %abs.display(),
-                        "Plugin workflow {}: not a regular file or exceeds {} bytes — skipping",
-                        abs.display(),
-                        workflow::MAX_WORKFLOW_SCRIPT_BYTES
-                    );
-                    continue;
-                }
-                // Native decodes Buffer contents as UTF-8 with replacement.
-                // Bound the actual read too (the file can change after stat),
-                // then preserve that decoded string in the validated snapshot.
-                let Ok(file) = tokio::fs::File::open(&abs).await else {
-                    continue;
-                };
-                let Ok(opened_metadata) = file.metadata().await else {
-                    continue;
-                };
-                if !opened_metadata.is_file()
-                    || opened_metadata.len() > workflow::MAX_WORKFLOW_SCRIPT_BYTES
-                    || !same_workflow_file_identity(&metadata, &opened_metadata)
-                {
-                    continue;
-                }
-                // The opened handle is fixed now. Recheck that the path used
-                // to reach it still resolves to the same contained target;
-                // this closes the discovery-to-open symlink-swap window
-                // without claiming protection against arbitrary filesystem
-                // mutation after this validation point.
-                let Ok(revalidated) = tokio::fs::canonicalize(&abs).await else {
-                    continue;
-                };
-                if revalidated != abs || !revalidated.starts_with(&canonical_root) {
-                    continue;
-                }
-                let Ok(current_metadata) = tokio::fs::metadata(&abs).await else {
-                    continue;
-                };
-                if !same_workflow_file_identity(&opened_metadata, &current_metadata) {
-                    continue;
-                }
-                let mut bytes = Vec::with_capacity(
-                    usize::try_from(metadata.len().min(workflow::MAX_WORKFLOW_SCRIPT_BYTES))
-                        .unwrap_or(0),
-                );
-                let Ok(read) = file
-                    .take(workflow::MAX_WORKFLOW_SCRIPT_BYTES.saturating_add(1))
-                    .read_to_end(&mut bytes)
-                    .await
-                else {
-                    continue;
-                };
-                if u64::try_from(read).unwrap_or(u64::MAX) > workflow::MAX_WORKFLOW_SCRIPT_BYTES {
-                    tracing::warn!(
-                        path = %abs.display(),
-                        "Plugin workflow {}: not a regular file or exceeds {} bytes — skipping",
-                        abs.display(),
-                        workflow::MAX_WORKFLOW_SCRIPT_BYTES
-                    );
-                    continue;
-                }
-                let raw = String::from_utf8_lossy(&bytes).into_owned();
-                // Keep the JavaScript string's UTF-16 code units: meta.name
-                // may contain an unpaired surrogate that a Rust `String`
-                // cannot represent without changing its identity.
-                let Some(meta) = workflow::extract_workflow_meta(&raw) else {
-                    continue;
-                };
-                let Some(name_units) = meta.name.string_units("") else {
-                    continue;
-                };
-                if name_units.is_empty() {
-                    continue;
-                }
-                let mut qualified_units = manifest.name.encode_utf16().collect::<Vec<_>>();
-                qualified_units.push(':' as u16);
-                qualified_units.extend(name_units);
-                let qualified_name = Utf16JsonProjection::root_string(
-                    String::from_utf16_lossy(&qualified_units),
-                    qualified_units,
-                )
-                .expect("validated workflow name is a root JSON string");
-                workflow_entries.push(workflow::PluginWorkflowEntry {
-                    qualified_name,
-                    script: raw,
-                    script_path: abs,
-                    plugin_name: manifest.name.clone(),
-                });
-            }
-        }
+        let workflow_entries = if self.plugin_workflows.is_some() {
+            validated_plugin_workflows(manifest, install_dir).await
+        } else {
+            Vec::new()
+        };
 
         // (d3) Themes — read each declared/auto-scanned `.json` file
         //      (`manifest.components.themes`, §14), validate it the way the
@@ -2623,6 +2494,146 @@ fn scope_plugin_skill_references(
     }
     output.push_str(&source[cursor..]);
     output
+}
+
+/// Shared by metadata-only discovery and live installation.
+pub async fn validated_plugin_workflows(
+    manifest: &PluginManifest,
+    install_dir: &Path,
+) -> Vec<workflow::PluginWorkflowEntry> {
+    let mut workflow_entries = Vec::new();
+    for wp in &manifest.components.workflows {
+        let abs = if wp.path.is_absolute() {
+            wp.path.clone()
+        } else {
+            install_dir.join(&wp.path)
+        };
+        // Native checks the discovered filename with `.endsWith(".js")`
+        // before following a symlink to its target (including `.js`).
+        if !abs
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|name| name.ends_with(".js"))
+        {
+            continue;
+        }
+        // Discovery preserves a workflow's declared spelling so the
+        // `.js` suffix check above happens before following a file
+        // symlink. Re-resolve it here because the link may have
+        // changed since manifest discovery, and only accept a target
+        // still inside this plugin's canonical install root.
+        let Ok(root_metadata) = tokio::fs::symlink_metadata(install_dir).await else {
+            continue;
+        };
+        if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(canonical_root) = tokio::fs::canonicalize(install_dir).await else {
+            continue;
+        };
+        let Ok(abs) = tokio::fs::canonicalize(&abs).await else {
+            continue;
+        };
+        if !abs.starts_with(&canonical_root) {
+            continue;
+        }
+        // Oracle `ZI(c,o,um)`: regular file (or a symlink resolving to
+        // one — `tokio::fs::metadata` follows links, matching `_()`'s
+        // `isFile()||isSymbolicLink()` readdir filter) AND at most
+        // `um` = 524288 bytes.
+        let Ok(metadata) = tokio::fs::metadata(&abs).await else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > workflow::MAX_WORKFLOW_SCRIPT_BYTES {
+            tracing::warn!(
+                path = %abs.display(),
+                "Plugin workflow {}: not a regular file or exceeds {} bytes — skipping",
+                abs.display(),
+                workflow::MAX_WORKFLOW_SCRIPT_BYTES
+            );
+            continue;
+        }
+        // Native decodes Buffer contents as UTF-8 with replacement.
+        // Bound the actual read too (the file can change after stat),
+        // then preserve that decoded string in the validated snapshot.
+        let Ok(file) = tokio::fs::File::open(&abs).await else {
+            continue;
+        };
+        let Ok(opened_metadata) = file.metadata().await else {
+            continue;
+        };
+        if !opened_metadata.is_file()
+            || opened_metadata.len() > workflow::MAX_WORKFLOW_SCRIPT_BYTES
+            || !same_workflow_file_identity(&metadata, &opened_metadata)
+        {
+            continue;
+        }
+        // The opened handle is fixed now. Recheck that the path used
+        // to reach it still resolves to the same contained target;
+        // this closes the discovery-to-open symlink-swap window
+        // without claiming protection against arbitrary filesystem
+        // mutation after this validation point.
+        let Ok(revalidated) = tokio::fs::canonicalize(&abs).await else {
+            continue;
+        };
+        if revalidated != abs || !revalidated.starts_with(&canonical_root) {
+            continue;
+        }
+        let Ok(current_metadata) = tokio::fs::metadata(&abs).await else {
+            continue;
+        };
+        if !same_workflow_file_identity(&opened_metadata, &current_metadata) {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(metadata.len().min(workflow::MAX_WORKFLOW_SCRIPT_BYTES)).unwrap_or(0),
+        );
+        let Ok(read) = file
+            .take(workflow::MAX_WORKFLOW_SCRIPT_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .await
+        else {
+            continue;
+        };
+        if u64::try_from(read).unwrap_or(u64::MAX) > workflow::MAX_WORKFLOW_SCRIPT_BYTES {
+            tracing::warn!(
+                path = %abs.display(),
+                "Plugin workflow {}: not a regular file or exceeds {} bytes — skipping",
+                abs.display(),
+                workflow::MAX_WORKFLOW_SCRIPT_BYTES
+            );
+            continue;
+        }
+        let raw = String::from_utf8_lossy(&bytes).into_owned();
+        // Keep the JavaScript string's UTF-16 code units: meta.name
+        // may contain an unpaired surrogate that a Rust `String`
+        // cannot represent without changing its identity.
+        let Some(meta) = workflow::extract_workflow_meta(&raw) else {
+            continue;
+        };
+        let Some(name_units) = meta.name.string_units("") else {
+            continue;
+        };
+        if name_units.is_empty() {
+            continue;
+        }
+        let mut qualified_units = manifest.name.encode_utf16().collect::<Vec<_>>();
+        qualified_units.push(':' as u16);
+        qualified_units.extend(name_units);
+        let qualified_name = Utf16JsonProjection::root_string(
+            String::from_utf16_lossy(&qualified_units),
+            qualified_units,
+        )
+        .expect("validated workflow name is a root JSON string");
+        workflow_entries.push(workflow::PluginWorkflowEntry {
+            qualified_name,
+            script: raw,
+            script_path: abs,
+            plugin_name: manifest.name.clone(),
+        });
+    }
+
+    workflow_entries
 }
 
 #[cfg(test)]

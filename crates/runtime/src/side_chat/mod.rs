@@ -684,7 +684,10 @@ impl SideChatManager {
             _ => None,
         };
         let native_prompt_slash = match raw {
-            Some(raw) => validate_slash(&side.session.dispatcher, &raw).await?,
+            Some(raw) => {
+                side.session.dispatcher.refresh_command_snapshot().await;
+                validate_slash(&side.session.dispatcher, &raw).await?
+            }
             None => false,
         };
         let command = match command {

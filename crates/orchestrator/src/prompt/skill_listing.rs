@@ -438,6 +438,14 @@ pub trait SkillListingProvider: Send + Sync {
     fn is_skill_available(&self, _name: &Source) -> bool {
         true
     }
+    /// Reconcile previously accepted instructions before projection or compact.
+    /// Hosts with live per-session grants override this hook.
+    async fn reconcile_activations(&self, _session_id: &str) {}
+    /// Opt into rechecking transient discovery hints against the current listing.
+    fn uses_session_catalog(&self) -> bool {
+        false
+    }
+
     /// Return one complete view so entries, mode, priority, and settings do
     /// not come from separate registry/settings reads.
     async fn skill_listing_snapshot(&self) -> Result<SkillListingSnapshot, SettingsError>;
@@ -635,6 +643,53 @@ fn char_budget(
     } else {
         calculated.floor().max(1.0)
     }
+}
+
+/// Keep only still-current suggestions which fit the session's listing budget.
+/// Reserve the fixed discovery reminder envelope and count UTF-16 units.
+pub(crate) fn budget_discovery(
+    hits: &mut Vec<skill::DiscoveredSkill>,
+    snapshot: &SkillListingSnapshot,
+    window: Option<usize>,
+    chars_per_token: usize,
+) {
+    let policy = snapshot.budget_settings;
+    let mut remaining = (char_budget(window, chars_per_token, policy) as usize).saturating_sub(192);
+    let max = policy.max_desc_chars.unwrap_or(DEFAULT_MAX_DESC_CHARS);
+    let eligible = snapshot
+        .entries
+        .iter()
+        .filter_map(|e| Some((e.name.string_at("")?, e)))
+        .collect::<std::collections::HashMap<_, _>>();
+    hits.retain_mut(|s| {
+        let Some(entry) = eligible.get(s.name.as_str()) else {
+            return false;
+        };
+        if entry.is_name_only {
+            s.description = "".into();
+        }
+        if s.description.string_at("") != Some("")
+            && !entry.description.semantically_eq(&s.description)
+        {
+            return false;
+        }
+        let prefix = 5 + s.name.encode_utf16().count();
+        if remaining <= prefix {
+            return false;
+        }
+        let cap = max.min((remaining - prefix) as f64);
+        s.description = if cap < 1.0 {
+            "".into()
+        } else {
+            cap_description(&s.description, cap)
+        };
+        let width = prefix + units(&s.description).len();
+        if width > remaining {
+            return false;
+        }
+        remaining -= width;
+        true
+    });
 }
 
 /// Reproduce Native `J2t` diagnostics and `Osr`'s line-to-token accounting.

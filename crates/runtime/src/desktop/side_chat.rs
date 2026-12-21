@@ -16,6 +16,8 @@ pub(super) struct DesktopSideChatFactory {
     pub api: Arc<llm_runtime::ApiService>,
     pub context: BuiltinToolContext,
     pub commands: Arc<RwLock<CommandRegistry>>,
+    pub settings: super::NativeSkillListingSettingsLoader,
+    pub bot_catalog: bool,
     pub availability: std::collections::BTreeMap<String, bool>,
     /// Same per-request window as the main session's gate: the same client
     /// answers this side chat's prompts.
@@ -124,8 +126,12 @@ impl SideChatFactory for DesktopSideChatFactory {
                 Box::pin(async move {
                     if let Some(child) = child {
                         if let Some(parent) = parent {
-                            let source = parent.read().await;
-                            child.write().await.refresh_side_chat(&source);
+                            // Never wait for a child writer while holding the parent lock.
+                            if child.read().await.mirrors_parent(&*parent.read().await) {
+                                return;
+                            }
+                            let mut target = child.write().await;
+                            target.refresh_side_chat(&*parent.read().await);
                         } else {
                             *child.write().await = CommandRegistry::new();
                         }
@@ -200,12 +206,27 @@ impl SideChatFactory for DesktopSideChatFactory {
         let output = Arc::new(AdapterOutputStream::new(sink));
         let (compactor, cache_safe_slot) =
             crate::side_chat::composition::compaction(api.clone(), &snapshot.config.model);
-        let skill_listing = crate::side_chat::composition::skill_listing(
+        // Use Desktop's listing policy with this child's command restrictions
+        // and its own conditional file activation history.
+        let cwd = ctx.session_cwd.clone();
+        let skill_listing = super::registry_skill_listing_provider_with_sources(
             commands.clone(),
             ctx.read_file_state.clone(),
-            snapshot.cwd.clone(),
+            Arc::new(|| Ok(false)),
+            self.settings.clone(),
+            Arc::new(move || cwd.cwd()),
+            None,
             Some(refresh.clone()),
         );
+        let skill_listing: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> =
+            if self.bot_catalog {
+                Arc::new(super::skill_catalog::SessionCandidates::new(
+                    skill_listing,
+                    &commands,
+                ))
+            } else {
+                skill_listing
+            };
         let orch = ConversationOrchestrator::into_shared(
             ConversationOrchestrator::new_side_chat(
                 snapshot.config.clone(),

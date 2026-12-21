@@ -2570,6 +2570,9 @@ impl ConversationOrchestrator {
         // deduplication against both plain message bodies and skill content
         // that already survived in an earlier invoked-skills attachment.
         let session_id = self.session.lock().await.session_id.to_string();
+        if let Some(provider) = self.prompt_runtime.skill_listing.as_ref() {
+            provider.reconcile_activations(&session_id).await;
+        }
         let mut skill_candidates = compaction::invoked_skills::filter_for_scope(
             compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None),
         );

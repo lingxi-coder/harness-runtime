@@ -3874,6 +3874,30 @@ message with multiple tool uses so they run concurrently."
             };
         if let Some(provider) = self.prompt_runtime.skill_listing.as_ref() {
             skills.retain(|skill| provider.is_skill_available(&skill.name.clone().into()));
+            if provider.uses_session_catalog() && !skills.is_empty() {
+                // A background lookup can complete after a reload or revocation.
+                // Reuse this request's live, pre-budget listing. Budget only what
+                // is emitted, never the searchable set or unsent dedup keys.
+                let listing = crate::prompt::skill_listing::preparation_snapshot(provider)
+                    .await
+                    .ok()?;
+                let (model, profile) = {
+                    let s = self.session.lock().await;
+                    (s.model.clone(), s.model_profile.clone())
+                };
+                let window = self
+                    .api
+                    .input_context_budget(&model, profile.as_deref())
+                    .and_then(|n| usize::try_from(n).ok());
+                let chars = memory::native_skill_listing_chars_per_token(Some(&model)) as usize;
+                skills.retain(|s| !already_surfaced.contains(&s.name));
+                crate::prompt::skill_listing::budget_discovery(
+                    &mut skills,
+                    &listing,
+                    window,
+                    chars,
+                );
+            }
         }
         if skills.is_empty() {
             self.discard_pending_step_reminder("skill_discovery");

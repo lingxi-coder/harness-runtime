@@ -35,6 +35,19 @@ impl BundledPromptFn for Instructions {
     }
 }
 
+impl SlashCommand {
+    /// The in-memory account definition, without invocation arguments. No
+    /// general bundled prompt builder may run when validating an activation.
+    pub fn account_instruction_text(&self) -> Option<Utf16JsonProjection> {
+        match &self.kind {
+            SlashCommandKind::Bundled {
+                prompt_fn: Some(f), ..
+            } if self.loaded_from.as_deref() == Some("syncedSkills") => Some(f.build(&"".into())),
+            _ => None,
+        }
+    }
+}
+
 impl CommandRegistry {
     /// Only a desktop host with user customizations enabled may opt in.
     pub fn allow_account_skills(&mut self) {
@@ -97,6 +110,7 @@ impl CommandRegistry {
             });
         }
         *active = commands;
+        self.invalidate_snapshot();
         Ok(())
     }
 }
