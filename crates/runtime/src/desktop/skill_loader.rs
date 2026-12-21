@@ -179,14 +179,19 @@ impl BotListing {
 }
 
 impl BotNames {
-    pub(super) fn allows(&self, command: &SlashCommand) -> bool {
+    // Resolve listed commands to their descriptor so Skill can explain why
+    // a command such as /init must be run by the user. Never preload it.
+    fn listed(&self, command: &SlashCommand) -> bool {
         self.0.as_ref().is_none_or(|names| {
-            skill_tool_supports(command)
-                && command
-                    .name
-                    .string_units("")
-                    .is_some_and(|key| names.contains(&key))
+            command
+                .name
+                .string_units("")
+                .is_some_and(|key| names.contains(&key))
         })
+    }
+
+    pub(super) fn allows(&self, command: &SlashCommand) -> bool {
+        self.0.is_none() || (skill_tool_supports(command) && self.listed(command))
     }
 }
 
@@ -286,7 +291,7 @@ impl SkillLoader for CommandRegistrySkillLoader {
         Ok(reg
             .resolve(name)
             .filter(|cmd| reg.session_skill_allowed(cmd))
-            .filter(|cmd| listing.allows(cmd))
+            .filter(|cmd| listing.listed(cmd))
             .map(|cmd| to_descriptor(cmd, self.session_id.as_deref())))
     }
 
@@ -522,6 +527,11 @@ mod tests {
             },
             ..SlashCommand::default()
         });
+        let command = reg.resolve(&"help".into()).unwrap();
+        let listing = BotNames(Some(["help".encode_utf16().collect()].into()));
+        assert!(listing.listed(command));
+        assert!(!listing.allows(command));
+        assert!(!BotNames(Some(Default::default())).listed(command));
         let loader = CommandRegistrySkillLoader::new(Arc::new(RwLock::new(reg)));
         let desc = loader
             .load(&"help".into())
