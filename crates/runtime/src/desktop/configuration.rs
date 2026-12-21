@@ -650,6 +650,9 @@ pub struct DesktopConfig {
     /// offers all eligible skills; an empty list offers none. Also inherited by
     /// subagents through the shared session command catalog.
     pub session_skill_allowlist: Option<Vec<String>>,
+    /// Use the current session's full admitted prompt catalog as the input
+    /// to Runtime skill discovery, including skills outside the display budget.
+    pub session_skill_search: bool,
     /// CLI `--add-dir <directories...>` (claude-code "Additional directories to
     /// allow tool access to"). Unioned into the permission policy's
     /// working-directory set exactly like a settings-tier
@@ -1370,6 +1373,7 @@ impl Default for DesktopConfig {
             parent_session_id: None,
             disable_slash_commands: false,
             session_skill_allowlist: None,
+            session_skill_search: false,
             add_dir: Vec::new(),
             cli_mcp_servers: Vec::new(),
             cli_mcp_permission_rules: Vec::new(),

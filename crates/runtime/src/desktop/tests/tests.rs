@@ -1760,6 +1760,7 @@ pub(super) fn test_config(use_noop: bool) -> (tempfile::TempDir, DesktopConfig) 
         restricted: false,
         restricted_tools: None,
         session_skill_allowlist: None,
+        session_skill_search: false,
         exclude_dynamic_system_prompt_sections: false,
         setting_source_scope: (true, true),
         customization_gates: super::CustomizationGates::default(),

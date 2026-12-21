@@ -6855,6 +6855,7 @@ pub async fn build_with_credential_stack(
     } else {
         configure_boxed_orchestrator(orch_builder, |builder| builder.with_compaction(compactor))
     };
+    let mut session_search_listing = None;
     let orch_builder = configure_boxed_orchestrator(orch_builder, |orch_builder| {
         orch_builder
             .with_cache_safe_slot(cache_safe_slot)
@@ -6897,6 +6898,9 @@ pub async fn build_with_credential_stack(
                             }),
                         ),
                     );
+                if cfg.session_skill_search {
+                    session_search_listing = Some(provider.clone());
+                }
                 let child_provider = provider.clone();
                 tools.set_bash_precommit_skills_provider(move || {
                     let provider = child_provider.clone();
@@ -7113,54 +7117,32 @@ pub async fn build_with_credential_stack(
         None => orch_builder,
     };
 
-    // EXPERIMENTAL_SKILL_SEARCH skill-discovery prefetch ACTIVATION (gated,
-    // default OFF). claude-code keeps this behind `feature('EXPERIMENTAL_SKILL_SEARCH')`
-    // — DCE'd out of the shipping 2.1.195 binary (every skill-search literal = 0
-    // hits), so default-OFF is the correct parity state. The composition-root
-    // PRESENCE of the prefetch IS the gate (`skill_discovery_prefetch.is_some()`),
-    // exactly like the memory prefetch above. Wired ONLY when the flag is ON via
-    // `telemetry::flag_bool` (the GrowthBook-style sync reader; empty snapshot ⇒
-    // returns the `false` default by default), OR one of the env overrides is
-    // truthy (`bun`-bundle `envBool(..., false)` parity). The faithful local
-    // backend is a `RegistryCandidateSource` over the desktop skill set (substring
-    // trigger discovery — the binary's native lexical index; AKI/Haiku backends
-    // are out of scope). Unset/false ⇒ no prefetch ⇒ everything inert and the
-    // locked fixtures byte-identical.
+    // Reuse the existing discovery engine. A host-managed Bot supplies its
+    // own session catalog. Ordinary Desktop keeps its existing activation flags.
     let skill_search_on = (cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
-        && (telemetry::flag_bool("EXPERIMENTAL_SKILL_SEARCH", false)
+        && (cfg.session_skill_search
+            || telemetry::flag_bool("EXPERIMENTAL_SKILL_SEARCH", false)
             || is_env_truthy("CLAUDE_CODE_EXPERIMENTAL_SKILL_SEARCH")
             || is_env_truthy("LINGXI_SKILL_SEARCH"));
     let orch_builder = if skill_search_on {
-        let decision = cfg.decision_service.clone();
-        // The host can replace the boot allowlist with a live Bot filter
-        // after assembly. Consult the same registry used by Skill at lookup.
-        let commands = cfg
-            .session_skill_allowlist
-            .as_ref()
-            .map(|_| Arc::downgrade(&shared_command_registry));
-        let source: Arc<dyn skill::SkillCandidateSource> = Arc::new(
-            skill::RegistryCandidateSource::new(Arc::new(desktop_skill_registry()))
-                .with_availability(Arc::new(move |name| {
-                    if name == "decision" && !decision.as_ref().is_some_and(|s| s.is_configured()) {
-                        return false;
-                    }
-                    let Some(commands) = commands.as_ref() else {
-                        return true;
-                    };
-                    let Some(commands) = commands.upgrade() else {
-                        return false;
-                    };
-                    // This optional hint may be skipped while a reload publishes.
-                    let Ok(registry) = commands.try_read() else {
-                        return false;
-                    };
-                    registry.resolve(&name.into()).is_some_and(|cmd| {
-                        cmd.is_enabled
-                            && !cmd.disable_model_invocation
-                            && registry.session_skill_allowed(cmd)
-                    })
-                })),
-        );
+        let source: Arc<dyn skill::SkillCandidateSource> =
+            if let Some(listing) = session_search_listing {
+                Arc::new(super::skill_catalog::SessionCandidates::new(
+                    listing,
+                    &shared_command_registry,
+                ))
+            } else {
+                let decision = cfg.decision_service.clone();
+                Arc::new(
+                    skill::RegistryCandidateSource::new(Arc::new(desktop_skill_registry()))
+                        .with_availability(Arc::new(move |name| {
+                            name != "decision"
+                                || decision
+                                    .as_ref()
+                                    .is_some_and(|service| service.is_configured())
+                        })),
+                )
+            };
         orch_builder.with_skill_discovery_prefetch(Arc::new(skill::SkillDiscoveryPrefetch::new(
             source,
             Arc::new(PosixRuntime::new()) as Arc<dyn lingxi_core::host::RuntimeSpawner>,

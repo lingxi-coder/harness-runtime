@@ -13,6 +13,15 @@ pub fn register_desktop(reg: &mut SkillRegistry) {
     register_slice(reg, BUILTIN_DESKTOP);
 }
 
+/// Reuse compiled trigger phrases without parsing or storing a prompt body.
+#[must_use]
+pub fn desktop_builtin_triggers(name: &str) -> &'static [&'static str] {
+    BUILTIN_DESKTOP
+        .iter()
+        .find(|entry| entry.name == name)
+        .map_or(&[], |entry| entry.triggers)
+}
+
 /// Return a parsed desktop builtin skill by its registered name. Command
 /// handlers use the same compiled source as the `Skill` tool so slash
 /// invocation and tool discovery cannot drift apart.

@@ -1,9 +1,15 @@
 //! Metadata-only Desktop catalog. No orchestrator, tool execution or plugin activation.
 use super::{settings_watch, DesktopConfig};
-use command_api::CommandRegistry;
+use command_api::{CommandRegistry, CommandSource};
 use lingxi_core::host::session_context::ConversationMode;
 use lingxi_core::settings::{EffectiveSettings, SettingsError};
+use orchestrator::prompt::skill_listing::SkillListingProvider;
+use skill::{
+    LoadedFrom, Skill, SkillCandidateSource, SkillFrontmatter, SkillRegistry, SkillSource,
+};
 use std::path::Path;
+use std::sync::{Arc, Weak};
+use tokio::sync::RwLock;
 use tool_workflow::WorkflowTool;
 
 pub(super) fn managed_workflows_disabled(
@@ -128,4 +134,119 @@ pub async fn desktop_skill_preview(
         &workflow.refresh_workflow_catalog(cwd),
     ));
     Ok(reg)
+}
+
+/// Adapter from the model's live, pre-budget listing to the existing lexical
+/// registry. Only metadata of admitted entries is indexed. No prompt bodies
+/// or previously selected entries are retained across discovery requests.
+pub(super) struct SessionCandidates {
+    listing: Arc<dyn SkillListingProvider>,
+    commands: Weak<RwLock<CommandRegistry>>,
+}
+
+impl SessionCandidates {
+    pub(super) fn new(
+        listing: Arc<dyn SkillListingProvider>,
+        commands: &Arc<RwLock<CommandRegistry>>,
+    ) -> Self {
+        Self {
+            listing,
+            commands: Arc::downgrade(commands),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SkillCandidateSource for SessionCandidates {
+    async fn discover(&self, query: &str) -> Vec<skill::DiscoveredSkill> {
+        let Some(commands) = self.commands.upgrade() else {
+            return Vec::new();
+        };
+        let Ok(snapshot) = self.listing.skill_listing_snapshot().await else {
+            return Vec::new();
+        };
+        let mut candidates = SkillRegistry::new();
+        {
+            let registry = commands.read().await;
+            for entry in snapshot.entries {
+                let Some(name) = entry.name.string_at("") else {
+                    continue;
+                };
+                let Some(cmd) = registry.resolve(&entry.name) else {
+                    continue;
+                };
+                if !super::skill_tool_supports(cmd)
+                    || !registry.session_skill_allowed(cmd)
+                    || cmd.disable_model_invocation
+                    || !cmd.is_enabled
+                {
+                    continue;
+                }
+                let (source, loaded_from) = match cmd.source {
+                    CommandSource::Bundled => (SkillSource::Bundled, LoadedFrom::Bundled),
+                    CommandSource::Settings(scope) => {
+                        (SkillSource::Settings(scope), LoadedFrom::Skills)
+                    }
+                    CommandSource::Plugin => (SkillSource::Plugin, LoadedFrom::Plugin),
+                    CommandSource::Builtin | CommandSource::Mcp => continue,
+                };
+                let mut triggers = vec![name.to_owned()];
+                if cmd.source == CommandSource::Bundled {
+                    triggers.extend(
+                        skill::builtin::desktop_builtin_triggers(name)
+                            .iter()
+                            .map(|s| (*s).to_owned()),
+                    );
+                }
+                triggers.extend(
+                    entry
+                        .aliases
+                        .iter()
+                        .chain(entry.user_facing_name.iter())
+                        .filter_map(|value| value.string_at(""))
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned),
+                );
+                // Do not re-expose a name-only description or a first line
+                // inferred from the private body of a Markdown skill.
+                let description = if !entry.is_name_only
+                    && (cmd.has_user_specified_description || cmd.source == CommandSource::Bundled)
+                {
+                    cmd.description.clone()
+                } else {
+                    String::new().into()
+                };
+                if !entry.is_name_only {
+                    triggers.extend(
+                        entry
+                            .when_to_use
+                            .iter()
+                            .chain(std::iter::once(&description))
+                            .filter_map(|value| value.string_at(""))
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned),
+                    );
+                }
+                triggers.sort_unstable();
+                triggers.dedup();
+                candidates.register(Skill {
+                    name: name.to_owned(),
+                    description,
+                    frontmatter: SkillFrontmatter {
+                        name: name.to_owned(),
+                        triggers,
+                        ..Default::default()
+                    },
+                    source,
+                    loaded_from,
+                    content: String::new().into(),
+                    plugin_id: None,
+                    file_path: Default::default(),
+                });
+            }
+        }
+        skill::RegistryCandidateSource::new(Arc::new(candidates))
+            .discover(query)
+            .await
+    }
 }
