@@ -671,7 +671,7 @@ impl ConversationOrchestrator {
     pub(super) async fn restore_effective_skill_activations(
         &self,
         epoch: u64,
-        owned: Option<&std::collections::HashSet<MessageId>>,
+        child: Option<&super::side_chat_impl::ChildSkills>,
     ) {
         let session_id = self.current_session_id().await.to_string();
         let scope = compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None);
@@ -684,9 +684,6 @@ impl ConversationOrchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for message in history {
-            if owned.is_some_and(|ids| !ids.contains(&message.id())) {
-                continue;
-            }
             let accepted_message = message.clone();
             let ConversationMessage::User {
                 id,
@@ -712,6 +709,9 @@ impl ConversationOrchestrator {
                 continue;
             }
             if origin.subprojection("/skill_name").is_ok() {
+                if child.is_some_and(|state| !state.owned.contains(&id)) {
+                    continue;
+                }
                 if origin
                     .string_units("/skill_name")
                     .is_some_and(|name| retired.contains(&(id, name)))
@@ -725,10 +725,10 @@ impl ConversationOrchestrator {
             } else if let Some(bodies) = attachments.get(&id) {
                 for (index, body) in bodies.iter().enumerate() {
                     if let Ok(name) = origin.subprojection(&format!("/skills/{index}/name")) {
-                        if name
-                            .string_units("")
-                            .is_some_and(|name| retired.contains(&(id, name)))
-                        {
+                        if name.string_units("").is_some_and(|name| {
+                            child.is_some_and(|state| !state.compact_names.contains(&name))
+                                || retired.contains(&(id, name))
+                        }) {
                             continue;
                         }
                         let path = origin

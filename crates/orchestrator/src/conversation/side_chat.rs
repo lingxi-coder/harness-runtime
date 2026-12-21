@@ -42,9 +42,13 @@ pub struct SideChatParentSnapshot {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct ChildSkills {
+pub(super) struct ChildSkills {
     epoch: u64,
-    owned: std::collections::HashSet<MessageId>,
+    pub(super) owned: std::collections::HashSet<MessageId>,
+    // Aggregate rows get a new message ID at compaction. Retain only
+    // members still active in the child, never inherited parent rows.
+    #[serde(default)]
+    pub(super) compact_names: std::collections::HashSet<Vec<u16>>,
     compact: Vec<(MessageId, Vec<String>)>,
 }
 
@@ -139,6 +143,7 @@ impl ConversationOrchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let (permission_mode, pre_plan_mode) = self.perms.permission_mode_with_plan_origin();
+        let history = legal_prefix(&session.model_context_history());
         let mut snapshot = SideChatParentSnapshot {
             auto_compact: self
                 .model_runtime
@@ -148,7 +153,7 @@ impl ConversationOrchestrator {
                 .auto_compact
                 .clone(),
             config,
-            history: legal_prefix(&session.model_context_history()),
+
             model_profile: session.model_profile.clone(),
             configured_model_source,
             user_model_setting: session.user_model_setting.clone(),
@@ -163,17 +168,28 @@ impl ConversationOrchestrator {
                 use lingxi_core::host::invoked_skills as active;
                 let id = session.session_id.to_string();
                 let scope = active::InvokedSkillScopeRef::new(Some(&id), None);
-                let owned = active::activation_metadata_for_scope(scope)
-                    .into_iter()
-                    .filter(|row| row.effective)
-                    .filter_map(|row| row.message_id)
+                let visible = history
+                    .iter()
+                    .map(ConversationMessage::id)
                     .collect::<std::collections::HashSet<_>>();
+                let active = active::activation_metadata_for_scope(scope);
+                let mut owned = std::collections::HashSet::new();
+                let mut compact_names = std::collections::HashSet::new();
+                for row in active.into_iter().filter(|row| row.effective) {
+                    if let Some(id) = row.message_id.filter(|id| visible.contains(id)) {
+                        owned.insert(id);
+                    }
+                    if let Some(name) = row.skill_name.string_units("") {
+                        compact_names.insert(name);
+                    }
+                }
                 let compact = self
                     .transcript
                     .post_compact_skill_attachments
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .iter()
+                    .filter(|(id, _)| visible.contains(*id))
                     .map(|(id, bodies)| {
                         (
                             *id,
@@ -187,11 +203,13 @@ impl ConversationOrchestrator {
                 Some(ChildSkills {
                     epoch: active::context_epoch(scope),
                     owned,
+                    compact_names,
                     compact,
                 })
             } else {
                 None
             },
+            history,
         };
         drop(session);
         if !self.side_chat {
@@ -248,7 +266,7 @@ impl ConversationOrchestrator {
                 active::InvokedSkillScopeRef::new(Some(&sid), None),
                 skills.epoch,
             );
-            self.restore_effective_skill_activations(skills.epoch, Some(&skills.owned))
+            self.restore_effective_skill_activations(skills.epoch, Some(skills))
                 .await;
         }
         // An old checkpoint has no origin. Never grant an unavailable mode
@@ -402,6 +420,47 @@ mod tests {
                 cwd,
             )
         }
+    }
+
+    #[tokio::test]
+    async fn side_chat_compact_skill_recovery_tracks_members_not_original_message_ids() {
+        use lingxi_core::host::invoked_skills as active;
+        let side = new_orchestrator(true);
+        let sid = side.session.lock().await.session_id.to_string();
+        let scope = active::InvokedSkillScopeRef::new(Some(&sid), None);
+        let path = std::path::Path::new("/test/notes");
+        let name = Utf16JsonProjection::from("notes");
+        let body = Utf16JsonProjection::from("current body");
+        active::register_scoped_for_message(&name, path, &body, scope, MessageId::new());
+        let id = MessageId::new();
+        let mut origin = active::skill_activation_origin(active::context_epoch(scope));
+        let items = vec![
+            active::skill_source_metadata(&name, path, scope),
+            active::skill_source_metadata(&"revoked".into(), path, scope),
+        ];
+        origin
+            .set_field("skills", Utf16JsonProjection::array(items).unwrap())
+            .unwrap();
+        side.session
+            .lock()
+            .await
+            .history
+            .push(ConversationMessage::user_meta(id, "summary".into()).with_origin(origin));
+        side.transcript
+            .post_compact_skill_attachments
+            .lock()
+            .unwrap()
+            .insert(id, vec![body.clone(), "old".into()]);
+        let snapshot = side.side_chat_parent_snapshot().await;
+        let recovered = new_orchestrator(true);
+        let checkpoint = serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        recovered.seed_side_chat(&checkpoint).await.unwrap();
+        let target = recovered.session.lock().await.session_id.to_string();
+        let active =
+            active::filter_for_scope(active::InvokedSkillScopeRef::new(Some(&target), None));
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].name, name);
+        assert_eq!(active[0].content, body);
     }
 
     fn binding(label: &str) -> lingxi_core::host::ModelSourceBinding {
