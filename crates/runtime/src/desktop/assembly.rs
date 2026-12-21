@@ -6894,7 +6894,12 @@ pub async fn build_with_credential_stack(
                     cfg.clone_for_runtime_controls(),
                     session_cwd.clone(),
                     command_visibility_settings_loader.clone(),
-                    repo_root_reloader.with_nested_skills(command_snapshot_provider.clone(), read_state_map.clone(), cfg.session_skill_search || cfg.setting_source_scope.1),
+                    repo_root_reloader.with_nested_skills(
+                        command_snapshot_provider.clone(),
+                        read_state_map.clone(),
+                        cfg.session_skill_search || cfg.setting_source_scope.1,
+                        sandbox_toggle.clone(),
+                    ),
                 );
                 let decision = cfg.decision_service.clone();
                 let provider: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> =

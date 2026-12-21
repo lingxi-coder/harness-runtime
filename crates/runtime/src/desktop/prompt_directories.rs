@@ -86,17 +86,27 @@ impl DesktopRepoRootReloader {
         current: command_api::CommandSnapshotProvider,
         files: tool_api::read_file_state::ReadFileStateMap,
         enabled: bool,
+        sandbox: Arc<std::sync::atomic::AtomicBool>,
     ) -> command_api::CommandSnapshotProvider {
-        if !enabled || self.safe_mode || self.bare || self.managed_only {
+        use std::sync::atomic::Ordering;
+        if !enabled
+            || self.safe_mode
+            || self.bare
+            || self.managed_only
+            || sandbox.load(Ordering::Acquire)
+        {
             return current;
         }
         let live = Arc::downgrade(self);
-        let visited = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let visited = Arc::new(std::sync::Mutex::new(
+            Some(std::collections::HashSet::new()),
+        ));
         Arc::new(move || {
             let live = live.clone();
             let files = files.clone();
             let current = current.clone();
             let visited = visited.clone();
+            let sandbox = sandbox.clone();
             Box::pin(async move {
                 current().await;
                 let Some(live) = live.upgrade() else { return };
@@ -109,6 +119,14 @@ impl DesktopRepoRootReloader {
                     let mut visited = visited
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // After entering the sandbox, keep implicit discovery off
+                    // until the session restarts. Explicit roots remain separate.
+                    if sandbox.load(Ordering::Acquire) {
+                        *visited = None;
+                    }
+                    let Some(visited) = visited.as_mut() else {
+                        return;
+                    };
                     for path in touched {
                         let Ok(relative) = path.strip_prefix(&live.cwd) else {
                             continue;
@@ -454,6 +472,52 @@ mod tests {
             &format!("agents/{name}.md"),
             &format!("---\nname: {name}\ndescription: {description}\n---\nAgent instructions.\n"),
         );
+    }
+
+    #[tokio::test]
+    async fn prompt_directory_nested_skills_stay_local_and_respect_sandbox() {
+        use tool_api::read_file_state::{new_read_file_state_map, set, ReadFileEntry};
+        for sandboxed in [false, true] {
+            let (temp, reloader) = fixture(true);
+            let live = Arc::new(reloader);
+            let files = new_read_file_state_map();
+            for (root, name) in [
+                (live.cwd.join("packages/app"), "child"),
+                (temp.path().join("outside"), "other"),
+            ] {
+                write(
+                    &root,
+                    &format!("skills/{name}/SKILL.md"),
+                    "---\ndescription: Example\n---\nbody",
+                );
+                set(
+                    &files,
+                    root.join("test.txt"),
+                    ReadFileEntry {
+                        content: "example".to_owned(),
+                        mtime_ms: 1,
+                        offset: None,
+                        limit: None,
+                        from_read: true,
+                        seeded_from_context: false,
+                        is_partial_view: false,
+                    },
+                );
+            }
+            let toggle = Arc::new(std::sync::atomic::AtomicBool::new(sandboxed));
+            let refresh = live.with_nested_skills(
+                Arc::new(|| Box::pin(async {})),
+                files,
+                true,
+                toggle.clone(),
+            );
+            refresh().await;
+            toggle.store(false, std::sync::atomic::Ordering::Release);
+            refresh().await;
+            let reg = live.registry.read().await;
+            assert_eq!(reg.resolve(&"child".into()).is_some(), !sandboxed);
+            assert!(reg.resolve(&"other".into()).is_none());
+        }
     }
 
     #[tokio::test]
