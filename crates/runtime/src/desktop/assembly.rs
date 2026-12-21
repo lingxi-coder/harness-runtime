@@ -6072,11 +6072,8 @@ pub async fn build_with_credential_stack(
         // `disableWorkflows` is an ORG policy, so it is read from MANAGED
         // settings only — a project or user file must not be able to turn the
         // tool off on the org's behalf, nor to turn it back on.
-        let managed_disable_workflows = managed_snapshot
-            .effective_projection()
-            .and_then(|projection| projection.subprojection("/disableWorkflows").ok())
-            .and_then(|projection| projection.at_pointer("").and_then(|value| value.as_bool()))
-            .unwrap_or(false);
+        let managed_disable_workflows =
+            super::skill_catalog::managed_workflows_disabled(&managed_snapshot);
         let workflow_policy_enabled = tool_workflow::workflows_enabled(managed_disable_workflows);
         dynamic_workflows_gate = lingxi_core::host::session_flags::DynamicWorkflowsGate::new(
             workflow_policy_enabled && workflow_session_enabled,
@@ -6086,25 +6083,18 @@ pub async fn build_with_credential_stack(
             .with_current_cwd(current_cwd_cell.clone())
             .with_size_guideline_state(workflow_size_guideline_state.clone())
             .with_size_guideline_source(workflow_size_guideline, managed_workflow, default_workflow)
-            .with_disable_workflows(managed_disable_workflows)
             .with_dynamic_workflows_gate(dynamic_workflows_gate.clone())
-            .with_session_enabled(workflow_session_enabled)
             // §14 — the SAME registry the launcher above holds, so
             // `validate_input` and `launch` agree on what resolves.
             .with_plugin_workflows(plugin_workflow_registry.clone())
             // Route the nested `Read` check through the same enforcing gate as
             // the main turn, including its interactive/headless behavior.
             .with_permission_gate(perms.clone());
-        if !crate::bundled_skills_policy::bundled_workflows_admitted(
-            workflow_settings.settings.disable_bundled_skills == Some(true),
-            None,
-        ) {
-            // Native cold-cache policy admits the compiled workflow. Keep the
-            // explicit empty set only when a local setting or env kill switch
-            // disables bundled skills/workflows.
-            workflow_tool_builder =
-                workflow_tool_builder.with_allowed_builtin_workflow_names(Vec::new());
-        }
+        workflow_tool_builder = super::skill_catalog::apply_workflow_policy(
+            workflow_tool_builder,
+            &workflow_settings,
+            managed_disable_workflows,
+        );
         if let Some(policy) = boot_permission_policy.clone() {
             workflow_tool_builder = workflow_tool_builder.with_permission_policy(policy);
         }

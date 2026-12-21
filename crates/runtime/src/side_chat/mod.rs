@@ -1517,6 +1517,7 @@ async fn dispatch(
                     client::protocol::commands::ListingKindDto::SlashCommands
                 )
             }) {
+                side.session.dispatcher.refresh_command_snapshot().await;
                 let registry = side.session.dispatcher.registry();
                 let registry = registry.read().await;
                 let commands = registry

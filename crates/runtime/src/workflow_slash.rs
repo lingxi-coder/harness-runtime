@@ -87,6 +87,10 @@ impl WorkflowPromptFn {
 }
 
 impl BundledPromptFn for WorkflowPromptFn {
+    fn source_path(&self) -> Option<&std::path::Path> {
+        self.descriptor.source_path.as_deref()
+    }
+
     fn build(&self, args: &Utf16JsonProjection) -> Utf16JsonProjection {
         render_workflow_prompt(&self.descriptor, args, false)
     }
@@ -217,6 +221,7 @@ mod tests {
 
     fn descriptor(source: WorkflowCatalogSource) -> WorkflowSlashDescriptor {
         WorkflowSlashDescriptor {
+            source_path: None,
             name: text("review"),
             description: text("Review the change."),
             when_to_use: Some(text("Use for a focused review.")),

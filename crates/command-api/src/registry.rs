@@ -118,6 +118,31 @@ impl CommandRegistry {
         self.side_chat = enabled;
     }
 
+    /// Rebuild a child's descriptors from the live parent. Keep only the child's
+    /// own handlers. Replacing the table also drops revoked names and aliases.
+    pub fn refresh_side_chat(&mut self, parent: &Self) {
+        let mut child = Self::new();
+        child.set_side_chat(true);
+        child
+            .session_skill_allowlist
+            .clone_from(&parent.session_skill_allowlist);
+        child
+            .session_skill_filter
+            .clone_from(&parent.session_skill_filter);
+        child
+            .bundled_capability_gates
+            .clone_from(&parent.bundled_capability_gates);
+        for cmd in parent.list_all() {
+            if parent.mod_owner_of(&cmd.name).is_none() && child.execution_allowed(cmd) {
+                child.register_command(cmd.clone());
+            }
+        }
+        for handler in self.builtin_handlers.values() {
+            child.register_builtin_handler(handler.clone());
+        }
+        *self = child;
+    }
+
     /// Check Side Chat admission before handlers, hooks, or prompt expansion.
     #[must_use]
     pub fn execution_allowed(&self, command: &SlashCommand) -> bool {
@@ -3488,14 +3513,19 @@ mod tests {
             .iter()
             .any(|command| command.name.string_at("") == Some("review-workflow")));
 
-        // This is the exact descriptor-copy filter used by DesktopSideChatFactory.
         let mut side_chat_registry = CommandRegistry::new();
-        side_chat_registry.set_side_chat(true);
-        for command in main_registry.list_all() {
-            if side_chat_registry.execution_allowed(command) {
-                side_chat_registry.register_command(command.clone());
-            }
-        }
+        side_chat_registry.refresh_side_chat(&main_registry);
+        let allowed = |registry: &CommandRegistry| {
+            registry.session_skill_allowed(registry.resolve(&"plain-skill".into()).unwrap())
+        };
+        assert!(allowed(&side_chat_registry));
+        main_registry.set_session_skill_filter(|_| false);
+        side_chat_registry.refresh_side_chat(&main_registry);
+        assert!(!allowed(&side_chat_registry));
+        main_registry.set_session_skill_filter(|_| true);
+        main_registry.set_session_skill_allowlist(Some(Vec::new()));
+        side_chat_registry.refresh_side_chat(&main_registry);
+        assert!(!allowed(&side_chat_registry));
 
         assert!(side_chat_registry.resolve(&"plain-skill".into()).is_some());
         assert!(side_chat_registry

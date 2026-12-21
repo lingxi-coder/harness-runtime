@@ -112,20 +112,34 @@ impl SideChatFactory for DesktopSideChatFactory {
         ctx.computer_control = None;
         ctx.hosted_search = Some(adapter.clone());
         ctx.mcp_token_counter = None;
-        let mut commands = CommandRegistry::new();
-        commands.set_side_chat(true);
-        // Copy descriptors only: host-bound handlers, Mods and loaders are not inherited.
-        for command in self.commands.read().await.list_all() {
-            if commands.execution_allowed(command) {
-                commands.register_command(command.clone());
-            }
-        }
-        let commands = Arc::new(RwLock::new(commands));
+        let commands = Arc::new(RwLock::new(CommandRegistry::new()));
+        // Reuse the dispatcher's snapshot seam for the listing and the Skill
+        // tool as well. Never hold a parent session alive through a child.
+        let refresh: command_api::CommandSnapshotProvider = {
+            let parent = Arc::downgrade(&self.commands);
+            let child = Arc::downgrade(&commands);
+            Arc::new(move || {
+                let parent = parent.upgrade();
+                let child = child.upgrade();
+                Box::pin(async move {
+                    if let Some(child) = child {
+                        if let Some(parent) = parent {
+                            let source = parent.read().await;
+                            child.write().await.refresh_side_chat(&source);
+                        } else {
+                            *child.write().await = CommandRegistry::new();
+                        }
+                    }
+                })
+            })
+        };
+        refresh().await;
         let skill_loader = Arc::new(
             super::skill_loader::CommandRegistrySkillLoader::with_session_id(
                 commands.clone(),
                 id.to_string(),
-            ),
+            )
+            .with_command_snapshot_provider(refresh.clone()),
         );
         let question_broker = Arc::new(AskUserQuestionBroker::new(sink.clone()));
         let (question_tx, question_rx) = tokio::sync::mpsc::channel(8);
@@ -190,6 +204,7 @@ impl SideChatFactory for DesktopSideChatFactory {
             commands.clone(),
             ctx.read_file_state.clone(),
             snapshot.cwd.clone(),
+            Some(refresh.clone()),
         );
         let orch = ConversationOrchestrator::into_shared(
             ConversationOrchestrator::new_side_chat(
@@ -237,6 +252,7 @@ impl SideChatFactory for DesktopSideChatFactory {
         }
         let dispatcher = Arc::new(
             RegistrySlashDispatcher::new(commands)
+                .with_command_snapshot_provider(refresh)
                 .with_shell_expansion(tool_skill::prompt_shell::build_prompt_shell_provider(&ctx)),
         );
         Ok(SideChatSession {

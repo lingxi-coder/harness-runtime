@@ -78,6 +78,7 @@ pub fn skill_listing(
     commands: Arc<RwLock<CommandRegistry>>,
     read_state: tool_api::read_file_state::ReadFileStateMap,
     cwd: PathBuf,
+    refresh: Option<command_api::CommandSnapshotProvider>,
 ) -> Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> {
     let conditional = Arc::new(std::sync::Mutex::new(skill::ConditionalSkills::new()));
     Arc::new(
@@ -86,7 +87,11 @@ pub fn skill_listing(
             let read_state = read_state.clone();
             let conditional = conditional.clone();
             let cwd = cwd.clone();
+            let refresh = refresh.clone();
             async move {
+                if let Some(refresh) = refresh {
+                    refresh().await;
+                }
                 let registry = commands.read().await;
                 let full_catalog = registry
                     .native_source_ordered_commands()

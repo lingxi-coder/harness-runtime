@@ -165,6 +165,7 @@ impl SideChatFactory for MobileSideChatFactory {
             commands.clone(),
             ctx.read_file_state.clone(),
             snapshot.cwd.clone(),
+            None,
         );
         let orch = ConversationOrchestrator::into_shared(
             ConversationOrchestrator::new_side_chat(

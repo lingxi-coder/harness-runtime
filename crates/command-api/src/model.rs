@@ -59,6 +59,11 @@ pub type BundledPromptAvailabilityProvider =
 
 /// A context-aware dynamic bundled skill prompt.
 pub trait BundledPromptFn: Send + Sync {
+    /// Local source of a file-backed dynamic command, for stable catalog identity.
+    fn source_path(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Treat generated instructions and user text as literal content instead
     /// of executing embedded shell markup. Existing executable prompts retain
     /// their behavior unless their builder opts out.

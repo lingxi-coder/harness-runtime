@@ -24,6 +24,22 @@ use tokio::sync::RwLock;
 use tool_api::tool_trait::ToolError;
 use tool_skill::skill::{SkillCommandType, SkillDescriptor, SkillLoader};
 
+/// Whether the Skill tool can interpret this command type. Mode, session
+/// selection and disable-model-invocation are separate runtime gates.
+#[must_use]
+pub fn skill_tool_supports(cmd: &SlashCommand) -> bool {
+    command_type(cmd) == SkillCommandType::Prompt
+}
+
+fn command_type(cmd: &SlashCommand) -> SkillCommandType {
+    match cmd.kind {
+        SlashCommandKind::Builtin { .. } | SlashCommandKind::Mcp { .. } => SkillCommandType::Other,
+        SlashCommandKind::Markdown { .. }
+        | SlashCommandKind::Plugin { .. }
+        | SlashCommandKind::Bundled { .. } => SkillCommandType::Prompt,
+    }
+}
+
 /// Project a registered [`SlashCommand`] onto the [`SkillDescriptor`] subset the
 /// `Skill` tool surfaces. `session_id` is the engine's per-session id, stamped on
 /// every descriptor so the `Skill` tool can substitute `${LINGXI_SESSION_ID}` in
@@ -47,7 +63,7 @@ fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescripto
             description: cmd.description.clone(),
             body: prompt_template.clone(),
             disable_model_invocation: cmd.disable_model_invocation,
-            command_type: SkillCommandType::Prompt,
+            command_type: command_type(cmd),
             model: frontmatter.model.clone(),
             effort: frontmatter.effort.clone(),
             allowed_tools: frontmatter.allowed_tools.clone().unwrap_or_default(),
@@ -73,7 +89,7 @@ fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescripto
             name: cmd.name.clone(),
             description: cmd.description.clone(),
             disable_model_invocation: cmd.disable_model_invocation,
-            command_type: SkillCommandType::Other,
+            command_type: command_type(cmd),
             session_id,
             ..SkillDescriptor::default()
         },
@@ -90,7 +106,7 @@ fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescripto
             description: cmd.description.clone(),
             body: "".into(),
             disable_model_invocation: cmd.disable_model_invocation,
-            command_type: SkillCommandType::Prompt,
+            command_type: command_type(cmd),
             model: frontmatter.model.clone(),
             effort: frontmatter.effort.clone(),
             allowed_tools: frontmatter.allowed_tools.clone().unwrap_or_default(),
@@ -115,7 +131,7 @@ fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescripto
             name: cmd.name.clone(),
             description: cmd.description.clone(),
             disable_model_invocation: cmd.disable_model_invocation,
-            command_type: SkillCommandType::Other,
+            command_type: command_type(cmd),
             skip_shell_expansion: true,
             // MCP skills have no `baseDir` (TS), so `${LINGXI_SKILL_DIR}` is left
             // as-is; `${LINGXI_SESSION_ID}` is still substituted (TS step 3 runs

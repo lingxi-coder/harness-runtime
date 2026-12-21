@@ -195,6 +195,8 @@ impl WorkflowCatalogSource {
 /// the runtime slash-command catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowSlashDescriptor {
+    /// Disk provenance only. Execution always uses the captured script below.
+    pub source_path: Option<PathBuf>,
     /// Exact UTF-16 workflow name selected from the validated catalog.
     pub name: Utf16JsonProjection,
     /// Exact UTF-16 description exposed by Native's workflow factory.
@@ -373,7 +375,9 @@ fn workflow_descriptor_from_path(
         return None;
     }
     let script = String::from_utf8_lossy(&bytes).into_owned();
-    workflow_descriptor_from_script(&script, source, None, false)
+    let mut descriptor = workflow_descriptor_from_script(&script, source, None, false)?;
+    descriptor.source_path = Some(path.to_owned());
+    Some(descriptor)
 }
 
 fn workflow_descriptor_from_script(
@@ -384,6 +388,7 @@ fn workflow_descriptor_from_script(
 ) -> Option<WorkflowSlashDescriptor> {
     let meta = workflow::extract_workflow_meta(script)?;
     Some(WorkflowSlashDescriptor {
+        source_path: None,
         name: meta.name,
         description: meta.description,
         when_to_use: meta.when_to_use,

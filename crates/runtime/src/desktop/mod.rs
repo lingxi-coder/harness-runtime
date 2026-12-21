@@ -76,7 +76,10 @@ mod sandbox_runner;
 pub mod session_agents;
 pub mod session_state;
 pub mod settings_watch;
+mod skill_catalog;
 mod skill_loader;
+pub use skill_catalog::{desktop_reserved_commands, desktop_skill_preview};
+pub use skill_loader::skill_tool_supports;
 
 /// Mode gate shared by Desktop registration and hosts presenting a skill
 /// template for a different conversation mode. Other gates stay with the
@@ -1996,6 +1999,73 @@ pub(super) fn resolve_workflow_session_enabled_from_effective(
     (enabled, managed)
 }
 
+fn base_command_registry(native_defaults: bool) -> CommandRegistry {
+    let mut reg = CommandRegistry::new();
+    register_all_builtin_commands(&mut reg);
+    // Bundled programmatic skills (`/loop`), port of `registerBundledSkills`.
+    // Gated on the same cron kill-switch the scheduler uses
+    // (`isKairosCronEnabled` ↔ `cron_scheduler_enabled(CLAUDE_CODE_DISABLE_CRON)`,
+    // loop.ts:83). Registered AFTER builtins; `/loop` is not a builtin name so no
+    // shadow conflict.
+    let cron_enabled =
+        cron_scheduler_enabled(std::env::var("CLAUDE_CODE_DISABLE_CRON").ok().as_deref());
+    command_api::builtins::bundled::register_for_host(&mut reg, cron_enabled, native_defaults);
+    reg
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn register_disk_commands(
+    reg: &mut CommandRegistry,
+    cwd: &std::path::Path,
+    lingxi_home: &std::path::Path,
+    managed_dir: &std::path::Path,
+    home: &std::path::Path,
+    gates: CustomizationGates,
+    strict_plugin_only_skills: bool,
+    additional_command_dirs: &[std::path::PathBuf],
+    additional_skill_dirs: &[std::path::PathBuf],
+) -> (usize, usize) {
+    let (registered, registered_skills) = if gates.bare {
+        (
+            0,
+            command_api::builtins::load_and_register_additional_skill_commands(
+                reg,
+                cwd,
+                additional_skill_dirs,
+            )
+            .await,
+        )
+    } else if strict_plugin_only_skills {
+        (
+            command_api::builtins::load_and_register_managed_custom_commands(reg, managed_dir)
+                .await,
+            command_api::builtins::load_and_register_managed_skill_commands(reg, managed_dir).await,
+        )
+    } else {
+        (
+            command_api::builtins::load_and_register_custom_commands_with_roots(
+                reg,
+                cwd,
+                lingxi_home,
+                managed_dir,
+                home,
+                additional_command_dirs,
+            )
+            .await,
+            command_api::builtins::load_and_register_skill_commands_with_roots(
+                reg,
+                cwd,
+                lingxi_home,
+                Some(managed_dir),
+                home,
+                additional_skill_dirs,
+            )
+            .await,
+        )
+    };
+    (registered, registered_skills)
+}
+
 /// Assemble the desktop slash-command registry.
 ///
 /// Mirrors the boot sequence the CLI used inline before P6:
@@ -2026,16 +2096,7 @@ async fn desktop_command_registry(
     workflow_command_snapshot: Arc<crate::workflow_catalog::WorkflowCommandSnapshot>,
     tools: Arc<ToolRegistry>,
 ) -> Result<CommandRegistry, lingxi_core::settings::SettingsError> {
-    let mut reg = CommandRegistry::new();
-    register_all_builtin_commands(&mut reg);
-    // Bundled programmatic skills (`/loop`), port of `registerBundledSkills`.
-    // Gated on the same cron kill-switch the scheduler uses
-    // (`isKairosCronEnabled` ↔ `cron_scheduler_enabled(CLAUDE_CODE_DISABLE_CRON)`,
-    // loop.ts:83). Registered AFTER builtins; `/loop` is not a builtin name so no
-    // shadow conflict.
-    let cron_enabled =
-        cron_scheduler_enabled(std::env::var("CLAUDE_CODE_DISABLE_CRON").ok().as_deref());
-    command_api::builtins::bundled::register_for_host(&mut reg, cron_enabled, native_defaults);
+    let mut reg = base_command_registry(native_defaults);
     register_core_batch_1(&mut reg, handle.clone());
     register_core_batch_2(&mut reg, handle.clone());
     register_core_batch_4(&mut reg, handle.clone());
@@ -2117,48 +2178,18 @@ async fn desktop_command_registry(
     {
         return Ok(reg);
     }
-    let (registered, registered_skills) = if gates.bare {
-        (
-            0,
-            command_api::builtins::load_and_register_additional_skill_commands(
-                &mut reg,
-                cwd,
-                &additional_skill_dirs,
-            )
-            .await,
-        )
-    } else if strict_plugin_only_skills {
-        (
-            command_api::builtins::load_and_register_managed_custom_commands(
-                &mut reg,
-                &managed_dir,
-            )
-            .await,
-            command_api::builtins::load_and_register_managed_skill_commands(&mut reg, &managed_dir)
-                .await,
-        )
-    } else {
-        (
-            command_api::builtins::load_and_register_custom_commands_with_roots(
-                &mut reg,
-                cwd,
-                lingxi_home,
-                &managed_dir,
-                &home,
-                &additional_command_dirs,
-            )
-            .await,
-            command_api::builtins::load_and_register_skill_commands_with_roots(
-                &mut reg,
-                cwd,
-                lingxi_home,
-                Some(&managed_dir),
-                &home,
-                &additional_skill_dirs,
-            )
-            .await,
-        )
-    };
+    let (registered, registered_skills) = register_disk_commands(
+        &mut reg,
+        cwd,
+        lingxi_home,
+        &managed_dir,
+        &home,
+        gates,
+        strict_plugin_only_skills,
+        &additional_command_dirs,
+        &additional_skill_dirs,
+    )
+    .await;
     reg.register_builtin_handler(Arc::new(
         command_api::builtins::SkillsHandler::with_all_roots(
             cwd.to_path_buf(),
