@@ -54,6 +54,15 @@ pub trait SkillLoader: Send + Sync {
     async fn preload_is_current(&self, _origin: Option<&Utf16JsonProjection>) -> bool {
         true
     }
+    /// Validate retained child instructions on restore and on in-process wake.
+    async fn refresh_saved_skill(
+        &self,
+        origin: Option<&Utf16JsonProjection>,
+        _content: &mut [ContentBlock],
+    ) -> bool {
+        self.preload_is_current(origin).await
+    }
+
     /// Resolve `skill_name` (claude `resolveSkillName`: exact match, then the
     /// agent's plugin prefix `pluginName:skill`, then a `:skill` suffix match —
     /// the concrete impl owns this strategy), load its prompt content, and return

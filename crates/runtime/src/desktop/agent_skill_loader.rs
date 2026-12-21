@@ -29,7 +29,7 @@ fn projection_from_units(units: Vec<u16>) -> Utf16JsonProjection {
         .expect("preloaded prompt is a root string")
 }
 
-fn replace_prompt_text(
+pub(super) fn replace_prompt_text(
     source: &Utf16JsonProjection,
     needle: &str,
     replacement: &str,
@@ -306,18 +306,79 @@ impl AgentSkillLoader {
 #[async_trait::async_trait]
 impl SkillLoader for AgentSkillLoader {
     async fn preload_is_current(&self, origin: Option<&Utf16JsonProjection>) -> bool {
+        self.refresh_saved_skill(origin, &mut []).await
+    }
+
+    async fn refresh_saved_skill(
+        &self,
+        origin: Option<&Utf16JsonProjection>,
+        content: &mut [ContentBlock],
+    ) -> bool {
         // Legacy preloads lack provenance. Never rerun expansion on restore.
         let Some(origin) = origin else { return false };
-        let Ok(name) = origin.subprojection("/name") else {
+        let invoked = origin.string_at("/type") == Some("skill_activation");
+        let Ok(name) = origin.subprojection(if invoked { "/skill_name" } else { "/name" }) else {
             return false;
         };
+        let path = std::path::Path::new(
+            origin
+                .string_at(if invoked { "/skill_path" } else { "/path" })
+                .unwrap_or_default(),
+        );
         if let Some(refresh) = &self.command_snapshot_provider {
             refresh().await;
         }
         let commands = self.registry.read().await;
-        commands.resolve(&name).is_some_and(|cmd| {
-            commands.session_skill_allowed(cmd) && Self::preload_origin(cmd) == *origin
-        })
+        let Some(saved) = super::skill_catalog::saved_command(&commands, &name, path) else {
+            return false;
+        };
+        let cmd = saved.command;
+        if !cmd.is_enabled || !commands.session_skill_allowed(cmd) {
+            return false;
+        }
+        if invoked {
+            if let Some(digest) = saved.digest() {
+                if origin
+                    .string_at("/skill_definition_sha256")
+                    .and_then(lingxi_core::host::invoked_skills::parse_definition_digest)
+                    != Some(digest)
+                {
+                    return false;
+                }
+            }
+        } else {
+            let expected = Utf16JsonProjection::from_serde_value(&serde_json::json!({
+                "type": "agent_skill_preload",
+                "name": name.string_at(""),
+                "source": format!("{:?}", cmd.source),
+                "path": origin.string_at("/path"),
+                "definition": saved.digest(),
+            }))
+            .expect("skill identity");
+            if expected != *origin {
+                return false;
+            }
+        }
+        if let Some((old, new)) = saved.moved {
+            for block in content {
+                match block {
+                    ContentBlock::Text { text, .. } => *text = text.replace(&old, &new),
+                    ContentBlock::TextJsUtf16 {
+                        text,
+                        utf16_code_units,
+                        ..
+                    } => {
+                        let source = projection_from_units(utf16_code_units.clone());
+                        *utf16_code_units = replace_prompt_text(&source, &old, &new)
+                            .string_units("")
+                            .expect("text");
+                        *text = String::from_utf16_lossy(utf16_code_units);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        true
     }
 
     async fn resolve_and_load(
@@ -408,6 +469,26 @@ mod tests {
             .register_command(md("notes", "replacement"));
         assert!(!loader.preload_is_current(origin).await);
         assert!(!loader.preload_is_current(None).await);
+    }
+
+    #[tokio::test]
+    async fn resumed_agent_skill_tool_rows_use_the_live_definition_and_policy() {
+        let mut reg = CommandRegistry::new();
+        reg.register_command(md("notes", "original"));
+        let reg = Arc::new(RwLock::new(reg));
+        let loader = AgentSkillLoader::new(reg.clone(), None);
+        let origin = lingxi_core::host::invoked_skills::skill_activation_origin_with_definition(
+            0,
+            &"notes".into(),
+            std::path::Path::new(""),
+            &"original".into(),
+        );
+        assert!(loader.refresh_saved_skill(Some(&origin), &mut []).await);
+        reg.write().await.set_session_skill_filter(|_| false);
+        assert!(!loader.refresh_saved_skill(Some(&origin), &mut []).await);
+        reg.write().await.set_session_skill_filter(|_| true);
+        reg.write().await.register_command(md("notes", "new"));
+        assert!(!loader.refresh_saved_skill(Some(&origin), &mut []).await);
     }
 
     #[tokio::test]

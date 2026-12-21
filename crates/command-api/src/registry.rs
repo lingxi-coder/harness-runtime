@@ -40,6 +40,7 @@ pub struct CommandRegistry {
     side_chat: bool,
     session_skill_allowlist: Option<Vec<String>>,
     session_skill_filter: Option<SessionSkillFilter>,
+    palette_filter: Option<Arc<dyn Fn() -> SessionSkillFilter + Send + Sync>>,
     /// Exact plugin display-name units -> (owner id, storage identity, native provider).
     plugin_describe_providers: HashMap<Vec<u16>, (PluginId, String, Utf16JsonProjection)>,
     managed_mcp_servers: HashSet<Vec<u16>>,
@@ -95,6 +96,7 @@ impl CommandRegistry {
             side_chat: false,
             session_skill_allowlist: None,
             session_skill_filter: None,
+            palette_filter: None,
             plugin_describe_providers: HashMap::new(),
             managed_mcp_servers: HashSet::new(),
             mod_commands: HashMap::new(),
@@ -164,6 +166,7 @@ impl CommandRegistry {
         child
             .session_skill_allowlist
             .clone_from(&parent.session_skill_allowlist);
+        child.palette_filter.clone_from(&parent.palette_filter);
         child
             .session_skill_filter
             .clone_from(&parent.session_skill_filter);
@@ -1137,6 +1140,15 @@ impl CommandRegistry {
         })
     }
 
+    /// Read the host's current presentation settings once per palette, including side chats.
+    pub fn set_palette_filter(
+        &mut self,
+        load: impl Fn() -> SessionSkillFilter + Send + Sync + 'static,
+    ) {
+        self.palette_filter = Some(Arc::new(load));
+        self.invalidate_snapshot();
+    }
+
     /// Commands exposed through the user-facing slash palette. This is a
     /// distinct projection from [`Self::model_invocable_commands`]: it keeps
     /// manual-only commands, excludes env-disabled builtins and
@@ -1144,8 +1156,10 @@ impl CommandRegistry {
     /// still match them on exact input.
     #[must_use]
     pub fn palette_commands(&self) -> Vec<SlashCommand> {
+        let filter = self.palette_filter.as_ref().map(|load| load());
         self.registration_ordered_commands()
             .into_iter()
+            .filter(|cmd| filter.as_ref().is_none_or(|allows| allows(cmd)))
             .filter(|command| native_factory_enabled(command))
             .filter(|command| command.user_invocable != Some(false))
             .filter(|command| self.execution_allowed(command))
@@ -1269,7 +1283,7 @@ impl CommandRegistry {
     /// files disappear from the live registry instead of surviving forever as
     /// stale entries.
     pub fn unregister_loaded_from(&mut self, loaded_from: &str) -> usize {
-        let names: Vec<Vec<u16>> = self
+        let names: HashSet<Vec<u16>> = self
             .commands
             .iter()
             .filter(|(name, command)| {
@@ -1278,10 +1292,12 @@ impl CommandRegistry {
             })
             .map(|(name, _)| name.clone())
             .collect();
-        for name in &names {
-            self.remove_command(name);
+        if !names.is_empty() {
+            self.invalidate_snapshot();
+            self.commands.retain(|name, _| !names.contains(name));
+            self.registration_order.retain(|name| !names.contains(name));
+            self.aliases.retain(|_, target| !names.contains(target));
         }
-        self.aliases.retain(|_, target| !names.contains(target));
         names.len()
     }
 

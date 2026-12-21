@@ -187,6 +187,17 @@ pub type ExpansionHookContextProvider = Arc<
         + Sync,
 >;
 
+/// Dispatch a directory or plugin skill after normal slash expansion and hooks.
+pub type ForkSkillLauncher = Arc<
+    dyn Fn(
+            crate::model::SlashCommand,
+            Ujp,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Ujp, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Launches a fork-context bundled command without growing the foreground
 /// conversation. The composition root supplies the actual subagent runtime.
 pub type BackgroundPromptLauncher = Arc<
@@ -352,6 +363,7 @@ pub struct RegistrySlashDispatcher {
     /// Host-owned background launcher for bundled commands declaring
     /// `context: fork`. `None` fails closed instead of executing inline.
     background_prompt_launcher: Option<BackgroundPromptLauncher>,
+    fork_skill_launcher: Option<ForkSkillLauncher>,
     /// Live `prompts/get` bridge. Kept host-owned so `command-api` does not
     /// depend on the concrete MCP registry crate.
     mcp_prompt_resolver: Option<McpPromptResolver>,
@@ -457,6 +469,7 @@ impl RegistrySlashDispatcher {
             shell_expansion: None,
             skill_usage_session: None,
             background_prompt_launcher: None,
+            fork_skill_launcher: None,
             mcp_prompt_resolver: None,
             skill_invocation_observer: None,
             skill_prompt_transformer: None,
@@ -555,6 +568,12 @@ impl RegistrySlashDispatcher {
         session: crate::skill_usage::SkillUsageSession,
     ) -> Self {
         self.skill_usage_session = Some(session);
+        self
+    }
+
+    /// Run file-backed fork skills with the same executor as the Skill tool.
+    pub fn with_fork_skill_launcher(mut self, launcher: ForkSkillLauncher) -> Self {
+        self.fork_skill_launcher = Some(launcher);
         self
     }
 
@@ -743,6 +762,7 @@ impl RegistrySlashDispatcher {
             shell_expansion: self.shell_expansion.clone(),
             skill_usage_session: self.skill_usage_session.clone(),
             background_prompt_launcher: self.background_prompt_launcher.clone(),
+            fork_skill_launcher: self.fork_skill_launcher.clone(),
             mcp_prompt_resolver: self.mcp_prompt_resolver.clone(),
             skill_invocation_observer: self.skill_invocation_observer.clone(),
             skill_prompt_transformer: self.skill_prompt_transformer.clone(),
@@ -1382,6 +1402,17 @@ impl RegistrySlashDispatcher {
                         Err(display) => return SlashDispatchResult::Handled { display },
                     };
                     self.observe_skill_invocation(&command.name).await;
+                    if matches!(&command.kind, SlashCommandKind::Markdown { frontmatter, .. }
+                        | SlashCommandKind::Plugin { frontmatter, .. } if frontmatter.context.as_deref() == Some("fork"))
+                    {
+                        let display = match &self.fork_skill_launcher {
+                            Some(launch) => launch(command, content).await.unwrap_or_else(|e| {
+                                format!("Could not launch forked skill: {e}").into()
+                            }),
+                            None => "Forked skills are unavailable in this conversation.".into(),
+                        };
+                        return SlashDispatchResult::Handled { display };
+                    }
                     if let Some(aggregate) = prompt_expansion {
                         let (command_row, body_row) = if command.skill_root.is_some() {
                             match native_skill_turn_projections(

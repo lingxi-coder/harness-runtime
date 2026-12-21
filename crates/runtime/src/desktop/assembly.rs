@@ -5705,7 +5705,7 @@ pub async fn build_with_credential_stack(
             }
         })
     });
-    let skill_loader: Arc<dyn tool_skill::skill::SkillLoader> = Arc::new(
+    let skill_loader = Arc::new(
         skill_loader::CommandRegistrySkillLoader::with_session_id(
             shared_command_registry.clone(),
             skill_session_id.clone(),
@@ -5989,7 +5989,7 @@ pub async fn build_with_credential_stack(
         advertise_ask_user_question,
         computer_access_resolver,
         Some(cron_auth),
-        Some(skill_loader),
+        Some(skill_loader.clone()),
         cwd_changed_firer,
         Some(side_query_client.clone()),
         // (P2-08) The SAME shared live-cwd cell the `CwdChanged` firer and the
@@ -6916,6 +6916,8 @@ pub async fn build_with_credential_stack(
                 let provider: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> =
                     if cfg.session_skill_search {
                         let live = Arc::new(super::skill_catalog::SessionCandidates::new(provider, &shared_command_registry));
+                        let listing: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> = live.clone();
+                        skill_loader.bind_listing(&listing);
                         session_search_listing = Some(live.clone());
                         live
                     } else { provider };
@@ -7678,6 +7680,13 @@ pub async fn build_with_credential_stack(
     if let Some(filter) = cfg.session_skill_filter.clone() {
         reg.set_session_skill_filter(move |command| filter(command));
     }
+    let palette_settings = command_visibility_settings_loader.clone();
+    reg.set_palette_filter(move || {
+        let snapshot = palette_settings()
+            .ok()
+            .map(|settings| super::CommandVisibilitySnapshot { settings });
+        Arc::new(move |command| snapshot.as_ref().is_none_or(|s| !s.command_is_off(command)))
+    });
     *shared_command_registry.write().await = reg;
     shared_command_registry
         .write()
@@ -8186,6 +8195,8 @@ pub async fn build_with_credential_stack(
     }
     let expansion_ctx_orch = orch.clone();
     let background_command_orch = orch.clone();
+    let fork_command_orch = Arc::downgrade(&orch);
+    let fork_context = mcp_tool_ctx.clone();
     let mcp_prompt_registry = mcp_registry.clone();
     let prompt_paths_orch = orch.clone();
     let bundled_prompt_model_orch = orch.clone();
@@ -8237,6 +8248,16 @@ pub async fn build_with_credential_stack(
                     .get_prompt(connection_id, &prompt_name, arguments)
                     .await
                     .map_err(|error| error.to_string())
+            })
+        }))
+        .with_fork_skill_launcher(Arc::new(move |command, prompt| {
+            let orch = fork_command_orch.upgrade();
+            let tool = tool_skill::SkillTool::new(fork_context.clone());
+            Box::pin(async move {
+                let orch = orch.ok_or_else(|| "Session closed".to_string())?;
+                let context = orch.slash_fork_context().await;
+                let descriptor = skill_loader::to_descriptor(&command, None);
+                tool.launch_slash_fork(&context, &descriptor, &prompt).await
             })
         }))
         .with_background_prompt_launcher(Arc::new(move |prompt| {

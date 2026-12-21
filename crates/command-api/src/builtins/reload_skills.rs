@@ -283,16 +283,57 @@ impl BuiltinCommandHandler for ReloadSkillsHandler {
             };
         };
 
-        // `r = await ZR(n)`, `o = new Set(r.map(name))` — snapshot before reload.
-        let before = {
-            let reg = registry.read().await;
-            skill_loaded_names(&reg)
-        };
-
-        // `GI(); Bj();` — invalidate the live skill partition, then re-walk
-        // disk and repopulate it.
-        {
+        // Load disk files without holding up live listing and tool readers.
+        // If another reload published while scanning, re-read against its roots.
+        use crate::{builtins::custom_commands, markdown_loader as disk};
+        let before = loop {
+            let revision = registry.read().await.snapshot_revision();
+            let roots = &self.roots;
+            let mut legacy = Vec::new();
+            let mut skills = Vec::new();
+            if !self.safe_mode {
+                if self.managed_only {
+                    if let Some(dir) = roots
+                        .managed_dir
+                        .as_deref()
+                        .filter(|_| !self.additional_skills_only)
+                    {
+                        if self.reload_legacy_commands {
+                            legacy = disk::load_managed_command_markdown_files(dir).await;
+                        }
+                        skills = disk::load_managed_skill_markdown_files(dir).await;
+                    }
+                } else if self.additional_skills_only {
+                    skills =
+                        disk::load_additional_skill_markdown_files(&roots.additional_skill_dirs)
+                            .await;
+                } else {
+                    if self.reload_legacy_commands {
+                        let empty = roots.lingxi_home.join("__lingxi_no_managed_settings__");
+                        legacy = disk::load_command_markdown_files_with_roots(
+                            &roots.cwd,
+                            &roots.lingxi_home,
+                            roots.managed_dir.as_deref().unwrap_or(&empty),
+                            &roots.home,
+                            &roots.additional_command_dirs,
+                        )
+                        .await;
+                    }
+                    skills = disk::load_skill_markdown_files_with_roots(
+                        &roots.cwd,
+                        &roots.lingxi_home,
+                        roots.managed_dir.as_deref(),
+                        &roots.home,
+                        &roots.additional_skill_dirs,
+                    )
+                    .await;
+                }
+            }
             let mut reg = registry.write().await;
+            if !revision.ptr_eq(&reg.snapshot_revision()) {
+                continue;
+            }
+            let before = skill_loaded_names(&reg);
             // Also invalidate negative nested-directory lookups on an empty reload.
             reg.invalidate_snapshot();
             // Match cold-start precedence. The finalizer republishes workflows
@@ -304,62 +345,17 @@ impl BuiltinCommandHandler for ReloadSkillsHandler {
             if self.reload_legacy_commands {
                 reg.unregister_loaded_from("commands_DEPRECATED");
             }
-            if self.managed_only && !self.safe_mode {
-                if let Some(managed) = self
-                    .roots
-                    .managed_dir
-                    .as_deref()
-                    .filter(|_| !self.additional_skills_only)
-                {
-                    if self.reload_legacy_commands {
-                        crate::builtins::load_and_register_managed_custom_commands(
-                            &mut reg, managed,
-                        )
-                        .await;
-                    }
-                    crate::builtins::load_and_register_managed_skill_commands(&mut reg, managed)
-                        .await;
-                }
-            } else if !self.safe_mode {
-                if self.reload_legacy_commands && !self.additional_skills_only {
-                    let no_managed = self
-                        .roots
-                        .lingxi_home
-                        .join("__lingxi_no_managed_settings__");
-                    let managed_dir = self.roots.managed_dir.as_deref().unwrap_or(&no_managed);
-                    crate::builtins::custom_commands::load_and_register_custom_commands_with_roots(
-                        &mut reg,
-                        &self.roots.cwd,
-                        &self.roots.lingxi_home,
-                        managed_dir,
-                        &self.roots.home,
-                        &self.roots.additional_command_dirs,
-                    )
-                    .await;
-                }
-                if self.additional_skills_only {
-                    crate::builtins::custom_commands::load_and_register_additional_skill_commands(
-                        &mut reg,
-                        &self.roots.cwd,
-                        &self.roots.additional_skill_dirs,
-                    )
-                    .await;
-                } else {
-                    crate::builtins::custom_commands::load_and_register_skill_commands_with_roots(
-                        &mut reg,
-                        &self.roots.cwd,
-                        &self.roots.lingxi_home,
-                        self.roots.managed_dir.as_deref(),
-                        &self.roots.home,
-                        &self.roots.additional_skill_dirs,
-                    )
-                    .await;
-                }
+            custom_commands::register_legacy_files(&mut reg, &legacy);
+            if self.managed_only {
+                custom_commands::register_managed_skills(&mut reg, &skills);
+            } else {
+                custom_commands::register_skill_files(&mut reg, &roots.cwd, &skills);
             }
             if let Some(finalizer) = &self.post_reload_finalizer {
                 finalizer(&mut reg);
             }
-        }
+            break before;
+        };
 
         // `s = await ZR(n)`, `i = new Set(s.map(name))` — snapshot after reload.
         let after = {

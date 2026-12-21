@@ -6,6 +6,95 @@ use lingxi_core::settings::{EffectiveSettings, SettingsError};
 use orchestrator::prompt::skill_listing::{preparation_snapshot, SkillListingProvider};
 use std::collections::{HashMap, HashSet};
 
+/// A temporary ZIP extraction is not a new skill definition. Only match two
+/// plugin roots when their marketplace, plugin key and package-relative file agree.
+fn archive_root(path: &Path) -> Option<&Path> {
+    let cache = path.ancestors().find(|p| {
+        p.file_name().is_some_and(|n| n == "cache")
+            && p.parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with("lingxi-plugin-session-"))
+    })?;
+    let active = path.strip_prefix(cache).ok()?.iter().nth(2)?.to_str()?;
+    if !active
+        .strip_prefix("active-")
+        .is_some_and(|key| key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    cache.parent()
+}
+
+pub(super) struct SavedCommand<'a> {
+    pub command: &'a command_api::SlashCommand,
+    pub moved: Option<(String, String)>,
+}
+
+impl SavedCommand<'_> {
+    /// Compare the new template in the original root without executing it.
+    pub fn digest(&self) -> Option<[u8; 32]> {
+        if let (
+            Some((old, new)),
+            command_api::SlashCommandKind::Plugin {
+                prompt_template, ..
+            },
+        ) = (&self.moved, &self.command.kind)
+        {
+            return Some(lingxi_core::host::invoked_skills::definition_digest(
+                &super::agent_skill_loader::replace_prompt_text(prompt_template, new, old),
+            ));
+        }
+        self.command.activation_definition_digest()
+    }
+}
+
+pub(super) fn saved_command<'a>(
+    reg: &'a CommandRegistry,
+    name: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    path: &Path,
+) -> Option<SavedCommand<'a>> {
+    if let Some(command) = reg.resolve(name) {
+        let current = command.skill_root.as_deref().unwrap_or(Path::new(""));
+        if path == current {
+            return Some(SavedCommand {
+                command,
+                moved: None,
+            });
+        }
+        if matches!(command.kind, command_api::SlashCommandKind::Plugin { .. }) {
+            let (old, new) = (archive_root(path)?, archive_root(current)?);
+            if path.strip_prefix(old).ok()? == current.strip_prefix(new).ok()? {
+                return Some(SavedCommand {
+                    command,
+                    moved: Some((old.to_str()?.into(), new.to_str()?.into())),
+                });
+            }
+        }
+    }
+    // The short name can disappear when a second package is discovered.
+    // Require one live winner with the same physical root and original name.
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let mut candidates = reg.list_all().into_iter().filter(|cmd| {
+        cmd.skill_root.as_deref() == Some(path)
+            && (cmd.unqualified_name.as_ref() == Some(name)
+                || name
+                    .string_at("")
+                    .zip(cmd.name.string_at(""))
+                    .is_some_and(|(old, current)| {
+                        old.strip_suffix(current)
+                            .is_some_and(|prefix| prefix.ends_with(':'))
+                    }))
+    });
+    let command = candidates.next()?;
+    candidates.next().is_none().then_some(SavedCommand {
+        command,
+        moved: None,
+    })
+}
+
 #[derive(Default)]
 struct DefinitionCache {
     revision: Weak<()>,
@@ -340,11 +429,17 @@ impl SkillListingProvider for SessionCandidates {
                 cache.digests.clear();
             }
         }
+        let mut winners = HashMap::new();
+        let mut invalid = HashSet::new();
         let mut permitted = |row: &active::SkillActivationMetadata| {
             let Some(registry) = guard.as_deref() else {
                 return false;
             };
-            let Some(cmd) = registry.resolve(&row.skill_name) else {
+            let Some(saved) = saved_command(registry, &row.skill_name, &row.skill_path) else {
+                return false;
+            };
+            let cmd = saved.command;
+            if !cmd.name.semantically_eq(&row.skill_name) && !registry.session_skill_allowed(cmd) {
                 return false;
             };
             let Some(key) = cmd.name.string_units("") else {
@@ -359,8 +454,27 @@ impl SkillListingProvider for SessionCandidates {
             {
                 return false;
             }
-            if cmd.skill_root.as_deref().unwrap_or(Path::new("")) != row.skill_path {
+            // A reinvocation under the new qualified name supersedes the old
+            // short-name activation even though the transcript preserves both names.
+            let winner = winners.entry(key.clone()).or_insert(row.activation_id);
+            if row.activation_id > *winner {
+                invalid.insert(*winner);
+                *winner = row.activation_id;
+            } else if row.activation_id < *winner {
                 return false;
+            }
+            if let Some((old, new)) = &saved.moved {
+                if saved.digest() != Some(row.definition_sha256) {
+                    return false;
+                }
+                active::relocate_activation(
+                    scope,
+                    row,
+                    cmd.skill_root.as_deref().expect("plugin root"),
+                    cmd.activation_definition_digest().expect("plugin template"),
+                    |body| super::agent_skill_loader::replace_prompt_text(body, old, new),
+                );
+                return true;
             }
             cache
                 .digests
@@ -368,11 +482,12 @@ impl SkillListingProvider for SessionCandidates {
                 .or_insert_with(|| cmd.activation_definition_digest())
                 .is_none_or(|digest| digest == row.definition_sha256)
         };
-        let invalid = records
+        let unavailable: Vec<_> = records
             .iter()
             .filter(|r| r.effective && !permitted(r))
             .map(|r| r.activation_id)
             .collect();
+        invalid.extend(unavailable);
         active::expire_unavailable(scope, &invalid);
     }
 }

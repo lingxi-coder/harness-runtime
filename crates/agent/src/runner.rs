@@ -4111,38 +4111,7 @@ async fn run_subagent_loop(
     // for a run that began in another process.
     let history = &mut live_hook_transcript.messages;
     if let Some(resumed) = &ctx.resumed_history {
-        for row in resumed {
-            let mut message = row.clone();
-            if let ConversationMessage::User {
-                is_meta: true,
-                origin,
-                content,
-                ..
-            } = &mut message
-            {
-                let marked = origin.as_ref().and_then(|o| o.string_at("/type"))
-                    == Some("agent_skill_preload");
-                let legacy = origin.is_none()
-                    && content.len() > 1
-                    && matches!(content.first(),
-                    Some(ContentBlock::TextJsUtf16 { text, .. } | ContentBlock::Text { text, .. })
-                        if text.starts_with("<command-message>") && text.ends_with("</command-name>\n<skill-format>true</skill-format>"));
-                if marked || legacy {
-                    let valid = match ctx.skill_loader.as_ref() {
-                        Some(loader) => loader.preload_is_current(origin.as_ref()).await,
-                        None => false,
-                    };
-                    if !valid {
-                        // Keep the message ID and transcript cursor stable.
-                        *content = vec![ContentBlock::Text {
-                            text: "The previously preloaded skill is no longer available.".into(),
-                            citations: None,
-                        }];
-                    }
-                }
-            }
-            history.push(message);
-        }
+        history.extend(resumed.iter().cloned());
         if let Some(scope) = llm_runtime::thinking_scope::current() {
             crate::transcript::restore_thinking_recovery(history, &scope);
         }
@@ -4484,7 +4453,12 @@ async fn run_subagent_loop(
     // turn-sets (matching the TS teammate's accumulated transcript). `max_turns`
     // is per-turn-set: the `_turn` counter re-zeroes each outer iteration, so
     // every injected message gets a fresh budget.
+    let mut revalidate_skills = ctx.resumed_history.is_some();
     loop {
+        if revalidate_skills {
+            refresh_agent_skills(history, ctx.skill_loader.as_deref()).await;
+        }
+        revalidate_skills = true;
         if let Some(handback) = &ctx.handback {
             let parent_mode = handback.trusted_parent_permission_mode.or_else(|| {
                 ctx.tool_invoker
@@ -8179,4 +8153,54 @@ fn local_refusal_notice(
         }
         _ => None,
     })
+}
+
+/// Check both cold transcripts and subsequent wakes without rerunning a skill.
+async fn refresh_agent_skills(
+    history: &mut [lingxi_core::types::ConversationMessage],
+    loader: Option<&dyn lingxi_core::host::skill_loader::SkillLoader>,
+) {
+    use lingxi_core::types::{ContentBlock, ConversationMessage};
+    for row in history {
+        let ConversationMessage::User {
+            is_meta,
+            origin,
+            content,
+            ..
+        } = row
+        else {
+            continue;
+        };
+        let kind = origin.as_ref().and_then(|o| o.string_at("/type"));
+        let legacy = *is_meta
+            && origin.is_none()
+            && content.len() > 1
+            && matches!(content.first(),
+                Some(ContentBlock::TextJsUtf16 { text, .. } | ContentBlock::Text { text, .. })
+                    if text.starts_with("<command-message>") && text.ends_with("</command-name>\n<skill-format>true</skill-format>"));
+        let preload = *is_meta && kind == Some("agent_skill_preload");
+        let invoked = kind == Some("skill_activation")
+            && origin
+                .as_ref()
+                .is_some_and(|o| o.string_at("/skill_path").is_some());
+        if !legacy && !preload && !invoked {
+            continue;
+        }
+        let valid = match loader {
+            Some(loader) => loader.refresh_saved_skill(origin.as_ref(), content).await,
+            None => false,
+        };
+        if !valid {
+            *content = vec![ContentBlock::Text {
+                text: if invoked {
+                    "The previously invoked skill is no longer available."
+                } else {
+                    "The previously preloaded skill is no longer available."
+                }
+                .into(),
+                citations: None,
+            }];
+            *origin = None;
+        }
+    }
 }

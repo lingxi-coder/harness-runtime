@@ -414,6 +414,26 @@ impl SkillTool {
         }
     }
 
+    /// The dispatcher already resolved and expanded the command. Never expand it
+    /// twice, or publish its instructions to the parent if the launch fails.
+    pub async fn launch_slash_fork(
+        &self,
+        ctx: &ToolUseContext,
+        desc: &SkillDescriptor,
+        prompt: &Utf16JsonProjection,
+    ) -> Result<Utf16JsonProjection, String> {
+        if !crate::fork::declares_fork(desc.context.as_deref())
+            || !crate::fork::is_forkable_skill_name(&desc.name)
+        {
+            return Err("This skill cannot run in a fork.".into());
+        }
+        self.try_fork(&self.ctx.bus, ctx, desc, &desc.name, prompt)
+            .await
+            .map_err(|error| error.to_string())?
+            .and_then(|result| result.model_content)
+            .ok_or_else(|| "No fork agent is available.".to_string())
+    }
+
     /// Attempt the `context: fork` path.
     ///
     /// `Ok(None)` means "run inline instead" — every guard except the

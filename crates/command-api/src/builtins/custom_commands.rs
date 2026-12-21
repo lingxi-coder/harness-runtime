@@ -118,13 +118,19 @@ pub async fn load_and_register_custom_commands_with_roots(
         additional_command_dirs,
     )
     .await;
+    register_legacy_files(reg, &files)
+}
 
+pub(crate) fn register_legacy_files(
+    reg: &mut CommandRegistry,
+    files: &[crate::markdown_loader::MarkdownCommandFile],
+) -> usize {
     // First-wins over the loader's `[managed, user, project]` order (see the
     // module docs): `register_command` is last-wins, so we must skip a name once
     // a higher-priority layer has already claimed it.
     let mut seen: HashSet<Vec<u16>> = HashSet::new();
     let mut registered = 0usize;
-    for file in &files {
+    for file in files {
         let command = build_markdown_command(file, file.source);
         if seen.insert(command.name.string_units("").unwrap_or_default()) {
             reg.register_command(command);
@@ -141,16 +147,7 @@ pub async fn load_and_register_managed_custom_commands(
     managed_dir: &Path,
 ) -> usize {
     let files = load_managed_command_markdown_files(managed_dir).await;
-    let mut seen = HashSet::new();
-    let mut registered = 0;
-    for file in &files {
-        let command = build_markdown_command(file, file.source);
-        if seen.insert(command.name.string_units("").unwrap_or_default()) {
-            reg.register_command(command);
-            registered += 1;
-        }
-    }
-    registered
+    register_legacy_files(reg, &files)
 }
 
 /// Discover every directory-format `.lingxi/skills/<name>/SKILL.md` command and
@@ -462,9 +459,16 @@ pub async fn load_and_register_managed_skill_commands(
     managed_dir: &Path,
 ) -> usize {
     let files = load_managed_skill_markdown_files(managed_dir).await;
+    register_managed_skills(reg, &files)
+}
+
+pub(crate) fn register_managed_skills(
+    reg: &mut CommandRegistry,
+    files: &[crate::markdown_loader::SkillMarkdownCommandFile],
+) -> usize {
     let mut seen = HashSet::new();
     let mut registered = 0;
-    for file in &files {
+    for file in files {
         let command = build_skill_command(file, file.source);
         if seen.insert(command.name.string_units("").unwrap_or_default()) {
             reg.register_command(command);

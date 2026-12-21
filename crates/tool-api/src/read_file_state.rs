@@ -201,6 +201,8 @@ pub struct ReadFileStateLru {
     /// Instruction clipping is a session fence, not an evictable read entry.
     /// Native FileStateCache keeps this Set across delete, clear and clones.
     start_only_paths: Vec<PathBuf>,
+    // Discovery hints from the child checkpoint. Never seed a Read or grant edits.
+    restored_skill_paths: Vec<PathBuf>,
     /// Monotonic clock; every `get`/`set` bumps it to stamp recency.
     clock: u64,
     /// Running sum of every entry's `size` (kept in sync with `map`).
@@ -242,6 +244,7 @@ impl ReadFileStateLru {
         Self {
             map: HashMap::new(),
             start_only_paths: Vec::new(),
+            restored_skill_paths: Vec::new(),
             clock: 0,
             total_bytes: 0,
             max_entries,
@@ -329,6 +332,7 @@ impl ReadFileStateLru {
     pub fn reset_for_session(&mut self) {
         self.map.clear();
         self.start_only_paths.clear();
+        self.restored_skill_paths.clear();
         self.total_bytes = 0;
         self.clock = 0;
     }
@@ -670,6 +674,26 @@ impl ReadFileStateLru {
     #[must_use]
     pub fn keys(&self) -> Vec<PathBuf> {
         self.ordered_paths(|_| true)
+    }
+
+    /// Bounded read witnesses used exclusively by nested and conditional skills.
+    pub fn skill_paths(&self) -> Vec<PathBuf> {
+        let mut paths = self.keys();
+        let mut seen: HashSet<_> = paths.iter().cloned().collect();
+        paths.extend(
+            self.restored_skill_paths
+                .iter()
+                .filter(|path| seen.insert((*path).clone()))
+                .cloned(),
+        );
+        paths.truncate(self.max_entries);
+        paths
+    }
+
+    /// Only the session host may restore validated discovery hints.
+    pub fn restore_skill_paths(&mut self, paths: Vec<PathBuf>) {
+        self.restored_skill_paths = paths;
+        self.restored_skill_paths.truncate(self.max_entries);
     }
 
     /// Every MODEL-VISIBLE cached path in most-recently-used →

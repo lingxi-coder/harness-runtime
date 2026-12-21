@@ -63,6 +63,31 @@ impl SideChatFactory for DesktopSideChatFactory {
         ctx.session_cwd =
             tool_api::SessionCwd::new(snapshot.cwd.clone(), self.context.trusted_dirs());
         ctx.read_file_state = tool_api::read_file_state::new_read_file_state_map();
+        if snapshot.restored && !self.sandbox.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(root) = &self.nested_root {
+                let mut valid = Vec::new();
+                if let Ok(real_root) = tokio::fs::canonicalize(root).await {
+                    for path in snapshot.skill_paths.iter().take(512) {
+                        let Ok(relative) = path.strip_prefix(root) else {
+                            continue;
+                        };
+                        if relative
+                            .components()
+                            .all(|p| matches!(p, std::path::Component::Normal(_)))
+                            && tokio::fs::canonicalize(path)
+                                .await
+                                .is_ok_and(|real| real == real_root.join(relative))
+                        {
+                            valid.push(path.clone());
+                        }
+                    }
+                }
+                ctx.read_file_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .restore_skill_paths(valid);
+            }
+        }
         ctx.worktree_session = Arc::new(std::sync::Mutex::new(None));
         ctx.fs = Arc::new(super::platform::DesktopFileSystem::new(
             snapshot.cwd.clone(),
@@ -215,7 +240,7 @@ impl SideChatFactory for DesktopSideChatFactory {
         ));
         tools.register_builtin(Arc::new(tool_skill::skill::SkillTool::with_loader(
             ctx.clone(),
-            skill_loader,
+            skill_loader.clone(),
         )));
         tools.set_session_tool_allowlist(
             &[
@@ -291,7 +316,10 @@ impl SideChatFactory for DesktopSideChatFactory {
         .with_read_state_map(ctx.read_file_state.clone())
         .with_compaction(compactor)
         .with_cache_safe_slot(cache_safe_slot)
-        .with_skill_listing(skill_listing);
+        .with_skill_listing(skill_listing.clone());
+        if self.bot_catalog {
+            skill_loader.bind_listing(&skill_listing);
+        }
         let builder = if let Some(source) = candidates {
             builder.with_skill_discovery_prefetch(Arc::new(skill::SkillDiscoveryPrefetch::new(
                 source,

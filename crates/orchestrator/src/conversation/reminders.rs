@@ -3613,8 +3613,11 @@ message with multiple tool uses so they run concurrently."
                     is_meta: false,
                     is_compact_summary: false,
                     is_visible_in_transcript_only: false,
+                    origin,
                     ..
-                } => {
+                } if origin.as_ref().and_then(|o| o.string_at("/type"))
+                    != Some("skill_activation") =>
+                {
                     let text = content
                         .iter()
                         .filter_map(|block| match block {

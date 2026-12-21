@@ -99,7 +99,7 @@ impl NestedDiscovery {
         let touched = files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys();
+            .skill_paths();
         let mut candidates = Vec::new();
         for path in touched {
             let Ok(relative) = path.strip_prefix(cwd) else {

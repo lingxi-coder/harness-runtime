@@ -44,7 +44,7 @@ fn command_type(cmd: &SlashCommand) -> SkillCommandType {
 /// `Skill` tool surfaces. `session_id` is the engine's per-session id, stamped on
 /// every descriptor so the `Skill` tool can substitute `${LINGXI_SESSION_ID}` in
 /// the body (TS `getSessionId()`).
-fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescriptor {
+pub(super) fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescriptor {
     let session_id = session_id.map(str::to_owned);
     match &cmd.kind {
         // Markdown-defined (project/user/managed) or plugin-shipped markdown
@@ -147,6 +147,9 @@ fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> SkillDescripto
 /// [`SkillLoader`] backed by the shared desktop [`CommandRegistry`].
 pub struct CommandRegistrySkillLoader {
     registry: Arc<RwLock<CommandRegistry>>,
+    bot_listing: std::sync::OnceLock<
+        std::sync::Weak<dyn orchestrator::prompt::skill_listing::SkillListingProvider>,
+    >,
     /// The engine's per-session id, stamped on every resolved descriptor so the
     /// `Skill` tool substitutes `${LINGXI_SESSION_ID}` in the body (TS
     /// `getSessionId()`). `None` keeps the token un-substituted (e.g. tests that
@@ -169,11 +172,19 @@ impl CommandRegistrySkillLoader {
     pub fn new(registry: Arc<RwLock<CommandRegistry>>) -> Self {
         Self {
             registry,
+            bot_listing: std::sync::OnceLock::new(),
             session_id: None,
             skill_usage_session: None,
             invocation_observer: None,
             command_snapshot_provider: None,
         }
+    }
+
+    pub(super) fn bind_listing(
+        &self,
+        provider: &Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider>,
+    ) {
+        let _ = self.bot_listing.set(Arc::downgrade(provider));
     }
 
     /// Wrap the shared command registry handle and stamp `session_id` on every
@@ -224,11 +235,28 @@ impl SkillLoader for CommandRegistrySkillLoader {
         if let Some(provider) = &self.command_snapshot_provider {
             provider().await;
         }
+        // Use the pre-budget snapshot, so search-only skills remain callable.
+        let listing = if let Some(provider) = self.bot_listing.get() {
+            let Some(provider) = provider.upgrade() else {
+                return Ok(None);
+            };
+            let Ok(snapshot) = provider.skill_listing_snapshot().await else {
+                return Ok(None);
+            };
+            Some(snapshot)
+        } else {
+            None
+        };
         // `resolve` follows aliases (TS `findCommand` over name + aliases).
         let reg = self.registry.read().await;
         Ok(reg
             .resolve(name)
             .filter(|cmd| reg.session_skill_allowed(cmd))
+            .filter(|cmd| {
+                listing
+                    .as_ref()
+                    .is_none_or(|s| s.entries.iter().any(|row| row.name == cmd.name))
+            })
             .map(|cmd| to_descriptor(cmd, self.session_id.as_deref())))
     }
 

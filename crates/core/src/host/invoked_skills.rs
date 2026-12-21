@@ -481,7 +481,8 @@ pub fn register_accepted_skill_message(
     true
 }
 
-fn parse_definition_digest(hex: &str) -> Option<[u8; 32]> {
+/// Parse the exact definition witness recorded by the Skill tool.
+pub fn parse_definition_digest(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 || !hex.is_ascii() {
         return None;
     }
@@ -626,6 +627,35 @@ fn register_scoped_inner(
     };
     registry.record(entry.lifecycle_event(SkillLifecycleEventKind::Activated, timestamp));
     registry.entries.insert(key, entry);
+}
+
+/// Rebind a verified archive extraction without evaluating hooks or dynamic
+/// content. Only a changed body needs a fresh attachment in the model view.
+pub fn relocate_activation(
+    scope: InvokedSkillScopeRef<'_>,
+    row: &SkillActivationMetadata,
+    path: &Path,
+    digest: [u8; 32],
+    rebind: impl FnOnce(&Utf16JsonProjection) -> Utf16JsonProjection,
+) {
+    let mut registry = lock();
+    let Some(entry) = registry
+        .entries
+        .get_mut(&registry_key(scope, &row.skill_name))
+    else {
+        return;
+    };
+    if !entry.effective || entry.activation_id != row.activation_id {
+        return;
+    }
+    let content = rebind(&entry.content);
+    if !content.semantically_eq(&entry.content) {
+        entry.message_id = None;
+        entry.content_sha256 = content_sha256(&content);
+        entry.content = content;
+    }
+    entry.skill_path = path.to_path_buf();
+    entry.definition_sha256 = digest;
 }
 
 /// Return current activation metadata for the exact scope, including retained

@@ -39,6 +39,9 @@ pub struct SideChatParentSnapshot {
     /// Parent history is context, never authority to reactivate parent skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child_skills: Option<ChildSkills>,
+    /// Child-only discovery witnesses. Never inherit parent reads or file contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_paths: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -164,6 +167,18 @@ impl ConversationOrchestrator {
             cwd: self.current_cwd(),
             memory_files: Vec::new(),
             restored: self.side_chat,
+            skill_paths: if self.side_chat {
+                self.prompt_runtime
+                    .read_state_map
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .skill_paths()
+                    .into_iter()
+                    .filter(|p| p.to_str().is_some())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             child_skills: if self.side_chat {
                 use lingxi_core::host::invoked_skills as active;
                 let id = session.session_id.to_string();

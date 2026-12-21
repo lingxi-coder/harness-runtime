@@ -4499,6 +4499,13 @@ fn main_thread_fork_effort(orch: &ConversationOrchestrator) -> Option<serde_json
         .map(serde_json::Value::String)
 }
 
+impl ConversationOrchestrator {
+    /// Preserve the live route, session and instruction scope for explicit fork commands.
+    pub async fn slash_fork_context(&self) -> ToolUseContext {
+        streaming_tool_context_base(self, Vec::new()).await
+    }
+}
+
 pub(crate) async fn streaming_tool_context_base(
     orch: &ConversationOrchestrator,
     messages: impl Into<tool_api::context::RequestHistory>,

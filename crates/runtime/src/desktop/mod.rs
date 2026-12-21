@@ -6349,7 +6349,7 @@ fn registry_skill_listing_provider_with_sources(
             let touched = read_file_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys();
+                .skill_paths();
             let root = cwd_provider();
             let reg = registry.read().await;
             let commands = reg
