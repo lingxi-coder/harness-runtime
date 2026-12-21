@@ -7132,13 +7132,33 @@ pub async fn build_with_credential_stack(
             || is_env_truthy("LINGXI_SKILL_SEARCH"));
     let orch_builder = if skill_search_on {
         let decision = cfg.decision_service.clone();
+        // The host can replace the boot allowlist with a live Bot filter
+        // after assembly. Consult the same registry used by Skill at lookup.
+        let commands = cfg
+            .session_skill_allowlist
+            .as_ref()
+            .map(|_| Arc::downgrade(&shared_command_registry));
         let source: Arc<dyn skill::SkillCandidateSource> = Arc::new(
             skill::RegistryCandidateSource::new(Arc::new(desktop_skill_registry()))
                 .with_availability(Arc::new(move |name| {
-                    name != "decision"
-                        || decision
-                            .as_ref()
-                            .is_some_and(|service| service.is_configured())
+                    if name == "decision" && !decision.as_ref().is_some_and(|s| s.is_configured()) {
+                        return false;
+                    }
+                    let Some(commands) = commands.as_ref() else {
+                        return true;
+                    };
+                    let Some(commands) = commands.upgrade() else {
+                        return false;
+                    };
+                    // This optional hint may be skipped while a reload publishes.
+                    let Ok(registry) = commands.try_read() else {
+                        return false;
+                    };
+                    registry.resolve(&name.into()).is_some_and(|cmd| {
+                        cmd.is_enabled
+                            && !cmd.disable_model_invocation
+                            && registry.session_skill_allowed(cmd)
+                    })
                 })),
         );
         orch_builder.with_skill_discovery_prefetch(Arc::new(skill::SkillDiscoveryPrefetch::new(
