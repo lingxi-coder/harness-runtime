@@ -2025,7 +2025,7 @@ async fn register_disk_commands(
     additional_command_dirs: &[std::path::PathBuf],
     additional_skill_dirs: &[std::path::PathBuf],
 ) -> (usize, usize) {
-    let (registered, registered_skills) = if gates.bare {
+    if gates.bare {
         (
             0,
             command_api::builtins::load_and_register_additional_skill_commands(
@@ -2062,8 +2062,7 @@ async fn register_disk_commands(
             )
             .await,
         )
-    };
-    (registered, registered_skills)
+    }
 }
 
 /// Assemble the desktop slash-command registry.

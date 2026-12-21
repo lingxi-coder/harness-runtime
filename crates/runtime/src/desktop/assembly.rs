@@ -7555,25 +7555,12 @@ pub async fn build_with_credential_stack(
             "Team onboarding remains unavailable because workspace or local policy is unavailable"
         );
     }
-    if cfg.inline_visualization {
-        crate::inline_visualization::register_skill(
-            &mut reg,
-            &[visualization::TOOL_NAME.to_string(), "Bash".to_string()],
-            "Bash",
-        );
-    }
-    if cfg.local_apps
-        && super::mode_allows_skill(
-            construction_mode,
-            Some(crate::local_apps::SKILL_LOADED_FROM),
-        )
-    {
-        crate::local_apps::register_skill(
-            &mut reg,
-            &[local_app::TOOL_NAME.to_string(), "Bash".to_string()],
-            Some("Bash"),
-        );
-    }
+    super::skill_catalog::register_host_skills(
+        &mut reg,
+        construction_mode,
+        cfg.inline_visualization,
+        cfg.local_apps,
+    );
     command_api::builtins::list_agents::register(
         &mut reg,
         Arc::new(super::list_agents::DesktopListAgentsProvider::new(

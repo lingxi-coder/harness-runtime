@@ -1618,6 +1618,7 @@ mod tests {
                 commands.clone(),
                 tool_api::read_file_state::new_read_file_state_map(),
                 snapshot.cwd.clone(),
+                None,
             );
             let orch = ConversationOrchestrator::into_shared(
                 ConversationOrchestrator::new_side_chat(

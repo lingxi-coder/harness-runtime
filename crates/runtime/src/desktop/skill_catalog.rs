@@ -1,6 +1,7 @@
 //! Metadata-only Desktop catalog. No orchestrator, tool execution or plugin activation.
 use super::{settings_watch, DesktopConfig};
 use command_api::CommandRegistry;
+use lingxi_core::host::session_context::ConversationMode;
 use lingxi_core::settings::{EffectiveSettings, SettingsError};
 use std::path::Path;
 use tool_workflow::WorkflowTool;
@@ -34,17 +35,37 @@ pub(super) fn apply_workflow_policy(
     }
 }
 
+pub(super) fn register_host_skills(
+    reg: &mut CommandRegistry,
+    construction_mode: ConversationMode,
+    inline_visualization: bool,
+    local_apps: bool,
+) {
+    if inline_visualization {
+        crate::inline_visualization::register_skill(
+            reg,
+            &[visualization::TOOL_NAME.to_string(), "Bash".to_string()],
+            "Bash",
+        );
+    }
+    if local_apps
+        && super::mode_allows_skill(
+            construction_mode,
+            Some(crate::local_apps::SKILL_LOADED_FROM),
+        )
+    {
+        crate::local_apps::register_skill(
+            reg,
+            &[local_app::TOOL_NAME.to_string(), "Bash".to_string()],
+            Some("Bash"),
+        );
+    }
+}
+
 fn potential_host_skills(reg: &mut CommandRegistry) {
-    crate::inline_visualization::register_skill(
-        reg,
-        &["Visualization".into(), "Bash".into()],
-        "Bash",
-    );
-    crate::local_apps::register_skill(
-        reg,
-        &[local_app::TOOL_NAME.into(), "Bash".into()],
-        Some("Bash"),
-    );
+    // The editor needs the union of both modes. It applies mode_allows_skill
+    // to this catalog before showing a mode's initial selection.
+    register_host_skills(reg, ConversationMode::Code, true, true);
     command_api::builtins::bundled::register_decision_skill(reg);
 }
 
@@ -72,10 +93,12 @@ pub async fn desktop_skill_preview(
     cwd: &Path,
 ) -> Result<CommandRegistry, SettingsError> {
     let mut reg = base_preview();
-    let mut cfg = DesktopConfig::default();
-    cfg.cwd = cwd.to_owned();
-    cfg.lingxi_home = home.to_owned();
-    cfg.setting_source_scope = (true, false);
+    let cfg = DesktopConfig {
+        cwd: cwd.to_owned(),
+        lingxi_home: home.to_owned(),
+        setting_source_scope: (true, false),
+        ..DesktopConfig::default()
+    };
     let managed = settings_watch::managed_settings_snapshot_for_config(&cfg).await;
     let settings = super::load_effective_settings_for_config(&cfg, Some(&managed))?;
     let strict = plugin::StrictPluginOnlyPolicy::from_settings_tiers(
