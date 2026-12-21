@@ -64,6 +64,8 @@ pub(crate) enum PromptListingMembership {
         generation: u64,
         before: std::collections::HashSet<Vec<u16>>,
         after: std::collections::HashSet<Vec<u16>>,
+        prior_versions: std::collections::HashMap<Vec<u16>, u64>,
+        versions: std::collections::HashMap<Vec<u16>, u64>,
     },
     Agents {
         generation: u64,

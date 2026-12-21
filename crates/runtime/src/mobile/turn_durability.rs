@@ -3388,6 +3388,7 @@ mod tests {
                     "expanded body".into(),
                     Vec::new(),
                     Some(lingxi_core::host::SlashSkillIdentity {
+                        definition_sha256: None,
                         name: "skill".into(),
                         path: "/skills/skill".into(),
                     }),
@@ -3860,6 +3861,7 @@ mod tests {
             body.clone(),
             vec![hook, later_hook],
             Some(lingxi_core::host::SlashSkillIdentity {
+                definition_sha256: None,
                 name,
                 path: "/skills/skill".into(),
             }),

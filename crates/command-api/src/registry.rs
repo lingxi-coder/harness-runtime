@@ -131,6 +131,11 @@ impl CommandRegistry {
         self.copied_from = None;
     }
 
+    /// Identity of the current command table. Any mutation retires this token.
+    pub fn snapshot_revision(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.revision)
+    }
+
     /// True when this child already mirrors the current parent command table.
     pub fn mirrors_parent(&self, parent: &Self) -> bool {
         self.copied_from
@@ -187,6 +192,16 @@ impl CommandRegistry {
         }
         if !self.side_chat {
             return true;
+        }
+        // These bundled prompts require host tools absent from a side session.
+        // User-defined prompts with the same names have their own requirements.
+        if command.source == CommandSource::Bundled
+            && matches!(
+                projection_text(&command.name),
+                Some("local-app" | "visualize" | "media" | "decision")
+            )
+        {
+            return false;
         }
         if command.native_slash_kind == Some(crate::model::NativeSlashKind::Workflow) {
             // Side Chat does not expose the `Workflow` tool, which the dynamic

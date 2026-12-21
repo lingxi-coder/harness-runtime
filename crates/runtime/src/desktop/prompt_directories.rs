@@ -71,6 +71,117 @@ impl DesktopRuntime {
 }
 
 impl DesktopRepoRootReloader {
+    pub(super) async fn append_nested_skill_dirs(&self, dirs: &mut Vec<PathBuf>) {
+        for dir in extension_directories(&self.nested_skill_roots.read().await, "skills") {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+
+    /// Add only the Skill directories along paths actually read in the primary
+    /// workspace. A filesystem grant for a sibling repository is never a source.
+    pub(super) fn with_nested_skills(
+        self: &Arc<Self>,
+        current: command_api::CommandSnapshotProvider,
+        files: tool_api::read_file_state::ReadFileStateMap,
+        enabled: bool,
+    ) -> command_api::CommandSnapshotProvider {
+        if !enabled || self.safe_mode || self.bare || self.managed_only {
+            return current;
+        }
+        let live = Arc::downgrade(self);
+        let visited = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        Arc::new(move || {
+            let live = live.clone();
+            let files = files.clone();
+            let current = current.clone();
+            let visited = visited.clone();
+            Box::pin(async move {
+                current().await;
+                let Some(live) = live.upgrade() else { return };
+                let touched = files
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .keys();
+                let mut candidates = Vec::new();
+                {
+                    let mut visited = visited
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for path in touched {
+                        let Ok(relative) = path.strip_prefix(&live.cwd) else {
+                            continue;
+                        };
+                        let mut root = live.cwd.clone();
+                        for part in relative.parent().into_iter().flat_map(Path::components) {
+                            let std::path::Component::Normal(part) = part else {
+                                break;
+                            };
+                            if part == branding::DOT_DIR || part == ".git" {
+                                break;
+                            }
+                            root.push(part);
+                            if visited.insert(root.clone()) {
+                                candidates.push(root.clone());
+                            }
+                        }
+                    }
+                }
+                if !candidates.is_empty() {
+                    live.discover_nested_skills(candidates).await;
+                }
+            })
+        })
+    }
+
+    async fn discover_nested_skills(&self, candidates: Vec<PathBuf>) {
+        let _reload = self.catalog_reload_lock.lock().await;
+        let Ok(cwd) = tokio::fs::canonicalize(&self.cwd).await else {
+            return;
+        };
+        let mut nested = self.nested_skill_roots.read().await.clone();
+        let count = nested.len();
+        for root in candidates {
+            let dir = root.join(branding::DOT_DIR).join("skills");
+            if nested.contains(&root) || !dir.is_dir() {
+                continue;
+            }
+            if tokio::fs::canonicalize(&dir)
+                .await
+                .is_ok_and(|path| path.starts_with(&cwd))
+            {
+                nested.push(root);
+            }
+        }
+        if nested.len() == count {
+            return;
+        }
+        let mut roots = self.native_skill_roots.clone();
+        roots.extend(self.registered_roots.read().await.iter().cloned());
+        roots.extend(self.prompt_roots.read().await.iter().cloned());
+        let commands = extension_directories(&roots, "commands");
+        roots.extend(nested.iter().cloned());
+        let skills = extension_directories(&roots, "skills");
+        let handler = self.live_prompt_reload_handler(self.registry.clone(), &skills, &commands);
+        let Some(parsed) = command_api::parse_slash_command(&"/reload-skills".into()) else {
+            return;
+        };
+        if matches!(handler.handle(&parsed).await, CommandResult::Done { .. }) {
+            let mut registry = self.registry.write().await;
+            registry.register_builtin_handler(Arc::new(handler));
+            registry.register_builtin_handler(Arc::new(
+                command_api::builtins::SkillsHandler::with_all_roots(
+                    self.cwd.clone(),
+                    self.lingxi_home.clone(),
+                    self.managed_dir.clone(),
+                    skills,
+                ),
+            ));
+            *self.nested_skill_roots.write().await = nested;
+        }
+    }
+
     async fn register_prompt_directory(
         &self,
         root: PathBuf,
@@ -118,7 +229,8 @@ impl DesktopRepoRootReloader {
         } else {
             None
         };
-        let skill_directories = extension_directories(&roots, "skills");
+        let mut skill_directories = extension_directories(&roots, "skills");
+        self.append_nested_skill_dirs(&mut skill_directories).await;
         let command_directories = extension_directories(&roots, "commands");
         let mut registry = self.registry.write().await;
         let replacement = if capabilities.skills {
@@ -149,7 +261,8 @@ impl DesktopRepoRootReloader {
                     self.managed_dir.clone(),
                     skill_directories,
                 )
-                .with_additional_skills_only(self.bare),
+                .with_additional_skills_only(self.bare)
+                .with_managed_only(self.managed_only),
             ));
             Some(replacement)
         } else {
@@ -208,6 +321,7 @@ impl DesktopRepoRootReloader {
         )
         .with_additional_command_dirs(commands.to_vec())
         .with_additional_skills_only(self.bare)
+        .with_managed_only(self.managed_only)
     }
 
     pub(super) fn live_prompt_reload_handler(

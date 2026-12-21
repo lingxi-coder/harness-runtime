@@ -467,7 +467,7 @@ tokio::task_local! {
     >>;
 }
 
-pub(crate) async fn scope_preparation_snapshot<T>(future: impl Future<Output = T>) -> T {
+pub async fn scope_preparation_snapshot<T>(future: impl Future<Output = T>) -> T {
     PREPARATION_SNAPSHOTS
         .scope(Default::default(), future)
         .await
@@ -479,7 +479,7 @@ pub(crate) fn invalidate_preparation_snapshot() {
     let _ = PREPARATION_SNAPSHOTS.try_with(|snapshots| snapshots.borrow_mut().clear());
 }
 
-pub(crate) async fn preparation_snapshot(
+pub async fn preparation_snapshot(
     provider: &Arc<dyn SkillListingProvider>,
 ) -> Result<Arc<SkillListingSnapshot>, SettingsError> {
     let identity = Arc::as_ptr(provider) as *const () as usize;
@@ -652,7 +652,10 @@ pub(crate) fn budget_discovery(
     snapshot: &SkillListingSnapshot,
     window: Option<usize>,
     chars_per_token: usize,
-) {
+) -> Vec<skill::DiscoveredSkill> {
+    // Return the original identities of emitted hits for a possible retry.
+    let mut originals = Vec::new();
+    let mut names = std::collections::HashSet::new();
     let policy = snapshot.budget_settings;
     let mut remaining = (char_budget(window, chars_per_token, policy) as usize).saturating_sub(192);
     let max = policy.max_desc_chars.unwrap_or(DEFAULT_MAX_DESC_CHARS);
@@ -677,6 +680,10 @@ pub(crate) fn budget_discovery(
         if remaining <= prefix {
             return false;
         }
+        if !names.insert(s.name.clone()) {
+            return false;
+        }
+        let original = s.clone();
         let cap = max.min((remaining - prefix) as f64);
         s.description = if cap < 1.0 {
             "".into()
@@ -688,8 +695,10 @@ pub(crate) fn budget_discovery(
             return false;
         }
         remaining -= width;
+        originals.push(original);
         true
     });
+    originals
 }
 
 /// Reproduce Native `J2t` diagnostics and `Osr`'s line-to-token accounting.
@@ -1043,6 +1052,20 @@ fn is_budget_group_separator(unit: u16) -> bool {
         || unit == b' ' as u16
         || unit == 0x00a0
         || unit == 0x202f
+}
+
+/// Only model-visible metadata changes should re-announce an existing name.
+/// Usage scores and ranking change independently of the prompt definition.
+pub(crate) fn listing_version(entry: &SkillListingEntry) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    entry.is_name_only.hash(&mut hash);
+    if !entry.is_name_only {
+        units(&entry.display_name).hash(&mut hash);
+        units(&entry.description).hash(&mut hash);
+        entry.when_to_use.as_ref().map(units).hash(&mut hash);
+    }
+    hash.finish()
 }
 
 /// Native `Twt(cmd)`. Guidance remains part of the same source string.
@@ -1402,6 +1425,36 @@ mod tests {
             is_name_only: false,
             priority: 0.0,
         }
+    }
+
+    #[test]
+    fn discovery_retries_revalidate_original_metadata_not_truncated_text() {
+        let mut snapshot = SkillListingSnapshot {
+            entries: vec![entry("sample", "very long description", None, false)],
+            budget_settings: SkillListingBudgetSettings {
+                max_desc_chars: Some(6.0),
+                ..Default::default()
+            },
+        };
+        let mut hits = vec![skill::DiscoveredSkill {
+            name: "sample".to_owned(),
+            description: "very long description".into(),
+            short_id: None,
+        }];
+        let mut retry = budget_discovery(&mut hits, &snapshot, Some(200_000), 4);
+        assert_eq!(
+            retry[0].description.string_at(""),
+            Some("very long description")
+        );
+        assert_ne!(hits[0].description, retry[0].description);
+        let mut later = budget_discovery(&mut retry, &snapshot, Some(200_000), 4);
+        assert_eq!(hits[0].description, retry[0].description);
+        let old = listing_version(&snapshot.entries[0]);
+        snapshot.entries[0].priority += 1.0;
+        assert_eq!(listing_version(&snapshot.entries[0]), old);
+        snapshot.entries[0].description = "replacement".into();
+        assert_ne!(listing_version(&snapshot.entries[0]), old);
+        assert!(budget_discovery(&mut later, &snapshot, Some(200_000), 4).is_empty());
     }
 
     #[test]

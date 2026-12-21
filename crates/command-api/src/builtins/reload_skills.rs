@@ -97,6 +97,7 @@ pub struct ReloadSkillsHandler {
     safe_mode: bool,
     /// Native bare mode admits only skills from explicit additional roots.
     additional_skills_only: bool,
+    managed_only: bool,
     /// Host opt-in: also reload legacy `.lingxi/commands/*.md` entries
     /// inside the same locked mutation so decoy command names cannot surface
     /// between disk reload and bundled restoration.
@@ -124,6 +125,7 @@ impl ReloadSkillsHandler {
             },
             safe_mode: false,
             additional_skills_only: false,
+            managed_only: false,
             reload_legacy_commands: false,
             post_reload_finalizer: None,
         }
@@ -156,6 +158,7 @@ impl ReloadSkillsHandler {
             },
             safe_mode,
             additional_skills_only: false,
+            managed_only: false,
             reload_legacy_commands: false,
             post_reload_finalizer: None,
         }
@@ -186,6 +189,13 @@ impl ReloadSkillsHandler {
     #[must_use]
     pub fn with_additional_skills_only(mut self, additional_only: bool) -> Self {
         self.additional_skills_only = additional_only;
+        self
+    }
+
+    /// Preserve strict plugin policy on all reload paths.
+    #[must_use]
+    pub fn with_managed_only(mut self, managed_only: bool) -> Self {
+        self.managed_only = managed_only;
         self
     }
 }
@@ -287,7 +297,23 @@ impl BuiltinCommandHandler for ReloadSkillsHandler {
             if self.reload_legacy_commands {
                 reg.unregister_loaded_from("commands_DEPRECATED");
             }
-            if !self.safe_mode {
+            if self.managed_only && !self.safe_mode {
+                if let Some(managed) = self
+                    .roots
+                    .managed_dir
+                    .as_deref()
+                    .filter(|_| !self.additional_skills_only)
+                {
+                    if self.reload_legacy_commands {
+                        crate::builtins::load_and_register_managed_custom_commands(
+                            &mut reg, managed,
+                        )
+                        .await;
+                    }
+                    crate::builtins::load_and_register_managed_skill_commands(&mut reg, managed)
+                        .await;
+                }
+            } else if !self.safe_mode {
                 if self.reload_legacy_commands && !self.additional_skills_only {
                     let no_managed = self
                         .roots
@@ -505,6 +531,47 @@ mod tests {
             run(&h).await,
             "Reloaded skills: 0 skills available (no changes)"
         );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn managed_only_reload_excludes_disk_and_additional_sources() {
+        let root = tmp_root("managed-only");
+        let home = root.join("home");
+        let cwd = root.join("repo");
+        let user = home.join(branding::DOT_DIR);
+        let managed = root.join("policy");
+        let extra = root.join("extra").join(branding::DOT_DIR).join("skills");
+        write_skill(&user.join("skills"), "personal", "Personal");
+        write_skill(
+            &cwd.join(branding::DOT_DIR).join("skills"),
+            "local",
+            "Local",
+        );
+        write_skill(&extra, "additional", "Additional");
+        write_skill(
+            &managed.join(branding::DOT_DIR).join("skills"),
+            "policy",
+            "Policy",
+        );
+        let registry = Arc::new(RwLock::new(CommandRegistry::new()));
+        let h = ReloadSkillsHandler::with_all_roots(
+            registry.clone(),
+            cwd,
+            user,
+            Some(managed),
+            home,
+            vec![extra],
+            false,
+        )
+        .with_managed_only(true)
+        .with_locked_post_reload_finalizer(true, Arc::new(|_| {}));
+        run(&h).await;
+        let reg = registry.read().await;
+        assert!(reg.resolve(&"policy".into()).is_some());
+        for name in ["personal", "local", "additional"] {
+            assert!(reg.resolve(&name.into()).is_none());
+        }
         fs::remove_dir_all(root).ok();
     }
 

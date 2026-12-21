@@ -650,6 +650,7 @@ async fn skill_companion_registers_only_the_accepted_durable_body_and_cold_resto
         "ORIGINAL-X".into(),
         Vec::new(),
         Some(lingxi_core::host::SlashSkillIdentity {
+            definition_sha256: None,
             name: "review".into(),
             path: "/skills/review".into(),
         }),
@@ -781,6 +782,7 @@ async fn failed_skill_append_does_not_activate_or_publish_body() {
         "body".into(),
         Vec::new(),
         Some(lingxi_core::host::SlashSkillIdentity {
+            definition_sha256: None,
             name: "review".into(),
             path: "/skills/review".into(),
         }),
@@ -887,6 +889,7 @@ async fn skill_tool_reinvocation_commits_only_accepted_body_under_publication_fe
             "SLASH-I1".into(),
             Vec::new(),
             Some(lingxi_core::host::SlashSkillIdentity {
+                definition_sha256: None,
                 name: "review".into(),
                 path: "/skills/review".into(),
             }),

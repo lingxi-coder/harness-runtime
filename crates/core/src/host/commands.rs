@@ -17,6 +17,9 @@ pub struct SlashSkillIdentity {
     #[serde(with = "crate::types::utf16_json::raw_json_serde")]
     pub name: Utf16JsonProjection,
     pub path: PathBuf,
+    /// Fingerprint of the unexpanded command at dispatch time. Older queued rows omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_sha256: Option<[u8; 32]>,
 }
 
 /// Result of [`SlashCommandDispatcher::dispatch`].

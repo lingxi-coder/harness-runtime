@@ -574,10 +574,6 @@ impl ConversationOrchestrator {
         input: &QueuedPromptInput,
         message: &ConversationMessage,
     ) -> Result<(), OrchestratorError> {
-        let skill = input
-            .skill_identity
-            .as_ref()
-            .expect("Skill companion identity");
         let accepted = if let Some(identity) = &input.pending_prompt_identity {
             let accepted = self
                 .persist_pending_prompt_queued_message_once(message, input, &identity.prompt_id)
@@ -590,34 +586,9 @@ impl ConversationOrchestrator {
             self.session.lock().await.history.push(accepted.clone());
             accepted
         };
-        // The cold transcript reconstruction concatenates all text blocks in
-        // source order without inventing separators. Match it here, including
-        // exact UTF-16 units from a multi-block session.append rewrite.
-        let units = match &accepted {
-            ConversationMessage::User { content, .. } => content
-                .iter()
-                .flat_map(|block| match block {
-                    ContentBlock::Text { text, .. } => text.encode_utf16().collect::<Vec<_>>(),
-                    ContentBlock::TextJsUtf16 {
-                        utf16_code_units, ..
-                    } => utf16_code_units.clone(),
-                    _ => Vec::new(),
-                })
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
-        };
-        let body = Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
-            .expect("accepted Skill text retains exact UTF-16");
         let session_id = self.session.lock().await.session_id.to_string();
         let scope = compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None);
-        compaction::invoked_skills::register_activation_with_message(
-            &skill.name,
-            &skill.path,
-            &body,
-            None,
-            scope,
-            accepted.id(),
-        );
+        compaction::invoked_skills::register_accepted_skill_message(&accepted, scope);
         Ok(())
     }
 

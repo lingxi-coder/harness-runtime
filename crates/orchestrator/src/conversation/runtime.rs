@@ -1301,6 +1301,7 @@ pub(crate) struct PromptRuntime {
     /// [`Self::skill_listing_reminder_message`] returns `None` (no reminder that
     /// turn). Process-/session-local, exactly like the TS module-scope map.
     pub(crate) sent_skill_names: Mutex<std::collections::HashSet<Vec<u16>>>,
+    pub(crate) sent_skill_versions: Mutex<std::collections::HashMap<Vec<u16>, u64>>,
     /// Fences listing candidates prepared before a session reset, including a
     /// same-ID resume. Accepted candidates also compare their original set.
     pub(crate) listing_membership_generation: std::sync::atomic::AtomicU64,
@@ -1506,6 +1507,7 @@ impl PromptRuntime {
             instruction_user_email_provider: None,
             nested_memory_roots: None,
             sent_skill_names: Mutex::new(std::collections::HashSet::new()),
+            sent_skill_versions: Default::default(),
             listing_membership_generation: std::sync::atomic::AtomicU64::new(0),
             plan_reminder_cadence: Mutex::new(PlanReminderCadence::default()),
             date_change: std::sync::Mutex::new(DateChangeState::default()),
@@ -1694,6 +1696,7 @@ impl PromptRuntime {
             std::sync::atomic::Ordering::Relaxed,
         );
         self.sent_skill_names.lock().await.clear();
+        self.sent_skill_versions.lock().await.clear();
         self.sent_agent_names.lock().await.clear();
         self.surfaced_memory_paths.lock().await.clear();
         self.surfaced_skill_names.lock().await.clear();

@@ -912,6 +912,8 @@ fn listing_admission_is_fenced_by_session_generation_and_membership() {
                     .contains("new-session-agent"));
                 orchestrator
                     .commit_prompt_listing_membership(PromptListingMembership::Skills {
+                        prior_versions: Default::default(),
+                        versions: Default::default(),
                         generation: orchestrator
                             .prompt_runtime
                             .listing_membership_generation

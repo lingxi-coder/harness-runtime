@@ -68,6 +68,7 @@ impl ForkCapableSkills for RegistryForkCapableSkills {
         // Claude's test: the command must still resolve, and still declare
         // fork execution. A renamed / deleted / edited-to-inline skill fails.
         reg.resolve(skill_name)
+            .filter(|cmd| cmd.is_enabled && reg.session_skill_allowed(cmd))
             .and_then(|cmd| match &cmd.kind {
                 command_api::SlashCommandKind::Markdown { frontmatter, .. }
                 | command_api::SlashCommandKind::Plugin { frontmatter, .. }
@@ -139,6 +140,27 @@ impl ForkResumeGate for DesktopForkResumeGate {
 mod tests {
     use super::*;
     use session::forked_skill::{write_fork_records, ForkedSkillScoping};
+
+    #[tokio::test]
+    async fn fork_restore_uses_the_published_bot_filter_and_live_registry() {
+        let resolver = RegistryForkCapableSkills::new();
+        let registry = Arc::new(tokio::sync::RwLock::new(command_api::CommandRegistry::new()));
+        resolver.bind(registry.clone());
+        let name = Utf16JsonProjection::from("fork-sample");
+        let file = command_api::parse_skill_command_markdown(
+            "---\ncontext: fork\ndescription: Example\n---\nRun",
+            "/skills/fork-sample/SKILL.md".into(),
+            "/skills/fork-sample".into(),
+            command_api::CommandSource::Plugin,
+        );
+        let command = command_api::build_skill_command(&file, command_api::CommandSource::Plugin);
+        registry.write().await.register_command(command);
+        assert!(resolver.is_fork_capable(&name).await);
+        registry.write().await.set_session_skill_filter(|_| false);
+        assert!(!resolver.is_fork_capable(&name).await);
+        registry.write().await.set_session_skill_filter(|_| true);
+        assert!(resolver.is_fork_capable(&name).await);
+    }
 
     struct Skills(bool);
     #[async_trait]

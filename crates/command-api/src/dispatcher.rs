@@ -110,6 +110,7 @@ fn directory_skill_identity(
         .map(|path| lingxi_core::host::SlashSkillIdentity {
             name: command.name.clone(),
             path: path.clone(),
+            definition_sha256: command.activation_definition_digest(),
         })
 }
 
@@ -1330,8 +1331,12 @@ impl RegistrySlashDispatcher {
                     permission_gate: Arc::new(DenyShellPermissionGate),
                 },
             };
+            let session_id = match &self.expansion_hooks {
+                Some(hooks) => (hooks.context)().await.session_id.to_string(),
+                None => String::new(),
+            };
             let expand_ctx = ExpandCtx {
-                session_id: "",
+                session_id: &session_id,
                 shell: &shell_ctx,
                 cancellation: cancellation.clone(),
             };

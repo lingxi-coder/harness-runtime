@@ -144,8 +144,8 @@ pub use workflows::WorkflowsHandler;
 pub use custom_commands::{
     load_and_register_additional_skill_commands, load_and_register_custom_commands,
     load_and_register_custom_commands_with_roots, load_and_register_managed_custom_commands,
-    load_and_register_managed_skill_commands, load_and_register_skill_commands,
-    load_and_register_skill_commands_with_roots,
+    load_and_register_managed_skill_commands, load_and_register_skill_catalog,
+    load_and_register_skill_commands, load_and_register_skill_commands_with_roots,
 };
 pub use register::{
     register_all_builtin_commands, register_core_batch_1, register_core_batch_2,

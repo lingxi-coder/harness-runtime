@@ -633,10 +633,11 @@ impl ConversationOrchestrator {
         let session_id = self.current_session_id().await.to_string();
         let scope = compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None);
         let epoch = compaction::invoked_skills::context_epoch(scope);
-        let activation = compaction::invoked_skills::skill_activation_origin_with_skill(
+        let activation = compaction::invoked_skills::skill_activation_origin_with_digest(
             epoch,
             &skill.name,
             &skill.path,
+            skill.definition_sha256,
         );
         if let ConversationMessage::User { origin, .. } = message {
             *origin = Some(activation);

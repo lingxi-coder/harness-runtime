@@ -46,6 +46,7 @@ impl SkillRowExt for skill::FileSkillRow {
 #[derive(Debug, Default)]
 pub struct SkillsHandler {
     roots: Option<SkillsRoots>,
+    managed_only: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -61,13 +62,17 @@ impl SkillsHandler {
     /// Construct a new `SkillsHandler`.
     #[must_use]
     pub fn new() -> Self {
-        Self { roots: None }
+        Self {
+            roots: None,
+            managed_only: false,
+        }
     }
 
     /// Construct a handler pinned to explicit `(cwd, lingxi_home)` roots.
     #[must_use]
     pub fn with_roots(cwd: PathBuf, lingxi_home: PathBuf) -> Self {
         Self {
+            managed_only: false,
             roots: Some(SkillsRoots {
                 cwd,
                 lingxi_home,
@@ -88,6 +93,7 @@ impl SkillsHandler {
         additional_skill_dirs: Vec<PathBuf>,
     ) -> Self {
         Self {
+            managed_only: false,
             roots: Some(SkillsRoots {
                 cwd,
                 lingxi_home,
@@ -96,6 +102,13 @@ impl SkillsHandler {
                 additional_skills_only: false,
             }),
         }
+    }
+
+    /// Restrict the viewer to the same managed source as registration.
+    #[must_use]
+    pub fn with_managed_only(mut self, managed_only: bool) -> Self {
+        self.managed_only = managed_only;
+        self
     }
 
     /// Native bare mode lists only explicitly requested additional roots.
@@ -118,7 +131,19 @@ impl BuiltinCommandHandler for SkillsHandler {
             additional_skill_dirs: Vec::new(),
             additional_skills_only: false,
         });
-        let listing = if roots.additional_skills_only {
+        let listing = if self.managed_only {
+            let dirs = roots
+                .managed_dir
+                .into_iter()
+                .filter(|_| !roots.additional_skills_only)
+                .map(|dir| dir.join(branding::DOT_DIR).join("skills"))
+                .collect::<Vec<_>>();
+            let mut sections = skill::load_additional_file_skill_sections(&dirs);
+            for section in &mut sections {
+                section.title = "Managed skills".to_owned();
+            }
+            render_sections(&sections)
+        } else if roots.additional_skills_only {
             render_sections(&skill::load_additional_file_skill_sections(
                 &roots.additional_skill_dirs,
             ))

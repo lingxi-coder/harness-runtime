@@ -2026,6 +2026,7 @@ async fn register_disk_commands(
     strict_plugin_only_skills: bool,
     additional_command_dirs: &[std::path::PathBuf],
     additional_skill_dirs: &[std::path::PathBuf],
+    project_names: Option<&mut std::collections::HashSet<String>>,
 ) -> (usize, usize) {
     if gates.bare {
         (
@@ -2054,15 +2055,22 @@ async fn register_disk_commands(
                 additional_command_dirs,
             )
             .await,
-            command_api::builtins::load_and_register_skill_commands_with_roots(
-                reg,
-                cwd,
-                lingxi_home,
-                Some(managed_dir),
-                home,
-                additional_skill_dirs,
-            )
-            .await,
+            {
+                let (count, names) = command_api::builtins::load_and_register_skill_catalog(
+                    reg,
+                    cwd,
+                    lingxi_home,
+                    Some(managed_dir),
+                    home,
+                    additional_skill_dirs,
+                    project_names.is_some(),
+                )
+                .await;
+                if let Some(out) = project_names {
+                    *out = names;
+                }
+                count
+            },
         )
     }
 }
@@ -2168,6 +2176,7 @@ async fn desktop_command_registry(
         )
         .with_additional_command_dirs(additional_command_dirs.clone())
         .with_additional_skills_only(gates.bare)
+        .with_managed_only(strict_plugin_only_skills)
         .with_locked_post_reload_finalizer(true, reload_finalizer),
     ));
     crate::media_skill::register_media_skill_for_tools(&mut reg, tools.clone());
@@ -2189,6 +2198,7 @@ async fn desktop_command_registry(
         strict_plugin_only_skills,
         &additional_command_dirs,
         &additional_skill_dirs,
+        None,
     )
     .await;
     reg.register_builtin_handler(Arc::new(
@@ -2198,7 +2208,8 @@ async fn desktop_command_registry(
             Some(managed_dir),
             additional_skill_dirs,
         )
-        .with_additional_skills_only(gates.bare),
+        .with_additional_skills_only(gates.bare)
+        .with_managed_only(strict_plugin_only_skills),
     ));
     tracing::debug!(
         custom_commands = registered,
@@ -4762,21 +4773,27 @@ async fn load_enabled_plugins(
     lingxi_home: &std::path::Path,
     cwd: &std::path::Path,
     additional_project_roots: &[std::path::PathBuf],
-    include_ambient: bool,
+    include_ambient: (bool, bool),
     flag_settings: Option<&lingxi_core::settings::SettingsJson>,
     managed_snapshot: &settings_watch::ManagedSettingsSnapshot,
 ) -> std::collections::BTreeMap<String, bool> {
     let mut merged: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
-    if include_ambient {
+    if include_ambient.0 || include_ambient.1 {
         let user = lingxi_home.join("settings.json");
         let project = cwd.join(branding::DOT_DIR).join("settings.json");
         // User first, project second → project overrides on identical keys.
-        let mut paths = vec![user, project];
-        paths.extend(
-            additional_project_roots
-                .iter()
-                .map(|root| root.join(branding::DOT_DIR).join("settings.json")),
-        );
+        let mut paths = Vec::new();
+        if include_ambient.0 {
+            paths.push(user);
+        }
+        if include_ambient.1 {
+            paths.push(project);
+            paths.extend(
+                additional_project_roots
+                    .iter()
+                    .map(|root| root.join(branding::DOT_DIR).join("settings.json")),
+            );
+        }
         for path in paths {
             let Ok(raw) = tokio::fs::read_to_string(&path).await else {
                 continue;
@@ -5110,6 +5127,7 @@ fn load_blocked_marketplaces(
 /// consumes.
 async fn discover_plugin_set(
     ambient: bool,
+    settings_scope: (bool, bool),
     inline: bool,
     lingxi_home: &std::path::Path,
     cwd: &std::path::Path,
@@ -5137,7 +5155,11 @@ async fn discover_plugin_set(
             lingxi_home,
             cwd,
             additional_project_roots,
-            ambient && !restricted,
+            if ambient && !restricted {
+                settings_scope
+            } else {
+                (false, false)
+            },
             flag_settings,
             managed_snapshot,
         )
@@ -5198,6 +5220,9 @@ struct DesktopRepoRootReloader {
     home: std::path::PathBuf,
     safe_mode: bool,
     bare: bool,
+    managed_only: bool,
+    // Read-triggered roots contribute only directory Skills, never settings or commands.
+    nested_skill_roots: RwLock<Vec<PathBuf>>,
     /// Host-owned extension roots captured from startup `--add-dir`. These
     /// remain part of skill discovery when a later runtime root is registered.
     native_skill_roots: Vec<std::path::PathBuf>,
@@ -5232,6 +5257,8 @@ impl DesktopRepoRootReloader {
             home: dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(".")),
             safe_mode,
             native_skill_roots,
+            managed_only: false,
+            nested_skill_roots: RwLock::new(Vec::new()),
             bare,
             agent_catalog,
             prompt_directory_capabilities,
@@ -5241,6 +5268,11 @@ impl DesktopRepoRootReloader {
             registered_roots: Arc::new(RwLock::new(Vec::new())),
             plugin_runtime: Arc::new(RwLock::new(None)),
         }
+    }
+
+    fn with_managed_only(mut self, managed_only: bool) -> Self {
+        self.managed_only = managed_only;
+        self
     }
 
     fn registered_roots(&self) -> Arc<RwLock<Vec<std::path::PathBuf>>> {
@@ -5274,7 +5306,7 @@ impl lingxi_core::host::RepoRootReloader for DesktopRepoRootReloader {
         if request.reload_skills {
             let dynamic_roots = self.registered_roots.read().await.clone();
             let prompt_roots = self.prompt_roots.read().await.clone();
-            let additional_skill_dirs = self
+            let mut additional_skill_dirs = self
                 .native_skill_roots
                 .iter()
                 .chain(dynamic_roots.iter())
@@ -5290,15 +5322,16 @@ impl lingxi_core::host::RepoRootReloader for DesktopRepoRootReloader {
                     }
                     dirs
                 });
+            let command_dirs = additional_skill_dirs
+                .iter()
+                .filter_map(|dir| dir.parent().map(|parent| parent.join("commands")))
+                .collect::<Vec<_>>();
+            self.append_nested_skill_dirs(&mut additional_skill_dirs)
+                .await;
             let handler = self.live_prompt_reload_handler(
                 self.registry.clone(),
                 &additional_skill_dirs,
-                &additional_skill_dirs
-                    .iter()
-                    .filter_map(|directory| {
-                        directory.parent().map(|parent| parent.join("commands"))
-                    })
-                    .collect::<Vec<_>>(),
+                &command_dirs,
             );
             match parse_slash_command(&"/reload-skills".into()) {
                 Some(parsed) => match handler.handle(&parsed).await {
@@ -5367,6 +5400,7 @@ pub struct PluginRuntime {
     cli_plugin_dirs: Vec<std::path::PathBuf>,
     additional_project_roots: Arc<RwLock<Vec<std::path::PathBuf>>>,
     ambient: bool,
+    settings_scope: (bool, bool),
     inline: bool,
     /// Session settings provenance. Restricted refreshes must not re-open
     /// ambient user/project/local plugin configuration.
@@ -5464,6 +5498,7 @@ impl PluginRuntime {
         );
         let target = discover_plugin_set(
             self.ambient,
+            self.settings_scope,
             self.inline,
             &self.home,
             &cwd,
@@ -6298,7 +6333,6 @@ fn registry_skill_listing_provider_with_sources(
             }
             use command_api::CommandSource;
             use lingxi_core::settings::SkillOverride;
-            let reg = registry.read().await;
             let settings = settings_loader()?;
             let usage = skill_usage_home.as_deref().and_then(|home| {
                 command_api::skill_usage::SkillUsageSnapshot::read(home)
@@ -6316,6 +6350,7 @@ fn registry_skill_listing_provider_with_sources(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .keys();
             let root = cwd_provider();
+            let reg = registry.read().await;
             let commands = reg
                 .native_source_ordered_commands()
                 .into_iter()

@@ -597,7 +597,7 @@ async fn native_skill_batch_persists_body_before_ordered_hook_rows() {
             )
             .unwrap(),
         ],
-        Some(lingxi_core::host::SlashSkillIdentity { name: "skill-🧪-probe".into(), path: "/skills/🧪".into() }),
+        Some(lingxi_core::host::SlashSkillIdentity { definition_sha256: None, name: "skill-🧪-probe".into(), path: "/skills/🧪".into() }),
     );
     inputs[0].message_id = Some(MessageId::new());
     inputs[1].message_id = Some(MessageId::new());
@@ -964,7 +964,7 @@ async fn native_skill_batch_batched_driver_keeps_source_and_companion_rows() {
             )
             .unwrap(),
         ],
-        Some(lingxi_core::host::SlashSkillIdentity { name: "skill".into(), path: "/skills/skill".into() }),
+        Some(lingxi_core::host::SlashSkillIdentity { definition_sha256: None, name: "skill".into(), path: "/skills/skill".into() }),
     );
     assert!(matches!(
         orchestrator::native_user_message_source::with_sdk_source(
@@ -1103,7 +1103,7 @@ async fn skill_upe_history_precedes_mod_context_in_both_batch_drivers() {
                 )
                 .unwrap(),
             ],
-            Some(lingxi_core::host::SlashSkillIdentity { name: "skill".into(), path: "/skills/skill".into() }),
+            Some(lingxi_core::host::SlashSkillIdentity { definition_sha256: None, name: "skill".into(), path: "/skills/skill".into() }),
         );
         inputs[0].mod_origin = Some(serde_json::json!({"kind":"composer"}));
 
@@ -1497,6 +1497,7 @@ async fn dropped_skill_header_never_admits_or_registers_its_companion() {
             "must not become active".into(),
             Vec::new(),
             Some(lingxi_core::host::SlashSkillIdentity {
+                definition_sha256: None,
                 name: "review".into(),
                 path: "/skills/review".into(),
             }),

@@ -76,17 +76,35 @@ fn native_source(source: &WorkflowCatalogSource) -> Option<Utf16JsonProjection> 
 
 struct WorkflowPromptFn {
     descriptor: WorkflowSlashDescriptor,
+    digest: [u8; 32],
 }
 
 impl WorkflowPromptFn {
     fn from_descriptor(descriptor: &WorkflowSlashDescriptor) -> Self {
         Self {
             descriptor: descriptor.clone(),
+            // The captured script contains the workflow metadata. Include its
+            // source so a different workspace cannot inherit the activation.
+            digest: lingxi_core::host::invoked_skills::definition_digest(
+                &Utf16JsonProjection::from(format!(
+                    "{}\0{}",
+                    descriptor
+                        .source_path
+                        .as_deref()
+                        .unwrap_or_else(|| std::path::Path::new(""))
+                        .display(),
+                    descriptor.script
+                )),
+            ),
         }
     }
 }
 
 impl BundledPromptFn for WorkflowPromptFn {
+    fn activation_definition_digest(&self) -> Option<[u8; 32]> {
+        Some(self.digest)
+    }
+
     fn source_path(&self) -> Option<&std::path::Path> {
         self.descriptor.source_path.as_deref()
     }

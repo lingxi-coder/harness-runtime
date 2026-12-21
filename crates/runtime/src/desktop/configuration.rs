@@ -653,6 +653,8 @@ pub struct DesktopConfig {
     /// Use the current session's full admitted prompt catalog as the input
     /// to Runtime skill discovery, including skills outside the display budget.
     pub session_skill_search: bool,
+    /// Install the host policy before restoring any parked Skill forks.
+    pub session_skill_filter: Option<Arc<dyn Fn(&command_api::SlashCommand) -> bool + Send + Sync>>,
     /// CLI `--add-dir <directories...>` (claude-code "Additional directories to
     /// allow tool access to"). Unioned into the permission policy's
     /// working-directory set exactly like a settings-tier
@@ -1374,6 +1376,7 @@ impl Default for DesktopConfig {
             disable_slash_commands: false,
             session_skill_allowlist: None,
             session_skill_search: false,
+            session_skill_filter: None,
             add_dir: Vec::new(),
             cli_mcp_servers: Vec::new(),
             cli_mcp_permission_rules: Vec::new(),

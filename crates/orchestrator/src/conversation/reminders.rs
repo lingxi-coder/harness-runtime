@@ -1244,9 +1244,21 @@ impl ConversationOrchestrator {
 
         // Build a candidate without acknowledging it. Initial ingress can still
         // be blocked or cancelled before any catalog row reaches history.
+        let prior_versions = self.prompt_runtime.sent_skill_versions.lock().await.clone();
+        let mut versions = std::collections::HashMap::new();
         let (before, after, delta) = {
             let before = self.prompt_runtime.sent_skill_names.lock().await.clone();
             let mut after = before.clone();
+            if provider.uses_session_catalog() {
+                for entry in &entries {
+                    let name = entry.name.string_units("").expect("skill listing name");
+                    let version = crate::prompt::skill_listing::listing_version(entry);
+                    if prior_versions.get(&name) != Some(&version) {
+                        after.remove(&name);
+                    }
+                    versions.insert(name, version);
+                }
+            }
             let delta = crate::prompt::skill_listing_delta::collect(entries, &mut after, |entry| {
                 entry.name.string_units("").expect("skill listing name")
             });
@@ -1254,7 +1266,7 @@ impl ConversationOrchestrator {
         };
         let new_entries = delta.added;
         let withdrawn = delta.withdrawn;
-        let is_initial = delta.initial;
+        let is_initial = before.is_empty();
         if new_entries.is_empty() && withdrawn.is_empty() {
             return Ok(None);
         }
@@ -1343,6 +1355,8 @@ impl ConversationOrchestrator {
             prompt_ingress_payload(source_user_meta(MessageId::new(), rendered_source), payload);
         if let Some(row) = &mut row {
             let membership = crate::request_context::PromptListingMembership::Skills {
+                prior_versions,
+                versions,
                 generation: membership_generation,
                 before,
                 after,
@@ -1376,18 +1390,33 @@ impl ConversationOrchestrator {
         use std::sync::atomic::Ordering;
         match membership {
             PromptListingMembership::Skills {
+                prior_versions,
+                versions,
                 generation,
                 before,
                 after,
             } => {
                 let mut sent = self.prompt_runtime.sent_skill_names.lock().await;
+                let mut saved_versions = self.prompt_runtime.sent_skill_versions.lock().await;
                 if self
                     .prompt_runtime
                     .listing_membership_generation
                     .load(Ordering::Acquire)
                     == generation
                     && *sent == before
+                    && *saved_versions == prior_versions
                 {
+                    self.prompt_runtime
+                        .surfaced_skill_names
+                        .lock()
+                        .await
+                        .retain(|name| {
+                            let key = name.encode_utf16().collect::<Vec<_>>();
+                            !before.contains(&key)
+                                || (after.contains(&key)
+                                    && prior_versions.get(&key) == versions.get(&key))
+                        });
+                    *saved_versions = versions;
                     *sent = after;
                 }
             }
@@ -3852,6 +3881,7 @@ message with multiple tool uses so they run concurrently."
             .lock()
             .await
             .clone();
+        let mut unbudgeted = None;
         // Consume the in-flight prefetch handle armed at turn start.
         let mut skills =
             if let Some(skills) = staged.then(|| self.pending_discovered_skills()).flatten() {
@@ -3891,12 +3921,14 @@ message with multiple tool uses so they run concurrently."
                     .and_then(|n| usize::try_from(n).ok());
                 let chars = memory::native_skill_listing_chars_per_token(Some(&model)) as usize;
                 skills.retain(|s| !already_surfaced.contains(&s.name));
-                crate::prompt::skill_listing::budget_discovery(
+                // Budget a rendering copy. A cancelled request must revalidate
+                // the original source, including descriptions longer than the cap.
+                unbudgeted = Some(crate::prompt::skill_listing::budget_discovery(
                     &mut skills,
                     &listing,
                     window,
                     chars,
-                );
+                ));
             }
         }
         if skills.is_empty() {
@@ -3929,6 +3961,7 @@ message with multiple tool uses so they run concurrently."
         let message =
             ConversationMessage::user_meta_js_utf16(MessageId::new(), display, source_units);
         if staged {
+            let fresh = unbudgeted.unwrap_or(fresh);
             Some(self.retain_pending_step_reminder(
                 "skill_discovery",
                 message,

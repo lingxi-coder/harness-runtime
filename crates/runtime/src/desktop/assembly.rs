@@ -5650,25 +5650,36 @@ pub async fn build_with_credential_stack(
         command_api::RegistryModCommandCatalog::new(shared_command_registry.clone())
             .with_command_snapshot_provider(command_snapshot_provider.clone()),
     );
-    let repo_root_reloader = Arc::new(DesktopRepoRootReloader::new(
-        shared_command_registry.clone(),
-        cfg.cwd.clone(),
-        cfg.lingxi_home.clone(),
-        cfg.add_dir.clone(),
-        cfg.customization_gates.safe_mode,
-        cfg.customization_gates.bare,
-        workflow_command_snapshot.clone(),
-        agent_catalog.clone(),
-        super::PromptDirectoryCapabilities {
-            skills: cfg.setting_source_scope.1
-                && !cfg.customization_gates.safe_mode
-                && !strict_plugin_only_skills,
-            agents: cfg.setting_source_scope.1
-                && !cfg.customization_gates.disables_custom_agents()
-                && !strict_plugin_only_agents,
-        },
-        cfg.initial_prompt_directories.clone(),
-    ));
+    let repo_root_reloader = Arc::new(
+        DesktopRepoRootReloader::new(
+            shared_command_registry.clone(),
+            cfg.cwd.clone(),
+            cfg.lingxi_home.clone(),
+            if cfg.setting_source_scope.1 {
+                cfg.add_dir.clone()
+            } else {
+                Vec::new()
+            },
+            cfg.customization_gates.safe_mode,
+            cfg.customization_gates.bare,
+            workflow_command_snapshot.clone(),
+            agent_catalog.clone(),
+            super::PromptDirectoryCapabilities {
+                skills: cfg.setting_source_scope.1
+                    && !cfg.customization_gates.safe_mode
+                    && !strict_plugin_only_skills,
+                agents: cfg.setting_source_scope.1
+                    && !cfg.customization_gates.disables_custom_agents()
+                    && !strict_plugin_only_agents,
+            },
+            if cfg.setting_source_scope.1 {
+                cfg.initial_prompt_directories.clone()
+            } else {
+                Vec::new()
+            },
+        )
+        .with_managed_only(strict_plugin_only_skills),
+    );
     // Bind the forked-skill resume gate's skill resolver to the SAME `Arc` that
     // is filled with the real registry at (6). Binding the slot (not its
     // contents) is what makes the deferral safe: the gate reads through it at
@@ -6883,7 +6894,7 @@ pub async fn build_with_credential_stack(
                     cfg.clone_for_runtime_controls(),
                     session_cwd.clone(),
                     command_visibility_settings_loader.clone(),
-                    command_snapshot_provider.clone(),
+                    repo_root_reloader.with_nested_skills(command_snapshot_provider.clone(), read_state_map.clone(), cfg.session_skill_search || cfg.setting_source_scope.1),
                 );
                 let decision = cfg.decision_service.clone();
                 let provider: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> =
@@ -7379,39 +7390,6 @@ pub async fn build_with_credential_stack(
         ));
     }
 
-    // Cold resume: rebuild parked agents only after the live provider-qualified
-    // session selection is published above. Transcript metadata pins the exact
-    // model/profile used before restart; legacy transcripts fall back to the
-    // parked row and resolve through this live selection instead of a boot-only
-    // default. All inherited dependencies are live at this point as well.
-    if let Some(restore_inheritance) = parked_agent_restore_inheritance {
-        for (agent_id, outcome) in agent_restore::restore_parked_agents(
-            &main_subagents_dir,
-            subagent_spawner.as_ref(),
-            fork_resume_gate.as_ref(),
-            &restore_inheritance,
-            enforcing_permission_gate
-                .as_ref()
-                .and_then(|gate| gate.permission_mode()),
-        )
-        .await
-        {
-            match outcome {
-                agent_restore::RestoreOutcome::Restored(restored_id) => {
-                    tracing::info!(%agent_id, %restored_id, "restored parked background agent");
-                }
-                agent_restore::RestoreOutcome::Refused(reason) => {
-                    tracing::warn!(%agent_id, %reason, "refused parked background agent restore");
-                }
-                agent_restore::RestoreOutcome::EmptyTranscript => {
-                    tracing::warn!(%agent_id, "parked agent transcript is empty; restore skipped");
-                }
-                agent_restore::RestoreOutcome::Failed(error) => {
-                    tracing::warn!(%agent_id, %error, "parked background agent restore failed");
-                }
-            }
-        }
-    }
     // H-CHG-02: wire the enforcing gate's live `set_permission_mode` auto gate to
     // the SAME live `session.model` source, so a runtime switch to `auto` after a
     // `/model` to an auto-unsupported model is rejected (`dUe(wi())` — claude-code
@@ -7693,6 +7671,9 @@ pub async fn build_with_credential_stack(
         command_api::builtins::bundled::register_decision_skill(&mut reg);
         reg.set_bundled_capability_gate("decision", Arc::new(move || service.is_configured()));
     }
+    if let Some(filter) = cfg.session_skill_filter.clone() {
+        reg.set_session_skill_filter(move |command| filter(command));
+    }
     *shared_command_registry.write().await = reg;
     shared_command_registry
         .write()
@@ -7771,6 +7752,7 @@ pub async fn build_with_credential_stack(
         // `discover_plugin_set`, reused by [`PluginRuntime::refresh`].
         let discovered = discover_plugin_set(
             ambient_plugins,
+            cfg.setting_source_scope,
             inline_plugins,
             &cfg.lingxi_home,
             &plugin_discovery_cwd,
@@ -7884,6 +7866,7 @@ pub async fn build_with_credential_stack(
             cli_plugin_dirs: cfg.cli_plugin_dirs.clone(),
             additional_project_roots: repo_root_reloader.registered_roots(),
             ambient: ambient_plugins,
+            settings_scope: cfg.setting_source_scope,
             inline: inline_plugins,
             restricted: cfg.restricted,
             flag_settings: cfg.flag_settings.clone(),
@@ -8162,6 +8145,40 @@ pub async fn build_with_credential_stack(
     // flag disables skills/commands only).
     if cfg.disable_slash_commands {
         *shared_command_registry.write().await = CommandRegistry::new();
+    }
+    // Fork eligibility reads the final command table, including host filters and plugins.
+    // Cold resume: rebuild parked agents only after the live provider-qualified
+    // session selection is published above. Transcript metadata pins the exact
+    // model/profile used before restart; legacy transcripts fall back to the
+    // parked row and resolve through this live selection instead of a boot-only
+    // default. All inherited dependencies are live at this point as well.
+    if let Some(restore_inheritance) = parked_agent_restore_inheritance {
+        for (agent_id, outcome) in agent_restore::restore_parked_agents(
+            &main_subagents_dir,
+            subagent_spawner.as_ref(),
+            fork_resume_gate.as_ref(),
+            &restore_inheritance,
+            enforcing_permission_gate
+                .as_ref()
+                .and_then(|gate| gate.permission_mode()),
+        )
+        .await
+        {
+            match outcome {
+                agent_restore::RestoreOutcome::Restored(restored_id) => {
+                    tracing::info!(%agent_id, %restored_id, "restored parked background agent");
+                }
+                agent_restore::RestoreOutcome::Refused(reason) => {
+                    tracing::warn!(%agent_id, %reason, "refused parked background agent restore");
+                }
+                agent_restore::RestoreOutcome::EmptyTranscript => {
+                    tracing::warn!(%agent_id, "parked agent transcript is empty; restore skipped");
+                }
+                agent_restore::RestoreOutcome::Failed(error) => {
+                    tracing::warn!(%agent_id, %error, "parked background agent restore failed");
+                }
+            }
+        }
     }
     let expansion_ctx_orch = orch.clone();
     let background_command_orch = orch.clone();

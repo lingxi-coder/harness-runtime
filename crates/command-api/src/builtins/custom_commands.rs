@@ -175,6 +175,29 @@ pub async fn load_and_register_skill_commands_with_roots(
     home: &Path,
     additional_skill_dirs: &[PathBuf],
 ) -> usize {
+    load_and_register_skill_catalog(
+        reg,
+        cwd,
+        lingxi_home,
+        managed_dir,
+        home,
+        additional_skill_dirs,
+        false,
+    )
+    .await
+    .0
+}
+
+/// Keep project names from the same pass that resolves disk collisions.
+pub async fn load_and_register_skill_catalog(
+    reg: &mut CommandRegistry,
+    cwd: &Path,
+    lingxi_home: &Path,
+    managed_dir: Option<&Path>,
+    home: &Path,
+    additional_skill_dirs: &[PathBuf],
+    collect_names: bool,
+) -> (usize, HashSet<String>) {
     let files = load_skill_markdown_files_with_roots(
         cwd,
         lingxi_home,
@@ -183,7 +206,18 @@ pub async fn load_and_register_skill_commands_with_roots(
         additional_skill_dirs,
     )
     .await;
-    register_skill_files(reg, cwd, &files)
+    let names = files
+        .iter()
+        .filter(|f| {
+            collect_names
+                && matches!(
+                    f.source,
+                    crate::CommandSource::Settings(lingxi_core::types::SettingsScope::Project)
+                )
+        })
+        .filter_map(|f| f.skill_root.file_name()?.to_str().map(str::to_owned))
+        .collect();
+    (register_skill_files(reg, cwd, &files), names)
 }
 
 /// Register only explicitly supplied skills, as Native's bare-mode loader does.
@@ -202,6 +236,17 @@ fn register_skill_files(
     files: &[crate::markdown_loader::SkillMarkdownCommandFile],
 ) -> usize {
     let mut duplicate_counts: HashMap<Vec<u16>, usize> = HashMap::new();
+    let project_roots: HashSet<&Path> = files
+        .iter()
+        .filter(|file| {
+            matches!(
+                file.source,
+                crate::CommandSource::Settings(lingxi_core::types::SettingsScope::Project)
+            )
+        })
+        .filter_map(|file| file.skill_root.ancestors().nth(3))
+        .filter(|root| !cwd.starts_with(root))
+        .collect();
     let mut commands = Vec::with_capacity(files.len());
     for file in files {
         let command = build_skill_command(file, file.source);
@@ -244,7 +289,12 @@ fn register_skill_files(
             .copied()
             .unwrap_or_default()
             > 1;
-        let scope = native_additional_skill_scope(cwd, &file.skill_root)
+        let scope = file
+            .skill_root
+            .ancestors()
+            .nth(3)
+            .filter(|root| project_roots.contains(root))
+            .and_then(|_| native_additional_skill_scope(cwd, &file.skill_root, &project_roots))
             .filter(|scope| scope_can_be_native_namespace(scope, &name_units));
 
         if !was_conflicting && !duplicated {
@@ -294,13 +344,13 @@ fn register_skill_files(
     registered
 }
 
-/// Native Xbo derives a scope from the directory before `.claude/skills` and
-/// accepts it only when that directory is a non-empty descendant of the
-/// session project root. Harness's branded equivalent is
-/// `<root>/<DOT_DIR>/skills`; only additional roots nested below `cwd` can
-/// produce a scope because the ordinary project walk visits `cwd` and its
-/// ancestors.
-fn native_additional_skill_scope(cwd: &Path, skill_root: &Path) -> Option<String> {
+/// Descendants retain a relative scope. Explicit external roots use the
+/// shortest distinct path suffix. The primary workspace keeps the bare name.
+fn native_additional_skill_scope(
+    cwd: &Path,
+    skill_root: &Path,
+    roots: &HashSet<&Path>,
+) -> Option<String> {
     let skills_dir = skill_root.parent()?;
     if skills_dir.file_name()? != "skills" {
         return None;
@@ -317,7 +367,25 @@ fn native_additional_skill_scope(cwd: &Path, skill_root: &Path) -> Option<String
         project_root.join(root)
     };
     let root = normalize_lexical_path(&resolved_root);
-    let relative = root.strip_prefix(&project_root).ok()?;
+    if project_root.starts_with(&root) {
+        return None;
+    }
+    let relative = if let Ok(relative) = root.strip_prefix(&project_root) {
+        relative
+    } else {
+        let mut suffix = Path::new(root.file_name()?);
+        for parent in root.ancestors().skip(1) {
+            if !roots
+                .iter()
+                .any(|candidate| **candidate != root && candidate.ends_with(suffix))
+            {
+                break;
+            }
+            let Some(base) = parent.parent() else { break };
+            suffix = root.strip_prefix(base).ok()?;
+        }
+        suffix
+    };
     let mut components = Vec::new();
     for component in relative.components() {
         let Component::Normal(value) = component else {
@@ -734,7 +802,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(registered, 3);
+        assert_eq!(registered, 4);
         assert!(registry.resolve(&"deploy".into()).is_some());
         let scoped = registry
             .resolve(&"packages/api:deploy".into())
@@ -761,7 +829,7 @@ mod tests {
             .string_at("")
             .unwrap_or_default()
             .contains("scoped to packages/api/"));
-        assert!(registry.resolve(&"outside:deploy".into()).is_none());
+        assert!(registry.resolve(&"outside:deploy".into()).is_some());
         let nested_plain = registry
             .resolve(&"polish".into())
             .expect("a noncolliding nested skill keeps its unscoped canonical name");
@@ -783,22 +851,36 @@ mod tests {
     }
 
     #[test]
-    fn only_nonempty_project_descendants_are_scope_candidates() {
+    fn additional_skill_scopes_keep_relative_paths_and_disambiguate_sibling_roots() {
         let root = temp_dir("native-scope-path");
         let skill_root = |base: &Path| base.join(branding::DOT_DIR).join("skills").join("skill");
 
         assert_eq!(
-            native_additional_skill_scope(&root, &skill_root(&root.join("subproject").join("pkg"))),
+            native_additional_skill_scope(
+                &root,
+                &skill_root(&root.join("subproject").join("pkg")),
+                &HashSet::new()
+            ),
             Some("subproject/pkg".to_string())
         );
         assert_eq!(
-            native_additional_skill_scope(&root, &skill_root(&root)),
+            native_additional_skill_scope(&root, &skill_root(&root), &HashSet::new()),
             None
         );
         assert_eq!(
-            native_additional_skill_scope(&root, &skill_root(&root.with_file_name("outside"))),
-            None,
-            "an additional root outside projectRoot has no Native scope"
+            native_additional_skill_scope(
+                &root,
+                &skill_root(&root.with_file_name("outside")),
+                &HashSet::new()
+            ),
+            Some("outside".to_string())
+        );
+        let a = root.with_file_name("epsilon").join("client");
+        let b = root.with_file_name("zeta").join("client");
+        let roots = HashSet::from([a.as_path(), b.as_path()]);
+        assert_eq!(
+            native_additional_skill_scope(&root, &skill_root(&a), &roots).as_deref(),
+            Some("epsilon/client")
         );
 
         fs::remove_dir_all(&root).ok();

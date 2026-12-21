@@ -768,8 +768,27 @@ pub fn skill_activation_origin_with_definition(
     skill_path: &Path,
     definition: &Utf16JsonProjection,
 ) -> Utf16JsonProjection {
+    skill_activation_origin_with_digest(
+        epoch,
+        skill_name,
+        skill_path,
+        Some(definition_digest(definition)),
+    )
+}
+
+/// Stamp a producer-captured definition without persisting its source text.
+#[must_use]
+pub fn skill_activation_origin_with_digest(
+    epoch: u64,
+    skill_name: &Utf16JsonProjection,
+    skill_path: &Path,
+    definition: Option<[u8; 32]>,
+) -> Utf16JsonProjection {
     let mut origin = skill_activation_origin_with_skill(epoch, skill_name, skill_path);
-    let digest = content_sha256(definition)
+    let Some(definition) = definition else {
+        return origin;
+    };
+    let digest = definition
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();

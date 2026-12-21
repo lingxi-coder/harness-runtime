@@ -1627,11 +1627,15 @@ impl PluginManager {
                 ) else {
                     continue;
                 };
-                sources.push((abs, raw, skill.name));
+                let Some(name) = plugin_skill_name(&skill.name, &abs, install_dir, plugin_name)
+                else {
+                    continue;
+                };
+                sources.push((abs, raw, name));
             }
             let bare_names: HashSet<String> =
                 sources.iter().map(|(_, _, name)| name.clone()).collect();
-            for (abs, raw, _) in sources {
+            for (abs, raw, name) in sources {
                 // Plugin-authored handoffs commonly use `$other-skill` in the
                 // checked-in Markdown. Keep the package bytes source-faithful,
                 // but qualify references to sibling skills in the live prompt
@@ -1646,8 +1650,8 @@ impl PluginManager {
                 ) else {
                     continue;
                 };
-                bare_skill_names.push(skill.name.clone());
-                skill.name = format!("{plugin_name}:{}", skill.name);
+                bare_skill_names.push(name.clone());
+                skill.name = format!("{plugin_name}:{name}");
                 skill.plugin_id = Some(manifest.id);
                 if plugin_data_dir.is_none() && text_references_plugin_data(&skill.description) {
                     plugin_data_dir =
@@ -6250,4 +6254,28 @@ mod monitor_lifecycle_tests {
             "enable/disable lifecycle does not kill session-owned monitors"
         );
     }
+}
+
+/// Stable canonical plugin skill name shared by catalog preview and execution.
+/// A plugin-root SKILL.md must not inherit the temporary archive directory name.
+pub fn plugin_skill_name(
+    declared: &str,
+    file: &Path,
+    install_dir: &Path,
+    plugin_name: &str,
+) -> Option<String> {
+    if !declared.trim().is_empty() {
+        return Some(declared.to_owned());
+    }
+    let folder = file.parent()?;
+    let fallback = if file.file_name()?.to_str()?.eq_ignore_ascii_case("SKILL.md") {
+        if folder == install_dir {
+            plugin_name
+        } else {
+            folder.file_name()?.to_str()?
+        }
+    } else {
+        file.file_stem()?.to_str()?
+    };
+    (!fallback.trim().is_empty()).then(|| fallback.to_owned())
 }

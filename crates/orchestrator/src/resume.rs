@@ -4452,6 +4452,8 @@ impl ConversationOrchestrator {
         let (agents, skills) = prompt_ingress_sent_sets_from_messages(messages, &active_ids);
         *self.prompt_runtime.sent_agent_names.lock().await = agents;
         *self.prompt_runtime.sent_skill_names.lock().await = skills;
+        // Historical rows only record names. Revalidate Bot metadata on first use.
+        self.prompt_runtime.sent_skill_versions.lock().await.clear();
     }
 
     /// Rebuild sticky prompt-ingress and deferred-tool state after an in-place
@@ -4469,6 +4471,8 @@ impl ConversationOrchestrator {
         let (agents, skills) = prompt_ingress_sent_sets_from_history(&history, &attachments);
         *self.prompt_runtime.sent_agent_names.lock().await = agents;
         *self.prompt_runtime.sent_skill_names.lock().await = skills;
+        // Historical rows only record names. Revalidate Bot metadata on first use.
+        self.prompt_runtime.sent_skill_versions.lock().await.clear();
         restore_deferred_tool_state_from_history(self.tools.deferral(), &history, &attachments);
         let active_ids = history
             .iter()

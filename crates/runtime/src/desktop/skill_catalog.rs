@@ -3,7 +3,14 @@ use super::{settings_watch, DesktopConfig};
 use command_api::{CommandRegistry, CommandSource};
 use lingxi_core::host::session_context::ConversationMode;
 use lingxi_core::settings::{EffectiveSettings, SettingsError};
-use orchestrator::prompt::skill_listing::SkillListingProvider;
+use orchestrator::prompt::skill_listing::{preparation_snapshot, SkillListingProvider};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+struct DefinitionCache {
+    revision: Weak<()>,
+    digests: HashMap<Vec<u16>, Option<[u8; 32]>>,
+}
 use skill::{
     LoadedFrom, Skill, SkillCandidateSource, SkillFrontmatter, SkillRegistry, SkillSource,
 };
@@ -77,6 +84,16 @@ fn potential_host_skills(reg: &mut CommandRegistry) {
 
 fn base_preview() -> CommandRegistry {
     let mut reg = super::base_command_registry(false);
+    // Reserve host handlers installed after the engine exists.
+    for name in ["side", "list-agents"] {
+        reg.register_builtin_handler(Arc::new(
+            command_api::builtin_support::UnimplementedCommandHandler::new(name, ""),
+        ));
+    }
+    reg.register_alias(
+        command_api::builtins::list_agents::LIST_AGENTS_ALIAS.into(),
+        "list-agents".into(),
+    );
     // Bind resolution-only aliases even when the live handlers need an engine.
     let names = reg
         .list_all()
@@ -122,6 +139,7 @@ pub struct DesktopSkillSources {
         std::path::PathBuf,
     )>,
     pub managed_only: bool,
+    pub project_names: HashSet<String>,
     pub incomplete: bool,
     _archives: Arc<plugin::PluginArchiveSession>,
 }
@@ -145,6 +163,7 @@ pub async fn desktop_skill_sources(
     )
     .is_locked(plugin::PluginComponent::Skills);
     let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
+    let mut project_names = HashSet::new();
     super::register_disk_commands(
         &mut reg,
         cwd,
@@ -155,6 +174,7 @@ pub async fn desktop_skill_sources(
         strict,
         &[],
         &[],
+        Some(&mut project_names),
     )
     .await;
     potential_host_skills(&mut reg);
@@ -168,6 +188,7 @@ pub async fn desktop_skill_sources(
         .map_or_else(|| home.join("plugins"), std::path::PathBuf::from);
     let plugins = super::discover_plugin_set(
         true,
+        (true, false),
         false,
         home,
         cwd,
@@ -200,6 +221,7 @@ pub async fn desktop_skill_sources(
         registry: reg,
         plugins,
         managed_only: strict,
+        project_names,
         incomplete: managed.read_failed(),
         _archives: archives,
     })
@@ -211,6 +233,7 @@ pub async fn desktop_skill_sources(
 pub(super) struct SessionCandidates {
     listing: Arc<dyn SkillListingProvider>,
     commands: Weak<RwLock<CommandRegistry>>,
+    definitions: std::sync::Mutex<DefinitionCache>,
 }
 
 impl SessionCandidates {
@@ -221,6 +244,7 @@ impl SessionCandidates {
         Self {
             listing,
             commands: Arc::downgrade(commands),
+            definitions: Default::default(),
         }
     }
 }
@@ -244,7 +268,9 @@ impl SkillListingProvider for SessionCandidates {
     async fn skill_listing_snapshot(
         &self,
     ) -> Result<orchestrator::prompt::skill_listing::SkillListingSnapshot, SettingsError> {
-        self.listing.skill_listing_snapshot().await
+        preparation_snapshot(&self.listing)
+            .await
+            .map(|listing| (*listing).clone())
     }
 
     async fn bash_precommit_skills(
@@ -262,42 +288,57 @@ impl SkillListingProvider for SessionCandidates {
             return;
         }
         // The listing call also refreshes a side session's parent snapshot.
-        let listed = self.listing.skill_listing_snapshot().await.ok();
+        let listed: HashSet<_> = preparation_snapshot(&self.listing)
+            .await
+            .ok()
+            .iter()
+            .flat_map(|listing| {
+                listing
+                    .entries
+                    .iter()
+                    .filter_map(|s| s.name.string_units(""))
+            })
+            .collect();
         let commands = self.commands.upgrade();
         let guard = match commands.as_ref() {
             Some(registry) => Some(registry.read().await),
             None => None,
         };
-        let permitted = |row: &active::SkillActivationMetadata| {
+        let mut cache = self
+            .definitions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(registry) = guard.as_deref() {
+            let revision = registry.snapshot_revision();
+            if !cache.revision.ptr_eq(&revision) {
+                cache.revision = revision;
+                cache.digests.clear();
+            }
+        }
+        let mut permitted = |row: &active::SkillActivationMetadata| {
             let Some(registry) = guard.as_deref() else {
                 return false;
             };
             let Some(cmd) = registry.resolve(&row.skill_name) else {
                 return false;
             };
+            let Some(key) = cmd.name.string_units("") else {
+                return false;
+            };
             if !registry.session_skill_allowed(cmd)
                 || !self.is_skill_available(&cmd.name)
-                || !listed
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.entries.iter().any(|s| s.name == cmd.name))
+                || !listed.contains(&key)
             {
                 return false;
             }
             if cmd.skill_root.as_deref().unwrap_or(Path::new("")) != row.skill_path {
                 return false;
             }
-            match &cmd.kind {
-                command_api::SlashCommandKind::Markdown {
-                    prompt_template, ..
-                }
-                | command_api::SlashCommandKind::Plugin {
-                    prompt_template, ..
-                } => active::definition_digest(prompt_template) == row.definition_sha256,
-                _ if cmd.loaded_from.as_deref() == Some("syncedSkills") => cmd
-                    .account_instruction_text()
-                    .is_some_and(|body| active::definition_digest(&body) == row.definition_sha256),
-                _ => true,
-            }
+            cache
+                .digests
+                .entry(key)
+                .or_insert_with(|| cmd.activation_definition_digest())
+                .is_none_or(|digest| digest == row.definition_sha256)
         };
         let invalid = records
             .iter()
@@ -314,13 +355,13 @@ impl SkillCandidateSource for SessionCandidates {
         let Some(commands) = self.commands.upgrade() else {
             return Vec::new();
         };
-        let Ok(snapshot) = self.listing.skill_listing_snapshot().await else {
+        let Ok(snapshot) = preparation_snapshot(&self.listing).await else {
             return Vec::new();
         };
         let mut candidates = SkillRegistry::new();
         {
             let registry = commands.read().await;
-            for entry in snapshot.entries {
+            for entry in &snapshot.entries {
                 let Some(name) = entry.name.string_at("") else {
                     continue;
                 };
@@ -343,6 +384,18 @@ impl SkillCandidateSource for SessionCandidates {
                     CommandSource::Builtin | CommandSource::Mcp => continue,
                 };
                 let mut triggers = vec![name.to_owned()];
+                if let Some(short) = cmd
+                    .unqualified_name
+                    .as_ref()
+                    .filter(|short| {
+                        registry
+                            .resolve(short)
+                            .is_some_and(|resolved| resolved.name == cmd.name)
+                    })
+                    .and_then(|short| short.string_at(""))
+                {
+                    triggers.push(short.to_owned());
+                }
                 if cmd.source == CommandSource::Bundled {
                     triggers.extend(
                         skill::builtin::desktop_builtin_triggers(name)
@@ -405,5 +458,55 @@ impl SkillCandidateSource for SessionCandidates {
         let lower = query.to_lowercase();
         matches.sort_by_key(|s| !lower.contains(&s.name.to_lowercase()));
         matches
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lingxi_core::host::invoked_skills as active;
+    use orchestrator::prompt::skill_listing::{
+        scope_preparation_snapshot, LazySkillListingProvider, SkillListingSnapshot,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn skill_reconciliation_and_rendering_share_one_session_snapshot() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let provider = Arc::new(LazySkillListingProvider::new(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::Relaxed);
+                Ok(SkillListingSnapshot {
+                    entries: vec![],
+                    budget_settings: Default::default(),
+                })
+            }
+        }));
+        let commands = Arc::new(RwLock::new(CommandRegistry::new()));
+        let live: Arc<dyn SkillListingProvider> =
+            Arc::new(SessionCandidates::new(provider, &commands));
+        let session = "catalog-reconciliation-single-snapshot";
+        let scope = active::InvokedSkillScopeRef::new(Some(session), None);
+        active::register_activation_with_message(
+            &"old".into(),
+            Path::new(""),
+            &"body".into(),
+            None,
+            scope,
+            lingxi_core::types::MessageId::new(),
+        );
+        scope_preparation_snapshot(async {
+            live.reconcile_activations(session).await;
+            preparation_snapshot(&live).await.unwrap();
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        })
+        .await;
+        assert!(!active::activation_metadata_for_scope(scope)
+            .iter()
+            .any(|s| s.effective));
+        preparation_snapshot(&live).await.unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }

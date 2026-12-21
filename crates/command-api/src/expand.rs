@@ -106,6 +106,20 @@ pub async fn expand_markdown_command(
         &argument_names,
     )?;
 
+    // Match Skill tool expansion before evaluating embedded shell commands.
+    if let Some(root) = &cmd.skill_root {
+        let dir = root.to_string_lossy();
+        let dir = if cfg!(windows) {
+            dir.replace('\\', "/")
+        } else {
+            dir.into_owned()
+        };
+        content = projection_from_units(replace_units(
+            &content.string_units("").unwrap_or_default(),
+            &"${LINGXI_SKILL_DIR}".encode_utf16().collect::<Vec<_>>(),
+            &dir.encode_utf16().collect::<Vec<_>>(),
+        ));
+    }
     // (2) ${LINGXI_SESSION_ID} -> session id (global literal replace).
     let content_units = content.string_units("").unwrap_or_default();
     let token_units = SESSION_ID_TOKEN.encode_utf16().collect::<Vec<_>>();

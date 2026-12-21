@@ -1051,7 +1051,7 @@ fn user_message_from_source(
     context_epoch: u64,
     skill_name: &Utf16JsonProjection,
     skill_path: &std::path::Path,
-    definition: &Utf16JsonProjection,
+    definition: [u8; 32],
 ) -> lingxi_core::types::ConversationMessage {
     let units = source
         .string_units("")
@@ -1072,11 +1072,11 @@ fn user_message_from_source(
         turn_companion: None,
         usage_limit_note: None,
         origin: Some(
-            compaction::invoked_skills::skill_activation_origin_with_definition(
+            compaction::invoked_skills::skill_activation_origin_with_digest(
                 context_epoch,
                 skill_name,
                 skill_path,
-                definition,
+                Some(definition),
             ),
         ),
         turn_origin: None,
@@ -1781,7 +1781,10 @@ impl Tool for SkillTool {
             compaction::invoked_skills::context_epoch(scope),
             &desc.name,
             &skill_path,
-            &desc.body,
+            desc.dynamic_body
+                .as_ref()
+                .and_then(|builder| builder.activation_definition_digest())
+                .unwrap_or_else(|| compaction::invoked_skills::definition_digest(&desc.body)),
         );
         let new_messages = vec![skill_message];
 

@@ -59,6 +59,11 @@ pub type BundledPromptAvailabilityProvider =
 
 /// A context-aware dynamic bundled skill prompt.
 pub trait BundledPromptFn: Send + Sync {
+    /// Fingerprint a captured definition without executing the prompt builder.
+    fn activation_definition_digest(&self) -> Option<[u8; 32]> {
+        None
+    }
+
     /// Local source of a file-backed dynamic command, for stable catalog identity.
     fn source_path(&self) -> Option<&std::path::Path> {
         None
@@ -417,6 +422,26 @@ pub enum NativeSlashKind {
 }
 
 impl SlashCommand {
+    /// Identity of the unexpanded source shared by dispatch and activation checks.
+    pub fn activation_definition_digest(&self) -> Option<[u8; 32]> {
+        use lingxi_core::host::invoked_skills::definition_digest;
+        match &self.kind {
+            SlashCommandKind::Markdown {
+                prompt_template, ..
+            }
+            | SlashCommandKind::Plugin {
+                prompt_template, ..
+            } => Some(definition_digest(prompt_template)),
+            _ if self.loaded_from.as_deref() == Some("syncedSkills") => self
+                .account_instruction_text()
+                .map(|text| definition_digest(&text)),
+            SlashCommandKind::Bundled { prompt_fn, .. } => {
+                prompt_fn.as_ref()?.activation_definition_digest()
+            }
+            _ => None,
+        }
+    }
+
     /// Whether this command has Native `type === "prompt"` semantics.
     #[must_use]
     pub const fn is_prompt(&self) -> bool {

@@ -218,40 +218,49 @@ impl SideChatFactory for DesktopSideChatFactory {
             None,
             Some(refresh.clone()),
         );
+        let candidates = self.bot_catalog.then(|| {
+            Arc::new(super::skill_catalog::SessionCandidates::new(
+                skill_listing.clone(),
+                &commands,
+            ))
+        });
         let skill_listing: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> =
-            if self.bot_catalog {
-                Arc::new(super::skill_catalog::SessionCandidates::new(
-                    skill_listing,
-                    &commands,
-                ))
-            } else {
-                skill_listing
+            match &candidates {
+                Some(live) => live.clone(),
+                None => skill_listing,
             };
-        let orch = ConversationOrchestrator::into_shared(
-            ConversationOrchestrator::new_side_chat(
-                snapshot.config.clone(),
-                adapter.clone(),
-                adapter,
-                Arc::new(tools),
-                hooks,
-                perms,
-                output,
-                Arc::new(
-                    orchestrator::test_support::StaticMemoryProvider::with_files(
-                        snapshot.memory_files.clone(),
-                    ),
+        let builder = ConversationOrchestrator::new_side_chat(
+            snapshot.config.clone(),
+            adapter.clone(),
+            adapter,
+            Arc::new(tools),
+            hooks,
+            perms,
+            output,
+            Arc::new(
+                orchestrator::test_support::StaticMemoryProvider::with_files(
+                    snapshot.memory_files.clone(),
                 ),
-                snapshot.cwd.clone(),
-            )
-            .with_side_chat_model_refs(ready_models)
-            .with_session_id(id)
-            .with_session_cwd(ctx.session_cwd.clone())
-            .with_current_cwd(live_cwd)
-            .with_read_state_map(ctx.read_file_state.clone())
-            .with_compaction(compactor)
-            .with_cache_safe_slot(cache_safe_slot)
-            .with_skill_listing(skill_listing),
-        );
+            ),
+            snapshot.cwd.clone(),
+        )
+        .with_side_chat_model_refs(ready_models)
+        .with_session_id(id)
+        .with_session_cwd(ctx.session_cwd.clone())
+        .with_current_cwd(live_cwd)
+        .with_read_state_map(ctx.read_file_state.clone())
+        .with_compaction(compactor)
+        .with_cache_safe_slot(cache_safe_slot)
+        .with_skill_listing(skill_listing);
+        let builder = if let Some(source) = candidates {
+            builder.with_skill_discovery_prefetch(Arc::new(skill::SkillDiscoveryPrefetch::new(
+                source,
+                Arc::new(platform_posix::PosixRuntime::new()),
+            )))
+        } else {
+            builder
+        };
+        let orch = ConversationOrchestrator::into_shared(builder);
         crate::side_chat::composition::bind_permission_classifier(
             &policy_gate,
             self.context.permission_gate.as_deref(),
