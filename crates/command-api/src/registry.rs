@@ -8,6 +8,8 @@ use lingxi_core::types::PluginId;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+type SessionSkillFilter = Arc<dyn Fn(&SlashCommand) -> bool + Send + Sync>;
+
 #[cfg(test)]
 use serde_json::{json, Value};
 
@@ -33,6 +35,7 @@ pub struct CommandRegistry {
     bundled_capability_gates: HashMap<Vec<u16>, Arc<dyn Fn() -> bool + Send + Sync>>,
     side_chat: bool,
     session_skill_allowlist: Option<Vec<String>>,
+    session_skill_filter: Option<SessionSkillFilter>,
     /// Exact plugin display-name units -> (owner id, storage identity, native provider).
     plugin_describe_providers: HashMap<Vec<u16>, (PluginId, String, Utf16JsonProjection)>,
     managed_mcp_servers: HashSet<Vec<u16>>,
@@ -85,6 +88,7 @@ impl CommandRegistry {
             bundled_capability_gates: HashMap::new(),
             side_chat: false,
             session_skill_allowlist: None,
+            session_skill_filter: None,
             plugin_describe_providers: HashMap::new(),
             managed_mcp_servers: HashSet::new(),
             mod_commands: HashMap::new(),
@@ -975,11 +979,26 @@ impl CommandRegistry {
         self.session_skill_allowlist = names;
     }
 
+    /// Additional host policy evaluated against the current resolved command,
+    /// including after a reload. It cannot grant access denied by a capability
+    /// gate or by the native allowlist. Explicit slash commands remain separate.
+    pub fn set_session_skill_filter(
+        &mut self,
+        filter: impl Fn(&SlashCommand) -> bool + Send + Sync + 'static,
+    ) {
+        self.session_skill_filter = Some(Arc::new(filter));
+    }
+
     /// Claude Code 2.1.286 `RX`: exact names, synced-skill aliases, or qualified
     /// suffixes for ordinary skills. MCP prompts require their exact name.
     #[must_use]
     pub fn session_skill_allowed(&self, command: &SlashCommand) -> bool {
-        if !self.execution_allowed(command) {
+        if !self.execution_allowed(command)
+            || self
+                .session_skill_filter
+                .as_ref()
+                .is_some_and(|filter| !filter(command))
+        {
             return false;
         }
         let Some(names) = self.session_skill_allowlist.as_ref() else {
@@ -3220,6 +3239,22 @@ mod tests {
 
         // `list_all` still includes both.
         assert_eq!(reg.list_all().len(), 2);
+    }
+
+    #[test]
+    fn session_skill_filter_follows_registered_commands_and_composes_with_grants() {
+        let mut registry = CommandRegistry::new();
+        registry.set_session_skill_filter(|cmd| cmd.name.string_at("") == Some("notes"));
+        registry.register_command(markdown_cmd("notes", vec![]));
+        registry.register_command(markdown_cmd("vendor:notes", vec![]));
+        registry.set_session_skill_allowlist(Some(vec!["notes".into()]));
+        assert_eq!(registry.model_invocable_commands().len(), 1);
+        registry.register_command(markdown_cmd("vendor:notes", vec![]));
+        let scoped = registry.resolve(&"vendor:notes".into()).unwrap();
+        assert!(registry.execution_allowed(scoped));
+        assert!(!registry.session_skill_allowed(scoped));
+        registry.set_session_skill_allowlist(Some(vec![]));
+        assert!(registry.model_invocable_commands().is_empty());
     }
 
     #[test]

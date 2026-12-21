@@ -319,7 +319,7 @@ impl SkillLoader for AgentSkillLoader {
         };
         let Some(cmd) = reg
             .resolve(&resolved)
-            .filter(|command| reg.execution_allowed(command))
+            .filter(|command| reg.session_skill_allowed(command))
             .cloned()
         else {
             return Ok(None);
@@ -357,6 +357,28 @@ mod tests {
                 prompt_template: Utf16JsonProjection::from(body),
             },
             ..SlashCommand::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_preload_checks_resolved_skill_against_session_policy() {
+        let mut registry = CommandRegistry::new();
+        registry.register_command(md("vendor:notes", "PRIVATE NOTES"));
+        registry.set_session_skill_filter(|_| false);
+        let loader = AgentSkillLoader::new(Arc::new(RwLock::new(registry)), None);
+        for name in ["notes", "vendor:notes"] {
+            let loaded = loader
+                .resolve_and_load(
+                    name,
+                    "vendor:agent",
+                    None,
+                    None,
+                    &[],
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(loaded.is_none());
         }
     }
 

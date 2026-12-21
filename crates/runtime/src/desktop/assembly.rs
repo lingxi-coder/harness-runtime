@@ -7573,7 +7573,10 @@ pub async fn build_with_credential_stack(
         );
     }
     if cfg.local_apps
-        && construction_mode == lingxi_core::host::session_context::ConversationMode::Code
+        && super::mode_allows_skill(
+            construction_mode,
+            Some(crate::local_apps::SKILL_LOADED_FROM),
+        )
     {
         crate::local_apps::register_skill(
             &mut reg,

@@ -77,6 +77,19 @@ pub mod session_agents;
 pub mod session_state;
 pub mod settings_watch;
 mod skill_loader;
+
+/// Mode gate shared by Desktop registration and hosts presenting a skill
+/// template for a different conversation mode. Other gates stay with the
+/// registry and the host's actual capabilities.
+#[must_use]
+pub fn mode_allows_skill(
+    mode: lingxi_core::host::session_context::ConversationMode,
+    loaded_from: Option<&str>,
+) -> bool {
+    loaded_from != Some(crate::local_apps::SKILL_LOADED_FROM)
+        || mode == lingxi_core::host::session_context::ConversationMode::Code
+}
+
 #[cfg(test)]
 mod watcher_test_support;
 
