@@ -569,6 +569,47 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn account_skill_preload_remains_literal() {
+        struct NotUsed;
+        #[async_trait::async_trait]
+        impl command_api::ShellExpansionProvider for NotUsed {
+            async fn git_worktree_context(&self) -> command_api::GitWorktreeContext {
+                panic!("account instructions must not request worktree context")
+            }
+            fn build(
+                &self,
+                _: &[String],
+                _: Option<command_api::FrontmatterShell>,
+            ) -> command_api::ShellExpansionCtx {
+                panic!("account instructions must not build a template expander")
+            }
+        }
+        let mut reg = CommandRegistry::new();
+        reg.allow_account_skills();
+        reg.replace_account_skills(
+            r#"[{"name":"reports","description":"Weekly","body":"Literal example text"}]"#,
+        )
+        .unwrap();
+        let loader = AgentSkillLoader::new(Arc::new(RwLock::new(reg)), None)
+            .with_shell_expansion(Arc::new(NotUsed));
+        let loaded = loader
+            .resolve_and_load(
+                "lingxi-skills:reports",
+                "helper",
+                None,
+                None,
+                &[],
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&loaded.content[0], ContentBlock::TextJsUtf16 {text, ..} if text == "Literal example text")
+        );
+    }
+
+    #[tokio::test]
     async fn checked_preload_propagates_error_with_root_and_live_cwd() {
         struct Checked;
         impl command_api::BundledPromptFn for Checked {
