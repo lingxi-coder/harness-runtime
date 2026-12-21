@@ -9561,6 +9561,7 @@ impl lingxi_core::host::skill_loader::SkillLoader for MockSkillLoader {
         }
         Ok(if skill_name == self.known {
             Some(lingxi_core::host::skill_loader::SkillLoad {
+                preload_origin: None,
                 display_name: skill_name.to_string().into(),
                 progress_message: None,
                 content: vec![ContentBlock::Text {

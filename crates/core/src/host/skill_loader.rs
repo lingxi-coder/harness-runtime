@@ -29,6 +29,8 @@ use async_trait::async_trait;
 /// optional `progressMessage`, and the loaded prompt content blocks.
 #[derive(Debug, Clone)]
 pub struct SkillLoad {
+    /// Host-defined identity for passive verification on resume.
+    pub preload_origin: Option<Utf16JsonProjection>,
     /// The skill name to render in the loading-metadata block (claude passes the
     /// ORIGINAL `skillName` from the frontmatter list to
     /// `formatSkillLoadingMetadata`, runAgent.ts:634).
@@ -48,6 +50,10 @@ pub struct SkillLoad {
 /// agent's initial messages. See the module docs for the cycle-break rationale.
 #[async_trait]
 pub trait SkillLoader: Send + Sync {
+    /// Validate saved instructions without running expansion, hooks or setup.
+    async fn preload_is_current(&self, _origin: Option<&Utf16JsonProjection>) -> bool {
+        true
+    }
     /// Resolve `skill_name` (claude `resolveSkillName`: exact match, then the
     /// agent's plugin prefix `pluginName:skill`, then a `:skill` suffix match —
     /// the concrete impl owns this strategy), load its prompt content, and return

@@ -36,6 +36,16 @@ pub struct SideChatParentSnapshot {
     /// Recovery snapshots already contain the child context boundary.
     #[serde(default)]
     pub restored: bool,
+    /// Parent history is context, never authority to reactivate parent skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child_skills: Option<ChildSkills>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ChildSkills {
+    epoch: u64,
+    owned: std::collections::HashSet<MessageId>,
+    compact: Vec<(MessageId, Vec<String>)>,
 }
 
 /// Keep the longest prefix containing complete tool-use/result groups. An
@@ -149,6 +159,39 @@ impl ConversationOrchestrator {
             cwd: self.current_cwd(),
             memory_files: Vec::new(),
             restored: self.side_chat,
+            child_skills: if self.side_chat {
+                use lingxi_core::host::invoked_skills as active;
+                let id = session.session_id.to_string();
+                let scope = active::InvokedSkillScopeRef::new(Some(&id), None);
+                let owned = active::activation_metadata_for_scope(scope)
+                    .into_iter()
+                    .filter(|row| row.effective)
+                    .filter_map(|row| row.message_id)
+                    .collect::<std::collections::HashSet<_>>();
+                let compact = self
+                    .transcript
+                    .post_compact_skill_attachments
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .map(|(id, bodies)| {
+                        (
+                            *id,
+                            bodies
+                                .iter()
+                                .map(|body| body.to_json_string().expect("UTF-16 source"))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                Some(ChildSkills {
+                    epoch: active::context_epoch(scope),
+                    owned,
+                    compact,
+                })
+            } else {
+                None
+            },
         };
         drop(session);
         if !self.side_chat {
@@ -181,6 +224,33 @@ impl ConversationOrchestrator {
         session.user_model_setting = snapshot.user_model_setting.clone();
         session.user_model_setting_source = snapshot.user_model_setting_source;
         drop(session);
+        if let Some(skills) = snapshot.child_skills.as_ref().filter(|_| snapshot.restored) {
+            use lingxi_core::types::utf16_json::Utf16JsonProjection;
+            let compact = skills
+                .compact
+                .iter()
+                .map(|(id, rows)| {
+                    rows.iter()
+                        .map(|s| Utf16JsonProjection::parse(s))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(|bodies| (*id, bodies))
+                })
+                .collect::<Result<std::collections::HashMap<_, _>, _>>()
+                .map_err(|e| e.to_string())?;
+            *self
+                .transcript
+                .post_compact_skill_attachments
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = compact;
+            let sid = self.session.lock().await.session_id.to_string();
+            use lingxi_core::host::invoked_skills as active;
+            active::set_context_epoch(
+                active::InvokedSkillScopeRef::new(Some(&sid), None),
+                skills.epoch,
+            );
+            self.restore_effective_skill_activations(skills.epoch, Some(&skills.owned))
+                .await;
+        }
         // An old checkpoint has no origin. Never grant an unavailable mode
         // from a checkpoint, even transiently while the child is being built.
         if snapshot.permission_mode == "plan" {

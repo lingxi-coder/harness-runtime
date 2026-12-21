@@ -149,82 +149,107 @@ pub async fn desktop_skill_sources(
     home: &Path,
     cwd: &Path,
 ) -> Result<DesktopSkillSources, SettingsError> {
-    let mut reg = base_preview();
-    let cfg = DesktopConfig {
-        cwd: cwd.to_owned(),
-        lingxi_home: home.to_owned(),
-        setting_source_scope: (true, false),
-        ..DesktopConfig::default()
-    };
-    let managed = settings_watch::managed_settings_snapshot_for_config(&cfg).await;
-    let settings = super::load_effective_settings_for_config(&cfg, Some(&managed))?;
-    let strict = plugin::StrictPluginOnlyPolicy::from_settings_tiers(
-        managed.effective_json().iter().map(String::as_str),
-    )
-    .is_locked(plugin::PluginComponent::Skills);
-    let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
-    let mut project_names = HashSet::new();
-    super::register_disk_commands(
-        &mut reg,
-        cwd,
-        home,
-        &settings_watch::managed_settings_dir(),
-        &user,
-        cfg.customization_gates,
-        strict,
-        &[],
-        &[],
-        Some(&mut project_names),
-    )
-    .await;
-    potential_host_skills(&mut reg);
-    let archives = Arc::new(plugin::PluginArchiveSession::new());
-    let context = plugin::PluginDiscoveryContext::new(
-        cwd.to_owned(),
-        permission::set_cwd::project_root_of(cwd).unwrap_or_else(|| cwd.to_owned()),
-        archives.clone(),
-    );
-    let plugins_dir = std::env::var_os("LINGXI_PLUGIN_CACHE_DIR")
-        .map_or_else(|| home.join("plugins"), std::path::PathBuf::from);
-    let plugins = super::discover_plugin_set(
-        true,
-        (true, false),
-        false,
-        home,
-        cwd,
-        &context,
-        &plugins_dir,
-        &[],
-        &[],
-        false,
-        None,
-        &managed,
-        &Arc::new(telemetry::AnalyticsBus::disabled()),
-    )
-    .await;
-    let registered = Arc::new(workflow::PluginWorkflowRegistry::new());
-    for (id, manifest, root) in &plugins {
-        registered.register(
-            *id,
-            plugin::manager::validated_plugin_workflows(manifest, root).await,
+    DesktopSkillPreviewBatch::default().sources(home, cwd).await
+}
+
+/// Per-preview extraction cache. Each workspace still resolves its own
+/// project settings, plugin allowlist, aliases and workflow precedence.
+#[derive(Default)]
+pub struct DesktopSkillPreviewBatch {
+    archives: Arc<plugin::PluginArchiveSession>,
+}
+
+impl DesktopSkillPreviewBatch {
+    /// Discover a single workspace using this preview's archive lifetime.
+    pub async fn sources(
+        &self,
+        home: &Path,
+        cwd: &Path,
+    ) -> Result<DesktopSkillSources, SettingsError> {
+        let mut reg = base_preview();
+        let cfg = DesktopConfig {
+            cwd: cwd.to_owned(),
+            lingxi_home: home.to_owned(),
+            setting_source_scope: (true, false),
+            ..DesktopConfig::default()
+        };
+        let managed = settings_watch::managed_settings_snapshot_for_config(&cfg).await;
+        let settings = super::load_effective_settings_for_config(&cfg, Some(&managed))?;
+        let strict = plugin::StrictPluginOnlyPolicy::from_settings_tiers(
+            managed.effective_json().iter().map(String::as_str),
+        )
+        .is_locked(plugin::PluginComponent::Skills);
+        let user = dirs::home_dir().unwrap_or_else(|| home.to_owned());
+        let mut project_names = HashSet::new();
+        super::register_disk_commands(
+            &mut reg,
+            cwd,
+            home,
+            &settings_watch::managed_settings_dir(),
+            &user,
+            cfg.customization_gates,
+            strict,
+            &[],
+            &[],
+            Some(&mut project_names),
+        )
+        .await;
+        potential_host_skills(&mut reg);
+        let archives = self.archives.clone();
+        let context = plugin::PluginDiscoveryContext::new(
+            cwd.to_owned(),
+            permission::set_cwd::project_root_of(cwd).unwrap_or_else(|| cwd.to_owned()),
+            archives.clone(),
         );
+        let plugins_dir = std::env::var_os("LINGXI_PLUGIN_CACHE_DIR")
+            .map_or_else(|| home.join("plugins"), std::path::PathBuf::from);
+        let plugins = super::discover_plugin_set(
+            true,
+            (true, false),
+            false,
+            home,
+            cwd,
+            &context,
+            &plugins_dir,
+            &[],
+            &[],
+            false,
+            None,
+            &managed,
+            &Arc::new(telemetry::AnalyticsBus::disabled()),
+        )
+        .await;
+        let registered = Arc::new(workflow::PluginWorkflowRegistry::new());
+        for (id, manifest, root) in &plugins {
+            registered.register(
+                *id,
+                plugin::manager::validated_plugin_workflows(manifest, root).await,
+            );
+        }
+        let workflow = apply_workflow_policy(
+            WorkflowTool::new(None).with_plugin_workflows(registered),
+            &settings,
+            managed_workflows_disabled(&managed),
+        );
+        let descriptors = workflow.refresh_workflow_catalog(cwd);
+        project_names.extend(
+            descriptors
+                .iter()
+                .filter(|d| d.source == tool_workflow::WorkflowCatalogSource::ProjectSettings)
+                .filter_map(|d| d.name.string_at("").map(str::to_owned)),
+        );
+        reg.replace_native_workflow_commands(crate::workflow_slash::workflow_slash_commands(
+            &descriptors,
+        ));
+        Ok(DesktopSkillSources {
+            registry: reg,
+            plugins,
+            managed_only: strict,
+            project_names,
+            incomplete: managed.read_failed(),
+            _archives: archives,
+        })
     }
-    let workflow = apply_workflow_policy(
-        WorkflowTool::new(None).with_plugin_workflows(registered),
-        &settings,
-        managed_workflows_disabled(&managed),
-    );
-    reg.replace_native_workflow_commands(crate::workflow_slash::workflow_slash_commands(
-        &workflow.refresh_workflow_catalog(cwd),
-    ));
-    Ok(DesktopSkillSources {
-        registry: reg,
-        plugins,
-        managed_only: strict,
-        project_names,
-        incomplete: managed.read_failed(),
-        _archives: archives,
-    })
 }
 
 /// Adapter from the model's live, pre-budget listing to the existing lexical
@@ -325,9 +350,12 @@ impl SkillListingProvider for SessionCandidates {
             let Some(key) = cmd.name.string_units("") else {
                 return false;
             };
-            if !registry.session_skill_allowed(cmd)
-                || !self.is_skill_available(&cmd.name)
-                || !listed.contains(&key)
+            if !registry.execution_allowed(cmd)
+                || !cmd.is_enabled
+                || (!row.explicit_only
+                    && (!registry.session_skill_allowed(cmd)
+                        || !self.is_skill_available(&cmd.name)
+                        || !listed.contains(&key)))
             {
                 return false;
             }

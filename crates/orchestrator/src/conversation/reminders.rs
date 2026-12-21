@@ -1345,14 +1345,32 @@ impl ConversationOrchestrator {
         )?;
         let skill_count = Source::parse(&new_entries.len().to_string())?;
         let is_initial = Source::from_serde_value(&serde_json::Value::Bool(is_initial))?;
-        let payload = Source::object(vec![
+        let mut fields = vec![
             ("type".into(), Source::from("skill_listing")),
             ("content".into(), content),
             ("skillCount".into(), skill_count),
             ("isInitial".into(), is_initial),
             ("names".into(), names),
             ("removedNames".into(), removed_names),
-        ])?;
+        ];
+        // Only persist the delta, parallel to names. Strings avoid rounding
+        // the u64 fingerprint when transcripts pass through JS.
+        if provider.uses_session_catalog() {
+            fields.push((
+                "listingVersions".into(),
+                Source::array(
+                    new_entries
+                        .iter()
+                        .map(|entry| {
+                            Source::from(
+                                crate::prompt::skill_listing::listing_version(entry).to_string(),
+                            )
+                        })
+                        .collect(),
+                )?,
+            ));
+        }
+        let payload = Source::object(fields)?;
         let mut row =
             prompt_ingress_payload(source_user_meta(MessageId::new(), rendered_source), payload);
         if let Some(row) = &mut row {

@@ -149,6 +149,16 @@ impl CommandRegistry {
         if self.mirrors_parent(parent) {
             return;
         }
+        self.refresh_side_chat_with_skills(parent, std::path::Path::new(""), Vec::new());
+    }
+
+    /// Compose the parent snapshot and child-only disk rows atomically.
+    pub fn refresh_side_chat_with_skills(
+        &mut self,
+        parent: &Self,
+        cwd: &std::path::Path,
+        mut files: Vec<crate::markdown_loader::SkillMarkdownCommandFile>,
+    ) {
         let mut child = Self::new();
         child.set_side_chat(true);
         child
@@ -174,6 +184,15 @@ impl CommandRegistry {
         }
         for handler in self.builtin_handlers.values() {
             child.register_builtin_handler(handler.clone());
+        }
+        if !files.is_empty() {
+            let known = child
+                .list_all()
+                .into_iter()
+                .filter_map(|c| c.skill_root.as_ref())
+                .collect::<std::collections::HashSet<_>>();
+            files.retain(|file| !known.contains(&file.skill_root));
+            crate::builtins::custom_commands::register_skill_files(&mut child, cwd, &files);
         }
         child.copied_from = Some(Arc::downgrade(&parent.revision));
         *self = child;
@@ -498,7 +517,16 @@ impl CommandRegistry {
             replacement.insert(name, command);
         }
         // Side Chat excludes workflows, but a workflow may shadow a local name.
-        if self.dynamic_workflow_order != order {
+        if self.dynamic_workflow_order != order
+            || order.iter().any(|name| {
+                self.dynamic_workflow_commands
+                    .get(name)
+                    .and_then(SlashCommand::activation_definition_digest)
+                    != replacement
+                        .get(name)
+                        .and_then(SlashCommand::activation_definition_digest)
+            })
+        {
             self.invalidate_snapshot();
         }
         self.dynamic_workflow_commands = replacement;

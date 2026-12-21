@@ -18,6 +18,8 @@ pub(super) struct DesktopSideChatFactory {
     pub commands: Arc<RwLock<CommandRegistry>>,
     pub settings: super::NativeSkillListingSettingsLoader,
     pub bot_catalog: bool,
+    pub nested_root: Option<std::path::PathBuf>,
+    pub sandbox: Arc<std::sync::atomic::AtomicBool>,
     pub availability: std::collections::BTreeMap<String, bool>,
     /// Same per-request window as the main session's gate: the same client
     /// answers this side chat's prompts.
@@ -119,19 +121,57 @@ impl SideChatFactory for DesktopSideChatFactory {
         // tool as well. Never hold a parent session alive through a child.
         let refresh: command_api::CommandSnapshotProvider = {
             let parent = Arc::downgrade(&self.commands);
+            let discovery = Arc::new(tokio::sync::Mutex::new(
+                super::prompt_directories::NestedDiscovery::default(),
+            ));
+            let cwd = self.nested_root.clone();
+            let files = ctx.read_file_state.clone();
+            let sandbox = self.sandbox.clone();
             let child = Arc::downgrade(&commands);
             Arc::new(move || {
                 let parent = parent.upgrade();
+                let discovery = discovery.clone();
+                let cwd = cwd.clone();
+                let files = files.clone();
+                let sandbox = sandbox.clone();
                 let child = child.upgrade();
                 Box::pin(async move {
                     if let Some(child) = child {
                         if let Some(parent) = parent {
-                            // Never wait for a child writer while holding the parent lock.
-                            if child.read().await.mirrors_parent(&*parent.read().await) {
+                            let mut state = discovery.lock().await;
+                            let revision = parent.read().await.snapshot_revision();
+                            let changed = if let Some(root) = &cwd {
+                                state
+                                    .update(
+                                        root,
+                                        &files,
+                                        sandbox.load(std::sync::atomic::Ordering::Acquire),
+                                        revision,
+                                    )
+                                    .await
+                            } else {
+                                false
+                            };
+                            if !changed && child.read().await.mirrors_parent(&*parent.read().await)
+                            {
                                 return;
                             }
+                            let dirs = state
+                                .roots
+                                .iter()
+                                .map(|p| p.join(branding::DOT_DIR).join("skills"))
+                                .collect::<Vec<_>>();
+                            let extra =
+                                command_api::markdown_loader::load_additional_skill_markdown_files(
+                                    &dirs,
+                                )
+                                .await;
                             let mut target = child.write().await;
-                            target.refresh_side_chat(&*parent.read().await);
+                            target.refresh_side_chat_with_skills(
+                                &*parent.read().await,
+                                cwd.as_deref().unwrap_or(std::path::Path::new("")),
+                                extra,
+                            );
                         } else {
                             *child.write().await = CommandRegistry::new();
                         }
@@ -282,6 +322,7 @@ impl SideChatFactory for DesktopSideChatFactory {
         }
         let dispatcher = Arc::new(
             RegistrySlashDispatcher::new(commands)
+                .with_expansion_session(id.to_string())
                 .with_command_snapshot_provider(refresh)
                 .with_shell_expansion(tool_skill::prompt_shell::build_prompt_shell_provider(&ctx)),
         );

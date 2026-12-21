@@ -333,6 +333,7 @@ pub struct RegistrySlashDispatcher {
     /// via [`Self::with_expansion_hooks`] once the orchestrator's executor
     /// exists.
     expansion_hooks: Option<ExpansionHooks>,
+    expansion_session: Option<String>,
     /// Embedded-shell-expansion provider (#3). `None` (the default for every
     /// existing caller — e.g. the bridge-server command router) keeps the
     /// dispatcher a STRICT no-op: the markdown / plugin arm falls back to the
@@ -452,6 +453,7 @@ impl RegistrySlashDispatcher {
             expansion_owner: None,
             mod_command_interceptor: None,
             expansion_hooks: None,
+            expansion_session: None,
             shell_expansion: None,
             skill_usage_session: None,
             background_prompt_launcher: None,
@@ -536,6 +538,13 @@ impl RegistrySlashDispatcher {
     #[must_use]
     pub fn with_shell_expansion(mut self, provider: Arc<dyn ShellExpansionProvider>) -> Self {
         self.shell_expansion = Some(provider);
+        self
+    }
+
+    /// Supply the session for hosts that do not run expansion hooks.
+    #[must_use]
+    pub fn with_expansion_session(mut self, session: String) -> Self {
+        self.expansion_session = Some(session);
         self
     }
 
@@ -723,6 +732,7 @@ impl RegistrySlashDispatcher {
             // The `UserPromptExpansion` wiring (executor + context provider) is
             // cheap to clone (two `Arc`s) and must travel with the shared
             // dispatcher so every consumer fires the event identically.
+            expansion_session: self.expansion_session.clone(),
             expansion_hooks: self.expansion_hooks.as_ref().map(|eh| ExpansionHooks {
                 executor: eh.executor.clone(),
                 context: eh.context.clone(),
@@ -1333,7 +1343,7 @@ impl RegistrySlashDispatcher {
             };
             let session_id = match &self.expansion_hooks {
                 Some(hooks) => (hooks.context)().await.session_id.to_string(),
-                None => String::new(),
+                None => self.expansion_session.clone().unwrap_or_default(),
             };
             let expand_ctx = ExpandCtx {
                 session_id: &session_id,

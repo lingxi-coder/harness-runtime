@@ -5689,9 +5689,8 @@ pub async fn build_with_credential_stack(
         Arc::new(RwLock::new(outputstyles::OutputStyleRegistry::new()));
     // SKILLEXEC: the per-session id stamped onto every resolved skill descriptor
     // so the `Skill` tool substitutes `${LINGXI_SESSION_ID}` in the body (TS
-    // `getSessionId()`, a per-process session value). Generated once here at build
-    // time; format mirrors the engine's `SessionId` Display (`sess:<uuid>`).
-    let skill_session_id = lingxi_core::types::SessionId::new().to_string();
+    // `getSessionId()`). Use the same identity as the slash dispatcher.
+    let skill_session_id = main_session_id.to_string();
     // Slash dispatch and Skill-tool expansion share Native's per-session
     // 60-second usage throttle and the same persistent lifetime counters.
     let skill_usage_session =
@@ -8577,6 +8576,10 @@ pub async fn build_with_credential_stack(
         commands: shared_command_registry.clone(),
         settings: command_visibility_settings_loader.clone(),
         bot_catalog: cfg.session_skill_search,
+        nested_root: ((cfg.session_skill_search || cfg.setting_source_scope.1)
+            && repo_root_reloader.nested_enabled())
+        .then(|| cfg.cwd.clone()),
+        sandbox: sandbox_toggle.clone(),
         availability: provider_availability.clone(),
         permission_timeout,
     });

@@ -230,7 +230,7 @@ pub async fn load_and_register_additional_skill_commands(
     register_skill_files(reg, cwd, &files)
 }
 
-fn register_skill_files(
+pub(crate) fn register_skill_files(
     reg: &mut CommandRegistry,
     cwd: &Path,
     files: &[crate::markdown_loader::SkillMarkdownCommandFile],

@@ -143,6 +143,17 @@ impl AgentSkillLoader {
             .map(|c| c.name.clone())
     }
 
+    fn preload_origin(cmd: &SlashCommand) -> Utf16JsonProjection {
+        Utf16JsonProjection::from_serde_value(&serde_json::json!({
+            "type": "agent_skill_preload",
+            "name": cmd.name.string_at(""),
+            "source": format!("{:?}", cmd.source),
+            "path": cmd.skill_root.as_deref().map(|path| path.to_string_lossy()),
+            "definition": cmd.activation_definition_digest(),
+        }))
+        .expect("skill identity")
+    }
+
     /// Build the skill's content blocks from a resolved markdown/plugin command.
     /// Returns `None` for non-prompt commands (builtin / MCP — claude's
     /// `skill.type !== 'prompt'` skip). Applies empty-args `$ARGUMENTS`/`$N`
@@ -277,6 +288,7 @@ impl AgentSkillLoader {
             .string_units("")
             .expect("preloaded skill prompt is a root string");
         Ok(Some(SkillLoad {
+            preload_origin: Some(Self::preload_origin(cmd)),
             display_name: display_name.into(),
             // The descriptor's frontmatter `model` is unrelated to progressMessage;
             // the command model carries no progressMessage in the Rust port, so
@@ -293,6 +305,21 @@ impl AgentSkillLoader {
 
 #[async_trait::async_trait]
 impl SkillLoader for AgentSkillLoader {
+    async fn preload_is_current(&self, origin: Option<&Utf16JsonProjection>) -> bool {
+        // Legacy preloads lack provenance. Never rerun expansion on restore.
+        let Some(origin) = origin else { return false };
+        let Ok(name) = origin.subprojection("/name") else {
+            return false;
+        };
+        if let Some(refresh) = &self.command_snapshot_provider {
+            refresh().await;
+        }
+        let commands = self.registry.read().await;
+        commands.resolve(&name).is_some_and(|cmd| {
+            commands.session_skill_allowed(cmd) && Self::preload_origin(cmd) == *origin
+        })
+    }
+
     async fn resolve_and_load(
         &self,
         skill_name: &str,
@@ -358,6 +385,29 @@ mod tests {
             },
             ..SlashCommand::default()
         }
+    }
+
+    #[tokio::test]
+    async fn resumed_skill_checks_policy_and_definition_without_expanding_again() {
+        let mut reg = CommandRegistry::new();
+        reg.register_command(md("notes", "original"));
+        let reg = Arc::new(RwLock::new(reg));
+        let loader = AgentSkillLoader::new(reg.clone(), None);
+        let loaded = loader
+            .resolve_and_load("notes", "helper", None, None, &[], CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        let origin = loaded.preload_origin.as_ref();
+        assert!(loader.preload_is_current(origin).await);
+        reg.write().await.set_session_skill_filter(|_| false);
+        assert!(!loader.preload_is_current(origin).await);
+        reg.write().await.set_session_skill_filter(|_| true);
+        reg.write()
+            .await
+            .register_command(md("notes", "replacement"));
+        assert!(!loader.preload_is_current(origin).await);
+        assert!(!loader.preload_is_current(None).await);
     }
 
     #[tokio::test]

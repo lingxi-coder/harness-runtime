@@ -354,7 +354,7 @@ mod mod_session_turn_resume_tests {
             .iter()
             .map(|row| MessageId::from_uuid(Uuid::parse_str(&row.uuid).unwrap()))
             .collect::<HashSet<_>>();
-        let (agents, skills) = prompt_ingress_sent_sets_from_messages(&rows, &active_ids);
+        let (agents, skills, _) = prompt_ingress_sent_sets_from_messages(&rows, &active_ids);
         assert_eq!(agents, HashSet::from(["beta".to_owned()]));
         assert!(skills.contains(&vec![
             u16::from(b'o'),
@@ -2181,6 +2181,7 @@ fn prompt_ingress_sent_sets_from_messages(
 ) -> (
     std::collections::HashSet<String>,
     std::collections::HashSet<Vec<u16>>,
+    std::collections::HashMap<Vec<u16>, u64>,
 ) {
     prompt_ingress_sent_sets_from_payloads(messages.iter().filter_map(|message| {
         if message.message_type != "attachment" {
@@ -2200,6 +2201,7 @@ fn prompt_ingress_sent_sets_from_history(
 ) -> (
     std::collections::HashSet<String>,
     std::collections::HashSet<Vec<u16>>,
+    std::collections::HashMap<Vec<u16>, u64>,
 ) {
     prompt_ingress_sent_sets_from_payloads(
         history
@@ -2213,7 +2215,9 @@ fn prompt_ingress_sent_sets_from_payloads<'a>(
 ) -> (
     std::collections::HashSet<String>,
     std::collections::HashSet<Vec<u16>>,
+    std::collections::HashMap<Vec<u16>, u64>,
 ) {
+    let mut versions = std::collections::HashMap::new();
     let mut agents = std::collections::HashSet::new();
     let mut skills = std::collections::HashSet::new();
     for attachment in attachments {
@@ -2247,9 +2251,16 @@ fn prompt_ingress_sent_sets_from_payloads<'a>(
                                 if let Some(units) = names.get_index(index).and_then(|value| {
                                     value.code_units().map(|units| units.to_vec())
                                 }) {
+                                    versions.remove(&units);
                                     if remove {
                                         skills.remove(&units);
                                     } else {
+                                        if let Some(version) = attachment
+                                            .string_at(&format!("/listingVersions/{index}"))
+                                            .and_then(|s| s.parse::<u64>().ok())
+                                        {
+                                            versions.insert(units.clone(), version);
+                                        }
                                         skills.insert(units);
                                     }
                                 }
@@ -2261,7 +2272,7 @@ fn prompt_ingress_sent_sets_from_payloads<'a>(
             _ => {}
         }
     }
-    (agents, skills)
+    (agents, skills, versions)
 }
 
 fn hook_attachment_message_for_api(
@@ -4449,11 +4460,11 @@ impl ConversationOrchestrator {
             .iter()
             .map(ConversationMessage::id)
             .collect::<HashSet<_>>();
-        let (agents, skills) = prompt_ingress_sent_sets_from_messages(messages, &active_ids);
+        let (agents, skills, versions) =
+            prompt_ingress_sent_sets_from_messages(messages, &active_ids);
         *self.prompt_runtime.sent_agent_names.lock().await = agents;
         *self.prompt_runtime.sent_skill_names.lock().await = skills;
-        // Historical rows only record names. Revalidate Bot metadata on first use.
-        self.prompt_runtime.sent_skill_versions.lock().await.clear();
+        *self.prompt_runtime.sent_skill_versions.lock().await = versions;
     }
 
     /// Rebuild sticky prompt-ingress and deferred-tool state after an in-place
@@ -4468,11 +4479,11 @@ impl ConversationOrchestrator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let (agents, skills) = prompt_ingress_sent_sets_from_history(&history, &attachments);
+        let (agents, skills, versions) =
+            prompt_ingress_sent_sets_from_history(&history, &attachments);
         *self.prompt_runtime.sent_agent_names.lock().await = agents;
         *self.prompt_runtime.sent_skill_names.lock().await = skills;
-        // Historical rows only record names. Revalidate Bot metadata on first use.
-        self.prompt_runtime.sent_skill_versions.lock().await.clear();
+        *self.prompt_runtime.sent_skill_versions.lock().await = versions;
         restore_deferred_tool_state_from_history(self.tools.deferral(), &history, &attachments);
         let active_ids = history
             .iter()

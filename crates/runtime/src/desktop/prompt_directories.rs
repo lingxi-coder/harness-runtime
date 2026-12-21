@@ -70,7 +70,81 @@ impl DesktopRuntime {
     }
 }
 
+/// One cache per conversation. Recheck negative lookups after an explicit
+/// registry refresh, while keeping previously visited roots for this session.
+#[derive(Default)]
+pub(super) struct NestedDiscovery {
+    visited: std::collections::HashSet<PathBuf>,
+    pub(super) roots: Vec<PathBuf>,
+    revision: std::sync::Weak<()>,
+    disabled: bool,
+}
+
+impl NestedDiscovery {
+    pub(super) async fn update(
+        &mut self,
+        cwd: &Path,
+        files: &tool_api::read_file_state::ReadFileStateMap,
+        sandboxed: bool,
+        revision: std::sync::Weak<()>,
+    ) -> bool {
+        self.disabled |= sandboxed;
+        if self.disabled {
+            return false;
+        }
+        if !self.revision.ptr_eq(&revision) {
+            self.revision = revision;
+            self.visited.clear();
+        }
+        let touched = files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys();
+        let mut candidates = Vec::new();
+        for path in touched {
+            let Ok(relative) = path.strip_prefix(cwd) else {
+                continue;
+            };
+            let mut root = cwd.to_owned();
+            for part in relative.parent().into_iter().flat_map(Path::components) {
+                let std::path::Component::Normal(part) = part else {
+                    break;
+                };
+                if part == branding::DOT_DIR || part == ".git" {
+                    break;
+                }
+                root.push(part);
+                if self.visited.insert(root.clone()) && !self.roots.contains(&root) {
+                    candidates.push(root.clone());
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return false;
+        }
+        let Ok(real) = tokio::fs::canonicalize(cwd).await else {
+            return false;
+        };
+        let count = self.roots.len();
+        for root in candidates {
+            let dir = root.join(branding::DOT_DIR).join("skills");
+            if dir.is_dir()
+                && tokio::fs::canonicalize(&dir)
+                    .await
+                    .is_ok_and(|p| p.starts_with(&real))
+            {
+                self.roots.push(root);
+            }
+        }
+        count != self.roots.len()
+    }
+}
+
 impl DesktopRepoRootReloader {
+    pub(super) fn nested_enabled(&self) -> bool {
+        !self.safe_mode && !self.bare && !self.managed_only
+    }
+
     pub(super) async fn append_nested_skill_dirs(&self, dirs: &mut Vec<PathBuf>) {
         for dir in extension_directories(&self.nested_skill_roots.read().await, "skills") {
             if !dirs.contains(&dir) {
@@ -89,87 +163,39 @@ impl DesktopRepoRootReloader {
         sandbox: Arc<std::sync::atomic::AtomicBool>,
     ) -> command_api::CommandSnapshotProvider {
         use std::sync::atomic::Ordering;
-        if !enabled
-            || self.safe_mode
-            || self.bare
-            || self.managed_only
-            || sandbox.load(Ordering::Acquire)
-        {
+        if !enabled || !self.nested_enabled() || sandbox.load(Ordering::Acquire) {
             return current;
         }
         let live = Arc::downgrade(self);
-        let visited = Arc::new(std::sync::Mutex::new(
-            Some(std::collections::HashSet::new()),
-        ));
+        let state = Arc::new(tokio::sync::Mutex::new(NestedDiscovery::default()));
         Arc::new(move || {
             let live = live.clone();
             let files = files.clone();
             let current = current.clone();
-            let visited = visited.clone();
+            let state = state.clone();
             let sandbox = sandbox.clone();
             Box::pin(async move {
                 current().await;
                 let Some(live) = live.upgrade() else { return };
-                let touched = files
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .keys();
-                let mut candidates = Vec::new();
+                let mut state = state.lock().await;
+                let revision = live.registry.read().await.snapshot_revision();
+                if state
+                    .update(&live.cwd, &files, sandbox.load(Ordering::Acquire), revision)
+                    .await
                 {
-                    let mut visited = visited
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    // After entering the sandbox, keep implicit discovery off
-                    // until the session restarts. Explicit roots remain separate.
-                    if sandbox.load(Ordering::Acquire) {
-                        *visited = None;
-                    }
-                    let Some(visited) = visited.as_mut() else {
-                        return;
-                    };
-                    for path in touched {
-                        let Ok(relative) = path.strip_prefix(&live.cwd) else {
-                            continue;
-                        };
-                        let mut root = live.cwd.clone();
-                        for part in relative.parent().into_iter().flat_map(Path::components) {
-                            let std::path::Component::Normal(part) = part else {
-                                break;
-                            };
-                            if part == branding::DOT_DIR || part == ".git" {
-                                break;
-                            }
-                            root.push(part);
-                            if visited.insert(root.clone()) {
-                                candidates.push(root.clone());
-                            }
-                        }
-                    }
-                }
-                if !candidates.is_empty() {
-                    live.discover_nested_skills(candidates).await;
+                    live.discover_nested_skills(&state.roots).await;
                 }
             })
         })
     }
 
-    async fn discover_nested_skills(&self, candidates: Vec<PathBuf>) {
+    async fn discover_nested_skills(&self, candidates: &[PathBuf]) {
         let _reload = self.catalog_reload_lock.lock().await;
-        let Ok(cwd) = tokio::fs::canonicalize(&self.cwd).await else {
-            return;
-        };
         let mut nested = self.nested_skill_roots.read().await.clone();
         let count = nested.len();
         for root in candidates {
-            let dir = root.join(branding::DOT_DIR).join("skills");
-            if nested.contains(&root) || !dir.is_dir() {
-                continue;
-            }
-            if tokio::fs::canonicalize(&dir)
-                .await
-                .is_ok_and(|path| path.starts_with(&cwd))
-            {
-                nested.push(root);
+            if !nested.contains(root) {
+                nested.push(root.clone());
             }
         }
         if nested.len() == count {

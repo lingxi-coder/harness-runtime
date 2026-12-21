@@ -61,6 +61,7 @@ struct InvokedSkillEntry {
     agent_id: Option<String>,
     activation_id: u64,
     effective: bool,
+    explicit_only: bool,
     message_id: Option<MessageId>,
     // The fingerprint describes the invocation body, not any later budget
     // write-back. Expired entries keep only this fixed-size content identity.
@@ -152,6 +153,8 @@ impl InvokedSkillEntry {
 /// arguments are not exposed by this diagnostic view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillActivationMetadata {
+    /// Explicit user invocation outside the automatic discovery list.
+    pub explicit_only: bool,
     /// Invoked skill name.
     pub skill_name: Utf16JsonProjection,
     /// Loader-supplied skill path.
@@ -338,7 +341,9 @@ pub fn register_scoped(
     content: &Utf16JsonProjection,
     scope: InvokedSkillScopeRef<'_>,
 ) {
-    register_scoped_inner(skill_name, skill_path, content, None, None, scope, None);
+    register_scoped_inner(
+        skill_name, skill_path, content, None, None, scope, None, false,
+    );
 }
 
 /// Register an invocation and its host-generated injected message identity.
@@ -359,6 +364,7 @@ pub fn register_scoped_for_message(
         None,
         scope,
         Some(message_id),
+        false,
     );
 }
 
@@ -381,6 +387,7 @@ pub fn register_activation_with_message(
         None,
         scope,
         Some(message_id),
+        false,
     );
 }
 
@@ -469,6 +476,7 @@ pub fn register_accepted_skill_message(
         origin.string_at("/skill_definition_sha256"),
         scope,
         *id,
+        origin.string_at("/invocation") == Some("explicit"),
     );
     true
 }
@@ -492,6 +500,7 @@ pub fn register_restored_skill(
     definition_digest: Option<&str>,
     scope: InvokedSkillScopeRef<'_>,
     id: MessageId,
+    explicit_only: bool,
 ) {
     register_scoped_inner(
         name,
@@ -501,6 +510,7 @@ pub fn register_restored_skill(
         definition_digest.and_then(parse_definition_digest),
         scope,
         Some(id),
+        explicit_only,
     );
 }
 
@@ -519,8 +529,11 @@ pub fn skill_source_metadata(
         .entries
         .get(&registry_key(scope, name))
         .filter(|entry| entry.effective)
-        .map(|entry| entry.definition_sha256);
-    if let Some(definition) = definition {
+        .map(|entry| (entry.definition_sha256, entry.explicit_only));
+    if let Some((definition, explicit)) = definition {
+        if explicit {
+            fields.push(("invocation".into(), "explicit".into()));
+        }
         let digest = definition
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -530,6 +543,7 @@ pub fn skill_source_metadata(
     Utf16JsonProjection::object(fields).expect("skill source metadata has unique keys")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn register_scoped_inner(
     skill_name: &Utf16JsonProjection,
     skill_path: &Path,
@@ -538,6 +552,7 @@ fn register_scoped_inner(
     definition_digest: Option<[u8; 32]>,
     scope: InvokedSkillScopeRef<'_>,
     message_id: Option<MessageId>,
+    explicit_only: bool,
 ) {
     let key = registry_key(scope, skill_name);
     let invocation_hash = content_sha256(content);
@@ -602,6 +617,7 @@ fn register_scoped_inner(
         agent_id: scope.agent_id.map(str::to_string),
         activation_id: registry.next_activation_id,
         effective: true,
+        explicit_only,
         message_id,
         content_sha256: invocation_hash,
         content_version,
@@ -632,6 +648,7 @@ pub fn activation_metadata_for_scope(
     entries
         .into_iter()
         .map(|entry| SkillActivationMetadata {
+            explicit_only: entry.explicit_only,
             skill_name: entry.skill_name.clone(),
             skill_path: entry.skill_path.clone(),
             activation_id: entry.activation_id,

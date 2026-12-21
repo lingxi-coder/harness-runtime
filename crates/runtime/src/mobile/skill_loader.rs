@@ -491,6 +491,7 @@ impl AgentSkillLoader for MobileDiskSkillLoader {
             .string_units("")
             .expect("preloaded skill prompt is a root string");
         Ok(Some(SkillLoad {
+            preload_origin: None,
             display_name: skill_name.into(),
             progress_message: None,
             content: vec![ContentBlock::TextJsUtf16 {

@@ -487,7 +487,7 @@ impl ConversationOrchestrator {
                 && compaction::invoked_skills::context_epoch(registry_scope) != epoch);
         self.reset_profile_projection(&session_id, epoch, retire, true)
             .await;
-        self.restore_effective_skill_activations(epoch).await;
+        self.restore_effective_skill_activations(epoch, None).await;
         context.active_epoch = epoch;
         context.restored = true;
         context.state = SessionModeSnapshot { session_id, mode };
@@ -633,12 +633,34 @@ impl ConversationOrchestrator {
         let session_id = self.current_session_id().await.to_string();
         let scope = compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None);
         let epoch = compaction::invoked_skills::context_epoch(scope);
-        let activation = compaction::invoked_skills::skill_activation_origin_with_digest(
+        let mut activation = compaction::invoked_skills::skill_activation_origin_with_digest(
             epoch,
             &skill.name,
             &skill.path,
             skill.definition_sha256,
         );
+        // Only a user slash command can grant this one activation. It
+        // never changes the automatic listing, search or tool permissions.
+        if let Some(provider) = self
+            .prompt_runtime
+            .skill_listing
+            .as_ref()
+            .filter(|p| p.uses_session_catalog())
+        {
+            if crate::prompt::skill_listing::preparation_snapshot(provider)
+                .await
+                .is_ok_and(|snapshot| {
+                    !snapshot
+                        .entries
+                        .iter()
+                        .any(|entry| entry.name == skill.name)
+                })
+            {
+                activation
+                    .set_field("invocation", "explicit".into())
+                    .expect("activation origin");
+            }
+        }
         if let ConversationMessage::User { origin, .. } = message {
             *origin = Some(activation);
         }
@@ -646,7 +668,11 @@ impl ConversationOrchestrator {
 
     /// Passive rehydration of host-stamped instructions. No loader, hook,
     /// embedded command, setup step or user action is executed here.
-    async fn restore_effective_skill_activations(&self, epoch: u64) {
+    pub(super) async fn restore_effective_skill_activations(
+        &self,
+        epoch: u64,
+        owned: Option<&std::collections::HashSet<MessageId>>,
+    ) {
         let session_id = self.current_session_id().await.to_string();
         let scope = compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None);
         let history = self.session.lock().await.model_context_history();
@@ -658,6 +684,9 @@ impl ConversationOrchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for message in history {
+            if owned.is_some_and(|ids| !ids.contains(&message.id())) {
+                continue;
+            }
             let accepted_message = message.clone();
             let ConversationMessage::User {
                 id,
@@ -712,6 +741,8 @@ impl ConversationOrchestrator {
                             origin.string_at(&format!("/skills/{index}/definition_sha256")),
                             scope,
                             id,
+                            origin.string_at(&format!("/skills/{index}/invocation"))
+                                == Some("explicit"),
                         );
                     }
                 }

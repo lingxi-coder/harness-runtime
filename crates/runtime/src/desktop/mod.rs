@@ -79,7 +79,8 @@ pub mod settings_watch;
 mod skill_catalog;
 mod skill_loader;
 pub use skill_catalog::{
-    desktop_reserved_commands, desktop_skill_preview, desktop_skill_sources, DesktopSkillSources,
+    desktop_reserved_commands, desktop_skill_preview, desktop_skill_sources,
+    DesktopSkillPreviewBatch, DesktopSkillSources,
 };
 pub use skill_loader::skill_tool_supports;
 

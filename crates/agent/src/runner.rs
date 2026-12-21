@@ -3309,7 +3309,7 @@ async fn build_preload_messages(
                         is_visible_in_transcript_only: false,
                         turn_companion: None,
                         usage_limit_note: None,
-                        origin: None,
+                        origin: load.preload_origin,
                         turn_origin: None,
                     });
                 }
@@ -4111,7 +4111,38 @@ async fn run_subagent_loop(
     // for a run that began in another process.
     let history = &mut live_hook_transcript.messages;
     if let Some(resumed) = &ctx.resumed_history {
-        history.extend(resumed.iter().cloned());
+        for row in resumed {
+            let mut message = row.clone();
+            if let ConversationMessage::User {
+                is_meta: true,
+                origin,
+                content,
+                ..
+            } = &mut message
+            {
+                let marked = origin.as_ref().and_then(|o| o.string_at("/type"))
+                    == Some("agent_skill_preload");
+                let legacy = origin.is_none()
+                    && content.len() > 1
+                    && matches!(content.first(),
+                    Some(ContentBlock::TextJsUtf16 { text, .. } | ContentBlock::Text { text, .. })
+                        if text.starts_with("<command-message>") && text.ends_with("</command-name>\n<skill-format>true</skill-format>"));
+                if marked || legacy {
+                    let valid = match ctx.skill_loader.as_ref() {
+                        Some(loader) => loader.preload_is_current(origin.as_ref()).await,
+                        None => false,
+                    };
+                    if !valid {
+                        // Keep the message ID and transcript cursor stable.
+                        *content = vec![ContentBlock::Text {
+                            text: "The previously preloaded skill is no longer available.".into(),
+                            citations: None,
+                        }];
+                    }
+                }
+            }
+            history.push(message);
+        }
         if let Some(scope) = llm_runtime::thinking_scope::current() {
             crate::transcript::restore_thinking_recovery(history, &scope);
         }
