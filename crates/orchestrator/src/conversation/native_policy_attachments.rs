@@ -1174,6 +1174,8 @@ impl ConversationOrchestrator {
         level: &str,
         offer_bypass: Option<bool>,
     ) -> Result<NativeProactivityResponse, String> {
+        let transition = self.session.lock().await.plan_mode_transition.clone();
+        let _guard = transition.lock().await;
         self.validate_native_proactivity_level_change()?;
         let level = NativeProactivityLevel::parse_wire(level).ok_or_else(|| {
             format!(

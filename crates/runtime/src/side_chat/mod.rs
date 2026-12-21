@@ -706,7 +706,8 @@ impl SideChatManager {
                 | ClientCommand::RunSlashCommand { .. }
                 | ClientCommand::ForceCompact
         );
-        if turn && state.running.is_some() {
+        if (turn || matches!(command, ClientCommand::SetPlanMode { .. })) && state.running.is_some()
+        {
             return Err("side chat is busy".into());
         }
         if !allowed_command(&command) {
@@ -718,6 +719,7 @@ impl SideChatManager {
                 command,
                 ClientCommand::SetModel { .. }
                     | ClientCommand::SetPermissionMode { .. }
+                    | ClientCommand::SetPlanMode { .. }
                     | ClientCommand::SetReasoningSelection { .. }
             );
             dispatch(&side, id, command, CancellationToken::new(), false).await?;
@@ -1073,6 +1075,7 @@ fn allowed_command(command: &ClientCommand) -> bool {
             | ClientCommand::AnswerAskUserQuestion { .. }
             | ClientCommand::CancelAskUserQuestion { .. }
             | ClientCommand::SetPermissionMode { .. }
+            | ClientCommand::SetPlanMode { .. }
             | ClientCommand::SetModel { .. }
             | ClientCommand::ListModels
             | ClientCommand::GetConversationControls
@@ -1410,8 +1413,30 @@ async fn dispatch(
             side.session.question_broker.cancel(request_id).await;
             Ok(())
         }
+        ClientCommand::SetPlanMode { enabled } => {
+            orch.set_plan_mode(enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(controls) = orch.conversation_controls().await {
+                side.replay
+                    .emit(ClientEvent::ConversationControlsChanged {
+                        controls: client::adapter::controls::lower_conversation_controls(
+                            controls,
+                            orch.native_proactivity_snapshot(),
+                        ),
+                    })
+                    .await;
+            }
+            Ok(())
+        }
         ClientCommand::SetPermissionMode { mode } => {
-            orch.set_permission_mode(&mode).await?;
+            orch.set_chat_permission_mode(&mode)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mode = orch
+                .chat_permission_mode()
+                .await
+                .unwrap_or_else(|| "default".into());
             side.replay
                 .emit(ClientEvent::PermissionModeChanged { mode })
                 .await;

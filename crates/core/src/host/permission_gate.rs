@@ -1869,6 +1869,14 @@ pub trait PermissionGate: Send + Sync {
         let _ = disabled;
     }
 
+    /// Select a Chat policy without dropping an active planning constraint.
+    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), String> {
+        if self.permission_mode().as_deref() == Some("plan") {
+            return Err("gate cannot change permissions during planning".into());
+        }
+        self.set_permission_mode(mode).await
+    }
+
     /// Capture the visible mode and the return mode for a child session together.
     fn permission_mode_with_plan_origin(&self) -> (Option<String>, Option<String>) {
         (self.permission_mode(), None)

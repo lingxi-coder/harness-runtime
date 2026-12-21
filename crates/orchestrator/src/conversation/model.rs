@@ -4297,8 +4297,10 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         let requested_reasoning = self.current_reasoning_selection();
         let effective_reasoning =
             self.validate_reasoning_selection(&requested_reasoning, model, provider_id);
-        let requested_permission = self
-            .permission_mode()
+        let (live, origin) = self.perms.permission_mode_with_plan_origin();
+        let plan_active = live.as_deref() == Some("plan");
+        let requested_permission = if plan_active { origin } else { live }
+            .filter(|mode| mode != "plan")
             .unwrap_or_else(|| "default".to_string());
         let effective_permission = requested_permission.clone();
         let permission_modes = [
@@ -4321,6 +4323,7 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         })
         .collect();
         lingxi_core::host::ConversationControls {
+            plan_active,
             model_reference: lingxi_core::host::qualified_model_ref(model, provider_id),
             permission: lingxi_core::host::PermissionControlState {
                 requested: requested_permission,

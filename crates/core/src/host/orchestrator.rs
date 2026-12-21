@@ -2006,6 +2006,9 @@ pub struct PermissionControlState {
 /// Authoritative controls snapshot for the active conversation model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationControls {
+    /// Session planning constraints, independent of the Chat permission selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_active: bool,
     /// Provider-qualified active model reference.
     pub model_reference: String,
     /// Permission control state.
@@ -3394,6 +3397,16 @@ pub trait OrchestratorHandle: Send + Sync {
     async fn set_permission_mode(&self, mode: &str) -> Result<(), HandleError> {
         let _ = mode;
         Ok(())
+    }
+
+    /// Desktop Chat selection, independent of a temporary Plan overlay.
+    async fn chat_permission_mode(&self) -> Option<String> {
+        self.permission_mode().await
+    }
+
+    /// Change the Chat selection without exiting Plan.
+    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), HandleError> {
+        self.set_permission_mode(mode).await
     }
 
     /// Read the current Native proactivity selector state for a host control

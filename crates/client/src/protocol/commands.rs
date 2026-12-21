@@ -935,6 +935,8 @@ define_client_command! {
         text: String,
         wav_base64: String,
     },
+    // Independent session planning overlay. Append to preserve UniFFI ordinals.
+    SetPlanMode { enabled: bool },
 }
 
 impl From<ClientCommandWire> for ClientCommand {
@@ -1051,6 +1053,7 @@ impl From<ClientCommandWire> for ClientCommand {
             ClientCommandWire::CancelAskUserQuestion { request_id } => {
                 Self::CancelAskUserQuestion { request_id }
             }
+            ClientCommandWire::SetPlanMode { enabled } => Self::SetPlanMode { enabled },
             ClientCommandWire::SetPermissionMode { mode } => Self::SetPermissionMode { mode },
             ClientCommandWire::ProviderAccounts {
                 operation_id,

@@ -97,6 +97,7 @@ pub fn lower_conversation_controls(
     proactivity: lingxi_core::host::NativeProactivityStatusSnapshot,
 ) -> ConversationControlsDto {
     ConversationControlsDto {
+        plan_active: controls.plan_active,
         qualified_model: controls.model_reference,
         permission: PermissionControlStateDto {
             requested: controls.permission.requested,

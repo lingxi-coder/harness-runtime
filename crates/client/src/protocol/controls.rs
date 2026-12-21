@@ -149,4 +149,8 @@ pub struct ConversationControlsDto {
     /// Session-local proactivity control when the engine exposes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proactivity: Option<NativeProactivityControlStateDto>,
+    /// Session planning constraints, independent of the Chat permission selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub plan_active: bool,
 }

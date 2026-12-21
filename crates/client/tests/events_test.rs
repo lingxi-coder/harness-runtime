@@ -142,6 +142,7 @@ fn session_agent_events_round_trip() {
 fn conversation_controls_changed_round_trips() {
     let event = ClientEvent::ConversationControlsChanged {
         controls: ConversationControlsDto {
+            plan_active: false,
             qualified_model: "openai/gpt-5".into(),
             permission: PermissionControlStateDto {
                 requested: "auto".into(),

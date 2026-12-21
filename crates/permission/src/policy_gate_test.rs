@@ -3204,6 +3204,101 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     // ── set_permission_mode (live mode override) ─────────────────────────────
 
     #[tokio::test]
+    async fn chat_selection_and_plan_constraints_are_independent() {
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::Auto,
+            PermissionMode::BypassPermissions,
+            PermissionMode::AcceptEdits,
+            PermissionMode::DontAsk,
+        ] {
+            let policy = Arc::new(
+                PermissionPolicy::from_rules(mode, Vec::new())
+                    .with_interactive_session(true)
+                    .with_bypass_available(true),
+            );
+            let inner = RecordingInner::new(PermissionDecision::Deny {
+                reason: "fixture".into(),
+            });
+            let gate = PolicyPermissionGate::new(policy, inner.clone());
+            gate.set_permission_mode("plan").await.unwrap();
+            gate.set_permission_mode("plan").await.unwrap();
+            assert_eq!(
+                gate.permission_mode_with_plan_origin().1.as_deref(),
+                Some(mode.wire_str())
+            );
+            assert_eq!(
+                gate.permission_policy_snapshot().unwrap().active_auto_mode,
+                mode == PermissionMode::Auto
+            );
+            assert_eq!(
+                gate.check_in_plan_mode("Read", &json!({"file_path":"/x.rs"}))
+                    .await,
+                PermissionDecision::Allow
+            );
+            assert!(matches!(
+                gate.check_in_plan_mode("Edit", &json!({"file_path":"/x.rs"}))
+                    .await,
+                PermissionDecision::Deny { .. }
+            ));
+            assert_eq!(inner.calls(), usize::from(mode != PermissionMode::DontAsk));
+            gate.exit_plan_mode().await.unwrap();
+            assert_eq!(gate.permission_mode().as_deref(), Some(mode.wire_str()));
+        }
+    }
+
+    #[tokio::test]
+    async fn proactivity_during_plan_cannot_replace_the_chat_policy() {
+        let gate = PolicyPermissionGate::new(
+            Arc::new(
+                PermissionPolicy::from_rules(PermissionMode::Default, Vec::new())
+                    .with_bypass_available(true),
+            ),
+            RecordingInner::new(PermissionDecision::Allow),
+        );
+        gate.set_permission_mode("plan").await.unwrap();
+        for level in ["proactive", "ask", "default"] {
+            assert!(gate
+                .set_permission_mode_for_proactivity(level, Some(true), "default", true)
+                .await
+                .is_err());
+            assert_eq!(
+                gate.permission_mode_with_plan_origin(),
+                (Some("plan".into()), Some("default".into()))
+            );
+        }
+        gate.exit_plan_mode().await.unwrap();
+        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn explicit_chat_selection_during_plan_is_validated_and_survives_exit() {
+        let gate = PolicyPermissionGate::new(
+            Arc::new(PermissionPolicy::from_rules(
+                PermissionMode::Default,
+                Vec::new(),
+            )),
+            RecordingInner::new(PermissionDecision::Allow),
+        );
+        gate.set_permission_mode("plan").await.unwrap();
+        assert!(gate
+            .set_chat_permission_mode("bypassPermissions")
+            .await
+            .is_err());
+        assert_eq!(
+            gate.permission_mode_with_plan_origin().1.as_deref(),
+            Some("default")
+        );
+        gate.set_chat_permission_mode("auto").await.unwrap();
+        assert_eq!(
+            gate.permission_mode_with_plan_origin(),
+            (Some("plan".into()), Some("auto".into()))
+        );
+        gate.exit_plan_mode().await.unwrap();
+        assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
+    }
+
+    #[tokio::test]
     async fn approved_plan_exit_restores_each_entry_mode_without_overwriting_on_repeat() {
         for mode in [
             PermissionMode::Default,
@@ -4665,7 +4760,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     async fn plan_auto_uses_hosted_review_after_rules_and_restores_previous_mode() {
         let policy = policy_with_roots(
             r#"{ "permissions": { "allow": ["Bash(npm -v)"] } }"#,
-            PermissionMode::AcceptEdits,
+            PermissionMode::Auto,
         );
         let gate =
             PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
@@ -4714,7 +4809,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         assert!(!gate.permission_policy_snapshot().unwrap().active_auto_mode);
         assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
         gate.commit_plan_exit(false);
-        assert_eq!(gate.permission_mode().as_deref(), Some("acceptEdits"));
+        assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
     }
 
     #[tokio::test]

@@ -717,6 +717,11 @@ fn lower_controls(
 ) -> ConversationControlsDto {
     let mut controls = lower_conversation_controls(controls, proactivity);
     controls.permission.requested = requested_permission;
+    // Mobile still uses a single selector. Keep its existing Plan indication
+    // and exit action until it adopts the separate desktop controls.
+    if controls.plan_active {
+        controls.permission.effective = "plan".into();
+    }
     for option in &mut controls.reasoning.spec.options {
         if matches!(&option.selection, ReasoningSelectionDto::Level { id } if id == "max") {
             option.persistable = false;
@@ -9297,6 +9302,11 @@ impl MobileEngineHandle {
                 Ok(())
             }
 
+            ClientCommand::SetPlanMode { .. } => {
+                return Err(ClientError::Rejected {
+                    message: "Independent planning is not supported by this host".into(),
+                });
+            }
             ClientCommand::SetPermissionMode { mode } => {
                 let requested_mode = mode.clone();
                 let previous_requested = self

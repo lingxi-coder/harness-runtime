@@ -3667,6 +3667,27 @@ impl OrchestratorHandle for ConversationOrchestrator {
             .map_err(HandleError::ActionFailed)
     }
 
+    async fn chat_permission_mode(&self) -> Option<String> {
+        let (live, origin) = self.perms.permission_mode_with_plan_origin();
+        if live.as_deref() == Some("plan") {
+            Some(origin.unwrap_or_else(|| "default".into()))
+        } else {
+            live
+        }
+    }
+
+    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), HandleError> {
+        if mode == "plan" {
+            return self.set_plan_mode(true).await;
+        }
+        let transition = self.session.lock().await.plan_mode_transition.clone();
+        let _guard = transition.lock().await;
+        self.perms
+            .set_chat_permission_mode(mode)
+            .await
+            .map_err(HandleError::ActionFailed)
+    }
+
     fn native_proactivity_snapshot(&self) -> lingxi_core::host::NativeProactivityStatusSnapshot {
         let snapshot = self.current_native_proactivity_snapshot();
         lingxi_core::host::NativeProactivityStatusSnapshot {

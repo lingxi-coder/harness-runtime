@@ -1108,6 +1108,9 @@ fn current_contract_index() -> ContractIndex {
 
     put("ClientCommand::SetPermissionMode", "set_permission_mode");
     put("ClientCommand::SetPermissionMode.mode", "String");
+    put("ClientCommand::SetPlanMode", "set_plan_mode");
+    put("ClientCommand::SetPlanMode.enabled", "bool");
+    put("ConversationControlsDto.plan_active", "Option<bool>");
     put(
         "ClientCommand::SetProactivityLevel",
         "set_proactivity_level",
@@ -3379,6 +3382,7 @@ fn contract_index_covers_every_dto() {
         },
         ClientEvent::ConversationControlsChanged {
             controls: ConversationControlsDto {
+                plan_active: false,
                 qualified_model: String::new(),
                 permission: PermissionControlStateDto {
                     requested: String::new(),

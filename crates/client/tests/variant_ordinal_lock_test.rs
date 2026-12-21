@@ -95,6 +95,7 @@ const COMMAND_ORDINALS: &[&str] = &[
     "SideChatRestore",
     "DataResponse",
     "SendAudioPrompt",
+    "SetPlanMode",
 ];
 
 const EVENTS_SRC: &str = include_str!("../src/protocol/events.rs");

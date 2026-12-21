@@ -1528,6 +1528,10 @@ fn command_goldens() -> Vec<(&'static str, ClientCommand)> {
             ClientCommand::DenyComputerAccess { request_id: 42 },
         ),
         (
+            "command/set_plan_mode.json",
+            ClientCommand::SetPlanMode { enabled: true },
+        ),
+        (
             "command/set_permission_mode.json",
             ClientCommand::SetPermissionMode {
                 mode: "acceptEdits".to_string(),
@@ -2441,6 +2445,7 @@ fn canonical_status() -> StatusSnapshotDto {
 
 fn canonical_conversation_controls() -> ConversationControlsDto {
     ConversationControlsDto {
+        plan_active: false,
         qualified_model: "gemini/gemini-2.5-pro".to_string(),
         permission: PermissionControlStateDto {
             requested: "auto".to_string(),

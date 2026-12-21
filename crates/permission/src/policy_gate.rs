@@ -1048,8 +1048,8 @@ impl PolicyPermissionGate {
     pub fn new(policy: Arc<PermissionPolicy>, inner: Arc<dyn PermissionGate>) -> Self {
         inner.set_permission_persistence_enabled(!policy.allow_managed_permission_rules_only);
         let auto_mode_disabled_from_settings = policy.auto_mode_disabled;
-        let active_auto_mode = matches!(policy.mode, PermissionMode::Auto | PermissionMode::Plan)
-            && !auto_mode_disabled_from_settings;
+        let active_auto_mode =
+            policy.mode == PermissionMode::Auto && !auto_mode_disabled_from_settings;
         Self {
             cwd_provider: None,
             live_state: std::sync::RwLock::new(LivePermissionState::from_policy(&policy)),
@@ -1442,6 +1442,66 @@ impl PolicyPermissionGate {
                 == Some(PermissionMode::BypassPermissions)
     }
 
+    fn select_mode(&self, mode: &str, preserve_plan: bool) -> Result<(), String> {
+        let Some(parsed) = parse_settable_mode(mode) else {
+            // Unknown mode: accept + ack, but do not mutate the live mode.
+            return Ok(());
+        };
+        if parsed == PermissionMode::BypassPermissions {
+            if self.policy.restricted {
+                return Err("bypassPermissions not supported in restricted mode".to_string());
+            }
+            if self.policy.bypass_killswitch_active {
+                return Err("Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration".to_string());
+            }
+            if !self.policy.bypass_permissions_available
+                && !self
+                    .bypass_permissions_confirmed
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                return Err("Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions".to_string());
+            }
+        }
+        // Hold the live-mode lock while checking Auto availability and writing
+        // the new mode. This makes the user-selected transition one atomic
+        // decision with the managed-settings eviction path.
+        let mut mode_override = self
+            .mode_override
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if parsed == PermissionMode::Auto {
+            // `Nle`: reject `auto` when `!P0()`. Report `One()`'s reason in the
+            // binary's precedence (settings → circuit-breaker → model), rendering
+            // the byte-exact `Cannot set permission mode to auto: <Jce(reason)>`.
+            if let Some(reason) = self.auto_mode_denial_reason() {
+                return Err(crate::auto_gate::cannot_set_auto_message(reason));
+            }
+        }
+        // Re-check the managed kill switch while holding the same mode lock
+        // used by `update_auto_mode_disabled_from_settings`. This closes the
+        // check-then-store race where a settings update could otherwise land
+        // between `auto_mode_denial_reason()` and this write and resurrect
+        // Auto after the eviction.
+        if parsed == PermissionMode::Auto
+            && self
+                .auto_mode_disabled_from_settings
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(crate::auto_gate::cannot_set_auto_message(
+                crate::auto_gate::AutoGateDenialReason::Settings,
+            ));
+        }
+        let planning =
+            preserve_plan && mode_override.unwrap_or(self.policy.mode) == PermissionMode::Plan;
+        // Both transitions hold the same write lock. No tool can observe a gap
+        // in the Plan backstop, and the normal Auto / bypass checks ran above.
+        self.active_auto_mode_for_transition(parsed, &mut mode_override);
+        if planning && parsed != PermissionMode::Plan {
+            self.active_auto_mode_for_transition(PermissionMode::Plan, &mut mode_override);
+        }
+        Ok(())
+    }
+
     fn commit_plan_exit(&self, auto_requested: bool) {
         let mut mode_override = self
             .mode_override
@@ -1523,8 +1583,7 @@ impl PolicyPermissionGate {
                 PermissionMode::Auto => !native_auto_mode_circuit_broken,
                 PermissionMode::Plan if previous_mode == PermissionMode::Plan => was_active,
                 PermissionMode::Plan => {
-                    previous_mode != PermissionMode::BypassPermissions
-                        && !native_auto_mode_circuit_broken
+                    previous_mode == PermissionMode::Auto && !native_auto_mode_circuit_broken
                 }
                 _ => false,
             },
@@ -1784,6 +1843,38 @@ impl PolicyPermissionGate {
         folded: &FoldedPermissionContext,
         phase: PermissionCheckPhase,
     ) -> PermissionResult {
+        let result = self.authorize_coordinates(name, input, mode, folded, phase);
+        if mode == PermissionMode::Plan
+            && phase == PermissionCheckPhase::Execution
+            && !matches!(result, PermissionResult::Deny { .. })
+        {
+            // DontAsk is a deny policy, not a request for manual review. Do not
+            // turn a denial into a prompt or a Plan-specific grant.
+            let (live, origin) = self.permission_mode_with_plan_origin();
+            let base = if live.as_deref() == Some("plan") {
+                origin
+            } else {
+                live
+            };
+            if base.as_deref() == Some("dontAsk") {
+                let chat =
+                    self.authorize_coordinates(name, input, PermissionMode::DontAsk, folded, phase);
+                if matches!(chat, PermissionResult::Deny { .. }) {
+                    return chat;
+                }
+            }
+        }
+        result
+    }
+
+    fn authorize_coordinates(
+        &self,
+        name: &str,
+        input: &Utf16JsonProjection,
+        mode: PermissionMode,
+        folded: &FoldedPermissionContext,
+        phase: PermissionCheckPhase,
+    ) -> PermissionResult {
         // Every phase and caller joins guest and host coordinates using the
         // same precedence: explicit Deny > explicit Ask > Allow > mode fallback.
         let Some(rewritten) = self
@@ -1838,7 +1929,12 @@ impl PolicyPermissionGate {
         folded: &FoldedPermissionContext,
         phase: PermissionCheckPhase,
     ) -> PermissionResult {
-        let policy = self.live_policy_with_layers(folded);
+        let mut policy = self.live_policy_with_layers(folded);
+        if mode == PermissionMode::Plan {
+            // Availability is not authorization. Even Full access must pass
+            // the plan-file and mutation checks while planning.
+            policy.bypass_permissions_available = false;
+        }
         let policy = if mode == PermissionMode::Plan && self.plan_auto_is_active() {
             policy.with_apply_auto_mode_restrictions(true)
         } else {
@@ -4282,56 +4378,11 @@ impl PermissionGate for PolicyPermissionGate {
     ///   pre-orchestrator), the model check is skipped and the boot downgrade
     ///   remains the authoritative enforcement.
     async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
-        let Some(parsed) = parse_settable_mode(mode) else {
-            // Unknown mode: accept + ack, but do not mutate the live mode.
-            return Ok(());
-        };
-        if parsed == PermissionMode::BypassPermissions {
-            if self.policy.restricted {
-                return Err("bypassPermissions not supported in restricted mode".to_string());
-            }
-            if self.policy.bypass_killswitch_active {
-                return Err("Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration".to_string());
-            }
-            if !self.policy.bypass_permissions_available
-                && !self
-                    .bypass_permissions_confirmed
-                    .swap(false, std::sync::atomic::Ordering::AcqRel)
-            {
-                return Err("Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions".to_string());
-            }
-        }
-        // Hold the live-mode lock while checking Auto availability and writing
-        // the new mode. This makes the user-selected transition one atomic
-        // decision with the managed-settings eviction path.
-        let mut mode_override = self
-            .mode_override
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        if parsed == PermissionMode::Auto {
-            // `Nle`: reject `auto` when `!P0()`. Report `One()`'s reason in the
-            // binary's precedence (settings → circuit-breaker → model), rendering
-            // the byte-exact `Cannot set permission mode to auto: <Jce(reason)>`.
-            if let Some(reason) = self.auto_mode_denial_reason() {
-                return Err(crate::auto_gate::cannot_set_auto_message(reason));
-            }
-        }
-        // Re-check the managed kill switch while holding the same mode lock
-        // used by `update_auto_mode_disabled_from_settings`. This closes the
-        // check-then-store race where a settings update could otherwise land
-        // between `auto_mode_denial_reason()` and this write and resurrect
-        // Auto after the eviction.
-        if parsed == PermissionMode::Auto
-            && self
-                .auto_mode_disabled_from_settings
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(crate::auto_gate::cannot_set_auto_message(
-                crate::auto_gate::AutoGateDenialReason::Settings,
-            ));
-        }
-        self.active_auto_mode_for_transition(parsed, &mut mode_override);
-        Ok(())
+        self.select_mode(mode, false)
+    }
+
+    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), String> {
+        self.select_mode(mode, true)
     }
 
     async fn exit_plan_mode(&self) -> Result<(), String> {
@@ -4354,6 +4405,11 @@ impl PermissionGate for PolicyPermissionGate {
         use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default};
 
         let current_mode = self.effective_mode();
+        // Proactivity can select bypass or Auto indirectly. Do not let it
+        // replace the active Plan overlay or alter its return policy.
+        if current_mode == PermissionMode::Plan {
+            return Err("Exit Plan before changing proactivity".into());
+        }
         let auto_available = self.auto_mode_denial_reason().is_none();
         let bypass_available = offer_bypass.unwrap_or(true)
             && (self.policy.bypass_permissions_available
