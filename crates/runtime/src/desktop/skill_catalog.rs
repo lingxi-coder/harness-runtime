@@ -351,6 +351,10 @@ impl SkillListingProvider for SessionCandidates {
 
 #[async_trait::async_trait]
 impl SkillCandidateSource for SessionCandidates {
+    fn uses_preparation_snapshot(&self) -> bool {
+        true
+    }
+
     async fn discover(&self, query: &str) -> Vec<skill::DiscoveredSkill> {
         let Some(commands) = self.commands.upgrade() else {
             return Vec::new();
@@ -485,8 +489,12 @@ mod tests {
             }
         }));
         let commands = Arc::new(RwLock::new(CommandRegistry::new()));
-        let live: Arc<dyn SkillListingProvider> =
-            Arc::new(SessionCandidates::new(provider, &commands));
+        let live = Arc::new(SessionCandidates::new(provider, &commands));
+        let search = skill::SkillDiscoveryPrefetch::new(
+            live.clone(),
+            Arc::new(platform_posix::PosixRuntime::new()),
+        );
+        let live: Arc<dyn SkillListingProvider> = live;
         let session = "catalog-reconciliation-single-snapshot";
         let scope = active::InvokedSkillScopeRef::new(Some(session), None);
         active::register_activation_with_message(
@@ -499,6 +507,9 @@ mod tests {
         );
         scope_preparation_snapshot(async {
             live.reconcile_activations(session).await;
+            let pending = search.start("query".to_owned(), true).await;
+            assert!(pending.is_ready());
+            assert!(pending.take().await.is_empty());
             preparation_snapshot(&live).await.unwrap();
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         })

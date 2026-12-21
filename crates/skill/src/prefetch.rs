@@ -85,6 +85,12 @@ pub enum DiscoverySource {
 /// selector is a future hook, not this pass.
 #[async_trait::async_trait]
 pub trait SkillCandidateSource: Send + Sync {
+    /// Local providers borrowing the current preparation snapshot must match
+    /// inside its task-local scope. Remote lookups remain asynchronous.
+    fn uses_preparation_snapshot(&self) -> bool {
+        false
+    }
+
     /// Return the skills relevant to `query` (already mapped to the renderable
     /// [`DiscoveredSkill`] shape). Any failure should resolve to an empty vec —
     /// a failed discovery must never break the turn.
@@ -241,6 +247,7 @@ impl SkillDiscoveryPrefetch {
     ///   `findWritePivot` early-return — discovery only fires on write-pivot
     ///   iterations). See [`find_write_pivot`].
     /// - A [`Self::with_fixed_result`] set is shipped verbatim.
+    /// - Local session candidates reuse the request's already gated snapshot.
     /// - Otherwise, when a source is wired ([`Self::new`]), the background task
     ///   runs the source over the turn `query` and ships the chosen skills.
     /// - With neither, it ships an EMPTY set (inert surfacing reminder).
@@ -250,6 +257,23 @@ impl SkillDiscoveryPrefetch {
         is_write_pivot: bool,
     ) -> PendingSkillDiscoveryPrefetch {
         let (tx, rx) = oneshot::channel();
+        // Spawning here loses the per-step catalog and makes fast side turns
+        // race their own lexical match. Keep the same pivot, source and budget.
+        if let Some(source) = self
+            .registry
+            .as_ref()
+            .filter(|s| s.uses_preparation_snapshot())
+        {
+            let found = if is_write_pivot {
+                source.discover(&query).await
+            } else {
+                Vec::new()
+            };
+            let _ = tx.send(found);
+            return PendingSkillDiscoveryPrefetch {
+                rx: tokio::sync::Mutex::new(Some(rx)),
+            };
+        }
 
         // findWritePivot early-return: non-write iterations surface nothing.
         // [RECONSTRUCTED — re-verify vs services/skillSearch/, not in 2.1.195]

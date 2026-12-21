@@ -1266,7 +1266,9 @@ impl ConversationOrchestrator {
         };
         let new_entries = delta.added;
         let withdrawn = delta.withdrawn;
-        let is_initial = before.is_empty();
+        // A version change can invalidate every previous name without
+        // making this the first listing of the conversation.
+        let is_initial = delta.initial && before.is_empty();
         if new_entries.is_empty() && withdrawn.is_empty() {
             return Ok(None);
         }
