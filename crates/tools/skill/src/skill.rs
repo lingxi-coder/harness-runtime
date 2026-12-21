@@ -545,7 +545,18 @@ impl SkillTool {
             name: Some(command_name_text.clone()),
             forked_skill_name: Some(scoping.skill_name.clone()),
             forked_skill_attribution: Some(scoping.attribution_name.clone()),
-            forked_skill_effort: None,
+            forked_skill_effort: scoping.effort.as_ref().map(|effort| match effort {
+                session::forked_skill::Effort::Level(s) => s.clone(),
+                session::forked_skill::Effort::Steps(n) => n.to_string(),
+            }),
+            forked_skill_identity: Some(lingxi_core::host::SlashSkillIdentity {
+                name: desc.name.clone(),
+                path: desc.skill_root.clone().unwrap_or_default(),
+                definition_sha256: desc.dynamic_body.as_ref().map_or_else(
+                    || Some(compaction::invoked_skills::definition_digest(&desc.body)),
+                    |builder| builder.activation_definition_digest(),
+                ),
+            }),
             frozen_command_denies: scoping.frozen_command_denies.clone().unwrap_or_default(),
             depth: ctx.depth + 1,
             origin_session_id,
@@ -569,7 +580,10 @@ impl SkillTool {
             schema: None,
             structured_output_mode: Default::default(),
             structured_output_parse_retries: 0,
-            effort: None,
+            effort: scoping
+                .effort
+                .as_ref()
+                .and_then(|e| serde_json::to_value(e).ok()),
             tool_use_id: ctx.tool_use_id.as_ref().map(ToString::to_string),
             system_prompt_override: None,
             system_prompt_addendum: None,
@@ -671,6 +685,8 @@ impl SkillTool {
             // exist to route to, and later resume, a LIVE background agent.
             sync_request.name = None;
             sync_request.forked_skill_name = None;
+            sync_request.forked_skill_identity = None;
+            sync_request.forked_skill_effort = None;
             // Claude captures `freezeCommandDenies` only on the BACKGROUND
             // branch (see the snapshot site above). The snapshot is inert
             // without a resume to replay it against, and now that a consumer

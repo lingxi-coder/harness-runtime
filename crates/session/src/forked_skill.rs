@@ -104,6 +104,9 @@ pub struct ForkedSkillScoping {
     /// claude spreads it conditionally (`...t.effort!==undefined && {effort}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    /// Canonical definition used to construct the original child prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<lingxi_core::host::SlashSkillIdentity>,
     /// Command-deny rules FROZEN at fork time, replayed ahead of the live deny
     /// list on resume so a later settings edit cannot widen what the fork was
     /// allowed to run. Omitted when empty — claude's spread is gated on
@@ -610,6 +613,7 @@ mod tests {
             skill_name: skill.into(),
             attribution_name: skill.into(),
             effort: None,
+            identity: None,
             frozen_command_denies: None,
         }
     }

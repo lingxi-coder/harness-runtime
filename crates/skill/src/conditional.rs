@@ -85,6 +85,18 @@ impl ConditionalSkills {
         touched: &[PathBuf],
         root: &Path,
     ) -> bool {
+        self.is_available_with_witness(name, patterns, touched, root, |_| {})
+    }
+
+    /// Let the session keep just the path that caused a durable activation.
+    pub fn is_available_with_witness(
+        &mut self,
+        name: &Utf16JsonProjection,
+        patterns: &[String],
+        touched: &[PathBuf],
+        root: &Path,
+        remember: impl FnOnce(&Path),
+    ) -> bool {
         let Some(name_units) = name.string_units("") else {
             return false;
         };
@@ -97,6 +109,7 @@ impl ConditionalSkills {
                 continue;
             };
             if matcher.matched_path_or_any_parents(&rel, false).is_ignore() {
+                remember(path);
                 self.activated.insert(name_units.to_vec());
                 tracing::info!(
                     "[skills] Activated conditional skill '{}' (matched path: {})",

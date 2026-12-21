@@ -111,10 +111,13 @@ impl BackgroundAgentSpawner {
                 .forked_skill_attribution
                 .clone()
                 .unwrap_or_else(|| skill_name.clone()),
-            effort: request
-                .forked_skill_effort
-                .clone()
-                .map(session::forked_skill::Effort::Level),
+            identity: request.forked_skill_identity.clone(),
+            effort: request.forked_skill_effort.as_ref().map(|value| {
+                use session::forked_skill::Effort;
+                value
+                    .parse()
+                    .map_or_else(|_| Effort::Level(value.clone()), Effort::Steps)
+            }),
             // An EMPTY list writes no key (claude gates the spread on
             // `f.length > 0`), so it must not become `"frozenCommandDenies":[]`.
             frozen_command_denies: (!request.frozen_command_denies.is_empty())
@@ -1015,6 +1018,7 @@ mod tests {
             forked_skill_name: None,
             forked_skill_attribution: None,
             forked_skill_effort: None,
+            forked_skill_identity: None,
             frozen_command_denies: Vec::new(),
             resumed_history: None,
             max_turns_override: None,

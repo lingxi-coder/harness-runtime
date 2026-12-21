@@ -184,6 +184,7 @@ pub fn decide_fork_launch(inputs: &ForkLaunchInputs<'_>) -> ForkDecision {
         skill_name: inputs.skill_name.clone(),
         attribution_name: inputs.attribution_name.clone(),
         effort: inputs.effort.clone(),
+        identity: None,
         frozen_command_denies: (!inputs.frozen_command_denies.is_empty())
             .then(|| inputs.frozen_command_denies.clone()),
     };

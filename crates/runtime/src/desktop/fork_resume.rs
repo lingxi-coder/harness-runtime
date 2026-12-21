@@ -26,7 +26,11 @@ use lingxi_core::types::utf16_json::Utf16JsonProjection;
 #[async_trait]
 pub trait ForkCapableSkills: Send + Sync {
     /// Whether `skill_name` currently resolves to a fork-capable skill.
-    async fn is_fork_capable(&self, skill_name: &Utf16JsonProjection) -> bool;
+    async fn is_fork_capable(
+        &self,
+        skill_name: &Utf16JsonProjection,
+        identity: Option<&lingxi_core::host::SlashSkillIdentity>,
+    ) -> bool;
 }
 
 /// A [`ForkCapableSkills`] backed by the live [`CommandRegistry`], bound AFTER
@@ -42,6 +46,7 @@ pub trait ForkCapableSkills: Send + Sync {
 /// wave a forked skill through.
 #[derive(Default)]
 pub struct RegistryForkCapableSkills {
+    listing: std::sync::OnceLock<super::skill_loader::BotListing>,
     registry: std::sync::OnceLock<Arc<tokio::sync::RwLock<command_api::CommandRegistry>>>,
 }
 
@@ -52,6 +57,10 @@ impl RegistryForkCapableSkills {
         Self::default()
     }
 
+    pub(super) fn bind_listing(&self, listing: super::skill_loader::BotListing) {
+        let _ = self.listing.set(listing);
+    }
+
     /// Bind the live registry. Idempotent — a second bind is ignored.
     pub fn bind(&self, registry: Arc<tokio::sync::RwLock<command_api::CommandRegistry>>) {
         let _ = self.registry.set(registry);
@@ -60,15 +69,28 @@ impl RegistryForkCapableSkills {
 
 #[async_trait]
 impl ForkCapableSkills for RegistryForkCapableSkills {
-    async fn is_fork_capable(&self, skill_name: &Utf16JsonProjection) -> bool {
+    async fn is_fork_capable(
+        &self,
+        skill_name: &Utf16JsonProjection,
+        identity: Option<&lingxi_core::host::SlashSkillIdentity>,
+    ) -> bool {
         let Some(registry) = self.registry.get() else {
             return false;
+        };
+        let listing = match self.listing.get() {
+            Some(live) => live.current().await,
+            None => Default::default(),
         };
         let reg = registry.read().await;
         // Claude's test: the command must still resolve, and still declare
         // fork execution. A renamed / deleted / edited-to-inline skill fails.
-        reg.resolve(skill_name)
-            .filter(|cmd| cmd.is_enabled && reg.session_skill_allowed(cmd))
+        let cmd = match identity {
+            Some(id) => super::skill_catalog::saved_command(&reg, &id.name, &id.path)
+                .filter(|saved| saved.digest() == id.definition_sha256)
+                .map(|saved| saved.command),
+            None => reg.resolve(skill_name),
+        };
+        cmd.filter(|cmd| cmd.is_enabled && reg.session_skill_allowed(cmd) && listing.allows(cmd))
             .and_then(|cmd| match &cmd.kind {
                 command_api::SlashCommandKind::Markdown { frontmatter, .. }
                 | command_api::SlashCommandKind::Plugin { frontmatter, .. }
@@ -129,7 +151,10 @@ impl ForkResumeGate for DesktopForkResumeGate {
             return Ok(());
         };
 
-        let capable = self.skills.is_fork_capable(&scoping.skill_name).await;
+        let capable = self
+            .skills
+            .is_fork_capable(&scoping.skill_name, scoping.identity.as_ref())
+            .await;
         session::forked_skill::check_fork_capable(&label, &scoping.skill_name, capable)
             .map_err(|r| r.message)?;
         Ok(())
@@ -154,18 +179,30 @@ mod tests {
             command_api::CommandSource::Plugin,
         );
         let command = command_api::build_skill_command(&file, command_api::CommandSource::Plugin);
+        let mut identity = lingxi_core::host::SlashSkillIdentity {
+            name: name.clone(),
+            path: command.skill_root.clone().unwrap(),
+            definition_sha256: command.activation_definition_digest(),
+        };
         registry.write().await.register_command(command);
-        assert!(resolver.is_fork_capable(&name).await);
+        assert!(resolver.is_fork_capable(&name, Some(&identity)).await);
+        identity.definition_sha256 = Some([0; 32]);
+        assert!(!resolver.is_fork_capable(&name, Some(&identity)).await);
+        assert!(resolver.is_fork_capable(&name, None).await);
         registry.write().await.set_session_skill_filter(|_| false);
-        assert!(!resolver.is_fork_capable(&name).await);
+        assert!(!resolver.is_fork_capable(&name, None).await);
         registry.write().await.set_session_skill_filter(|_| true);
-        assert!(resolver.is_fork_capable(&name).await);
+        assert!(resolver.is_fork_capable(&name, None).await);
     }
 
     struct Skills(bool);
     #[async_trait]
     impl ForkCapableSkills for Skills {
-        async fn is_fork_capable(&self, _skill_name: &Utf16JsonProjection) -> bool {
+        async fn is_fork_capable(
+            &self,
+            _skill_name: &Utf16JsonProjection,
+            _: Option<&lingxi_core::host::SlashSkillIdentity>,
+        ) -> bool {
             self.0
         }
     }
@@ -182,6 +219,7 @@ mod tests {
             skill_name: skill.into(),
             attribution_name: skill.into(),
             effort: None,
+            identity: None,
             frozen_command_denies: None,
         }
     }

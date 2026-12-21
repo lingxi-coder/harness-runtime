@@ -314,8 +314,32 @@ pub fn command_name_from_path(file: &Path, base_dir: &Path) -> String {
     if namespace.is_empty() {
         command_base_name
     } else {
-        format!("{namespace}:{command_base_name}")
+        bounded_command_name(format!("{namespace}:{command_base_name}"))
     }
+}
+
+/// Preserve a readable leaf and stable identity when a namespaced command
+/// exceeds the Skill tool's 128 UTF-16-unit limit.
+pub(crate) fn bounded_command_name(name: String) -> String {
+    if name.encode_utf16().count() <= 128 {
+        return name;
+    }
+    let digest: String =
+        lingxi_core::host::invoked_skills::definition_digest(&name.as_str().into())
+            .iter()
+            .take(12)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+    let leaf = name.rsplit(':').next().unwrap_or(&name);
+    let mut units = 0;
+    let short: String = leaf
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 96
+        })
+        .collect();
+    format!("scope-{digest}:{short}")
 }
 
 /// Port of TS `buildNamespace`: the relative path from `base_dir` to
@@ -648,7 +672,8 @@ fn load_skill_dir(
     out
 }
 
-pub(crate) fn deduplicate_skill_files_by_inode(
+/// Keep the first registered source for each physical skill file.
+pub fn deduplicate_skill_files_by_inode(
     all_files: Vec<SkillMarkdownCommandFile>,
 ) -> Vec<SkillMarkdownCommandFile> {
     let mut seen: HashSet<(u64, u64)> = HashSet::new();

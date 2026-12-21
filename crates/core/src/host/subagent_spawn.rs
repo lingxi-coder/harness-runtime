@@ -501,6 +501,9 @@ pub struct SubagentSpawnRequest {
     /// The forked skill's declared effort, persisted with its scoping.
     #[serde(default)]
     pub forked_skill_effort: Option<String>,
+    /// File and template selected at launch, independent of the addressable task name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_skill_identity: Option<crate::host::SlashSkillIdentity>,
     /// Command-deny rules FROZEN at fork time and replayed ahead of the live
     /// deny list on resume, so a later settings edit cannot widen what an
     /// already-running fork is allowed to run. Empty ⇒ no key is persisted.

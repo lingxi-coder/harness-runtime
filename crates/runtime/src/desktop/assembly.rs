@@ -5714,6 +5714,7 @@ pub async fn build_with_credential_stack(
         .with_invocation_observer(skill_invocation_observer.clone())
         .with_command_snapshot_provider(command_snapshot_provider.clone()),
     );
+    fork_capable_skills.bind_listing(skill_loader.bot_listing.clone());
     // G5: fill the subagent spawner's skill-loader cell with a
     // `lingxi_core::host::skill_loader::SkillLoader` over the SAME shared command registry,
     // so a child agent runner can preload its frontmatter `skills:` (claude
@@ -5724,6 +5725,7 @@ pub async fn build_with_credential_stack(
             shared_command_registry.clone(),
             Some(skill_session_id),
         )
+        .with_listing(skill_loader.bot_listing.clone())
         .with_prompt_cwd(tool_ctx.session_cwd.clone())
         .with_shell_expansion(shell_expansion_provider.clone())
         .with_command_snapshot_provider(command_snapshot_provider.clone()),
@@ -6110,9 +6112,8 @@ pub async fn build_with_credential_stack(
         }
         workflow_tool = Arc::new(workflow_tool_builder);
         *workflow_tool_slot.write().await = Some(workflow_tool.clone());
-        repo_root_reloader.set_reload_finalizer(
-            workflow_command_snapshot.locked_post_reload_finalizer(workflow_tool.clone()),
-        );
+        repo_root_reloader
+            .set_reload_finalizer(workflow_command_snapshot.prepare_reload(workflow_tool.clone()));
         #[cfg(test)]
         {
             wired_workflow_tool = Some(workflow_tool.clone());

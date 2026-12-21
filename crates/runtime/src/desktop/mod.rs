@@ -2157,13 +2157,16 @@ async fn desktop_command_registry(
         gates.safe_mode,
         disable_agent_view,
     );
-    let workflow_reload_finalizer =
-        workflow_command_snapshot.locked_post_reload_finalizer(workflow_tool.clone());
+    let prepare_workflows = workflow_command_snapshot.prepare_reload(workflow_tool.clone());
     let media_tools = tools.clone();
-    let reload_finalizer: Arc<dyn Fn(&mut CommandRegistry) + Send + Sync> =
-        Arc::new(move |registry| {
-            workflow_reload_finalizer(registry);
-            crate::media_skill::register_media_skill_for_tools(registry, media_tools.clone());
+    let reload_finalizer: command_api::builtins::reload_skills::PrepareReload =
+        Arc::new(move || {
+            let publish = prepare_workflows();
+            let tools = media_tools.clone();
+            Box::new(move |registry| {
+                publish(registry);
+                crate::media_skill::register_media_skill_for_tools(registry, tools);
+            })
         });
     reg.register_builtin_handler(Arc::new(
         command_api::builtins::ReloadSkillsHandler::with_all_roots(
@@ -2178,7 +2181,7 @@ async fn desktop_command_registry(
         .with_additional_command_dirs(additional_command_dirs.clone())
         .with_additional_skills_only(gates.bare)
         .with_managed_only(strict_plugin_only_skills)
-        .with_locked_post_reload_finalizer(true, reload_finalizer),
+        .with_reload_preparation(reload_finalizer),
     ));
     crate::media_skill::register_media_skill_for_tools(&mut reg, tools.clone());
     // Native CMr suppresses all disk customizations in safe mode. Bare mode
@@ -5231,7 +5234,7 @@ struct DesktopRepoRootReloader {
     prompt_directory_capabilities: PromptDirectoryCapabilities,
     prompt_roots: RwLock<Vec<std::path::PathBuf>>,
     catalog_reload_lock: tokio::sync::Mutex<()>,
-    reload_finalizer: OnceLock<Arc<dyn Fn(&mut CommandRegistry) + Send + Sync>>,
+    reload_finalizer: OnceLock<command_api::builtins::reload_skills::PrepareReload>,
     registered_roots: Arc<RwLock<Vec<std::path::PathBuf>>>,
     plugin_runtime: Arc<RwLock<Option<Arc<PluginRuntime>>>>,
 }
@@ -5280,7 +5283,7 @@ impl DesktopRepoRootReloader {
         self.registered_roots.clone()
     }
 
-    fn set_reload_finalizer(&self, finalizer: Arc<dyn Fn(&mut CommandRegistry) + Send + Sync>) {
+    fn set_reload_finalizer(&self, finalizer: command_api::builtins::reload_skills::PrepareReload) {
         let _ = self.reload_finalizer.set(finalizer);
     }
 
@@ -5335,7 +5338,7 @@ impl lingxi_core::host::RepoRootReloader for DesktopRepoRootReloader {
                 &command_dirs,
             );
             match parse_slash_command(&"/reload-skills".into()) {
-                Some(parsed) => match handler.handle(&parsed).await {
+                Some(_) => match handler.reload_configured().await {
                     CommandResult::Done { .. } => {
                         outcome.skills_reloaded = true;
                         self.registry
@@ -6210,7 +6213,12 @@ impl NativeSkillListingSettings {
             .map(|remembered| remembered.as_deref())
             .unwrap_or(Some(&no_verdict_remembered_core_skills[..]));
         let builtin_gate_active = command.is_prompt()
-            && command.source == command_api::CommandSource::Builtin
+            && (command.source == command_api::CommandSource::Builtin
+                || (command.source == command_api::CommandSource::Bundled
+                    && command.loaded_from.as_deref() != Some("syncedSkills")
+                    && crate::bundled_skills_policy::bundled_skills_disabled(
+                        self.disable_bundled_skills,
+                    )))
             && orchestrator::prompt::skill_listing::native_builtin_skill_gate_active(
                 &entry.name,
                 crate::bundled_skills_policy::bundled_skills_disabled(self.disable_bundled_skills),
@@ -6385,10 +6393,38 @@ fn registry_skill_listing_provider_with_sources(
                 // session touched.
                 .filter(|c| match c.paths.as_deref() {
                     None => true,
-                    Some(patterns) => conditional
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_available_named(&c.name, patterns, &touched, &root),
+                    Some(patterns) => {
+                        // Qualification can change as siblings are discovered. A change
+                        // of source or paths, however, must not inherit the old match.
+                        let key = format!(
+                            "{:?}",
+                            (
+                                &root,
+                                &c.source,
+                                &c.skill_root,
+                                c.unqualified_name
+                                    .as_ref()
+                                    .unwrap_or(&c.name)
+                                    .string_units(""),
+                                patterns
+                            )
+                        );
+                        conditional
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .is_available_with_witness(
+                                &key.into(),
+                                patterns,
+                                &touched,
+                                &root,
+                                |path| {
+                                    read_file_state
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .remember_skill_path(path);
+                                },
+                            )
+                    }
                 })
                 // 2.1.286 Gee: builtin prompt or a recognized skill origin,
                 // otherwise explicit description/whenToUse is required.

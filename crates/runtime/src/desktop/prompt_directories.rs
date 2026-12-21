@@ -77,6 +77,7 @@ pub(super) struct NestedDiscovery {
     visited: std::collections::HashSet<PathBuf>,
     parsed: command_api::builtins::reload_skills::NestedSkillSnapshot,
     pub(super) roots: Vec<PathBuf>,
+    pub(super) side_files: Vec<command_api::markdown_loader::SkillMarkdownCommandFile>,
     revision: std::sync::Weak<()>,
     disabled: bool,
 }
@@ -116,7 +117,7 @@ impl NestedDiscovery {
                 }
                 root.push(part);
                 if self.visited.insert(root.clone()) && !self.roots.contains(&root) {
-                    candidates.push(root.clone());
+                    candidates.push((root.clone(), path.clone()));
                 }
             }
         }
@@ -127,13 +128,17 @@ impl NestedDiscovery {
             return false;
         };
         let count = self.roots.len();
-        for root in candidates {
+        for (root, witness) in candidates {
             let dir = root.join(branding::DOT_DIR).join("skills");
             if dir.is_dir()
                 && tokio::fs::canonicalize(&dir)
                     .await
                     .is_ok_and(|p| p.starts_with(&real))
             {
+                files
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remember_skill_path(&witness);
                 self.roots.push(root);
             }
         }
@@ -286,9 +291,7 @@ impl DesktopRepoRootReloader {
                 &skill_directories,
                 &command_directories,
             );
-            let parsed = command_api::parse_slash_command(&"/reload-skills".into())
-                .ok_or_else(|| "internal /reload-skills command parse failed".to_owned())?;
-            match handler.handle(&parsed).await {
+            match handler.reload_configured().await {
                 CommandResult::Done { .. } => {}
                 CommandResult::Failed { source } => return Err(source.to_string()),
                 _ => return Err("prompt directory catalog reload did not complete".to_owned()),
@@ -378,7 +381,7 @@ impl DesktopRepoRootReloader {
     ) -> command_api::builtins::ReloadSkillsHandler {
         let handler = self.prompt_reload_handler(registry, skills, commands);
         match self.reload_finalizer.get() {
-            Some(finalizer) => handler.with_locked_post_reload_finalizer(true, finalizer.clone()),
+            Some(finalizer) => handler.with_reload_preparation(finalizer.clone()),
             None => handler,
         }
     }
@@ -484,7 +487,7 @@ mod tests {
         );
         reloader.home = home;
         reloader.managed_dir = Some(managed);
-        reloader.set_reload_finalizer(snapshot.locked_post_reload_finalizer(workflow_tool));
+        reloader.set_reload_finalizer(snapshot.prepare_reload(workflow_tool));
         (directory, reloader)
     }
 
