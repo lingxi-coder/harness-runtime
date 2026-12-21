@@ -1829,14 +1829,8 @@ impl Tool for SkillTool {
         // `descriptor_truncated` ride along as extra fields (Rust substitute
         // for actually forking).
         //
-        // `model_content` is the model-facing tool_result string. TS
-        // `mapToolResultToToolResultBlockParam` (SkillTool.ts:843-862) makes the
-        // model see ONLY a short line, never a JSON dump of the output object
-        // (which would leak the full skill `body`). The orchestrator's
-        // `tool_result_to_model_text` (turn_loop.rs) prefers `model_content`.
-        // This tool only produces the inline path (TS `status:'inline'` default
-        // → `Launching skill: ${commandName}`); the forked branch has no Rust
-        // substrate (see module doc), so only the inline string is emitted.
+        // Supply the same compact result to direct tool invokers (including
+        // agents) and the main loop. The body has its own revocable activation.
         let model_text = join_source_parts(&["Launching skill: ".into(), command_name.clone()]);
         let mut fields = vec![
             ("success".to_string(), generated_projection(&json!(true))),
@@ -1847,7 +1841,7 @@ impl Tool for SkillTool {
                 "descriptor_truncated".to_string(),
                 generated_projection(&json!(truncated)),
             ),
-            ("model_content".to_string(), model_text),
+            ("model_content".to_string(), model_text.clone()),
         ];
         // Capture the model override BEFORE `desc.model` is moved into the
         // result JSON below — it feeds the SKILLEXEC.3 `context_modifier`.
@@ -1886,7 +1880,7 @@ impl Tool for SkillTool {
 
         Ok(ToolCallResult {
             data,
-            model_content: None,
+            model_content: Some(model_text),
             new_messages,
             context_modifier,
             is_error: false,

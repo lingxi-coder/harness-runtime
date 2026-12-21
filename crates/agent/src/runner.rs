@@ -4112,6 +4112,7 @@ async fn run_subagent_loop(
     let history = &mut live_hook_transcript.messages;
     if let Some(resumed) = &ctx.resumed_history {
         history.extend(resumed.iter().cloned());
+        normalize_saved_skill_results(history);
         if let Some(scope) = llm_runtime::thinking_scope::current() {
             crate::transcript::restore_thinking_recovery(history, &scope);
         }
@@ -8153,6 +8154,57 @@ fn local_refusal_notice(
         }
         _ => None,
     })
+}
+
+/// Older children serialized the entire inline Skill result into a second
+/// model-visible block. Recover its compact text only for paired Skill calls,
+/// leaving the original transcript, other tool results and user prose intact.
+fn normalize_saved_skill_results(history: &mut [ConversationMessage]) {
+    use lingxi_core::types::{ContentBlock, ConversationMessage};
+    let mut calls = std::collections::HashSet::new();
+    for row in history {
+        match row {
+            ConversationMessage::Assistant { content, .. } => {
+                for block in content {
+                    if let ContentBlock::ToolUse { id, name, .. } = block {
+                        if name == "Skill" {
+                            calls.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            ConversationMessage::User { content, .. } => {
+                for block in content {
+                    let ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        ..
+                    } = block
+                    else {
+                        continue;
+                    };
+                    if !calls.remove(tool_use_id) {
+                        continue;
+                    }
+                    let Some(raw) = content.string_at("") else {
+                        continue;
+                    };
+                    let Ok(data) = Utf16JsonProjection::parse(raw) else {
+                        continue;
+                    };
+                    if data.string_at("/status") == Some("inline")
+                        && data.string_units("/body").is_some()
+                        && data.string_units("/model_content").is_some()
+                    {
+                        if let Ok(text) = data.subprojection("/model_content") {
+                            *content = text;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Check both cold transcripts and subsequent wakes without rerunning a skill.

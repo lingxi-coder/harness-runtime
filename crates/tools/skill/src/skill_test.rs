@@ -481,6 +481,12 @@ mod tests {
             .expect("ok");
         let mc = source_text(&out.data, "/model_content").expect("model_content is a string");
         assert_eq!(mc, "Launching skill: commit");
+        assert_eq!(
+            out.model_content
+                .as_ref()
+                .and_then(|text| text.string_at("")),
+            Some(mc)
+        );
         // The body still rides along for non-model consumers, but is NOT in the
         // model-facing string.
         assert!(!mc.contains("SECRET FULL SKILL BODY"));

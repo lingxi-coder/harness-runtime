@@ -8343,6 +8343,75 @@ async fn persistent_resume_emits_user_message_before_stalled_provider_once() {
 }
 
 #[tokio::test]
+async fn parked_skill_history_is_rechecked_on_cold_start_and_each_wake() {
+    use lingxi_core::host::skill_loader::{SkillLoad, SkillLoader};
+    struct LiveSelection(AtomicBool);
+    #[async_trait]
+    impl SkillLoader for LiveSelection {
+        async fn preload_is_current(&self, _: Option<&Utf16JsonProjection>) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+        async fn resolve_and_load(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&std::path::Path>,
+            _: Option<&str>,
+            _: &[Utf16JsonProjection],
+            _: CancellationToken,
+        ) -> Result<Option<SkillLoad>, String> {
+            panic!("Restoration must not rerun the skill");
+        }
+    }
+    for enabled_at_boot in [false, true] {
+        let api = MockSubagentApiClient::new(vec![
+            Ok(text_response("first", Some("end_turn"))),
+            Ok(text_response("second", Some("end_turn"))),
+        ]);
+        let mut ctx = loop_ctx(api.clone(), None, 4);
+        let policy = Arc::new(LiveSelection(AtomicBool::new(enabled_at_boot)));
+        ctx.persistent = true;
+        ctx.skill_loader = Some(policy.clone());
+        ctx.resumed_history = Some(vec![
+            ConversationMessage::user_meta(MessageId::new(), "OLD-PRELOAD-MARKER".into())
+                .with_origin(test_projection(&serde_json::json!({"type":"agent_skill_preload","name":"notes"}))),
+            ConversationMessage::user(MessageId::new(), "OLD-TOOL-MARKER".into())
+                .with_origin(test_projection(&serde_json::json!({"type":"skill_activation","skill_name":"notes","skill_path":"/notes"}))),
+            ConversationMessage::user(MessageId::new(), "ORIGINAL-QUESTION".into()),
+        ]);
+        let (tx, rx) = mpsc::channel(8);
+        let (out, mut events) = mpsc::channel(32);
+        let task = tokio::spawn(run_subagent(ctx, rx, out));
+        for enabled in [enabled_at_boot, false] {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !matches!(
+                    events.recv().await.expect("runner completed"),
+                    SubagentEvent::Completed { .. }
+                ) {}
+            })
+            .await
+            .expect("agent parked");
+            let body = format!("{:?}", api.last_messages());
+            assert!(body.contains("ORIGINAL-QUESTION"));
+            assert_eq!(body.contains("OLD-PRELOAD-MARKER"), enabled);
+            assert_eq!(body.contains("OLD-TOOL-MARKER"), enabled);
+            if api.call_count() == 1 {
+                policy.0.store(false, Ordering::SeqCst);
+                tx.send(lingxi_core::Event::UserMessage {
+                    message_id: MessageId::new(),
+                    request_id: RequestId::new(),
+                    content: "continue".into(),
+                })
+                .await
+                .unwrap();
+            }
+        }
+        drop(tx);
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn persist_mode_processes_second_message_after_idling() {
     // Turn-set 1: a single end_turn turn completes, then the runner parks
     // (it does NOT return because persistent = true). We then inject a
