@@ -77,6 +77,17 @@ fn potential_host_skills(reg: &mut CommandRegistry) {
 
 fn base_preview() -> CommandRegistry {
     let mut reg = super::base_command_registry(false);
+    // Bind resolution-only aliases even when the live handlers need an engine.
+    let names = reg
+        .list_all()
+        .iter()
+        .map(|cmd| cmd.name.clone())
+        .collect::<Vec<_>>();
+    for name in names {
+        for alias in reg.aliases_for(&name) {
+            reg.register_alias(alias, name.clone());
+        }
+    }
     let media = tool_media::TOOL_NAMES
         .iter()
         .map(|name| name.to_string())
@@ -98,6 +109,28 @@ pub async fn desktop_skill_preview(
     home: &Path,
     cwd: &Path,
 ) -> Result<CommandRegistry, SettingsError> {
+    Ok(desktop_skill_sources(home, cwd).await?.registry)
+}
+
+/// All plugin paths remain owned by this preview until the caller finishes
+/// reading metadata (including for temporary ZIP extractions).
+pub struct DesktopSkillSources {
+    pub registry: CommandRegistry,
+    pub plugins: Vec<(
+        lingxi_core::types::PluginId,
+        plugin::PluginManifest,
+        std::path::PathBuf,
+    )>,
+    pub managed_only: bool,
+    pub incomplete: bool,
+    _archives: Arc<plugin::PluginArchiveSession>,
+}
+
+/// Discover the same installed sources without enabling any plugin components.
+pub async fn desktop_skill_sources(
+    home: &Path,
+    cwd: &Path,
+) -> Result<DesktopSkillSources, SettingsError> {
     let mut reg = base_preview();
     let cfg = DesktopConfig {
         cwd: cwd.to_owned(),
@@ -125,15 +158,51 @@ pub async fn desktop_skill_preview(
     )
     .await;
     potential_host_skills(&mut reg);
+    let archives = Arc::new(plugin::PluginArchiveSession::new());
+    let context = plugin::PluginDiscoveryContext::new(
+        cwd.to_owned(),
+        permission::set_cwd::project_root_of(cwd).unwrap_or_else(|| cwd.to_owned()),
+        archives.clone(),
+    );
+    let plugins_dir = std::env::var_os("LINGXI_PLUGIN_CACHE_DIR")
+        .map_or_else(|| home.join("plugins"), std::path::PathBuf::from);
+    let plugins = super::discover_plugin_set(
+        true,
+        false,
+        home,
+        cwd,
+        &context,
+        &plugins_dir,
+        &[],
+        &[],
+        false,
+        None,
+        &managed,
+        &Arc::new(telemetry::AnalyticsBus::disabled()),
+    )
+    .await;
+    let registered = Arc::new(workflow::PluginWorkflowRegistry::new());
+    for (id, manifest, root) in &plugins {
+        registered.register(
+            *id,
+            plugin::manager::validated_plugin_workflows(manifest, root).await,
+        );
+    }
     let workflow = apply_workflow_policy(
-        WorkflowTool::new(None),
+        WorkflowTool::new(None).with_plugin_workflows(registered),
         &settings,
         managed_workflows_disabled(&managed),
     );
     reg.replace_native_workflow_commands(crate::workflow_slash::workflow_slash_commands(
         &workflow.refresh_workflow_catalog(cwd),
     ));
-    Ok(reg)
+    Ok(DesktopSkillSources {
+        registry: reg,
+        plugins,
+        managed_only: strict,
+        incomplete: managed.read_failed(),
+        _archives: archives,
+    })
 }
 
 /// Adapter from the model's live, pre-budget listing to the existing lexical
@@ -153,6 +222,89 @@ impl SessionCandidates {
             listing,
             commands: Arc::downgrade(commands),
         }
+    }
+}
+
+// Keep the existing Desktop provider as the authority both for new reminders
+// and for previously accepted instructions. Never rebuild dynamic prompts in
+// order to check their availability.
+#[async_trait::async_trait]
+impl SkillListingProvider for SessionCandidates {
+    fn uses_session_catalog(&self) -> bool {
+        true
+    }
+
+    fn is_skill_available(
+        &self,
+        name: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    ) -> bool {
+        self.listing.is_skill_available(name)
+    }
+
+    async fn skill_listing_snapshot(
+        &self,
+    ) -> Result<orchestrator::prompt::skill_listing::SkillListingSnapshot, SettingsError> {
+        self.listing.skill_listing_snapshot().await
+    }
+
+    async fn bash_precommit_skills(
+        &self,
+        entries: &[orchestrator::prompt::skill_listing::SkillListingEntry],
+    ) -> Result<tool_api::tool_trait::BashPrecommitSkills, SettingsError> {
+        self.listing.bash_precommit_skills(entries).await
+    }
+
+    async fn reconcile_activations(&self, session_id: &str) {
+        use lingxi_core::host::invoked_skills as active;
+        let scope = active::InvokedSkillScopeRef::new(Some(session_id), None);
+        let records = active::activation_metadata_for_scope(scope);
+        if !records.iter().any(|row| row.effective) {
+            return;
+        }
+        // The listing call also refreshes a side session's parent snapshot.
+        let listed = self.listing.skill_listing_snapshot().await.ok();
+        let commands = self.commands.upgrade();
+        let guard = match commands.as_ref() {
+            Some(registry) => Some(registry.read().await),
+            None => None,
+        };
+        let permitted = |row: &active::SkillActivationMetadata| {
+            let Some(registry) = guard.as_deref() else {
+                return false;
+            };
+            let Some(cmd) = registry.resolve(&row.skill_name) else {
+                return false;
+            };
+            if !registry.session_skill_allowed(cmd)
+                || !self.is_skill_available(&cmd.name)
+                || !listed
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.entries.iter().any(|s| s.name == cmd.name))
+            {
+                return false;
+            }
+            if cmd.skill_root.as_deref().unwrap_or(Path::new("")) != row.skill_path {
+                return false;
+            }
+            match &cmd.kind {
+                command_api::SlashCommandKind::Markdown {
+                    prompt_template, ..
+                }
+                | command_api::SlashCommandKind::Plugin {
+                    prompt_template, ..
+                } => active::definition_digest(prompt_template) == row.definition_sha256,
+                _ if cmd.loaded_from.as_deref() == Some("syncedSkills") => cmd
+                    .account_instruction_text()
+                    .is_some_and(|body| active::definition_digest(&body) == row.definition_sha256),
+                _ => true,
+            }
+        };
+        let invalid = records
+            .iter()
+            .filter(|r| r.effective && !permitted(r))
+            .map(|r| r.activation_id)
+            .collect();
+        active::expire_unavailable(scope, &invalid);
     }
 }
 
@@ -245,8 +397,13 @@ impl SkillCandidateSource for SessionCandidates {
                 });
             }
         }
-        skill::RegistryCandidateSource::new(Arc::new(candidates))
+        let mut matches = skill::RegistryCandidateSource::new(Arc::new(candidates))
             .discover(query)
-            .await
+            .await;
+        // Preserve the existing matcher. Prefer a skill explicitly requested
+        // by name when the reminder cannot fit all matching descriptions.
+        let lower = query.to_lowercase();
+        matches.sort_by_key(|s| !lower.contains(&s.name.to_lowercase()));
+        matches
     }
 }

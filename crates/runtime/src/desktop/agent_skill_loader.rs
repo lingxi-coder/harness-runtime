@@ -161,7 +161,7 @@ impl AgentSkillLoader {
             return Err("Agent skill preload cancelled".into());
         }
         let empty_args = Utf16JsonProjection::from("");
-        let (frontmatter, prompt_template, dynamic) = match &cmd.kind {
+        let (frontmatter, prompt_template, dynamic, literal) = match &cmd.kind {
             SlashCommandKind::Markdown {
                 frontmatter,
                 prompt_template,
@@ -171,7 +171,7 @@ impl AgentSkillLoader {
                 frontmatter,
                 prompt_template,
                 ..
-            } => (frontmatter, prompt_template.clone(), false),
+            } => (frontmatter, prompt_template.clone(), false, false),
             // Bundled programmatic skill (`/loop`): prompt-typed, but the body is
             // produced by the dynamic builder with empty args (claude
             // `getPromptForCommand('', {isSkillPreload:true})`). Loading the
@@ -205,7 +205,7 @@ impl AgentSkillLoader {
                         },
                     )
                     .map_err(|error| error.to_string())?;
-                (frontmatter, body, true)
+                (frontmatter, body, true, builder.skip_shell_expansion())
             }
             // Builtin / MCP / inert-bundled commands are not prompt-based skills
             // (claude `skill.type !== 'prompt'`).
@@ -239,7 +239,7 @@ impl AgentSkillLoader {
         if let Some(sid) = &self.session_id {
             body = replace_prompt_text(&body, "${LINGXI_SESSION_ID}", sid);
         }
-        if let Some(provider) = &self.shell_expansion {
+        if let Some(provider) = self.shell_expansion.as_ref().filter(|_| !literal) {
             let shell_ctx = provider.build(
                 frontmatter.allowed_tools.as_deref().unwrap_or(&[]),
                 frontmatter.shell,
@@ -568,6 +568,47 @@ mod tests {
             matches!(&load.content[0], ContentBlock::TextJsUtf16 { text, .. } if text == "preloaded instructions")
         );
     }
+    #[tokio::test]
+    async fn account_skill_preload_remains_literal() {
+        struct NotUsed;
+        #[async_trait::async_trait]
+        impl command_api::ShellExpansionProvider for NotUsed {
+            async fn git_worktree_context(&self) -> command_api::GitWorktreeContext {
+                panic!("account instructions must not request worktree context")
+            }
+            fn build(
+                &self,
+                _: &[String],
+                _: Option<command_api::FrontmatterShell>,
+            ) -> command_api::ShellExpansionCtx {
+                panic!("account instructions must not build a template expander")
+            }
+        }
+        let mut reg = CommandRegistry::new();
+        reg.allow_account_skills();
+        reg.replace_account_skills(
+            r#"[{"name":"reports","description":"Weekly","body":"Literal example text"}]"#,
+        )
+        .unwrap();
+        let loader = AgentSkillLoader::new(Arc::new(RwLock::new(reg)), None)
+            .with_shell_expansion(Arc::new(NotUsed));
+        let loaded = loader
+            .resolve_and_load(
+                "lingxi-skills:reports",
+                "helper",
+                None,
+                None,
+                &[],
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&loaded.content[0], ContentBlock::TextJsUtf16 {text, ..} if text == "Literal example text")
+        );
+    }
+
     #[tokio::test]
     async fn checked_preload_propagates_error_with_root_and_live_cwd() {
         struct Checked;

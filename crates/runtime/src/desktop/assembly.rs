@@ -6898,9 +6898,12 @@ pub async fn build_with_credential_stack(
                             }),
                         ),
                     );
-                if cfg.session_skill_search {
-                    session_search_listing = Some(provider.clone());
-                }
+                let provider: Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider> =
+                    if cfg.session_skill_search {
+                        let live = Arc::new(super::skill_catalog::SessionCandidates::new(provider, &shared_command_registry));
+                        session_search_listing = Some(live.clone());
+                        live
+                    } else { provider };
                 let child_provider = provider.clone();
                 tools.set_bash_precommit_skills_provider(move || {
                     let provider = child_provider.clone();
@@ -7127,10 +7130,7 @@ pub async fn build_with_credential_stack(
     let orch_builder = if skill_search_on {
         let source: Arc<dyn skill::SkillCandidateSource> =
             if let Some(listing) = session_search_listing {
-                Arc::new(super::skill_catalog::SessionCandidates::new(
-                    listing,
-                    &shared_command_registry,
-                ))
+                listing
             } else {
                 let decision = cfg.decision_service.clone();
                 Arc::new(
@@ -8553,6 +8553,8 @@ pub async fn build_with_credential_stack(
         api: api_service,
         context: side_chat_tool_context,
         commands: shared_command_registry.clone(),
+        settings: command_visibility_settings_loader.clone(),
+        bot_catalog: cfg.session_skill_search,
         availability: provider_availability.clone(),
         permission_timeout,
     });

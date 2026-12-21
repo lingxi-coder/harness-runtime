@@ -597,21 +597,14 @@ async fn regular_headless_prompt_stages_skill_listing_from_live_command_registry
         Some("end_turn"),
     )]));
     let streaming = Arc::new(MockStreamingApiClient::with_turns(Vec::new()));
-    let session_id = SessionId::from_uuid(
-        uuid::Uuid::parse_str("00000000-0000-4000-8000-000000002955")
-            .expect("fixture session UUID"),
-    );
-    let transcript_path = root.path().join("regular-prompt.jsonl");
-    let filesystem: Arc<dyn lingxi_core::host::FileSystem> =
-        Arc::new(PosixFileSystem::new(root.path().to_path_buf()));
-    let writer = Arc::new(session::jsonl::writer::JsonlWriter::new(
-        transcript_path.clone(),
-        filesystem,
-    ));
-
-    // Reuse the real Headless tool registry and listing provider populated by
-    // `fixture_runtime`; replace only network and persistence edges.
+    // The queue journal and prompt transaction must use the session and
+    // transcript authority opened by the fixture. Replace only the clients.
     let production_orchestrator = runtime.inner.orchestrator.clone();
+    let session_id = production_orchestrator.session().lock().await.session_id;
+    let writer = production_orchestrator
+        .session_transcript_writer()
+        .expect("headless fixture binds a session transcript");
+    let transcript_path = writer.active_path();
     let production_tools = production_orchestrator.shared_tool_registry();
     let production_skill_listing = production_orchestrator
         .skill_listing_provider()

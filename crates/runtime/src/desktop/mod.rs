@@ -78,7 +78,9 @@ pub mod session_state;
 pub mod settings_watch;
 mod skill_catalog;
 mod skill_loader;
-pub use skill_catalog::{desktop_reserved_commands, desktop_skill_preview};
+pub use skill_catalog::{
+    desktop_reserved_commands, desktop_skill_preview, desktop_skill_sources, DesktopSkillSources,
+};
 pub use skill_loader::skill_tool_supports;
 
 /// Mode gate shared by Desktop registration and hosts presenting a skill

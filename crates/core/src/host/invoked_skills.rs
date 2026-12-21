@@ -79,6 +79,8 @@ pub enum SkillExpirationReason {
     TaskCompleted,
     /// A new invocation replaced the activation for this skill and scope.
     Reinvoked,
+    /// A host no longer permits this skill or its original definition.
+    Unavailable,
 }
 
 /// A lifecycle event records state without retaining a skill body or arguments.
@@ -290,6 +292,12 @@ fn now_ms() -> i64 {
         Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
         Err(_) => 0,
     }
+}
+
+/// Digest used to compare a live prompt definition with its accepted activation.
+#[must_use]
+pub fn definition_digest(content: &Utf16JsonProjection) -> [u8; 32] {
+    content_sha256(content)
 }
 
 fn content_sha256(content: &Utf16JsonProjection) -> [u8; 32] {
@@ -771,7 +779,24 @@ pub fn skill_activation_origin_with_definition(
     origin
 }
 
+/// Revoke only the checked activations. A concurrent re-invocation owns a new id.
+pub fn expire_unavailable(scope: InvokedSkillScopeRef<'_>, ids: &HashSet<u64>) {
+    if !ids.is_empty() {
+        expire_matching(scope, SkillExpirationReason::Unavailable, |id| {
+            ids.contains(&id)
+        });
+    }
+}
+
 fn expire_scope(scope: InvokedSkillScopeRef<'_>, reason: SkillExpirationReason) {
+    expire_matching(scope, reason, |_| true);
+}
+
+fn expire_matching(
+    scope: InvokedSkillScopeRef<'_>,
+    reason: SkillExpirationReason,
+    matches: impl Fn(u64) -> bool,
+) {
     let mut registry = lock();
     let timestamp = now_ms();
     let events = registry
@@ -781,6 +806,7 @@ fn expire_scope(scope: InvokedSkillScopeRef<'_>, reason: SkillExpirationReason) 
             if entry.effective
                 && entry.session_id.as_deref() == scope.session_id
                 && entry.agent_id.as_deref() == scope.agent_id
+                && matches(entry.activation_id)
             {
                 entry.effective = false;
                 let event =
