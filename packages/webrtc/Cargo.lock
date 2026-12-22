@@ -1462,13 +1462,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lingxi-webrtc-room"
-version = "0.1.0"
-dependencies = [
- "opus",
-]
-
-[[package]]
 name = "lingxi-webrtc-test-server"
 version = "0.1.0"
 dependencies = [

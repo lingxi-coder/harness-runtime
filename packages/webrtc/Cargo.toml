@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
-members = ["core", "test-server", "media", "mobile", "room"]
+members = ["core", "test-server", "media", "mobile"]
 
