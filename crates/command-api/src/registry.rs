@@ -21,6 +21,8 @@ pub struct CommandRegistry {
     revision: Arc<()>,
     copied_from: Option<std::sync::Weak<()>>,
     commands: HashMap<Vec<u16>, SlashCommand>,
+    /// Retain the lower layer so removing a legacy command reveals its original builtin.
+    shadowed_bundled: HashMap<Vec<u16>, SlashCommand>,
     // Account prompts are a lower-priority, replaceable in-memory source. None
     // means that the host has not authorized this source for this session.
     pub(crate) account_skills: Option<Vec<SlashCommand>>,
@@ -85,6 +87,7 @@ impl CommandRegistry {
             revision: Arc::new(()),
             copied_from: None,
             commands: HashMap::new(),
+            shadowed_bundled: HashMap::new(),
             account_skills: None,
             dynamic_workflow_commands: HashMap::new(),
             dynamic_workflow_order: Vec::new(),
@@ -325,6 +328,20 @@ impl CommandRegistry {
                 | SlashCommandKind::Bundled { .. }
         ) {
             cmd.native_type = Some(NativeCommandType::Prompt);
+        }
+        if cmd.loaded_from.as_deref() == Some("commands_DEPRECATED") {
+            if let Some(prior) = self
+                .commands
+                .get(&name_units)
+                .filter(|prior| prior.source == CommandSource::Bundled)
+            {
+                // Capability-backed host prompts are installed AFTER disk commands at boot.
+                if self.bundled_capability_gates.contains_key(&name_units) {
+                    return;
+                }
+                self.shadowed_bundled
+                    .insert(name_units.clone(), prior.clone());
+            }
         }
         self.index_aliases(&name_units, &cmd.aliases);
         self.insert_command(name_units, cmd);
@@ -1301,6 +1318,16 @@ impl CommandRegistry {
             self.commands.retain(|name, _| !names.contains(name));
             self.registration_order.retain(|name| !names.contains(name));
             self.aliases.retain(|_, target| !names.contains(target));
+            if loaded_from == "commands_DEPRECATED" {
+                let mut restore = names
+                    .iter()
+                    .filter_map(|key| self.shadowed_bundled.remove(key))
+                    .collect::<Vec<_>>();
+                restore.sort_by_key(|command| command.name.string_units(""));
+                for command in restore {
+                    self.register_command(command);
+                }
+            }
         }
         names.len()
     }
@@ -1858,6 +1885,34 @@ mod tests {
                 .native_slash_kind,
             Some(crate::model::NativeSlashKind::Workflow)
         );
+    }
+
+    #[test]
+    fn legacy_reload_restores_bundled_command_and_alias() {
+        let mut registry = CommandRegistry::new();
+        let mut command = SlashCommand {
+            name: "fallback".into(),
+            source: CommandSource::Bundled,
+            aliases: vec!["fallback-alias".into()],
+            is_enabled: true,
+            kind: SlashCommandKind::Bundled {
+                frontmatter: Default::default(),
+                prompt_fn: None,
+            },
+            ..SlashCommand::default()
+        };
+        registry.register_command(command.clone());
+        command.source = CommandSource::Settings(lingxi_core::types::SettingsScope::Project);
+        command.loaded_from = Some("commands_DEPRECATED".into());
+        command.aliases.clear();
+        registry.register_command(command);
+        assert_eq!(registry.unregister_loaded_from("commands_DEPRECATED"), 1);
+        for key in ["fallback", "fallback-alias"] {
+            assert_eq!(
+                registry.resolve(&key.into()).unwrap().source,
+                CommandSource::Bundled
+            );
+        }
     }
 
     #[test]

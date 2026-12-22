@@ -312,7 +312,7 @@ pub fn command_name_from_path(file: &Path, base_dir: &Path) -> String {
     let file_directory = file.parent().unwrap_or(file);
     let namespace = build_namespace(file_directory, base_dir);
     if namespace.is_empty() {
-        command_base_name
+        bounded_command_name(command_base_name)
     } else {
         bounded_command_name(format!("{namespace}:{command_base_name}"))
     }
@@ -720,7 +720,7 @@ fn deduplicate_by_inode(all_files: Vec<MarkdownCommandFile>) -> Vec<MarkdownComm
 /// unidentifiable (network mounts). On non-unix targets identity is always
 /// `None` (dedup disabled), matching the TS Windows fail-open note.
 #[cfg(unix)]
-fn file_identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     let dev = meta.dev();
     let ino = meta.ino();
@@ -731,7 +731,7 @@ fn file_identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(unix))]
-fn file_identity(_path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn file_identity(_path: &Path) -> Option<(u64, u64)> {
     None
 }
 
@@ -943,9 +943,18 @@ fn parse_frontmatter(raw: &str) -> (CommandFrontmatter, String) {
 fn parse_skill_frontmatter(raw: &str) -> (CommandFrontmatter, Option<Utf16JsonProjection>, String) {
     let raw = raw.strip_prefix(UTF8_BOM).unwrap_or(raw);
     if let Some(rest) = raw.strip_prefix("---") {
-        if let Some(end) = rest.find("\n---\n") {
+        // Parse delimiters by line while preserving the source body's original newlines.
+        if let Some((end, body)) = rest.match_indices("\n---").find_map(|(offset, marker)| {
+            let tail = &rest[offset + marker.len()..];
+            let body = if tail.is_empty() {
+                ""
+            } else {
+                tail.strip_prefix("\r\n")
+                    .or_else(|| tail.strip_prefix('\n'))?
+            };
+            Some((offset, body))
+        }) {
             let yaml = &rest[..end];
-            let body = &rest[end + 5..];
             let (frontmatter, frontmatter_name) = parse_frontmatter_yaml(yaml)
                 .map(|mut raw_frontmatter| {
                     let frontmatter_name = raw_frontmatter
@@ -1373,6 +1382,7 @@ pub fn build_skill_command(file: &SkillMarkdownCommandFile, source: CommandSourc
         .skill_root
         .file_name()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let name = bounded_command_name(name);
     let name_source: Utf16JsonProjection = name.clone().into();
     let user_facing_name =
         native_effective_user_facing_name(&name_source, file.frontmatter_name.as_ref());
@@ -1572,6 +1582,18 @@ mod tests {
     }
 
     // ---------- build_frontmatter ----------
+
+    #[test]
+    fn skill_frontmatter_crlf_and_empty_body_keep_permissions() {
+        for tail in ["", "\r\nbody\r\nsecond"] {
+            let (fm, body) = parse_frontmatter(&format!(
+                "---\r\ndisable-model-invocation: true\r\nuser-invocable: false\r\n---{tail}"
+            ));
+            assert!(fm.disable_model_invocation);
+            assert_eq!(fm.user_invocable, Some(false));
+            assert_eq!(body, tail.trim_start());
+        }
+    }
 
     #[test]
     fn frontmatter_allowed_tools_model_argument_hint_parse() {

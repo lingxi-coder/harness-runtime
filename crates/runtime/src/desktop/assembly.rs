@@ -6110,6 +6110,25 @@ pub async fn build_with_credential_stack(
         if let Some(policy) = boot_permission_policy.clone() {
             workflow_tool_builder = workflow_tool_builder.with_permission_policy(policy);
         }
+        if cfg.session_skill_search {
+            let commands = Arc::downgrade(&shared_command_registry);
+            workflow_tool_builder =
+                workflow_tool_builder.with_session_workflow_filter(Arc::new(move |entry| {
+                    let Some(registry) = commands.upgrade() else {
+                        return false;
+                    };
+                    let Ok(reg) = registry.try_read() else {
+                        return false;
+                    };
+                    let command = crate::workflow_slash::workflow_slash_command(entry);
+                    reg.session_skill_allowed(&command)
+                        && reg.resolve(&entry.name).is_some_and(|live| {
+                            live.native_slash_kind == Some(command_api::NativeSlashKind::Workflow)
+                                && live.source == command.source
+                                && reg.session_skill_allowed(live)
+                        })
+                }));
+        }
         workflow_tool = Arc::new(workflow_tool_builder);
         *workflow_tool_slot.write().await = Some(workflow_tool.clone());
         repo_root_reloader
@@ -7455,6 +7474,13 @@ pub async fn build_with_credential_stack(
         && cfg.app_invocation.is_none()
     {
         reg.allow_account_skills();
+        // A parked agent may run before the first client connects.
+        if cfg.session_skill_search {
+            if let Some(payload) = cfg.initial_account_skills.as_deref() {
+                reg.replace_account_skills(payload)
+                    .map_err(|err| BuildError::Orchestrator(err.to_owned()))?;
+            }
+        }
     }
     let insights_availability = command_api::builtins::InsightsCommandAvailability {
         workspace_available: Some(cfg.cwd.is_dir() && workspace_trusted),

@@ -432,6 +432,15 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
 
 /// Keep the relative path in the label. The invocation namespace must
 /// round-trip through the slash parser as one token.
+pub fn canonical_legacy_skill_name(name: &str) -> String {
+    match name.rsplit_once(':') {
+        Some((scope, leaf)) => {
+            crate::markdown_loader::bounded_command_name(format!("{}:{leaf}", call_scope(scope)))
+        }
+        None => name.to_owned(),
+    }
+}
+
 fn call_scope(scope: &str) -> String {
     let mut out = String::new();
     for c in scope.chars() {

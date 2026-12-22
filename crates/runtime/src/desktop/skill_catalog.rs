@@ -77,17 +77,27 @@ pub(super) fn saved_command<'a>(
     if path.as_os_str().is_empty() {
         return None;
     }
-    let mut candidates = reg.list_all().into_iter().filter(|cmd| {
-        cmd.skill_root.as_deref() == Some(path)
-            && (cmd.unqualified_name.as_ref() == Some(name)
-                || name
-                    .string_at("")
-                    .zip(cmd.name.string_at(""))
-                    .is_some_and(|(old, current)| {
-                        old.strip_suffix(current)
-                            .is_some_and(|prefix| prefix.ends_with(':'))
-                    }))
-    });
+    let mut candidates =
+        reg.list_all().into_iter().filter(|cmd| {
+            cmd.skill_root.as_deref() == Some(path)
+                && (cmd.unqualified_name.as_ref() == Some(name)
+                    || name.string_at("").zip(cmd.name.string_at("")).is_some_and(
+                        |(old, current)| {
+                            // Previous releases used '/' for nested namespace components.
+                            // The physical path above must still match.
+                            old.contains('/')
+                            && command_api::builtins::custom_commands::canonical_legacy_skill_name(
+                                old,
+                            ) == current
+                        },
+                    )
+                    || name.string_at("").zip(cmd.name.string_at("")).is_some_and(
+                        |(old, current)| {
+                            old.strip_suffix(current)
+                                .is_some_and(|prefix| prefix.ends_with(':'))
+                        },
+                    ))
+        });
     let command = candidates.next()?;
     candidates.next().is_none().then_some(SavedCommand {
         command,
@@ -394,24 +404,21 @@ impl SkillListingProvider for SessionCandidates {
         self.listing.bash_precommit_skills(entries).await
     }
 
-    async fn reconcile_activations(&self, session_id: &str) {
+    async fn reconcile_activations(&self, session_id: &str) -> Result<(), SettingsError> {
         use lingxi_core::host::invoked_skills as active;
         let scope = active::InvokedSkillScopeRef::new(Some(session_id), None);
         let records = active::activation_metadata_for_scope(scope);
         if !records.iter().any(|row| row.effective) {
-            return;
+            return Ok(());
         }
         // The listing call also refreshes a side session's parent snapshot.
-        let listed: HashSet<_> = preparation_snapshot(&self.listing)
-            .await
-            .ok()
+        // An unreadable snapshot is not an empty one. Do not permanently
+        // expire activations on an intermittent settings or storage failure.
+        let snapshot = preparation_snapshot(&self.listing).await?;
+        let listed: HashSet<_> = snapshot
+            .entries
             .iter()
-            .flat_map(|listing| {
-                listing
-                    .entries
-                    .iter()
-                    .filter_map(|s| s.name.string_units(""))
-            })
+            .filter_map(|row| row.name.string_units(""))
             .collect();
         let commands = self.commands.upgrade();
         let guard = match commands.as_ref() {
@@ -480,7 +487,7 @@ impl SkillListingProvider for SessionCandidates {
                 .digests
                 .entry(key)
                 .or_insert_with(|| cmd.activation_definition_digest())
-                .is_none_or(|digest| digest == row.definition_sha256)
+                .is_some_and(|digest| digest == row.definition_sha256)
         };
         let unavailable: Vec<_> = records
             .iter()
@@ -489,6 +496,7 @@ impl SkillListingProvider for SessionCandidates {
             .collect();
         invalid.extend(unavailable);
         active::expire_unavailable(scope, &invalid);
+        Ok(())
     }
 }
 
@@ -667,7 +675,7 @@ mod tests {
             lingxi_core::types::MessageId::new(),
         );
         scope_preparation_snapshot(async {
-            live.reconcile_activations(session).await;
+            live.reconcile_activations(session).await.unwrap();
             let pending = search.start("query".to_owned(), true).await;
             assert!(pending.is_ready());
             assert!(pending.take().await.is_empty());

@@ -653,6 +653,8 @@ pub struct DesktopConfig {
     /// Use the current session's full admitted prompt catalog as the input
     /// to Runtime skill discovery, including skills outside the display budget.
     pub session_skill_search: bool,
+    /// Owner-selected in-memory account payload from the private launch channel.
+    pub initial_account_skills: Option<String>,
     /// Install the host policy before restoring any parked Skill forks.
     pub session_skill_filter: Option<Arc<dyn Fn(&command_api::SlashCommand) -> bool + Send + Sync>>,
     /// CLI `--add-dir <directories...>` (claude-code "Additional directories to
@@ -1376,6 +1378,7 @@ impl Default for DesktopConfig {
             disable_slash_commands: false,
             session_skill_allowlist: None,
             session_skill_search: false,
+            initial_account_skills: None,
             session_skill_filter: None,
             add_dir: Vec::new(),
             cli_mcp_servers: Vec::new(),

@@ -30,6 +30,7 @@ pub trait ForkCapableSkills: Send + Sync {
         &self,
         skill_name: &Utf16JsonProjection,
         identity: Option<&lingxi_core::host::SlashSkillIdentity>,
+        human: bool,
     ) -> bool;
 }
 
@@ -73,6 +74,7 @@ impl ForkCapableSkills for RegistryForkCapableSkills {
         &self,
         skill_name: &Utf16JsonProjection,
         identity: Option<&lingxi_core::host::SlashSkillIdentity>,
+        human: bool,
     ) -> bool {
         let Some(registry) = self.registry.get() else {
             return false;
@@ -84,22 +86,44 @@ impl ForkCapableSkills for RegistryForkCapableSkills {
         let reg = registry.read().await;
         // Claude's test: the command must still resolve, and still declare
         // fork execution. A renamed / deleted / edited-to-inline skill fails.
-        let cmd = match identity {
-            Some(id) => super::skill_catalog::saved_command(&reg, &id.name, &id.path)
-                .filter(|saved| saved.digest() == id.definition_sha256)
-                .map(|saved| saved.command),
-            None => reg.resolve(skill_name),
-        };
-        cmd.filter(|cmd| cmd.is_enabled && reg.session_skill_allowed(cmd) && listing.allows(cmd))
-            .and_then(|cmd| match &cmd.kind {
-                command_api::SlashCommandKind::Markdown { frontmatter, .. }
-                | command_api::SlashCommandKind::Plugin { frontmatter, .. }
-                | command_api::SlashCommandKind::Bundled { frontmatter, .. } => {
-                    Some(frontmatter.context.as_deref() == Some("fork"))
+        let (cmd, explicit) = match identity {
+            Some(id) => {
+                let Some(saved) = super::skill_catalog::saved_command(&reg, &id.name, &id.path)
+                else {
+                    return false;
+                };
+                // The initial prompt is already expanded with the old resource path.
+                // A moved ZIP must be relaunched rather than using stale assets.
+                if saved.moved.is_some() {
+                    return false;
                 }
-                _ => None,
-            })
-            .unwrap_or(false)
+                let descriptor = super::skill_loader::to_descriptor(saved.command, None);
+                let explicit = id.definition_sha256 == Some(descriptor.fork_digest(true));
+                if !explicit && id.definition_sha256 != Some(descriptor.fork_digest(false)) {
+                    return false;
+                }
+                (Some(saved.command), explicit)
+            }
+            None => (reg.resolve(skill_name), false),
+        };
+        cmd.filter(|cmd| {
+            cmd.is_enabled
+                && reg.execution_allowed(cmd)
+                && ((human
+                    && explicit
+                    && cmd.disable_model_invocation
+                    && cmd.user_invocable != Some(false))
+                    || (reg.session_skill_allowed(cmd) && listing.allows(cmd)))
+        })
+        .and_then(|cmd| match &cmd.kind {
+            command_api::SlashCommandKind::Markdown { frontmatter, .. }
+            | command_api::SlashCommandKind::Plugin { frontmatter, .. }
+            | command_api::SlashCommandKind::Bundled { frontmatter, .. } => {
+                Some(frontmatter.context.as_deref() == Some("fork"))
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -117,8 +141,27 @@ pub struct DesktopForkResumeGate {
 impl ForkResumeGate for DesktopForkResumeGate {
     async fn check_resume(
         &self,
+        id: lingxi_core::types::AgentId,
+        name: Option<&Utf16JsonProjection>,
+    ) -> Result<(), String> {
+        self.check_scoped(id, name, false).await
+    }
+
+    async fn check_human_resume(
+        &self,
+        id: lingxi_core::types::AgentId,
+        name: Option<&Utf16JsonProjection>,
+    ) -> Result<(), String> {
+        self.check_scoped(id, name, true).await
+    }
+}
+
+impl DesktopForkResumeGate {
+    async fn check_scoped(
+        &self,
         agent_id: lingxi_core::types::AgentId,
         task_forked_skill_name: Option<&Utf16JsonProjection>,
+        human: bool,
     ) -> Result<(), String> {
         let jsonl = session::forked_skill::agent_transcript_path(
             &self.subagents_dir,
@@ -153,7 +196,7 @@ impl ForkResumeGate for DesktopForkResumeGate {
 
         let capable = self
             .skills
-            .is_fork_capable(&scoping.skill_name, scoping.identity.as_ref())
+            .is_fork_capable(&scoping.skill_name, scoping.identity.as_ref(), human)
             .await;
         session::forked_skill::check_fork_capable(&label, &scoping.skill_name, capable)
             .map_err(|r| r.message)?;
@@ -165,6 +208,40 @@ impl ForkResumeGate for DesktopForkResumeGate {
 mod tests {
     use super::*;
     use session::forked_skill::{write_fork_records, ForkedSkillScoping};
+
+    #[tokio::test]
+    async fn manual_fork_requires_explicit_human_resume_and_unchanged_tool_policy() {
+        let resolver = RegistryForkCapableSkills::new();
+        let registry = Arc::new(tokio::sync::RwLock::new(command_api::CommandRegistry::new()));
+        resolver.bind(registry.clone());
+        let name = Utf16JsonProjection::from("manual");
+        let build = |tool: &str| {
+            let file = command_api::parse_skill_command_markdown(
+                &format!("---\ncontext: fork\ndisable-model-invocation: true\nallowed-tools: {tool}\n---\nRun"),
+                "/skills/manual/SKILL.md".into(),
+                "/skills/manual".into(),
+                command_api::CommandSource::Plugin,
+            );
+            command_api::build_skill_command(&file, command_api::CommandSource::Plugin)
+        };
+        let command = build("Read");
+        let identity = lingxi_core::host::SlashSkillIdentity {
+            name: name.clone(),
+            path: command.skill_root.clone().unwrap(),
+            definition_sha256: Some(
+                crate::desktop::skill_loader::to_descriptor(&command, None).fork_digest(true),
+            ),
+        };
+        registry.write().await.register_command(command);
+        assert!(resolver.is_fork_capable(&name, Some(&identity), true).await);
+        assert!(
+            !resolver
+                .is_fork_capable(&name, Some(&identity), false)
+                .await
+        );
+        registry.write().await.register_command(build("Grep"));
+        assert!(!resolver.is_fork_capable(&name, Some(&identity), true).await);
+    }
 
     #[tokio::test]
     async fn fork_restore_uses_the_published_bot_filter_and_live_registry() {
@@ -182,17 +259,27 @@ mod tests {
         let mut identity = lingxi_core::host::SlashSkillIdentity {
             name: name.clone(),
             path: command.skill_root.clone().unwrap(),
-            definition_sha256: command.activation_definition_digest(),
+            definition_sha256: Some(
+                crate::desktop::skill_loader::to_descriptor(&command, None).fork_digest(false),
+            ),
         };
         registry.write().await.register_command(command);
-        assert!(resolver.is_fork_capable(&name, Some(&identity)).await);
+        assert!(
+            resolver
+                .is_fork_capable(&name, Some(&identity), false)
+                .await
+        );
         identity.definition_sha256 = Some([0; 32]);
-        assert!(!resolver.is_fork_capable(&name, Some(&identity)).await);
-        assert!(resolver.is_fork_capable(&name, None).await);
+        assert!(
+            !resolver
+                .is_fork_capable(&name, Some(&identity), false)
+                .await
+        );
+        assert!(resolver.is_fork_capable(&name, None, false).await);
         registry.write().await.set_session_skill_filter(|_| false);
-        assert!(!resolver.is_fork_capable(&name, None).await);
+        assert!(!resolver.is_fork_capable(&name, None, false).await);
         registry.write().await.set_session_skill_filter(|_| true);
-        assert!(resolver.is_fork_capable(&name, None).await);
+        assert!(resolver.is_fork_capable(&name, None, false).await);
     }
 
     struct Skills(bool);
@@ -202,6 +289,7 @@ mod tests {
             &self,
             _skill_name: &Utf16JsonProjection,
             _: Option<&lingxi_core::host::SlashSkillIdentity>,
+            _: bool,
         ) -> bool {
             self.0
         }

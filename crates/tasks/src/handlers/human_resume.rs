@@ -40,7 +40,7 @@ impl LocalAgentHandler {
                 TaskError::Internal("original agent launch configuration is unavailable".into())
             })?;
         if let Some(gate) = &self.fork_resume_gate {
-            gate.check_resume(agent_id, request.forked_skill_name.as_ref())
+            gate.check_human_resume(agent_id, request.forked_skill_name.as_ref())
                 .await
                 .map_err(TaskError::Internal)?;
         } else if request.forked_skill_name.is_some() {

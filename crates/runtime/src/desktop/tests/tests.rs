@@ -1761,6 +1761,7 @@ pub(super) fn test_config(use_noop: bool) -> (tempfile::TempDir, DesktopConfig) 
         restricted_tools: None,
         session_skill_allowlist: None,
         session_skill_search: false,
+        initial_account_skills: None,
         session_skill_filter: None,
         exclude_dynamic_system_prompt_sections: false,
         setting_source_scope: (true, true),

@@ -63,7 +63,8 @@ impl SideChatFactory for DesktopSideChatFactory {
         ctx.session_cwd =
             tool_api::SessionCwd::new(snapshot.cwd.clone(), self.context.trusted_dirs());
         ctx.read_file_state = tool_api::read_file_state::new_read_file_state_map();
-        if snapshot.restored && !self.sandbox.load(std::sync::atomic::Ordering::Acquire) {
+        // Witnesses for registered conditional skills are independent of nested discovery.
+        if snapshot.restored {
             if let Some(root) = &self.nested_root {
                 let mut valid = Vec::new();
                 if let Ok(real_root) = tokio::fs::canonicalize(root).await {

@@ -774,6 +774,8 @@ pub trait WorkflowLauncher: Send + Sync {
     ) -> Result<WorkflowLaunched, WorkflowLaunchError>;
 }
 
+type SessionWorkflowFilter = Arc<dyn Fn(&WorkflowSlashDescriptor) -> bool + Send + Sync>;
+
 /// `WorkflowTool` — launch a workflow script as a background task.
 #[derive(Clone)]
 pub struct WorkflowTool {
@@ -822,6 +824,7 @@ pub struct WorkflowTool {
     /// `None` is reserved for lightweight test hosts with no host policy facts;
     /// production composition supplies the exact current allowlist.
     allowed_builtin_workflow_names: Option<HashSet<Vec<u16>>>,
+    session_workflow_filter: Option<SessionWorkflowFilter>,
     /// The current validated catalog shared by slash registration and named
     /// Workflow calls. A call pins one entry during `validate_input` and the
     /// launcher receives that exact script.
@@ -831,6 +834,14 @@ pub struct WorkflowTool {
 }
 
 impl WorkflowTool {
+    /// Apply the host's live selection to named tool calls and suggestions.
+    /// Leave the registry inventory intact for settings and manual commands.
+    #[must_use]
+    pub fn with_session_workflow_filter(mut self, allowed: SessionWorkflowFilter) -> Self {
+        self.session_workflow_filter = Some(allowed);
+        self
+    }
+
     /// Construct. `launcher` is `None` when the host has not wired the workflow
     /// task seam — the model-facing surface is still served, but `call` errors.
     /// The size guideline defaults to `unrestricted`; use
@@ -850,6 +861,7 @@ impl WorkflowTool {
             session_enabled: true,
             plugin_workflows: None,
             allowed_builtin_workflow_names: None,
+            session_workflow_filter: None,
             workflow_catalog: Arc::new(Mutex::new(Vec::new())),
             validated_workflow_selections: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -1802,7 +1814,10 @@ impl Tool for WorkflowTool {
                 ));
             }
             let catalog_cwd = ctx.cwd.clone().unwrap_or_else(|| self.current_cwd());
-            let catalog = self.refresh_workflow_catalog(&catalog_cwd);
+            let mut catalog = self.refresh_workflow_catalog(&catalog_cwd);
+            if let Some(allowed) = &self.session_workflow_filter {
+                catalog.retain(|entry| allowed(entry));
+            }
             if let Some(descriptor) = catalog
                 .iter()
                 .find(|descriptor| {
@@ -1936,6 +1951,15 @@ impl Tool for WorkflowTool {
                             "validated workflow catalog snapshot is missing; refusing to resolve the name again".into(),
                         )
                     })?;
+                if self
+                    .session_workflow_filter
+                    .as_ref()
+                    .is_some_and(|allows| !allows(&selected))
+                {
+                    return Err(ToolError::InvalidInput(
+                        "Workflow is no longer available in this session".into(),
+                    ));
+                }
                 spec.resolved_workflow_script = Some(
                     spec.script
                         .clone()

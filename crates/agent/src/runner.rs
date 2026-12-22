@@ -3267,6 +3267,8 @@ async fn build_preload_messages(
         return Ok(out);
     }
     if let Some(loader) = &ctx.skill_loader {
+        let batch = loader.batch();
+        let loader = batch.as_deref().unwrap_or(loader.as_ref());
         for skill_name in &ctx.agent_definition.skills {
             if ctx.cancellation_token.is_cancelled() {
                 return Ok(out);
@@ -8213,6 +8215,8 @@ async fn refresh_agent_skills(
     loader: Option<&dyn lingxi_core::host::skill_loader::SkillLoader>,
 ) {
     use lingxi_core::types::{ContentBlock, ConversationMessage};
+    let batch = loader.and_then(|loader| loader.batch());
+    let loader = batch.as_deref().or(loader);
     for row in history {
         let ConversationMessage::User {
             is_meta,

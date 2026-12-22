@@ -198,6 +198,38 @@ pub struct SkillDescriptor {
     pub dynamic_body: Option<std::sync::Arc<dyn command_api::BundledPromptFn>>,
 }
 
+impl SkillDescriptor {
+    /// Forked task prompts are already expanded. Bind the persisted identity
+    /// to the execution policy as well as the body and invocation channel.
+    pub fn fork_digest(&self, explicit: bool) -> [u8; 32] {
+        let body = self
+            .dynamic_body
+            .as_ref()
+            .and_then(|b| b.activation_definition_digest())
+            .unwrap_or_else(|| compaction::invoked_skills::definition_digest(&self.body));
+        let policy = serde_json::json!([
+            "fork-v2",
+            explicit,
+            body,
+            self.disable_model_invocation,
+            self.agent,
+            self.model,
+            self.effort,
+            self.context,
+            self.background,
+            self.allowed_tools,
+            self.disallowed_tools,
+            self.skip_shell_expansion,
+            self.shell.map(|s| format!("{s:?}")),
+            self.argument_names
+                .iter()
+                .map(|name| name.string_units(""))
+                .collect::<Vec<_>>()
+        ]);
+        compaction::invoked_skills::definition_digest(&policy.to_string().into())
+    }
+}
+
 impl Default for SkillDescriptor {
     fn default() -> Self {
         Self {
@@ -427,7 +459,7 @@ impl SkillTool {
         {
             return Err("This skill cannot run in a fork.".into());
         }
-        self.try_fork(&self.ctx.bus, ctx, desc, &desc.name, prompt)
+        self.try_fork(&self.ctx.bus, ctx, desc, &desc.name, prompt, true)
             .await
             .map_err(|error| error.to_string())?
             .and_then(|result| result.model_content)
@@ -454,6 +486,7 @@ impl SkillTool {
         desc: &SkillDescriptor,
         command_name: &Utf16JsonProjection,
         prompt: &Utf16JsonProjection,
+        explicit: bool,
     ) -> Result<Option<ToolCallResult>, ToolError> {
         let command_name_text = source_display_string(command_name);
         let (Some(spawner), Some(registry)) = (
@@ -552,10 +585,7 @@ impl SkillTool {
             forked_skill_identity: Some(lingxi_core::host::SlashSkillIdentity {
                 name: desc.name.clone(),
                 path: desc.skill_root.clone().unwrap_or_default(),
-                definition_sha256: desc.dynamic_body.as_ref().map_or_else(
-                    || Some(compaction::invoked_skills::definition_digest(&desc.body)),
-                    |builder| builder.activation_definition_digest(),
-                ),
+                definition_sha256: Some(desc.fork_digest(explicit)),
             }),
             frozen_command_denies: scoping.frozen_command_denies.clone().unwrap_or_default(),
             depth: ctx.depth + 1,
@@ -1760,7 +1790,7 @@ impl Tool for SkillTool {
             && crate::fork::is_forkable_skill_name(&command_name)
         {
             if let Some(res) = self
-                .try_fork(&bus, &ctx, &desc, &command_name, &expanded_prompt)
+                .try_fork(&bus, &ctx, &desc, &command_name, &expanded_prompt, false)
                 .await?
             {
                 return Ok(res);
@@ -1817,10 +1847,20 @@ impl Tool for SkillTool {
             compaction::invoked_skills::context_epoch(scope),
             &desc.name,
             &skill_path,
-            desc.dynamic_body
-                .as_ref()
-                .and_then(|builder| builder.activation_definition_digest())
-                .unwrap_or_else(|| compaction::invoked_skills::definition_digest(&desc.body)),
+            desc.dynamic_body.as_ref().map_or_else(
+                || compaction::invoked_skills::definition_digest(&desc.body),
+                |builder| {
+                    builder.activation_definition_digest().unwrap_or_else(|| {
+                        compaction::invoked_skills::definition_digest(
+                            &format!(
+                                "bundled-command:{}",
+                                desc.name.string_at("").unwrap_or_default()
+                            )
+                            .into(),
+                        )
+                    })
+                },
+            ),
         );
         let new_messages = vec![skill_message];
 

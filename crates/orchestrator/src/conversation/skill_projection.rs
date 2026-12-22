@@ -147,7 +147,14 @@ impl ConversationOrchestrator {
         let session_id = self.current_session_id().await.to_string();
         let scope = compaction::invoked_skills::InvokedSkillScopeRef::new(Some(&session_id), None);
         if let Some(provider) = self.prompt_runtime.skill_listing.as_ref() {
-            provider.reconcile_activations(&session_id).await;
+            provider
+                .reconcile_activations(&session_id)
+                .await
+                .map_err(|error| {
+                    OrchestratorError::Internal(format!(
+                        "Unable to verify the current skill catalog: {error}"
+                    ))
+                })?;
         }
         let epoch = compaction::invoked_skills::context_epoch(scope);
         let retired = compaction::invoked_skills::expired_message_ids_for_scope(scope);

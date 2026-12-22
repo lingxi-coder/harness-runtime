@@ -76,6 +76,7 @@ pub struct NestedSkillSnapshot {
     roots: ReloadSkillsRoots,
     legacy: Vec<crate::markdown_loader::MarkdownCommandFile>,
     skills: Vec<crate::markdown_loader::SkillMarkdownCommandFile>,
+    physical_files: std::collections::HashSet<(u64, u64)>,
     reload_legacy: bool,
 }
 
@@ -342,16 +343,20 @@ impl ReloadSkillsHandler {
             let roots = &self.roots;
             let mut legacy = Vec::new();
             let mut skills = Vec::new();
+            let mut identities = None;
             if let Some(prior) = cache.as_deref_mut().filter(|c| c.extends(self, &revision)) {
                 let extra = &roots.additional_skill_dirs[prior.roots.additional_skill_dirs.len()..];
                 let added = disk::load_additional_skill_markdown_files(extra).await;
                 legacy = std::mem::take(&mut prior.legacy);
                 skills = std::mem::take(&mut prior.skills);
                 prior.revision = Weak::new();
-                skills.extend(added);
-                // Reuse the cold loader's physical-file precedence. Rebuild
-                // qualification from the union, as new names can affect old ones.
-                skills = disk::deduplicate_skill_files_by_inode(skills);
+                // This branch can only extend the same immutable snapshot. New
+                // directories need identity checks, earlier ones were deduplicated at load.
+                let mut seen = std::mem::take(&mut prior.physical_files);
+                skills.extend(added.into_iter().filter(|file| {
+                    disk::file_identity(&file.file_path).is_none_or(|id| seen.insert(id))
+                }));
+                identities = Some(seen);
             } else if !self.safe_mode {
                 if self.managed_only {
                     if let Some(dir) = roots
@@ -390,6 +395,14 @@ impl ReloadSkillsHandler {
                     .await;
                 }
             }
+            if cache.is_some() && identities.is_none() {
+                identities = Some(
+                    skills
+                        .iter()
+                        .filter_map(|f| disk::file_identity(&f.file_path))
+                        .collect(),
+                );
+            }
             let publish = self.post_reload_finalizer.as_ref().map(|prepare| prepare());
             let mut reg = registry.write().await;
             if !revision.ptr_eq(&reg.snapshot_revision()) {
@@ -423,6 +436,7 @@ impl ReloadSkillsHandler {
                     roots: roots.clone(),
                     legacy,
                     skills,
+                    physical_files: identities.unwrap_or_default(),
                     reload_legacy: self.reload_legacy_commands,
                 };
             }

@@ -436,7 +436,16 @@ impl SlashCommand {
                 .account_instruction_text()
                 .map(|text| definition_digest(&text)),
             SlashCommandKind::Bundled { prompt_fn, .. } => {
-                prompt_fn.as_ref()?.activation_definition_digest()
+                let builder = prompt_fn.as_ref()?;
+                Some(builder.activation_definition_digest().unwrap_or_else(|| {
+                    definition_digest(
+                        &format!(
+                            "bundled-command:{}",
+                            self.name.string_at("").unwrap_or_default()
+                        )
+                        .into(),
+                    )
+                }))
             }
             _ => None,
         }

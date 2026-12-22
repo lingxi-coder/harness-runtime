@@ -6396,10 +6396,25 @@ fn registry_skill_listing_provider_with_sources(
                     Some(patterns) => {
                         // Qualification can change as siblings are discovered. A change
                         // of source or paths, however, must not inherit the old match.
+                        // A package's local globs must not activate on files in sibling
+                        // packages. Accept primary-root patterns only inside the package.
+                        let declared = c
+                            .skill_root
+                            .as_deref()
+                            .filter(|_| {
+                                matches!(
+                                    c.source,
+                                    CommandSource::Settings(
+                                        lingxi_core::types::SettingsScope::Project
+                                    )
+                                )
+                            })
+                            .and_then(|dir| dir.ancestors().nth(3));
+                        let base = declared.unwrap_or(root.as_path());
                         let key = format!(
                             "{:?}",
                             (
-                                &root,
+                                base,
                                 &c.source,
                                 &c.skill_root,
                                 c.unqualified_name
@@ -6409,21 +6424,31 @@ fn registry_skill_listing_provider_with_sources(
                                 patterns
                             )
                         );
-                        conditional
+                        let mut state = conditional
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .is_available_with_witness(
-                                &key.into(),
-                                patterns,
-                                &touched,
-                                &root,
-                                |path| {
-                                    read_file_state
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .remember_skill_path(path);
-                                },
-                            )
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let remember = |path: &std::path::Path| {
+                            read_file_state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .remember_skill_path(path);
+                        };
+                        let key = key.into();
+                        if state.is_available_with_witness(&key, patterns, &touched, base, remember)
+                        {
+                            return true;
+                        }
+                        if base != root && base.starts_with(&root) {
+                            let local: Vec<_> = touched
+                                .iter()
+                                .filter(|p| p.starts_with(base))
+                                .cloned()
+                                .collect();
+                            return state.is_available_with_witness(
+                                &key, patterns, &local, &root, remember,
+                            );
+                        }
+                        false
                     }
                 })
                 // 2.1.286 Gee: builtin prompt or a recognized skill origin,

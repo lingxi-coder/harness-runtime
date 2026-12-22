@@ -2613,6 +2613,9 @@ impl OrchestratorHandle for ConversationOrchestrator {
         if let Ok(turn) = self.turn_gate.clone().try_lock_owned() {
             let turn = Arc::new(turn);
             self.admit_conversation_profile(&turn).await?;
+            self.refresh_effective_skill_projection()
+                .await
+                .map_err(|e| HandleError::ActionFailed(e.to_string()))?;
             drop(turn);
         }
 

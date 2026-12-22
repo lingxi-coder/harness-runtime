@@ -440,7 +440,9 @@ pub trait SkillListingProvider: Send + Sync {
     }
     /// Reconcile previously accepted instructions before projection or compact.
     /// Hosts with live per-session grants override this hook.
-    async fn reconcile_activations(&self, _session_id: &str) {}
+    async fn reconcile_activations(&self, _session_id: &str) -> Result<(), SettingsError> {
+        Ok(())
+    }
     /// Opt into rechecking transient discovery hints against the current listing.
     fn uses_session_catalog(&self) -> bool {
         false

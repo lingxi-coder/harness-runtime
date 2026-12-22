@@ -155,8 +155,8 @@ pub(super) struct BotListing(
     >,
 );
 
-#[derive(Default)]
-pub(super) struct BotNames(Option<std::collections::HashSet<Vec<u16>>>);
+#[derive(Clone, Default)]
+pub(super) struct BotNames(Option<Arc<std::collections::HashSet<Vec<u16>>>>);
 
 impl BotListing {
     pub(super) async fn current(&self) -> BotNames {
@@ -174,7 +174,7 @@ impl BotListing {
                 );
             }
         }
-        BotNames(Some(names))
+        BotNames(Some(Arc::new(names)))
     }
 }
 
@@ -528,7 +528,7 @@ mod tests {
             ..SlashCommand::default()
         });
         let command = reg.resolve(&"help".into()).unwrap();
-        let listing = BotNames(Some(["help".encode_utf16().collect()].into()));
+        let listing = BotNames(Some(Arc::new(["help".encode_utf16().collect()].into())));
         assert!(listing.listed(command));
         assert!(!listing.allows(command));
         assert!(!BotNames(Some(Default::default())).listed(command));

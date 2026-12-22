@@ -55,7 +55,9 @@ pub(super) fn replace_prompt_text(
 }
 
 /// [`SkillLoader`] backed by the shared desktop [`CommandRegistry`].
+#[derive(Clone)]
 pub struct AgentSkillLoader {
+    batch_names: Option<Arc<tokio::sync::OnceCell<super::skill_loader::BotNames>>>,
     listing: super::skill_loader::BotListing,
     registry: Arc<RwLock<CommandRegistry>>,
     /// Per-session id substituted for `${LINGXI_SESSION_ID}` in the skill body
@@ -69,6 +71,19 @@ pub struct AgentSkillLoader {
 }
 
 impl AgentSkillLoader {
+    async fn candidates(&self) -> super::skill_loader::BotNames {
+        let read = || async {
+            if let Some(refresh) = &self.command_snapshot_provider {
+                refresh().await;
+            }
+            self.listing.current().await
+        };
+        match self.batch_names.as_ref() {
+            Some(batch) => batch.get_or_init(read).await.clone(),
+            None => read().await,
+        }
+    }
+
     /// Wrap the shared command-registry handle (the SAME `Arc` the slash
     /// dispatcher + `Skill` tool read), stamping `session_id` for
     /// `${LINGXI_SESSION_ID}` substitution.
@@ -78,6 +93,7 @@ impl AgentSkillLoader {
             registry,
             session_id,
             listing: Default::default(),
+            batch_names: None,
             prompt_cwd: None,
             shell_expansion: None,
             command_snapshot_provider: None,
@@ -258,9 +274,12 @@ impl AgentSkillLoader {
             body = replace_prompt_text(&body, "${LINGXI_SESSION_ID}", sid);
         }
         if let Some(provider) = self.shell_expansion.as_ref().filter(|_| !literal) {
-            let shell_ctx = provider.build(
+            let shell_ctx = provider.build_for_workspace(
                 frontmatter.allowed_tools.as_deref().unwrap_or(&[]),
                 frontmatter.shell,
+                self.session_id.clone(),
+                Some(cancellation.clone()),
+                cwd_override.map(std::path::Path::to_path_buf),
             );
             let slash_command_name = Utf16JsonProjection::from(format!("/{display_name}"));
             body = match command_api::execute_shell_commands_in_prompt(
@@ -312,6 +331,13 @@ impl AgentSkillLoader {
 
 #[async_trait::async_trait]
 impl SkillLoader for AgentSkillLoader {
+    fn batch(&self) -> Option<Arc<dyn SkillLoader>> {
+        Some(Arc::new(Self {
+            batch_names: Some(Arc::new(tokio::sync::OnceCell::new())),
+            ..self.clone()
+        }))
+    }
+
     async fn preload_is_current(&self, origin: Option<&Utf16JsonProjection>) -> bool {
         self.refresh_saved_skill(origin, &mut []).await
     }
@@ -332,10 +358,7 @@ impl SkillLoader for AgentSkillLoader {
                 .string_at(if invoked { "/skill_path" } else { "/path" })
                 .unwrap_or_default(),
         );
-        if let Some(refresh) = &self.command_snapshot_provider {
-            refresh().await;
-        }
-        let listing = self.listing.current().await;
+        let listing = self.candidates().await;
         let commands = self.registry.read().await;
         let Some(saved) = super::skill_catalog::saved_command(&commands, &name, path) else {
             return false;
@@ -398,14 +421,11 @@ impl SkillLoader for AgentSkillLoader {
         child_available_tool_names: &[Utf16JsonProjection],
         cancellation: CancellationToken,
     ) -> Result<Option<SkillLoad>, String> {
-        if let Some(provider) = &self.command_snapshot_provider {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return Err("Agent skill preload cancelled".into()),
-                _ = provider() => {}
-            }
-        }
-        let listing = self.listing.current().await;
+        let listing = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err("Agent skill preload cancelled".into()),
+            value = self.candidates() => value,
+        };
         let reg = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err("Agent skill preload cancelled".into()),

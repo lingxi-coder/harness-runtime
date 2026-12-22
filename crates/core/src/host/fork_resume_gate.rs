@@ -22,6 +22,15 @@ use async_trait::async_trait;
 /// Consulted before a parked background agent is resumed.
 #[async_trait]
 pub trait ForkResumeGate: Send + Sync {
+    /// Explicit resume from the task UI. Automatic wakes always use check_resume.
+    async fn check_human_resume(
+        &self,
+        agent_id: crate::types::AgentId,
+        name: Option<&Utf16JsonProjection>,
+    ) -> Result<(), String> {
+        self.check_resume(agent_id, name).await
+    }
+
     /// Decide whether the agent behind `agent_id` may be resumed.
     ///
     /// `task_forked_skill_name` is the fork identity the LIVE task record

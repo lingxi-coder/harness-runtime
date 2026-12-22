@@ -22,7 +22,7 @@ pub(crate) fn workflow_slash_commands(
     descriptors.iter().map(workflow_slash_command).collect()
 }
 
-fn workflow_slash_command(descriptor: &WorkflowSlashDescriptor) -> SlashCommand {
+pub(crate) fn workflow_slash_command(descriptor: &WorkflowSlashDescriptor) -> SlashCommand {
     let source = command_source(&descriptor.source);
     let native_source = native_source(&descriptor.source);
     let loaded_from = match &descriptor.source {

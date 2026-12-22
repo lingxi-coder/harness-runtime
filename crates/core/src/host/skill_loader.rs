@@ -50,6 +50,11 @@ pub struct SkillLoad {
 /// agent's initial messages. See the module docs for the cycle-break rationale.
 #[async_trait]
 pub trait SkillLoader: Send + Sync {
+    /// A loader scoped to one preload or transcript validation pass.
+    fn batch(&self) -> Option<std::sync::Arc<dyn SkillLoader>> {
+        None
+    }
+
     /// Validate saved instructions without running expansion, hooks or setup.
     async fn preload_is_current(&self, _origin: Option<&Utf16JsonProjection>) -> bool {
         true
