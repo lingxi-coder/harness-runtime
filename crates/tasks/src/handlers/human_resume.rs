@@ -145,7 +145,10 @@ impl LocalAgentHandler {
                 })?);
                 continue;
             }
-            if !decoded.utf16_overrides.is_empty() {
+            // An announcement or a hook record has no message: it never was
+            // part of the conversation, so no exact text of it can get lost.
+            let is_record = value.get("message").is_some_and(serde_json::Value::is_null);
+            if !is_record && !decoded.utf16_overrides.is_empty() {
                 return Err(TaskError::Internal(
                     "agent transcript contains unowned exact UTF-16 text".into(),
                 ));
@@ -161,7 +164,7 @@ impl LocalAgentHandler {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned);
             }
-            if let Some(message) = value.get("message") {
+            if let Some(message) = value.get("message").filter(|_| !is_record) {
                 let message = serde_json::from_value::<lingxi_core::types::ConversationMessage>(
                     message.clone(),
                 )

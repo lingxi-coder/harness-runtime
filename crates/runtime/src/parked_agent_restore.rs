@@ -415,16 +415,18 @@ async fn read_restored_transcript(
             );
             continue;
         }
-        for pointer in exact_strings.keys() {
+        // The attachment of a row without a message is a record: it never
+        // reaches the model, and an announcement is kept as exact source below.
+        let is_record = value.get("message").is_some_and(serde_json::Value::is_null);
+        for pointer in exact_strings.keys().filter(|_| !is_record) {
             let is_message_text = pointer
                 .strip_prefix("/message/content/")
                 .and_then(|rest| rest.strip_suffix("/text"))
                 .is_some_and(|index| index.parse::<usize>().is_ok());
             let is_system_content = pointer == "/message/content";
-            let is_source_content = pointer
-                .strip_prefix("/source_attachment/content/")
-                .is_some_and(|index| index.parse::<usize>().is_ok());
-            if !is_message_text && !is_system_content && !is_source_content {
+            // The marker below carries the whole attachment as exact source.
+            let is_source = pointer.starts_with("/source_attachment/");
+            if !is_message_text && !is_system_content && !is_source {
                 return Err(format!(
                     "agent transcript exact UTF-16 field is outside a typed message or source attachment: {pointer}"
                 ));
@@ -1147,6 +1149,44 @@ mod tests {
             panic!("restored reminder should retain its exact UTF-16 payload");
         };
         assert_eq!(utf16_code_units, &message_units);
+    }
+
+    /// A hook can cut its text in the middle of an emoji, which leaves a lone
+    /// surrogate. Neither its record nor its message may block the restore.
+    #[tokio::test]
+    async fn cold_restore_accepts_hook_rows_with_lone_surrogates() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = lingxi_core::types::AgentId::new();
+        let message = lingxi_core::types::ConversationMessage::user_meta(
+            lingxi_core::types::MessageId::new(),
+            "<system-reminder>\nPostToolUse:Bash hook stopped continuation: CUT\n</system-reminder>"
+                .into(),
+        );
+        let stopped = serde_json::json!({
+            "message": message,
+            "source_attachment": {"type": "hook_stopped_continuation", "message": "CUT"},
+        });
+        let record = serde_json::json!({
+            "type": "attachment",
+            "message": null,
+            "attachment": {"type": "hook_system_message", "content": "CUT"},
+        });
+        let rows = format!("{record}\n{stopped}\n").replace("CUT", r"cut \ud83d");
+        tokio::fs::write(
+            session::forked_skill::agent_transcript_path(dir.path(), &id.to_string()),
+            rows,
+        )
+        .await
+        .unwrap();
+
+        let restored = read_restored_transcript(dir.path(), id, None)
+            .await
+            .unwrap();
+
+        // The marker that carries the attachment, then the message itself.
+        assert_eq!(restored.history.len(), 2);
+        assert_eq!(restored.history[1].id(), message.id());
+        assert!(restored.announcement_history.is_empty());
     }
 
     #[tokio::test]

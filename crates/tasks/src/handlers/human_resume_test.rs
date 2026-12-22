@@ -391,6 +391,42 @@ async fn human_message_restores_stopped_real_pool_with_history_and_original_alia
     f.registry.kill_with_reason(&f.id, "user").await.unwrap();
 }
 
+/// Announcements and hook records are rows without a message. A lone surrogate
+/// comes from a hook that cut its text in the middle of an emoji.
+#[tokio::test]
+async fn human_resume_skips_transcript_rows_without_a_message() {
+    let f = fixture().await;
+    let agent = f.gate.ids.lock().unwrap()[0];
+    let path = f
+        .handler
+        .streaming_spawner
+        .as_ref()
+        .unwrap()
+        .transcript_path(agent)
+        .unwrap();
+    let row = format!(
+        r#"{{"type":"attachment","agent_id":"{agent}","message":null,"attachment":{{"type":"hook_system_message","content":"cut \ud83d"}}}}"#
+    );
+    f.handler
+        .output_manager
+        .fs_for_test()
+        .append_file(path.to_str().unwrap(), &format!("{row}\n"))
+        .await
+        .unwrap();
+
+    f.registry
+        .send_human_task_message(&f.id, &human_message("human followup"))
+        .await
+        .unwrap();
+    wait_parked(&f.registry, &f.id).await;
+
+    let calls = f.api.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].contains("first answer") && calls[1].contains("human followup"));
+    assert!(!calls[1].contains("cut "), "a record is not a message");
+    f.registry.kill_with_reason(&f.id, "user").await.unwrap();
+}
+
 #[tokio::test]
 async fn human_resume_keeps_lone_utf16_units_in_the_next_request() {
     let f = fixture().await;
