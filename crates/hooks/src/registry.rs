@@ -47,6 +47,13 @@ pub struct HookContext {
     /// Defer UserPromptExpansion transcript attachments so the command host
     /// can append their ordered history rows after the expanded prompt body.
     pub defer_prompt_expansion_history_rows: bool,
+    /// Keep this dispatch's run records out of the session transcript. The
+    /// caller reads them from [`crate::AggregateHookResult::hook_attachments`];
+    /// a sub-agent writes them to its own transcript.
+    pub defer_run_records: bool,
+    /// Skip hooks of kind `agent`. Set for an agent that such a hook started,
+    /// so that its tool calls cannot start the same hook again.
+    pub skip_agent_hooks: bool,
     /// Captured originating cost authority for model work initiated by this
     /// hook. It is host-only and never serialized into hook input.
     pub model_safety_observer: Option<lingxi_core::host::model_safety::ModelSafetyObserver>,

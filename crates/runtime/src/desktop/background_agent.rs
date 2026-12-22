@@ -1229,6 +1229,7 @@ mod tests {
                 "parent-plugin",
                 "parent-agent"
             ])),
+            spawned_by_agent_hook: false,
         };
         let admission = spawner
             .begin_agent_spawn(
@@ -1414,6 +1415,7 @@ export function register(on) {
             mode_override: None,
             request_source: None,
             frozen_command_denies: Vec::new(),
+            tool_hooks: None,
         };
         invoker
             .invoke_detailed(

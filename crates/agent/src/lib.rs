@@ -58,6 +58,7 @@ pub mod persistent_memory;
 pub mod pool;
 pub mod prompt_policy;
 pub mod runner;
+mod tool_hooks;
 pub mod tool_resolver;
 pub mod transcript;
 pub mod worktree_policy;

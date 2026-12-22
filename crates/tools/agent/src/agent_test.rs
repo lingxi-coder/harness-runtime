@@ -2375,6 +2375,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
                         mode_override: Some("bypassPermissions".into()),
                         request_source: None,
                         frozen_command_denies: Vec::new(),
+                        tool_hooks: None,
                     },
                 )
                 .await
@@ -5967,6 +5968,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
                     request_source: None,
                     frozen_command_denies: Vec::new(),
                     native_query_depth: None,
+                    tool_hooks: None,
                 },
             )
             .await
@@ -7535,6 +7537,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
                 "trusted-plugin",
                 "parent-api"
             ])),
+            spawned_by_agent_hook: false,
         };
         let mut ctx = fresh_ctx_with_registry(Arc::new(ToolRegistry::new()));
         ctx.agent_id = Some(parent);
@@ -7596,6 +7599,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
             hook_origin: lingxi_core::host::task_registry::FieldPresence::Value(serde_json::json!(
                 ["root", "parent-agent"]
             )),
+            spawned_by_agent_hook: false,
         };
         ctx.agent_spawn_provenance = provenance.clone();
         let input = serde_json::json!({
@@ -9502,6 +9506,7 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
                     mode_override: None,
                     request_source: None,
                     frozen_command_denies: Vec::new(),
+                    tool_hooks: None,
                 };
                 invoker
                     .invoke("Agent", source_fixture(&input), context)

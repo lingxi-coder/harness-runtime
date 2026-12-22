@@ -1151,8 +1151,7 @@ impl HookExecutorImpl {
                             &attachment_id,
                             &timed_out,
                             run_ms,
-                            ctx.publication_guard.as_deref(),
-                            ctx.defer_prompt_expansion_history_rows,
+                            &ctx,
                         )
                         .await
                     else {
@@ -1234,15 +1233,7 @@ impl HookExecutorImpl {
                 }
                 // ONE transcript attachment per hook run — same as `execute`.
                 let Some(outputs) = self
-                    .publish_run_attachment(
-                        &mut agg,
-                        hook,
-                        &attachment_id,
-                        &result,
-                        run_ms,
-                        ctx.publication_guard.as_deref(),
-                        ctx.defer_prompt_expansion_history_rows,
-                    )
+                    .publish_run_attachment(&mut agg, hook, &attachment_id, &result, run_ms, &ctx)
                     .await
                 else {
                     continue;
@@ -1375,6 +1366,9 @@ impl HookExecutorImpl {
             .match_event_partition(&event, &ctx, partition)
             .into_iter()
             .filter(|hook| Some(hook.id) != excluded)
+            .filter(|hook| {
+                !(ctx.skip_agent_hooks && matches!(hook.executor, HookExecutor::Agent { .. }))
+            })
             .filter(|hook| {
                 !(hook.source == crate::definition::HookSource::Session
                     && excluded_session_name == Some(hook.name.as_str()))
@@ -1534,15 +1528,7 @@ impl HookExecutorImpl {
                 // ONE transcript attachment per hook run (claude persists one
                 // for every run — 26 048 records in real 2.1.220 transcripts).
                 let Some(outputs) = self
-                    .publish_run_attachment(
-                        &mut agg,
-                        hook,
-                        &attachment_id,
-                        &result,
-                        run_ms,
-                        ctx.publication_guard.as_deref(),
-                        ctx.defer_prompt_expansion_history_rows,
-                    )
+                    .publish_run_attachment(&mut agg, hook, &attachment_id, &result, run_ms, &ctx)
                     .await
                 else {
                     continue;
@@ -1768,8 +1754,7 @@ impl HookExecutorImpl {
                 context.attachment_id,
                 &result,
                 run_ms,
-                context.ctx.publication_guard.as_deref(),
-                context.ctx.defer_prompt_expansion_history_rows,
+                context.ctx,
             )
             .await
         else {
@@ -1874,15 +1859,7 @@ impl HookExecutorImpl {
                 }
                 // ONE transcript attachment per hook run — same as `execute`.
                 let Some(outputs) = self
-                    .publish_run_attachment(
-                        &mut agg,
-                        hook,
-                        &attachment_id,
-                        &result,
-                        run_ms,
-                        ctx.publication_guard.as_deref(),
-                        ctx.defer_prompt_expansion_history_rows,
-                    )
+                    .publish_run_attachment(&mut agg, hook, &attachment_id, &result, run_ms, &ctx)
                     .await
                 else {
                     continue;
@@ -2011,15 +1988,7 @@ impl HookExecutorImpl {
                 }
                 // ONE transcript attachment per hook run — same as `execute`.
                 let Some(outputs) = self
-                    .publish_run_attachment(
-                        &mut agg,
-                        hook,
-                        &attachment_id,
-                        &result,
-                        run_ms,
-                        ctx.publication_guard.as_deref(),
-                        ctx.defer_prompt_expansion_history_rows,
-                    )
+                    .publish_run_attachment(&mut agg, hook, &attachment_id, &result, run_ms, &ctx)
                     .await
                 else {
                     continue;
@@ -2067,12 +2036,12 @@ impl HookExecutorImpl {
         id: &HookAttachmentIdentity,
         result: &HookResult,
         elapsed_ms: u64,
-        publication_guard: Option<&dyn HookPublicationGuard>,
-        defer_prompt_expansion_history_rows: bool,
+        ctx: &HookContext,
     ) -> Option<PreparedHookOutputs> {
         let sink = self.attachment_sink.as_ref();
-        let defer_transcript_rows =
-            defer_prompt_expansion_history_rows && id.hook_event == "UserPromptExpansion";
+        let publication_guard = ctx.publication_guard.as_deref();
+        let defer_transcript_rows = ctx.defer_run_records
+            || (ctx.defer_prompt_expansion_history_rows && id.hook_event == "UserPromptExpansion");
         let (published_tx, published_rx) = tokio::sync::oneshot::channel();
         // Keep large-output files and their attachment rows in one publication
         // lease. Reset cannot split the pair and leave a stale dangling file.
@@ -6575,6 +6544,28 @@ mod attachment_wiring_tests {
                 "durationMs"
             ]
         );
+    }
+
+    /// A sub-agent keeps the records of its hooks in its own transcript, so
+    /// the session's transcript must not get them.
+    #[tokio::test]
+    async fn deferred_run_records_reach_only_the_caller() {
+        let sink = Arc::new(RecordingSink::default());
+        let exec = exec_with(Ok(out(r#"{"systemMessage":"note"}"#, "", 0)), sink.clone());
+        let context = HookContext {
+            defer_run_records: true,
+            ..Default::default()
+        };
+
+        let agg = exec.execute(post_event(), context).await;
+
+        let types = agg
+            .hook_attachments
+            .iter()
+            .map(|record| record.string_at("/type").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(types, ["hook_success", "hook_system_message"]);
+        assert!(sink.seen.lock().unwrap().is_empty());
     }
 
     /// UserPromptExpansion rows follow Native's three separate yields and

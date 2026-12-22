@@ -162,6 +162,29 @@ fn source_text_with_prefix(
         .expect("wrapped model-facing text remains a root string")
 }
 
+fn has_managed_pre_hook(
+    hooks: &hooks::HookRegistry,
+    name: &str,
+    input: &Utf16JsonProjection,
+    ctx: &SubagentInvocationContext,
+) -> bool {
+    let event = hooks::HookEvent::PreToolUse {
+        tool_name: name.to_owned(),
+        tool_input: input.clone(),
+        tool_use_id: lingxi_core::types::ToolUseId::from(
+            ctx.tool_use_id.clone().unwrap_or_default(),
+        ),
+    };
+    hooks.has_managed_pre_tool_use_match(
+        &event,
+        &hooks::HookContext {
+            cwd: ctx.cwd.clone().unwrap_or_default(),
+            agent_id: ctx.parent_agent_id,
+            ..Default::default()
+        },
+    )
+}
+
 #[async_trait]
 impl ToolInvoker for ModSubagentToolInvoker {
     fn trusted_session_profile(
@@ -239,11 +262,19 @@ impl ToolInvoker for ModSubagentToolInvoker {
         input: Utf16JsonProjection,
         ctx: SubagentInvocationContext,
     ) -> Result<ToolInvocationResult, ToolInvokerError> {
-        let (host, session) = {
+        let (host, session, managed_pre_hook) = {
             let hooks = self.hooks.read().await;
-            (hooks.mod_host(), hooks.mod_background_context())
+            let managed_pre_hook =
+                ctx.tool_hooks.is_some() && has_managed_pre_hook(&hooks, name, &input, &ctx);
+            (
+                hooks.mod_host(),
+                hooks.mod_background_context(),
+                managed_pre_hook,
+            )
         };
-        let Some(host) = host else {
+        // As in the main conversation, a Mod must not answer a call before a
+        // managed PreToolUse hook has seen it.
+        let Some(host) = host.filter(|_| !managed_pre_hook) else {
             return self.inner.invoke_detailed(name, input, ctx).await;
         };
         let session = session.and_then(|weak| weak.upgrade()).ok_or_else(|| {
@@ -820,6 +851,7 @@ mod tests {
             mode_override: None,
             request_source: None,
             frozen_command_denies: Vec::new(),
+            tool_hooks: None,
         }
     }
 
@@ -981,6 +1013,84 @@ mod tests {
         );
     }
 
+    /// Hooks that let every call through.
+    struct SilentHooks;
+
+    #[async_trait]
+    impl lingxi_core::host::tool_hooks::ToolHookRunner for SilentHooks {
+        async fn pre_tool_use(
+            &self,
+            _: &lingxi_core::host::tool_hooks::ToolHookCall,
+            _: &Utf16JsonProjection,
+        ) -> lingxi_core::host::tool_hooks::PreToolUseOutcome {
+            Default::default()
+        }
+
+        async fn post_tool_use(
+            &self,
+            _: &lingxi_core::host::tool_hooks::ToolHookCall,
+            _: &Utf16JsonProjection,
+            _: lingxi_core::host::tool_hooks::ToolHookResult,
+            _: u64,
+        ) -> Vec<lingxi_core::host::tool_hooks::ToolOutputRewrite> {
+            Vec::new()
+        }
+
+        fn rewrite_rejected(
+            &self,
+            _: &lingxi_core::host::tool_hooks::ToolHookCall,
+            _: Utf16JsonProjection,
+        ) {
+        }
+    }
+
+    #[tokio::test]
+    async fn a_managed_pre_tool_hook_sees_the_call_before_any_mod() {
+        use lingxi_core::types::SettingsScope;
+
+        for (scope, tool, fires_hooks, mod_runs) in [
+            (SettingsScope::Managed, "Read", true, false),
+            // An agent that fires no hooks has nothing to put before the Mod.
+            (SettingsScope::Managed, "Read", false, true),
+            (SettingsScope::Managed, "Write", true, true),
+            (SettingsScope::User, "Read", true, true),
+        ] {
+            let (invoker, core, _session) = setup(
+                r#"export function register(on) {
+                  on('tool.call', { tool: 'Read' }, async ($, e, next) =>
+                    await next({ ...e, file_path: 'from the Mod' }));
+                }"#,
+            )
+            .await;
+            let settings = json!({"hooks": {"PreToolUse": [
+                {"matcher": tool, "hooks": [{"type": "command", "command": "true"}]}
+            ]}});
+            for hook in hooks::parse_hooks_from_settings_json(
+                &settings.to_string(),
+                hooks::HookSource::Settings(scope),
+            )
+            .unwrap()
+            {
+                invoker.hooks.write().await.register(hook);
+            }
+            let mut context = child_context(AgentId::new());
+            context.tool_hooks = fires_hooks
+                .then(|| lingxi_core::host::tool_hooks::ToolHooks::new(Arc::new(SilentHooks)));
+
+            invoker
+                .invoke_detailed("Read", source(&json!({"file_path": "original"})), context)
+                .await
+                .unwrap();
+
+            let expected = if mod_runs { "from the Mod" } else { "original" };
+            assert_eq!(
+                source_json(&core.calls.lock().unwrap()[0]),
+                json!({"file_path": expected}),
+                "{scope:?} hook for {tool}, fires hooks: {fires_hooks}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn tool_concurrency_resolution_forwards_to_the_wrapped_registry() {
         let (invoker, _, _session) = setup("export function register(on) {}").await;
@@ -1019,6 +1129,7 @@ mod tests {
                 hook_origin: lingxi_core::host::task_registry::FieldPresence::Value(json!([
                     "root", "agent-a"
                 ])),
+                spawned_by_agent_hook: false,
             };
         let mut context_b = child_context(parent_b);
         context_b.agent_spawn_provenance =
@@ -1029,6 +1140,7 @@ mod tests {
                 hook_origin: lingxi_core::host::task_registry::FieldPresence::Value(json!([
                     "root", "agent-b"
                 ])),
+                spawned_by_agent_hook: false,
             };
 
         let (result_a, result_b) = tokio::join!(

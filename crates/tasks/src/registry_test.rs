@@ -10967,6 +10967,7 @@ async fn agent_list_facts_come_from_the_spawned_local_agent_state() {
     let provenance = lingxi_core::host::subagent_spawn::AgentSpawnProvenance {
         hook_caller: FieldPresence::Value(serde_json::json!("trusted-plugin")),
         hook_origin: FieldPresence::Value(serde_json::json!(["trusted-plugin", "parent-api"])),
+        spawned_by_agent_hook: false,
     };
     let request = lingxi_core::host::subagent_spawn::SubagentSpawnRequest {
         agent_spawn_provenance: provenance.clone(),
@@ -12215,6 +12216,7 @@ fn teammate_spawn_keeps_the_request_creator_as_its_parent() {
             hook_origin: lingxi_core::host::task_registry::FieldPresence::Value(serde_json::json!(
                 ["trusted-plugin"]
             )),
+            spawned_by_agent_hook: false,
         },
         description: Some("inspect the issue".into()),
         subagent_type: "researcher".into(),

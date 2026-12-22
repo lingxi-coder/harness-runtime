@@ -14559,6 +14559,10 @@ mod runner_turn_end_tests;
 #[path = "runner_handback_tests.rs"]
 mod runner_handback_tests;
 
+#[cfg(unix)]
+#[path = "runner_tool_hook_tests.rs"]
+mod runner_tool_hook_tests;
+
 #[derive(Clone, Debug)]
 struct NestedToolContextSnapshot {
     name: String,
@@ -15749,6 +15753,7 @@ async fn full_review_live_dispatch_calls_private_mcp_handles_and_enforces_their_
                         &ctx.allowed_tools,
                         None,
                     ),
+                    hooks: None,
                 };
                 let result = live_agent_tool_dispatch(&ctx).unwrap()(call).await;
                 if denied {

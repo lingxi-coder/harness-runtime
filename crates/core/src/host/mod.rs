@@ -211,6 +211,7 @@ pub mod team_registry;
 pub mod team_spawn;
 pub mod teammate_worker;
 pub mod tool_execution;
+pub mod tool_hooks;
 pub mod tool_invoker;
 pub mod tool_use_lifecycle;
 pub mod traffic_mode;

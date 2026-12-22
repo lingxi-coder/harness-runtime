@@ -2459,6 +2459,7 @@ mod tests {
             mode_override: Some("plan".into()),
             request_source: None,
             frozen_command_denies: vec![],
+            tool_hooks: None,
         };
         invoker
             .invoke(

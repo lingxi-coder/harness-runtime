@@ -876,6 +876,7 @@ async fn handback_supplied_dispatch_native_model_result_bytes_match_pinned_fixtu
             request_source: None,
             frozen_command_denies: Vec::new(),
             native_query_depth: None,
+            tool_hooks: None,
         };
         let invoker = ctx.tool_invoker.as_ref().unwrap();
         let tool: Arc<dyn tool_api::Tool> =

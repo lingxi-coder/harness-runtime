@@ -49,6 +49,7 @@ fn spawn_hook_rewrite_preserves_host_caller_provenance() {
     let provenance = lingxi_core::host::subagent_spawn::AgentSpawnProvenance {
         hook_caller: FieldPresence::Value(json!("host-plugin")),
         hook_origin: FieldPresence::Value(json!(["host-plugin", "parent-api"])),
+        spawned_by_agent_hook: false,
     };
     let request = SubagentSpawnRequest {
         stop_hook_scope: Default::default(),

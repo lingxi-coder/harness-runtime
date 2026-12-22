@@ -15,7 +15,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use lingxi_core::host::subagent_spawn::{SubagentResult, SubagentSpawnRequest, SubagentSpawner};
+use lingxi_core::host::subagent_spawn::{
+    AgentSpawnProvenance, SubagentResult, SubagentSpawnRequest, SubagentSpawner,
+};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
 use crate::definition::HookDefinition;
@@ -119,7 +121,10 @@ impl AgentExecutor {
             // Hook-owned agents are internal lifecycle launches, not Agent
             // tool admissions, so they do not carry an Agent-session counter.
             agent_spawn_token: None,
-            agent_spawn_provenance: Default::default(),
+            agent_spawn_provenance: AgentSpawnProvenance {
+                spawned_by_agent_hook: true,
+                ..Default::default()
+            },
             teammate_color: None,
             // Hook-spawned verifier is a top-level spawn (no parent agent) ⇒ depth 0.
             depth: 0,

@@ -31,6 +31,9 @@ pub(crate) struct LiveAgentToolCall {
     /// Native only layers returned context into later calls for non-safe tools.
     pub concurrency_safe: bool,
     pub context: SubagentInvocationContext,
+    /// Hooks of this call. The invoker runs them through `context`; the runner
+    /// reads their effects here when the batch has settled.
+    pub hooks: Option<Arc<crate::tool_hooks::SubagentToolHooks>>,
 }
 
 pub(crate) type LiveAgentToolDispatch = Arc<
@@ -393,6 +396,7 @@ mod tests {
             mode_override: None,
             request_source: None,
             frozen_command_denies: Vec::new(),
+            tool_hooks: None,
         }
     }
 
@@ -405,6 +409,7 @@ mod tests {
             provider_id: None,
             concurrency_safe,
             context: invocation_context(),
+            hooks: None,
         }
     }
 
@@ -455,6 +460,7 @@ mod tests {
                 provider_id: None,
                 concurrency_safe: false,
                 context: invocation_context(),
+                hooks: None,
             },
             true,
             &dispatch,
@@ -497,6 +503,7 @@ mod tests {
                 provider_id: None,
                 concurrency_safe: false,
                 context: invocation_context(),
+                hooks: None,
             },
             true,
             &dispatch,

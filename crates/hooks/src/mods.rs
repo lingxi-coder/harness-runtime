@@ -810,6 +810,7 @@ impl ModToolCallContext {
                     api_context.hook_origin.clone(),
                     &api_context.caller.plugin,
                 ),
+                spawned_by_agent_hook: false,
             },
             finalization: Arc::new(AtomicU8::new(TOOL_CALL_PENDING)),
         }
@@ -6703,6 +6704,7 @@ impl ModHost {
                             Value::String(api_context.caller.plugin.clone()),
                         ),
                         hook_origin: api_context.hook_origin.clone(),
+                        spawned_by_agent_hook: false,
                     },
                     request_cancellation,
                     spawn_slot,

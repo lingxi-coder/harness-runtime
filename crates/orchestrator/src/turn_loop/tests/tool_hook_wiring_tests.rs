@@ -1201,6 +1201,7 @@ async fn workflow_script_path_read_deny_overrides_subagent_allow() {
         mode_override: None,
         request_source: None,
         frozen_command_denies: Vec::new(),
+        tool_hooks: None,
     };
     let error = invoker
         .invoke(

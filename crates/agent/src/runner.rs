@@ -306,6 +306,7 @@ fn invocation_context_for_tool(
         mode_override: ctx.permission_mode_override.clone(),
         request_source: None,
         frozen_command_denies: ctx.frozen_command_denies.clone(),
+        tool_hooks: None,
     }
 }
 
@@ -596,6 +597,14 @@ async fn stage_assistant_row(
             .iter()
             .map(|(_, sibling)| sibling.clone())
             .collect();
+        let hooks = crate::tool_hooks::SubagentToolHooks::for_call(
+            ctx,
+            logical_model,
+            logical_model_profile.as_deref(),
+        );
+        call_context.tool_hooks = hooks
+            .clone()
+            .map(|hooks| lingxi_core::host::tool_hooks::ToolHooks::new(hooks));
 
         let concurrency_safe = ctx
             .tool_invoker
@@ -610,6 +619,7 @@ async fn stage_assistant_row(
             provider_id,
             concurrency_safe,
             context: call_context,
+            hooks,
         };
         if defer_local_work {
             executor.add_call_deferred(call, true);
@@ -3087,7 +3097,7 @@ fn format_skill_loading_metadata(skill_name: &Utf16JsonProjection) -> ContentBlo
     }
 }
 
-fn subagent_hook_inheritance(
+pub(crate) fn subagent_hook_inheritance(
     ctx: &SubagentContext,
 ) -> Option<lingxi_core::host::SubagentInheritance> {
     Some(lingxi_core::host::SubagentInheritance {
@@ -3211,12 +3221,7 @@ async fn build_preload_messages(
     // `agent_type` on EVERY entrypoint (Agent tool, `/fusion`, workflow), so a
     // Fusion run's hook activity is exactly the chokepoint's one pair.
     if let Some(hooks) = &ctx.hook_executor {
-        if !lingxi_core::host::is_fusion_panel_type(&agent_type)
-            && !matches!(
-                ctx.query_source_label.as_deref(),
-                Some("extract_memories" | "auto_dream")
-            )
-        {
+        if crate::tool_hooks::agent_fires_hooks(ctx) {
             let hook_ctx = hooks::registry::HookContext {
                 model_selection: Some(hooks::registry::HookModelSelection {
                     model: resolve_model(ctx),
@@ -3229,6 +3234,7 @@ async fn build_preload_messages(
                 agent_id: Some(ctx.agent_id),
                 cwd: ctx.hook_cwd.clone(),
                 agent_type: Some(agent_type.clone()),
+                skip_agent_hooks: ctx.agent_spawn_provenance.spawned_by_agent_hook,
                 ..Default::default()
             };
             let agg = tokio::select! {
@@ -3505,6 +3511,28 @@ async fn emit_progress(
             token_count,
         })
         .await;
+}
+
+/// Write what the hooks of a tool call did to the agent's own transcript. The
+/// model never sees these rows.
+async fn record_tool_hook_runs(
+    transcript: Option<&crate::transcript::AgentTranscriptWriter>,
+    history: &mut [ConversationMessage],
+    written: &mut usize,
+    records: Vec<lingxi_core::types::utf16_json::Utf16JsonProjection>,
+) {
+    let Some(writer) = transcript.filter(|_| !records.is_empty()) else {
+        return;
+    };
+    flush_transcript(Some(writer), history, written).await;
+    for record in records {
+        if let Err(error) = writer
+            .record_context_attachment(MessageId::new(), None, record)
+            .await
+        {
+            tracing::warn!(%error, "could not persist a hook run of a sub-agent");
+        }
+    }
 }
 
 async fn flush_transcript(
@@ -5953,11 +5981,15 @@ async fn run_subagent_loop(
                 // stop_reason — mirroring the orchestrator references. Every emitted
                 // tool is dispatched even when the model used an unusual stop reason.
                 let mut tool_turn_end = None;
+                // A tool hook returned `continue: false`: the agent makes no
+                // further request, whatever the stop reason says.
+                let mut stopped_by_hook = false;
                 let mut native_next_turn_has_tool_results = false;
                 if !tool_uses.is_empty() {
                     let mut context_state_candidates = Vec::new();
                     let mut context_modifiers = Vec::new();
                     let mut injected_tool_messages = Vec::new();
+                    let mut tool_hook_rows = Vec::new();
                     let file_write_requested = tool_uses
                         .iter()
                         .any(|(_, name, _, _)| matches!(name.as_str(), "Write" | "Edit"));
@@ -6103,15 +6135,27 @@ async fn run_subagent_loop(
                             publish_local_agent_idle_fact(&ctx, idle_update).await;
                             continue;
                         }
-                        let invocation = live_tool_calls
+                        let settled = live_tool_calls
                             .iter_mut()
                             .find(|(call, _)| &call.id == tool_use_id)
-                            .and_then(|(_, result)| result.take());
-                        let Some(invocation) = invocation else {
+                            .and_then(|(call, result)| Some((result.take()?, call.hooks.take())));
+                        let Some((invocation, hooks)) = settled else {
                             // A fallback sweep removed the outstanding host
                             // ToolUseId. Do not invent a ToolResult for it.
                             continue;
                         };
+                        if let Some(hooks) = hooks {
+                            let effects = hooks.take_effects();
+                            stopped_by_hook |= effects.stop;
+                            tool_hook_rows.extend(effects.rows);
+                            record_tool_hook_runs(
+                                transcript.as_ref(),
+                                history,
+                                &mut transcript_written,
+                                effects.records,
+                            )
+                            .await;
+                        }
                         match invocation {
                             Ok(invocation) => {
                                 if let Some(wire) = &mut ctx.memory_fork_wire {
@@ -6360,6 +6404,25 @@ async fn run_subagent_loop(
                                 .cloned()
                                 .expect("a tool-injected message was just appended");
                         }
+                        emit_message(&out_tx, agent_id, &message).await;
+                    }
+
+                    for row in tool_hook_rows {
+                        if let Some(writer) = transcript.as_ref() {
+                            writer.register_source_attachment(&row.message, row.attachment);
+                        }
+                        child_attachments.register(
+                            &row.message,
+                            row.kind,
+                            serde_json::json!({"kind":"hook","event":row.event}),
+                        );
+                        history.push(row.message);
+                        flush_transcript(transcript.as_ref(), history, &mut transcript_written)
+                            .await;
+                        let message = history
+                            .last()
+                            .cloned()
+                            .expect("a hook message was just appended");
                         emit_message(&out_tx, agent_id, &message).await;
                     }
 
@@ -6626,6 +6689,7 @@ async fn run_subagent_loop(
                 // branch: a text-only synthetic response can precede another physical
                 // provider response just as a tool response can.
                 let next_visible_response = if mod_step_active
+                    && !stopped_by_hook
                     && structured_result.is_none()
                     && !matches!(
                         stop_reason.as_deref(),
@@ -6708,8 +6772,9 @@ async fn run_subagent_loop(
                 }
 
                 // A refusal may continue through the subagent's local cascade unless a
-                // trusted terminal tool marker already ended this response.
-                if tool_turn_end.is_none() && stop_reason.as_deref() == Some("refusal") {
+                // trusted terminal tool marker or a hook already ended this response.
+                let ended_by_tools = tool_turn_end.is_some() || stopped_by_hook;
+                if !ended_by_tools && stop_reason.as_deref() == Some("refusal") {
                     let frame_id = MessageId::new();
                     let notice_uuid = frame_id.as_uuid().to_string();
                     if let Some(hop) =
@@ -6728,7 +6793,7 @@ async fn run_subagent_loop(
                         continue 'model_turns;
                     }
                 }
-                let should_continue = tool_turn_end.is_none()
+                let should_continue = !ended_by_tools
                     && stop_reason.as_deref() == Some("tool_use")
                     && !tool_uses.is_empty()
                     && structured_result.is_none();
@@ -6736,7 +6801,7 @@ async fn run_subagent_loop(
                     // Reconcile at most once, within the original turn and
                     // cancellation budgets, after all tool calls have settled.
                     if !dream_review_sent
-                        && tool_turn_end.is_none()
+                        && !ended_by_tools
                         && stop_reason.as_deref() == Some("end_turn")
                         && turn_idx + 1 < max_turns
                     {
@@ -6747,7 +6812,7 @@ async fn run_subagent_loop(
                             continue 'model_turns;
                         }
                     }
-                    if tool_turn_end.is_none()
+                    if !ended_by_tools
                         && !pending_peer_messages.is_empty()
                         && turn_idx + 1 < max_turns
                     {
@@ -6762,7 +6827,7 @@ async fn run_subagent_loop(
                         .await;
                         continue 'model_turns;
                     }
-                    if tool_turn_end.is_none() && turn_idx + 1 < max_turns {
+                    if !ended_by_tools && turn_idx + 1 < max_turns {
                         if let Some(handback_runtime) = &ctx.handback {
                             let auxiliary =
                                 ctx.query_source_label.as_deref().is_some_and(|source| {
@@ -6793,7 +6858,7 @@ async fn run_subagent_loop(
 
                     // Structured-output calls may continue only while the run and turn
                     // budgets allow it. Already-dispatched tools are never replayed.
-                    if tool_turn_end.is_none()
+                    if !ended_by_tools
                         && recoverable_structured_truncation
                         && structured_result.is_none()
                     {
@@ -6827,7 +6892,7 @@ async fn run_subagent_loop(
                     }
 
                     if force_structured_tool.is_some() && structured_result.is_none() {
-                        if tool_turn_end.is_some() {
+                        if ended_by_tools {
                             publish_prompt_hook_transcript(
                                 &ctx,
                                 history,
@@ -6885,7 +6950,7 @@ async fn run_subagent_loop(
                         return;
                     }
 
-                    if tool_turn_end.is_none()
+                    if !ended_by_tools
                         && turn_idx + 1 < max_turns
                         && fold_task_notifications(&ctx, history).await
                     {

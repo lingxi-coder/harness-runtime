@@ -560,7 +560,12 @@ impl SkillTool {
             // implementation's explicit absence of an AgentSpawnToken.
             agent_spawn_token: None,
             stop_hook_scope: lingxi_core::host::subagent_spawn::SubagentStopScope::AgentScoped,
-            agent_spawn_provenance: Default::default(),
+            // The fork gets no plugin provenance. It still must not fire the
+            // `agent` hooks that its caller may not fire.
+            agent_spawn_provenance: lingxi_core::host::subagent_spawn::AgentSpawnProvenance {
+                spawned_by_agent_hook: ctx.agent_spawn_provenance.spawned_by_agent_hook,
+                ..Default::default()
+            },
             teammate_color: None,
             parent_native_query_depth: None,
             subagent_type: desc

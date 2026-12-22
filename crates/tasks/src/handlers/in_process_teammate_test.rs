@@ -3860,6 +3860,7 @@ async fn assigned_teammate_color_reaches_actual_agent_context() {
             "trusted-plugin",
             "parent-api"
         ])),
+        spawned_by_agent_hook: false,
     };
     apply_spawn_context(
         &mut context,
@@ -3965,6 +3966,7 @@ fn plan_invocation() -> lingxi_core::host::tool_invoker::SubagentInvocationConte
         mode_override: Some("plan".into()),
         request_source: None,
         frozen_command_denies: vec!["Bash(rm)".into()],
+        tool_hooks: None,
     }
 }
 #[tokio::test]

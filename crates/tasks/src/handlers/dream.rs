@@ -982,6 +982,7 @@ mod tests {
             mode_override: None,
             request_source: None,
             frozen_command_denies: Vec::new(),
+            tool_hooks: None,
         }
     }
 

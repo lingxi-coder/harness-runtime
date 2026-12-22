@@ -5185,6 +5185,49 @@ mod http_agent_dispatch_tests {
         }
     }
 
+    /// Without this an `agent` hook on `PreToolUse` would start itself again
+    /// for every tool call of the agent that it started.
+    #[tokio::test]
+    async fn an_agent_started_by_an_agent_hook_fires_only_the_other_hooks() {
+        let spawner = Arc::new(RecordingSpawner {
+            recorded: Mutex::new(Vec::new()),
+            result: Mutex::new(None),
+        });
+        let mut registry = HookRegistry::new();
+        registry.register(agent_hook());
+        registry.register(HookDefinition {
+            id: HookId::new(),
+            executor: DefHookExecutor::Builtin {
+                handler_id: "other".into(),
+            },
+            ..agent_hook()
+        });
+        let exec = HookExecutorImpl::new(
+            Arc::new(RwLock::new(registry)),
+            Arc::new(UnusedHttp),
+            Arc::new(UnusedRuntime),
+        );
+        let binding: Arc<dyn SubagentSpawner> = spawner.clone();
+        exec.attach_agent_spawner(Arc::downgrade(&binding));
+        let ctx = HookContext {
+            inherit: Some(dummy_inherit()),
+            ..Default::default()
+        };
+
+        let first = exec.execute(pre_event(), ctx.clone()).await;
+        assert_eq!(first.all_results.len(), 2);
+        let request = spawner.recorded.lock().unwrap().pop().unwrap();
+        assert!(request.agent_spawn_provenance.spawned_by_agent_hook);
+
+        let nested = HookContext {
+            skip_agent_hooks: true,
+            ..ctx
+        };
+        let second = exec.execute(pre_event(), nested).await;
+        assert_eq!(second.all_results.len(), 1, "the other hook still runs");
+        assert!(spawner.recorded.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn agent_hook_definition_dispatches_to_agent_executor() {
         let spawner = Arc::new(RecordingSpawner {
@@ -5513,21 +5556,16 @@ mod prompt_dispatch_tests {
         // Cover a live generation, expiry before preparation, and expiry while
         // the private outputs are being prepared.
         for (current_checks, expected_output) in [(2, true), (0, false), (1, false)] {
-            let guard = AggregateOnlyGuard {
-                checks: std::sync::atomic::AtomicUsize::new(0),
-                current_checks,
+            let context = HookContext {
+                publication_guard: Some(Arc::new(AggregateOnlyGuard {
+                    checks: std::sync::atomic::AtomicUsize::new(0),
+                    current_checks,
+                })),
+                ..Default::default()
             };
             let mut aggregate = AggregateHookResult::default();
             let outputs = exec
-                .publish_run_attachment(
-                    &mut aggregate,
-                    &hook,
-                    &identity,
-                    &result,
-                    0,
-                    Some(&guard),
-                    false,
-                )
+                .publish_run_attachment(&mut aggregate, &hook, &identity, &result, 0, &context)
                 .await;
             assert_eq!(outputs.is_some(), expected_output);
             assert_eq!(
