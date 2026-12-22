@@ -3616,9 +3616,12 @@ fn anthropic_models_for(
         structured_output: true,
     };
     let mut ids: Vec<String> = vec![
-        // Opus 5 is the current first-party Opus model (Claude Code 2.1.219+).
-        // Keep it in the host's exact-id registry even when the configured
-        // default is Sonnet, otherwise `/model` advertises no route for it.
+        // Keep curated models routable even without an SDK preset.
+        "claude-sonnet-5-6".to_string(),
+        "claude-opus-5-6".to_string(),
+        "claude-opus-5-5".to_string(),
+        "claude-haiku-5-5".to_string(),
+        "claude-fable-5-2".to_string(),
         "claude-opus-5".to_string(),
         "claude-opus-4-8".to_string(),
         "claude-opus-4-6".to_string(),

@@ -14,6 +14,10 @@ fn ids(default_model: &str) -> Vec<String> {
 fn registry_routes_every_curated_anthropic_model() {
     let ids = ids("claude-sonnet-5");
     for curated in [
+        "claude-sonnet-5-6",
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+        "claude-haiku-5-5",
         "claude-sonnet-5",
         "claude-opus-5",
         "claude-fable-5-1",

@@ -70,7 +70,7 @@ fn double_qualified_ref_falls_back_to_the_anthropic_boot_default() {
     let listings = listings();
     let (model, profile) =
         resolve_default_model_ref("anthropic/deepseek/deepseek-flash", &listings);
-    assert_eq!(model, "claude-sonnet-5");
+    assert_eq!(model, "claude-sonnet-5-6");
     // The PROFILE must come back too: `curated_model_refs` emits
     // provider-qualified rows, so a bare `current` matches none of them and
     // the client's picker renders with nothing selected.
@@ -83,7 +83,7 @@ fn unknown_qualified_ref_falls_back() {
     let listings = listings();
     assert_eq!(
         resolve_default_model_ref("nosuchprovider/nosuchmodel", &listings),
-        ("claude-sonnet-5".to_string(), Some("anthropic".to_string()))
+        ("claude-sonnet-5-6".to_string(), Some("anthropic".to_string()))
     );
 }
 

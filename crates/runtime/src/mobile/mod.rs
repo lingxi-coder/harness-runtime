@@ -149,7 +149,8 @@ impl Default for MobileEngineConfig {
             // provider-qualified so the shared Claude model ids exposed by
             // Copilot cannot make the fresh-session default ambiguous.
             default_model: lingxi_core::host::qualified_model_ref(
-                lingxi_core::host::provider_default_model("anthropic").unwrap_or("claude-sonnet-5"),
+                lingxi_core::host::provider_default_model("anthropic")
+                    .unwrap_or("claude-sonnet-5-6"),
                 Some("anthropic"),
             ),
         }

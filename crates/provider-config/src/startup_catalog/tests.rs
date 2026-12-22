@@ -60,6 +60,16 @@ fn cli_title_capability_uses_the_registered_first_party_model_and_respects_denia
 fn embedded_catalog_routes_new_first_party_models() {
     let home = Home::new();
     let catalog = StartupCatalog::new(CatalogPlatform::Desktop, "1.0.0", &home.0).snapshot();
+    let argon = catalog
+        .providers
+        .iter()
+        .find(|p| p.profile_name == "gemini")
+        .unwrap()
+        .models
+        .iter()
+        .find(|m| m.request_model == "gemini-4-argon")
+        .unwrap();
+    assert_eq!(argon.metadata.status.as_deref(), Some("deprecated"));
     for (profile, request_model) in [
         ("anthropic", "claude-fable-5-2"),
         ("openai", "gpt-6.3-astra"),

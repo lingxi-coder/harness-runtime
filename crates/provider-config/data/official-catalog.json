@@ -21,8 +21,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "connection = { protocol_profiles = { open_ai_chat = \"anthropic-chat\" } }\n# First-party Anthropic. Wire IDs are checked against the Claude API;\n# catalog metadata and prices retain their aggregator provenance.\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"anthropic\", fast = \"speed\", enabled_requires_budget = true, fast_beta = \"fast-mode-2026-02-01\" }\nfeatures = { thinking = \"supported\", mode_support = { enabled = { forced_tool_choice = \"unsupported\" } }, budget = { support = \"supported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"], requirements = [\"Fast mode requires preview access and an eligible model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://platform.claude.com/docs/en/about-claude/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"anthropic\"\nbase_url = \"https://api.anthropic.com\"\nprotocol = \"anthropic_messages\"\nauth = \"api_key\"\ncredential_env = \"ANTHROPIC_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Anthropic\"\ndescription = \"First-party Claude models over the Messages API.\"\nconsole_url = \"https://console.anthropic.com\"\napi_key_url = \"https://console.anthropic.com/settings/keys\"\ndocs_url = \"https://platform.claude.com/docs\"\ncredential_hint = \"sk-ant-\"\n# IDs/lifecycle checked 2026-09-23:\n# https://platform.claude.com/docs/en/about-claude/model-deprecations\n# Prices and descriptive metadata: models.dev via aggregator.\n# Old aggregator IDs are local aliases, never sent to the first-party endpoint.\n\nextra = { web_search = \"anthropic\", supports_message_threads = true }\n\n[[model]]\nid = \"claude-sonnet-5-6\"\nname = \"Claude Sonnet 5.6\"\ndescription = \"Claude Sonnet 5.6 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-12-21\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\ncache_write_1h_per_million = 4\nsource = \"https://platform.claude.com/docs/en/models/sonnet-5-6/overview\"\nverified_at = \"2026-12-22\"\n\n[model.pricing.batch]\ninput_per_million = 1\noutput_per_million = 5\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/models/sonnet-5-6/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n[[model]]\nid = \"claude-opus-5-6\"\nname = \"Claude Opus 5.6\"\ndescription = \"Claude Opus 5.6 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-12-21\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.2\ncache_write_per_million = 5\ncache_write_1h_per_million = 8\nsource = \"https://platform.claude.com/docs/en/models/opus-5-6/overview\"\nverified_at = \"2026-12-22\"\n\n[model.pricing.batch]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmultiplier = { factor = 2, buckets = [\"input\", \"output\", \"cache_read\", \"cache_write\"] }\nsource = \"https://platform.claude.com/docs/en/models/opus-5-6/overview\"\nverified_at = \"2026-12-22\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/opus-5-6/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n[[model]]\nid = \"claude-sonnet-5\"\nname = \"Claude Sonnet 5\"\ndescription = \"Sonnet 5 is Anthropic's most capable Sonnet-class model, with frontier performance across coding, agents, and professional work. It supports adaptive thinking with selectable reasoning effort levels (low, medium, high, max,...\"\nrelease_date = \"2026-06-30\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.19999999999999998\ncache_write_per_million = 2.5\nsource = \"models.dev via aggregator\"\ncache_write_1h_per_million = 4\n\n[model.pricing.batch]\ninput_per_million = 1\noutput_per_million = 5\ncache_read_per_million = 0.09999999999999999\ncache_write_per_million = 1.25\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"supported\" } }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"]\nmodes = [\"adaptive\", \"disabled\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n\n[[model]]\nid = \"claude-fable-5-2\"\nname = \"Claude Fable 5.2\"\ndescription = \"Claude model for demanding reasoning and long-running agentic work.\"\nrelease_date = \"2026-11-09\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 8\noutput_per_million = 40\ncache_read_per_million = 0.20\ncache_write_per_million = 10\ncache_write_1h_per_million = 16\nsource = \"https://platform.claude.com/docs/en/about-claude/pricing\"\nverified_at = \"2026-11-18\"\n\n[model.pricing.batch]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.10\ncache_write_per_million = 5\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n\n[[model]]\nid = \"claude-opus-5-5\"\nname = \"Claude Opus 5.5\"\ndescription = \"Claude Opus 5.5 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-09-22\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.2\ncache_write_per_million = 5\ncache_write_1h_per_million = 8\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/opus-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n[[model]]\nid = \"claude-haiku-5-5\"\nname = \"Claude Haiku 5.5\"\ndescription = \"Claude Haiku 5.5 is tuned for high-volume, latency-sensitive work and supports adaptive thinking with effort controls.\"\nrelease_date = \"2026-10-07\"\nknowledge_cutoff = \"2026-06\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\ntemperature = false\n\n[model.pricing]\ninput_per_million = 0.10\noutput_per_million = 0.50\ncache_read_per_million = 0.01\ncache_write_per_million = 0.125\ncache_write_1h_per_million = 0.20\nweb_search_per_request = 0.01\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.pricing.batch]\ninput_per_million = 0.05\noutput_per_million = 0.25\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.10, output_per_million = 0.50, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.50, output_per_million = 2.50, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.05, output_per_million = 0.25, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.25, output_per_million = 1.25, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = {} }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/models/haiku-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n",
-        "sha256": "b398dc2ae090370508ee0bdf1a9196c10e30e193fded2be3bc2da5be86c8656e"
+        "source": "connection = { protocol_profiles = { open_ai_chat = \"anthropic-chat\" } }\n# First-party Anthropic. Wire IDs are checked against the Claude API;\n# catalog metadata and prices retain their aggregator provenance.\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"anthropic\", fast = \"speed\", enabled_requires_budget = true, fast_beta = \"fast-mode-2026-02-01\" }\nfeatures = { thinking = \"supported\", mode_support = { enabled = { forced_tool_choice = \"unsupported\" } }, budget = { support = \"supported\", dynamic = \"unsupported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"], requirements = [\"Fast mode requires preview access and an eligible model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://platform.claude.com/docs/en/about-claude/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"anthropic\"\nbase_url = \"https://api.anthropic.com\"\nprotocol = \"anthropic_messages\"\nauth = \"api_key\"\ncredential_env = \"ANTHROPIC_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Anthropic\"\ndescription = \"First-party Claude models over the Messages API.\"\nconsole_url = \"https://console.anthropic.com\"\napi_key_url = \"https://console.anthropic.com/settings/keys\"\ndocs_url = \"https://platform.claude.com/docs\"\ncredential_hint = \"sk-ant-\"\n# IDs/lifecycle checked 2026-09-23:\n# https://platform.claude.com/docs/en/about-claude/model-deprecations\n# Prices and descriptive metadata: models.dev via aggregator.\n# Old aggregator IDs are local aliases, never sent to the first-party endpoint.\n\nextra = { web_search = \"anthropic\", supports_message_threads = true }\n\n[[model]]\nid = \"claude-sonnet-5-6\"\napplication_output_tokens = 128000\nname = \"Claude Sonnet 5.6\"\ndescription = \"Claude Sonnet 5.6 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-12-21\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\ncache_write_1h_per_million = 4\nsource = \"https://platform.claude.com/docs/en/models/sonnet-5-6/overview\"\nverified_at = \"2026-12-22\"\n\n[model.pricing.batch]\ninput_per_million = 1\noutput_per_million = 5\ncache_read_per_million = 0.05\ncache_write_per_million = 1.25\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/models/sonnet-5-6/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n[[model]]\nid = \"claude-opus-5-6\"\napplication_output_tokens = 128000\nname = \"Claude Opus 5.6\"\ndescription = \"Claude Opus 5.6 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-12-21\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.2\ncache_write_per_million = 5\ncache_write_1h_per_million = 8\nsource = \"https://platform.claude.com/docs/en/models/opus-5-6/overview\"\nverified_at = \"2026-12-22\"\n\n[model.pricing.batch]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nmultiplier = { factor = 2, buckets = [\"input\", \"output\", \"cache_read\", \"cache_write\"] }\nsource = \"https://platform.claude.com/docs/en/models/opus-5-6/overview\"\nverified_at = \"2026-12-22\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/opus-5-6/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n[[model]]\nid = \"claude-sonnet-5\"\nname = \"Claude Sonnet 5\"\ndescription = \"Sonnet 5 is Anthropic's most capable Sonnet-class model, with frontier performance across coding, agents, and professional work. It supports adaptive thinking with selectable reasoning effort levels (low, medium, high, max,...\"\nrelease_date = \"2026-06-30\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.19999999999999998\ncache_write_per_million = 2.5\nsource = \"models.dev via aggregator\"\ncache_write_1h_per_million = 4\n\n[model.pricing.batch]\ninput_per_million = 1\noutput_per_million = 5\ncache_read_per_million = 0.09999999999999999\ncache_write_per_million = 1.25\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"supported\" } }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/build-with-claude/thinking\"]\nmodes = [\"adaptive\", \"disabled\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n\n[[model]]\nid = \"claude-fable-5-2\"\napplication_output_tokens = 128000\nname = \"Claude Fable 5.2\"\ndescription = \"Claude model for demanding reasoning and long-running agentic work.\"\nrelease_date = \"2026-11-09\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 8\noutput_per_million = 40\ncache_read_per_million = 0.20\ncache_write_per_million = 10\ncache_write_1h_per_million = 16\nsource = \"https://platform.claude.com/docs/en/about-claude/pricing\"\nverified_at = \"2026-11-18\"\n\n[model.pricing.batch]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.10\ncache_write_per_million = 5\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"high\" }\n\n[[model]]\nid = \"claude-opus-5-5\"\nname = \"Claude Opus 5.5\"\ndescription = \"Claude Opus 5.5 is Anthropic's model for long-running agentic coding and knowledge work.\"\nrelease_date = \"2026-09-22\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\", \"file\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = false\nattachment = true\n\n[model.pricing]\ninput_per_million = 4\noutput_per_million = 20\ncache_read_per_million = 0.2\ncache_write_per_million = 5\ncache_write_1h_per_million = 8\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.pricing.batch]\ninput_per_million = 2\noutput_per_million = 10\ncache_read_per_million = 0.1\ncache_write_per_million = 2.5\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsource = \"https://platform.claude.com/docs/en/models/opus-5-5/overview\"\nverified_at = \"2026-09-24\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = { forced_tool_choice = \"unsupported\" } }\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://platform.claude.com/docs/en/models/opus-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n[[model]]\nid = \"claude-haiku-5-5\"\nname = \"Claude Haiku 5.5\"\ndescription = \"Claude Haiku 5.5 is tuned for high-volume, latency-sensitive work and supports adaptive thinking with effort controls.\"\nrelease_date = \"2026-10-07\"\nknowledge_cutoff = \"2026-06\"\ncontext_window = 1000000\ncontext = { sharedWindow = true }\nmax_output = 128000\ninput_modalities = [\"text\", \"image\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\ntemperature = false\n\n[model.pricing]\ninput_per_million = 0.10\noutput_per_million = 0.50\ncache_read_per_million = 0.01\ncache_write_per_million = 0.125\ncache_write_1h_per_million = 0.20\nweb_search_per_request = 0.01\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.pricing.batch]\ninput_per_million = 0.05\noutput_per_million = 0.25\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.10, output_per_million = 0.50, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.50, output_per_million = 2.50, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0, web_search_per_request = 0.01 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmax_input_tokens = 100000\nrates = { input_per_million = 0.05, output_per_million = 0.25, cache_read_per_million = 0.01, cache_write_per_million = 0.125, cache_write_1h_per_million = 0.20 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nmin_input_tokens = 100001\nrates = { input_per_million = 0.25, output_per_million = 1.25, cache_read_per_million = 0.05, cache_write_per_million = 0.625, cache_write_1h_per_million = 1.0 }\nsource = \"Claude Code 2.1.293 embedded catalog and Claude Platform docs\"\nverified_at = \"2026-10-07\"\n\n[model.features]\ndefault_mode = \"adaptive\"\nmode_support = { adaptive = {} }\nthinking = \"supported\"\nfast = \"unsupported\"\nsources = [\"https://platform.claude.com/docs/en/models/haiku-5-5/overview\"]\nmodes = [\"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\", \"max\"], default = \"medium\" }\n\n",
+        "sha256": "8aeec09cee7200ed344d31c0672b85193f6dfb6f405703b745a947d4bde144b4"
       }
     },
     {
@@ -88,8 +88,8 @@
       ],
       "executionDefinition": {
         "format": "llm-client-preset-toml",
-        "source": "connection = { protocol_profiles = { open_ai_chat = \"gemini-chat\" } }\nembeddings = { mode = \"enabled\", value = { api = \"gemini\", endpoint = \"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents\", models_endpoint = \"https://generativelanguage.googleapis.com/v1beta/models\", auth = { type = \"api_key\", header = \"x-goog-api-key\" }, max_inputs = 100 } }\ninteractions = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/interactions\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\ngemini_file_search = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/fileSearchStores\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"gemini\", fast = \"priority\", tier_response_header = \"x-gemini-service-tier\" }\nfeatures = { thinking = \"supported\", budget = { support = \"supported\", dynamic = \"supported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"], requirements = [\"Priority inference requires a supported paid usage tier and model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://ai.google.dev/gemini-api/docs/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"google\"\nbase_url = \"https://generativelanguage.googleapis.com/v1beta\"\nprotocol = \"gemini_generate_content\"\nauth = \"api_key\"\ncredential_env = \"GEMINI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Google Gemini\"\ndescription = \"First-party Gemini models over the generateContent API.\"\nconsole_url = \"https://aistudio.google.com\"\napi_key_url = \"https://aistudio.google.com/app/apikey\"\ndocs_url = \"https://ai.google.dev/api\"\ncredential_hint = \"AIza\"\n\nextra = { web_search = \"gemini\" }\n\n[[model]]\nid = \"gemini-helium\"\nname = \"Gemini Helium\"\ndescription = \"Efficient multimodal reasoning for high-volume tasks and parallel agents.\"\nrelease_date = \"2026-12-18\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1.5\ncache_read_per_million = 0.075\noutput_per_million = 7.5\nsource = \"https://aistudio.google.com/docs/pricing#gemini-helium\"\nverified_at = \"2026-12-19\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://ai.google.dev/gemini-api/docs/changelog#12-18-2026\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"minimal\", \"low\", \"medium\", \"high\", \"xhigh\"], default = \"high\" }\n\n[[model]]\nid = \"gemini-3.8-flash\"\nname = \"Gemini 3.8 Flash\"\ndescription = \"High-efficiency Gemini model for agentic workflows, coding, and multimodal reasoning\"\nfamily = \"gemini-flash\"\nrelease_date = \"2026-09-02\"\nlast_updated = \"2026-09-02\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 0.75\noutput_per_million = 3.75\ncache_read_per_million = 0.075\nsource = \"https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"], default = \"medium\" }\n\n\n\n[[model]]\nid = \"gemini-4-neon\"\nname = \"Gemini Neon\"\ndescription = \"Fast reasoning for software engineering and scientific work.\"\nrelease_date = \"2026-11-18\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 3\ncache_read_per_million = 0.15\noutput_per_million = 15\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-neon\"\nverified_at = \"2026-12-19\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-neon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\"] }\n\n[[model]]\nid = \"gemini-4-hydrogen\"\nname = \"Gemini 4 Hydrogen\"\ndescription = \"Gemini model for everyday coding and agent workflows.\"\nrelease_date = \"2026-11-12\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1.5\ncache_read_per_million = 0.075\noutput_per_million = 7.5\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-hydrogen\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-hydrogen\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\"] }\n\n[[model]]\nid = \"gemini-4-carbon\"\nname = \"Gemini 4 Carbon\"\ndescription = \"Gemini model for demanding reasoning and software engineering.\"\nrelease_date = \"2026-11-10\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 32768\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 4\ncache_read_per_million = 0.2\noutput_per_million = 20\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-carbon\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-carbon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nrates = { input_per_million = 2, cache_read_per_million = 0.10, output_per_million = 10 }\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-carbon\"\nverified_at = \"2026-11-18\"\nvalid_until = { local = \"2026-12-01T00:00:00\" }\n\n[[model]]\nid = \"gemini-3.1-pro-preview\"\nname = \"Gemini 3.1 Pro Preview\"\ndescription = \"Reasoning-first Gemini preview for agentic coding and complex problem solving\"\nfamily = \"gemini-pro\"\nknowledge_cutoff = \"2025-01\"\nrelease_date = \"2026-02-19\"\nlast_updated = \"2026-02-19\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 12\ncache_read_per_million = 0.2\nsource = \"models.dev\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"supported\", dynamic = \"supported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 2.0, output_per_million = 12.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 4.0, output_per_million = 18.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 3.6, output_per_million = 21.6, cache_read_per_million = 0.36 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 7.2, output_per_million = 32.4, cache_read_per_million = 0.72 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 1.0, output_per_million = 6.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 2.0, output_per_million = 9.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n",
-        "sha256": "fe1160940053bd81d063d609b3c16d66b28b85a6af1b30ef2db0d0da9b3dc6d0"
+        "source": "connection = { protocol_profiles = { open_ai_chat = \"gemini-chat\" } }\nembeddings = { mode = \"enabled\", value = { api = \"gemini\", endpoint = \"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents\", models_endpoint = \"https://generativelanguage.googleapis.com/v1beta/models\", auth = { type = \"api_key\", header = \"x-goog-api-key\" }, max_inputs = 100 } }\ninteractions = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/interactions\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\ngemini_file_search = { mode = \"enabled\", value = { endpoint = \"https://generativelanguage.googleapis.com/v1beta/fileSearchStores\", auth = { type = \"api_key\", header = \"x-goog-api-key\" } } }\n\n# Inference controls are endpoint contracts, separate from catalog model facts.\ninference = { reasoning = \"gemini\", fast = \"priority\", tier_response_header = \"x-gemini-service-tier\" }\nfeatures = { thinking = \"supported\", budget = { support = \"supported\", dynamic = \"supported\" }, effort = { support = \"supported\" }, fast = \"supported\", sources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"], requirements = [\"Priority inference requires a supported paid usage tier and model.\"] }\npricing_info = { currencies = [\"USD\"], units = [\"per_million_tokens\"], dimensions = [\"model\", \"service_tier\", \"submission\", \"input_tokens\", \"time\"], sources = [\"https://ai.google.dev/gemini-api/docs/pricing\"] }\n\nregions = [\"international\"]\nprovider_id = \"google\"\nbase_url = \"https://generativelanguage.googleapis.com/v1beta\"\nprotocol = \"gemini_generate_content\"\nauth = \"api_key\"\ncredential_env = \"GEMINI_API_KEY\"\nbilling_mode = \"per_token\"\n\ndisplay_name = \"Google Gemini\"\ndescription = \"First-party Gemini models over the generateContent API.\"\nconsole_url = \"https://aistudio.google.com\"\napi_key_url = \"https://aistudio.google.com/app/apikey\"\ndocs_url = \"https://ai.google.dev/api\"\ncredential_hint = \"AIza\"\n\nextra = { web_search = \"gemini\" }\n\n[[model]]\nid = \"gemini-helium\"\nname = \"Gemini Helium\"\ndescription = \"Efficient multimodal reasoning for high-volume tasks and parallel agents.\"\nrelease_date = \"2026-12-18\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1.5\ncache_read_per_million = 0.075\noutput_per_million = 7.5\nsource = \"https://aistudio.google.com/docs/pricing#gemini-helium\"\nverified_at = \"2026-12-19\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://ai.google.dev/gemini-api/docs/changelog#12-18-2026\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"minimal\", \"low\", \"medium\", \"high\", \"xhigh\"], default = \"high\" }\n\n[[model]]\nid = \"gemini-3.8-flash\"\nname = \"Gemini 3.8 Flash\"\ndescription = \"High-efficiency Gemini model for agentic workflows, coding, and multimodal reasoning\"\nfamily = \"gemini-flash\"\nrelease_date = \"2026-09-02\"\nlast_updated = \"2026-09-02\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 0.75\noutput_per_million = 3.75\ncache_read_per_million = 0.075\nsource = \"https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"], default = \"medium\" }\n\n\n\n[[model]]\nid = \"gemini-4-neon\"\nname = \"Gemini Neon\"\ndescription = \"Fast reasoning for software engineering and scientific work.\"\nrelease_date = \"2026-11-18\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 3\ncache_read_per_million = 0.15\noutput_per_million = 15\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-neon\"\nverified_at = \"2026-12-19\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-neon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\"] }\n\n[[model]]\nid = \"gemini-4-hydrogen\"\nname = \"Gemini 4 Hydrogen\"\ndescription = \"Gemini model for everyday coding and agent workflows.\"\nrelease_date = \"2026-11-12\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 1.5\ncache_read_per_million = 0.075\noutput_per_million = 7.5\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-hydrogen\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-hydrogen\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\", \"xhigh\"] }\n\n[[model]]\nid = \"gemini-4-carbon\"\nname = \"Gemini 4 Carbon\"\ndescription = \"Gemini model for demanding reasoning and software engineering.\"\nrelease_date = \"2026-11-10\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 32768\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 4\ncache_read_per_million = 0.2\noutput_per_million = 20\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-carbon\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-carbon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nrates = { input_per_million = 2, cache_read_per_million = 0.10, output_per_million = 10 }\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-carbon\"\nverified_at = \"2026-11-18\"\nvalid_until = { local = \"2026-12-01T00:00:00\" }\n\n[[model]]\nid = \"gemini-3.1-pro-preview\"\nname = \"Gemini 3.1 Pro Preview\"\ndescription = \"Reasoning-first Gemini preview for agentic coding and complex problem solving\"\nfamily = \"gemini-pro\"\nknowledge_cutoff = \"2025-01\"\nrelease_date = \"2026-02-19\"\nlast_updated = \"2026-02-19\"\ncontext_window = 1048576\nmax_input = 1048576\ncontext = { sharedWindow = false }\nmax_output = 65536\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 2\noutput_per_million = 12\ncache_read_per_million = 0.2\nsource = \"models.dev\"\n\n\n[model.features]\nthinking = \"supported\"\nfast = \"supported\"\nsources = [\"https://ai.google.dev/gemini-api/docs/generate-content/thinking\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"supported\", dynamic = \"supported\", hard_limit = false }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 2.0, output_per_million = 12.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"interactive\"\nrates = { input_per_million = 4.0, output_per_million = 18.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 3.6, output_per_million = 21.6, cache_read_per_million = 0.36 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"fast\"\nsubmission = \"interactive\"\nrates = { input_per_million = 7.2, output_per_million = 32.4, cache_read_per_million = 0.72 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 1.0, output_per_million = 6.0, cache_read_per_million = 0.2 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmax_input_tokens = 200000\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nsubmission = \"batch\"\nrates = { input_per_million = 2.0, output_per_million = 9.0, cache_read_per_million = 0.4 }\nsource = \"https://ai.google.dev/gemini-api/docs/pricing\"\nverified_at = \"2026-09-24\"\nmin_input_tokens = 200001\n[[model]]\nid = \"gemini-4-argon\"\nname = \"Gemini 4 Argon\"\ndescription = \"Gemini model for complex reasoning and coding.\"\nrelease_date = \"2026-10-13\"\ncontext_window = 1048576\ncontext = { sharedWindow = true }\nmax_output = 32768\ninput_modalities = [\"text\", \"image\", \"video\", \"audio\", \"pdf\"]\noutput_modalities = [\"text\"]\ntool_call = true\nreasoning = true\nstructured_output = true\ntemperature = true\nattachment = true\nfamily = \"gemini-4\"\nopen_weights = false\n\n[model.pricing]\ninput_per_million = 4\ncache_read_per_million = 0.2\noutput_per_million = 20\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-argon\"\nverified_at = \"2026-11-18\"\n\n[model.features]\nthinking = \"supported\"\nfast = \"unknown\"\nsources = [\"https://aistudio.google.com/docs/models/gemini-4-argon\"]\nmodes = [\"enabled\", \"adaptive\"]\nbudget = { support = \"unsupported\", dynamic = \"unsupported\" }\neffort = { support = \"supported\", levels = [\"low\", \"medium\", \"high\"] }\n\n[[model.pricing.rules]]\nservice_tier = \"standard\"\nrates = { input_per_million = 2, cache_read_per_million = 0.10, output_per_million = 10 }\nsource = \"https://aistudio.google.com/docs/pricing#gemini-4-argon\"\nverified_at = \"2026-11-18\"\nvalid_until = { local = \"2026-12-01T00:00:00\" }\n\n",
+        "sha256": "461e98ac8628c47a79c302b9214a7883e59907526e2486f60a7e08057022c668"
       }
     },
     {
@@ -1145,13 +1145,54 @@
       }
     },
     {
+      "providerId": "gemini",
+      "id": "gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "description": "Gemini model for complex reasoning and coding.",
+      "status": "deprecated",
+      "requiredCapabilities": [],
+      "order": 22,
+      "platforms": [
+        "desktop",
+        "android",
+        "ios",
+        "cli"
+      ],
+      "minAppVersion": "0.0.0",
+      "maxAppVersion": null,
+      "contextWindow": 1048576,
+      "maxOutputTokens": 32768,
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "reasoning": true,
+        "audio": true
+      },
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "outputModalities": [
+        "text"
+      ],
+      "pricing": {
+        "currency": "USD",
+        "inputPerMillion": 4,
+        "outputPerMillion": 20,
+        "cacheReadPerMillion": 0.2
+      }
+    },
+    {
       "providerId": "kimi",
       "id": "kimi-k3.1-pro",
       "name": "Kimi K3.1 Pro",
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 22,
+      "order": 23,
       "platforms": [
         "desktop",
         "android",
@@ -1191,7 +1232,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 23,
+      "order": 24,
       "platforms": [
         "desktop",
         "android",
@@ -1231,7 +1272,7 @@
       "description": "Multimodal Kimi model with 1M context and toggleable max-effort thinking for long-horizon agent work",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 24,
+      "order": 25,
       "platforms": [
         "desktop",
         "android",
@@ -1270,7 +1311,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 25,
+      "order": 26,
       "platforms": [
         "desktop",
         "android",
@@ -1304,7 +1345,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 26,
+      "order": 27,
       "platforms": [
         "desktop",
         "android",
@@ -1338,7 +1379,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 27,
+      "order": 28,
       "platforms": [
         "desktop",
         "android",
@@ -1372,7 +1413,7 @@
       "description": "Multimodal Kimi model with 1M context and toggleable max-effort thinking for long-horizon agent work",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 28,
+      "order": 29,
       "platforms": [
         "desktop",
         "android",
@@ -1406,7 +1447,7 @@
       "description": "256K-context version of Kimi K3, reducing token consumption for shorter coding sessions",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 29,
+      "order": 30,
       "platforms": [
         "desktop",
         "android",
@@ -1439,7 +1480,7 @@
       "description": "Flagship GLM model for long-horizon coding, agents, and complex project delivery",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 30,
+      "order": 31,
       "platforms": [
         "desktop",
         "android",
@@ -1477,7 +1518,7 @@
       "description": "Native multimodal GLM model for efficient coding and long-horizon agent tasks",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 31,
+      "order": 32,
       "platforms": [
         "desktop",
         "android",
@@ -1518,7 +1559,7 @@
       "description": "Fast GLM vision model for screenshots, documents, and multimodal agent tasks",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 32,
+      "order": 33,
       "platforms": [
         "desktop",
         "android",
@@ -1559,7 +1600,7 @@
       "description": "Flagship GLM model for long-horizon coding, agents, and complex project delivery",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 33,
+      "order": 34,
       "platforms": [
         "desktop",
         "android",
@@ -1591,7 +1632,7 @@
       "description": "Flagship GLM model for long-horizon coding, agents, and complex project delivery",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 34,
+      "order": 35,
       "platforms": [
         "desktop",
         "android",
@@ -1623,7 +1664,7 @@
       "description": "Native multimodal GLM model for efficient coding and long-horizon agent tasks",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 35,
+      "order": 36,
       "platforms": [
         "desktop",
         "android",
@@ -1658,7 +1699,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 36,
+      "order": 37,
       "platforms": [
         "desktop",
         "android",
@@ -1692,7 +1733,7 @@
       "description": "Qwen flagship model for multimodal understanding, reasoning, and tool use.",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 37,
+      "order": 38,
       "platforms": [
         "desktop",
         "android",
@@ -1726,7 +1767,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 38,
+      "order": 39,
       "platforms": [
         "desktop",
         "android",
@@ -1760,7 +1801,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 39,
+      "order": 40,
       "platforms": [
         "desktop",
         "android",
@@ -1799,7 +1840,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 40,
+      "order": 41,
       "platforms": [
         "desktop",
         "android",
@@ -1838,7 +1879,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 41,
+      "order": 42,
       "platforms": [
         "desktop",
         "android",
@@ -1877,7 +1918,7 @@
       "description": "",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 42,
+      "order": 43,
       "platforms": [
         "desktop",
         "android",
@@ -1916,7 +1957,7 @@
       "description": "The Auto Router automatically selects the best model for your prompt, powered by the wisdom of the market. It routes you based on what the OpenRouter community collectively spends on...",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 43,
+      "order": 44,
       "platforms": [
         "desktop",
         "android",
@@ -1953,7 +1994,7 @@
       "description": "Grok 4.20 is a reasoning model from SpaceXAI with industry-leading speed and agentic tool calling capabilities. It combines the lowest hallucination rate on the market with strict prompt adherance, delivering...",
       "status": "active",
       "requiredCapabilities": [],
-      "order": 44,
+      "order": 45,
       "platforms": [
         "desktop",
         "android",

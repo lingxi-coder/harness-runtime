@@ -104,6 +104,10 @@ pub(super) fn anthropic_models(default_model: &str) -> Vec<llm_runtime::ModelPro
     // Sonnet 4.6 + Haiku 4.5 while Sonnet 5 / Opus 4.8 / Fable 5 were curated
     // but unroutable), plus the extra Opus routes the host may still request.
     let mut ids: Vec<String> = vec![
+        "claude-sonnet-5-6".to_string(),
+        "claude-opus-5-6".to_string(),
+        "claude-opus-5-5".to_string(),
+        "claude-haiku-5-5".to_string(),
         "claude-opus-5".to_string(),
         "claude-opus-4-8".to_string(),
         "claude-opus-4-6".to_string(),

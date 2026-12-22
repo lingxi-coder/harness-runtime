@@ -1404,7 +1404,7 @@ fn mobile_config_default_is_constructible() {
     let cfg = MobileConfig::default();
     assert_eq!(cfg.api_base, "https://api.anthropic.com");
     assert_eq!(cfg.cwd, std::path::PathBuf::from("."));
-    assert_eq!(cfg.default_model, "anthropic/claude-sonnet-5");
+    assert_eq!(cfg.default_model, "anthropic/claude-sonnet-5-6");
     // The boot default must be a CURATED Anthropic id, so a client with no
     // configured provider lands inside the shortlist its picker renders.
     assert!(lingxi_core::host::is_curated_model(
