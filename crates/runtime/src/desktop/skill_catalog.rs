@@ -553,12 +553,16 @@ impl SkillCandidateSource for SessionCandidates {
                     CommandSource::Builtin | CommandSource::Mcp => continue,
                 };
                 let mut triggers = vec![name.to_owned()];
-                let mut auto_search = true;
                 if let command_api::SlashCommandKind::Markdown { frontmatter, .. }
                 | command_api::SlashCommandKind::Plugin { frontmatter, .. }
                 | command_api::SlashCommandKind::Bundled { frontmatter, .. } = &cmd.kind
                 {
-                    auto_search = frontmatter.auto_search.unwrap_or(true);
+                    // RegistryCandidateSource indexes every registered trigger.
+                    // Keep author opt-outs out of this automatic candidate set,
+                    // without removing them from manual lookup or execution.
+                    if frontmatter.auto_search == Some(false) {
+                        continue;
+                    }
                     if !entry.is_name_only {
                         triggers.extend(
                             frontmatter
@@ -625,7 +629,7 @@ impl SkillCandidateSource for SessionCandidates {
                     frontmatter: SkillFrontmatter {
                         name: name.to_owned(),
                         triggers,
-                        auto_search,
+                        auto_search: true,
                         ..Default::default()
                     },
                     source,
