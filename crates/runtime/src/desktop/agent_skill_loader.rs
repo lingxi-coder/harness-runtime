@@ -56,6 +56,7 @@ pub(super) fn replace_prompt_text(
 
 /// [`SkillLoader`] backed by the shared desktop [`CommandRegistry`].
 pub struct AgentSkillLoader {
+    listing: super::skill_loader::BotListing,
     registry: Arc<RwLock<CommandRegistry>>,
     /// Per-session id substituted for `${LINGXI_SESSION_ID}` in the skill body
     /// (claude `getSessionId()`); `None` leaves the token un-substituted.
@@ -76,10 +77,16 @@ impl AgentSkillLoader {
         Self {
             registry,
             session_id,
+            listing: Default::default(),
             prompt_cwd: None,
             shell_expansion: None,
             command_snapshot_provider: None,
         }
+    }
+
+    pub(super) fn with_listing(mut self, listing: super::skill_loader::BotListing) -> Self {
+        self.listing = listing;
+        self
     }
 
     /// Supply the owning session's root and current directory.
@@ -328,12 +335,13 @@ impl SkillLoader for AgentSkillLoader {
         if let Some(refresh) = &self.command_snapshot_provider {
             refresh().await;
         }
+        let listing = self.listing.current().await;
         let commands = self.registry.read().await;
         let Some(saved) = super::skill_catalog::saved_command(&commands, &name, path) else {
             return false;
         };
         let cmd = saved.command;
-        if !cmd.is_enabled || !commands.session_skill_allowed(cmd) {
+        if !cmd.is_enabled || !commands.session_skill_allowed(cmd) || !listing.allows(cmd) {
             return false;
         }
         if invoked {
@@ -397,6 +405,7 @@ impl SkillLoader for AgentSkillLoader {
                 _ = provider() => {}
             }
         }
+        let listing = self.listing.current().await;
         let reg = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err("Agent skill preload cancelled".into()),
@@ -407,7 +416,7 @@ impl SkillLoader for AgentSkillLoader {
         };
         let Some(cmd) = reg
             .resolve(&resolved)
-            .filter(|command| reg.session_skill_allowed(command))
+            .filter(|command| reg.session_skill_allowed(command) && listing.allows(command))
             .cloned()
         else {
             return Ok(None);

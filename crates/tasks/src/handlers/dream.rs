@@ -382,6 +382,7 @@ impl Task for DreamHandler {
                     forked_skill_name: None,
                     forked_skill_attribution: None,
                     forked_skill_effort: None,
+                    forked_skill_identity: None,
                     frozen_command_denies: Vec::new(),
                     resumed_history: None,
                     max_turns_override: None,

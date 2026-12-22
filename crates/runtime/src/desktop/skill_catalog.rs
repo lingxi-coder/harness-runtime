@@ -603,7 +603,25 @@ impl SkillCandidateSource for SessionCandidates {
         // Preserve the existing matcher. Prefer a skill explicitly requested
         // by name when the reminder cannot fit all matching descriptions.
         let lower = query.to_lowercase();
-        matches.sort_by_key(|s| !lower.contains(&s.name.to_lowercase()));
+        // A substring match is still useful, but must not take the description
+        // budget away from the complete name explicitly present in the query.
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.');
+        matches.sort_by_key(|s| {
+            let name = s.name.to_lowercase();
+            let mut rank = 2u8;
+            for (offset, _) in lower.match_indices(&name) {
+                if !lower[..offset].chars().next_back().is_some_and(word)
+                    && !lower[offset + name.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(word)
+                {
+                    return 0;
+                }
+                rank = 1;
+            }
+            rank
+        });
         matches
     }
 }

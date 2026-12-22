@@ -165,6 +165,9 @@ impl SideChatFactory for DesktopSideChatFactory {
                         if let Some(parent) = parent {
                             let mut state = discovery.lock().await;
                             let revision = parent.read().await.snapshot_revision();
+                            let inherited =
+                                child.read().await.mirrors_parent(&*parent.read().await);
+                            let start = if inherited { state.roots.len() } else { 0 };
                             let changed = if let Some(root) = &cwd {
                                 state
                                     .update(
@@ -177,20 +180,26 @@ impl SideChatFactory for DesktopSideChatFactory {
                             } else {
                                 false
                             };
-                            if !changed && child.read().await.mirrors_parent(&*parent.read().await)
-                            {
+                            if !changed && inherited {
                                 return;
                             }
-                            let dirs = state
-                                .roots
+                            let dirs = state.roots[start..]
                                 .iter()
                                 .map(|p| p.join(branding::DOT_DIR).join("skills"))
                                 .collect::<Vec<_>>();
-                            let extra =
+                            let added =
                                 command_api::markdown_loader::load_additional_skill_markdown_files(
                                     &dirs,
                                 )
                                 .await;
+                            let extra = if inherited {
+                                let mut rows = std::mem::take(&mut state.side_files);
+                                rows.extend(added);
+                                command_api::markdown_loader::deduplicate_skill_files_by_inode(rows)
+                            } else {
+                                added
+                            };
+                            state.side_files = extra.clone();
                             let mut target = child.write().await;
                             target.refresh_side_chat_with_skills(
                                 &*parent.read().await,

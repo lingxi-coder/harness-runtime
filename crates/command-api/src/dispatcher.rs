@@ -106,10 +106,13 @@ fn directory_skill_identity(
     }
     command
         .skill_root
-        .as_ref()
+        .clone()
+        .or_else(|| {
+            (command.loaded_from.as_deref() == Some("syncedSkills")).then(std::path::PathBuf::new)
+        })
         .map(|path| lingxi_core::host::SlashSkillIdentity {
             name: command.name.clone(),
-            path: path.clone(),
+            path,
             definition_sha256: command.activation_definition_digest(),
         })
 }

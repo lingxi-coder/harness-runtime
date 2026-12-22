@@ -144,12 +144,61 @@ pub(super) fn to_descriptor(cmd: &SlashCommand, session_id: Option<&str>) -> Ski
     }
 }
 
+/// One session's existing pre-budget provider. Share its handle, never its
+/// contents: reloads, account changes and conditional activation can change it.
+#[derive(Clone, Default)]
+pub(super) struct BotListing(
+    Arc<
+        std::sync::OnceLock<
+            std::sync::Weak<dyn orchestrator::prompt::skill_listing::SkillListingProvider>,
+        >,
+    >,
+);
+
+#[derive(Default)]
+pub(super) struct BotNames(Option<std::collections::HashSet<Vec<u16>>>);
+
+impl BotListing {
+    pub(super) async fn current(&self) -> BotNames {
+        let Some(provider) = self.0.get() else {
+            return BotNames::default();
+        };
+        let mut names = std::collections::HashSet::new();
+        if let Some(provider) = provider.upgrade() {
+            if let Ok(snapshot) = provider.skill_listing_snapshot().await {
+                names.extend(
+                    snapshot
+                        .entries
+                        .iter()
+                        .filter_map(|e| e.name.string_units("")),
+                );
+            }
+        }
+        BotNames(Some(names))
+    }
+}
+
+impl BotNames {
+    // Resolve listed commands to their descriptor so Skill can explain why
+    // a command such as /init must be run by the user. Never preload it.
+    fn listed(&self, command: &SlashCommand) -> bool {
+        self.0.as_ref().is_none_or(|names| {
+            command
+                .name
+                .string_units("")
+                .is_some_and(|key| names.contains(&key))
+        })
+    }
+
+    pub(super) fn allows(&self, command: &SlashCommand) -> bool {
+        self.0.is_none() || (skill_tool_supports(command) && self.listed(command))
+    }
+}
+
 /// [`SkillLoader`] backed by the shared desktop [`CommandRegistry`].
 pub struct CommandRegistrySkillLoader {
     registry: Arc<RwLock<CommandRegistry>>,
-    bot_listing: std::sync::OnceLock<
-        std::sync::Weak<dyn orchestrator::prompt::skill_listing::SkillListingProvider>,
-    >,
+    pub(super) bot_listing: BotListing,
     /// The engine's per-session id, stamped on every resolved descriptor so the
     /// `Skill` tool substitutes `${LINGXI_SESSION_ID}` in the body (TS
     /// `getSessionId()`). `None` keeps the token un-substituted (e.g. tests that
@@ -172,7 +221,7 @@ impl CommandRegistrySkillLoader {
     pub fn new(registry: Arc<RwLock<CommandRegistry>>) -> Self {
         Self {
             registry,
-            bot_listing: std::sync::OnceLock::new(),
+            bot_listing: BotListing::default(),
             session_id: None,
             skill_usage_session: None,
             invocation_observer: None,
@@ -184,7 +233,7 @@ impl CommandRegistrySkillLoader {
         &self,
         provider: &Arc<dyn orchestrator::prompt::skill_listing::SkillListingProvider>,
     ) {
-        let _ = self.bot_listing.set(Arc::downgrade(provider));
+        let _ = self.bot_listing.0.set(Arc::downgrade(provider));
     }
 
     /// Wrap the shared command registry handle and stamp `session_id` on every
@@ -236,27 +285,13 @@ impl SkillLoader for CommandRegistrySkillLoader {
             provider().await;
         }
         // Use the pre-budget snapshot, so search-only skills remain callable.
-        let listing = if let Some(provider) = self.bot_listing.get() {
-            let Some(provider) = provider.upgrade() else {
-                return Ok(None);
-            };
-            let Ok(snapshot) = provider.skill_listing_snapshot().await else {
-                return Ok(None);
-            };
-            Some(snapshot)
-        } else {
-            None
-        };
+        let listing = self.bot_listing.current().await;
         // `resolve` follows aliases (TS `findCommand` over name + aliases).
         let reg = self.registry.read().await;
         Ok(reg
             .resolve(name)
             .filter(|cmd| reg.session_skill_allowed(cmd))
-            .filter(|cmd| {
-                listing
-                    .as_ref()
-                    .is_none_or(|s| s.entries.iter().any(|row| row.name == cmd.name))
-            })
+            .filter(|cmd| listing.listed(cmd))
             .map(|cmd| to_descriptor(cmd, self.session_id.as_deref())))
     }
 
@@ -283,10 +318,11 @@ impl SkillLoader for CommandRegistrySkillLoader {
         if let Some(provider) = &self.command_snapshot_provider {
             provider().await;
         }
+        let listing = self.bot_listing.current().await;
         let reg = self.registry.read().await;
         reg.list_all()
             .iter()
-            .filter(|cmd| reg.session_skill_allowed(cmd))
+            .filter(|cmd| reg.session_skill_allowed(cmd) && listing.allows(cmd))
             .map(|cmd| cmd.name.clone())
             .collect()
     }
@@ -491,6 +527,11 @@ mod tests {
             },
             ..SlashCommand::default()
         });
+        let command = reg.resolve(&"help".into()).unwrap();
+        let listing = BotNames(Some(["help".encode_utf16().collect()].into()));
+        assert!(listing.listed(command));
+        assert!(!listing.allows(command));
+        assert!(!BotNames(Some(Default::default())).listed(command));
         let loader = CommandRegistrySkillLoader::new(Arc::new(RwLock::new(reg)));
         let desc = loader
             .load(&"help".into())

@@ -102,6 +102,33 @@ impl WorkflowCommandSnapshot {
         }
     }
 
+    /// Compute the disk-backed workflow catalog outside the registry lock.
+    /// A publication invalidates the revision checked by ReloadSkillsHandler.
+    pub(crate) fn prepare_reload(
+        self: &Arc<Self>,
+        tool: Arc<WorkflowTool>,
+    ) -> command_api::builtins::reload_skills::PrepareReload {
+        let owner = Arc::downgrade(self);
+        Arc::new(move || {
+            let Some(snapshot) = owner.upgrade() else {
+                return Box::new(|_| {});
+            };
+            let cwd = snapshot.current_cwd();
+            let commands = crate::workflow_slash::workflow_slash_commands(
+                &tool.refresh_workflow_catalog(&cwd),
+            );
+            Box::new(move |reg| {
+                reg.replace_native_workflow_commands(commands);
+                let mut state = snapshot
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.published_cwd = Some(cwd);
+                state.generation = state.generation.wrapping_add(1);
+            })
+        })
+    }
+
     /// Build the synchronous /reload-skills finalizer without making the
     /// registry-owned handler keep this snapshot alive in a reference cycle.
     pub(crate) fn locked_post_reload_finalizer(

@@ -132,6 +132,17 @@ pub(crate) fn register_legacy_files(
     let mut registered = 0usize;
     for file in files {
         let command = build_markdown_command(file, file.source);
+        // These host prompts are installed after disk commands at cold start.
+        // Reload must leave the same winner in place, including its handler.
+        if reg.resolve(&command.name).is_some_and(|cmd| {
+            cmd.source == crate::CommandSource::Bundled
+                && !matches!(
+                    cmd.loaded_from.as_deref(),
+                    None | Some("bundled" | "syncedSkills")
+                )
+        }) {
+            continue;
+        }
         if seen.insert(command.name.string_units("").unwrap_or_default()) {
             reg.register_command(command);
             registered += 1;
@@ -320,7 +331,10 @@ pub(crate) fn register_skill_files(
         let Some(original_name_text) = original_name.string_at("") else {
             continue;
         };
-        let scoped_name = format!("{scope}:{original_name_text}");
+        let scoped_name = crate::markdown_loader::bounded_command_name(format!(
+            "{}:{original_name_text}",
+            call_scope(&scope)
+        ));
         let scoped_projection: Utf16JsonProjection = scoped_name.into();
         let Some(scoped_units) = scoped_projection.string_units("") else {
             continue;
@@ -414,6 +428,25 @@ fn normalize_lexical_path(path: &Path) -> PathBuf {
         }
     }
     normalized
+}
+
+/// Keep the relative path in the label. The invocation namespace must
+/// round-trip through the slash parser as one token.
+fn call_scope(scope: &str) -> String {
+    let mut out = String::new();
+    for c in scope.chars() {
+        match c {
+            '/' => out.push(':'),
+            '%' | ':' | '\\' => out.push_str(&format!("%{:02X}", c as u32)),
+            _ if c.is_whitespace() || c.is_control() => {
+                for b in c.to_string().bytes() {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn scope_can_be_native_namespace(scope: &str, original_name: &[u16]) -> bool {
@@ -809,9 +842,9 @@ mod tests {
         assert_eq!(registered, 4);
         assert!(registry.resolve(&"deploy".into()).is_some());
         let scoped = registry
-            .resolve(&"packages/api:deploy".into())
+            .resolve(&"packages:api:deploy".into())
             .expect("a colliding nested add-dir skill gets the Native Qbo scope");
-        assert_eq!(scoped.name.string_at(""), Some("packages/api:deploy"));
+        assert_eq!(scoped.name.string_at(""), Some("packages:api:deploy"));
         assert_eq!(
             scoped
                 .unqualified_name
@@ -824,7 +857,7 @@ mod tests {
                 .user_facing_name
                 .as_ref()
                 .and_then(|name| name.string_at("")),
-            Some("packages/api:deploy"),
+            Some("packages:api:deploy"),
             "Qbo's display callback returns the scoped canonical spelling"
         );
         assert!(scoped.aliases.is_empty(), "Qbo clears aliases");
@@ -852,6 +885,21 @@ mod tests {
             .contains(&format!("from packages/api/{}/skills", branding::DOT_DIR)));
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn nested_skill_names_fit_both_command_and_tool_inputs() {
+        assert_eq!(call_scope("packages/web app"), "packages:web%20app");
+        assert_ne!(call_scope("packages:web"), call_scope("packages/web"));
+        let long = "component/".repeat(45);
+        let name = |branch| {
+            crate::markdown_loader::bounded_command_name(format!(
+                "{}:daily",
+                call_scope(&format!("{long}{branch}"))
+            ))
+        };
+        assert!(name("web").encode_utf16().count() <= 128);
+        assert_ne!(name("web"), name("api"));
     }
 
     #[test]

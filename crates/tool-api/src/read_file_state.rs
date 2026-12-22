@@ -678,22 +678,30 @@ impl ReadFileStateLru {
 
     /// Bounded read witnesses used exclusively by nested and conditional skills.
     pub fn skill_paths(&self) -> Vec<PathBuf> {
-        let mut paths = self.keys();
+        let mut paths = self.restored_skill_paths.clone();
         let mut seen: HashSet<_> = paths.iter().cloned().collect();
         paths.extend(
-            self.restored_skill_paths
-                .iter()
-                .filter(|path| seen.insert((*path).clone()))
-                .cloned(),
+            self.keys()
+                .into_iter()
+                .filter(|path| seen.insert(path.clone())),
         );
-        paths.truncate(self.max_entries);
         paths
+    }
+
+    /// Keep activation witnesses independent of the read cache. These paths
+    /// never satisfy a file read. Recovery revalidates each path against cwd.
+    pub fn remember_skill_path(&mut self, path: &Path) {
+        if self.restored_skill_paths.len() < 512
+            && !self.restored_skill_paths.iter().any(|p| p == path)
+        {
+            self.restored_skill_paths.push(path.to_owned());
+        }
     }
 
     /// Only the session host may restore validated discovery hints.
     pub fn restore_skill_paths(&mut self, paths: Vec<PathBuf>) {
         self.restored_skill_paths = paths;
-        self.restored_skill_paths.truncate(self.max_entries);
+        self.restored_skill_paths.truncate(512);
     }
 
     /// Every MODEL-VISIBLE cached path in most-recently-used →

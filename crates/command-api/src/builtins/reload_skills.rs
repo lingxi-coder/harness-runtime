@@ -41,12 +41,14 @@ use crate::model::{BuiltinCommandHandler, CommandResult};
 use crate::parser::ParsedSlashCommand;
 use crate::CommandRegistry;
 use async_trait::async_trait;
-use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use tokio::sync::RwLock;
 
 type PostReloadFinalizer = Arc<dyn Fn(&mut CommandRegistry) + Send + Sync>;
+/// Read descriptors before publication, then install them in the same mutation as disk skills.
+pub type PrepareReload =
+    Arc<dyn Fn() -> Box<dyn FnOnce(&mut CommandRegistry) + Send> + Send + Sync>;
 
 /// Verbatim TS metadata (`reload-skills/index.ts`, v2.1.198).
 const DESCRIPTION: &str = "Pick up skills added or changed on disk during this session";
@@ -114,7 +116,7 @@ pub struct ReloadSkillsHandler {
     reload_legacy_commands: bool,
     /// Optional synchronous finalizer that runs while the registry write lock is
     /// still held, after disk-backed prompt commands have been reloaded.
-    post_reload_finalizer: Option<PostReloadFinalizer>,
+    post_reload_finalizer: Option<PrepareReload>,
 }
 
 impl ReloadSkillsHandler {
@@ -183,7 +185,18 @@ impl ReloadSkillsHandler {
         finalizer: PostReloadFinalizer,
     ) -> Self {
         self.reload_legacy_commands = reload_legacy_commands;
-        self.post_reload_finalizer = Some(finalizer);
+        self.post_reload_finalizer = Some(Arc::new(move || {
+            let finish = finalizer.clone();
+            Box::new(move |reg| finish(reg))
+        }));
+        self
+    }
+
+    /// Use the host's lock-free preparation step on startup and explicit reloads.
+    #[must_use]
+    pub fn with_reload_preparation(mut self, prepare: PrepareReload) -> Self {
+        self.reload_legacy_commands = true;
+        self.post_reload_finalizer = Some(prepare);
         self
     }
 
@@ -240,18 +253,12 @@ fn home_dir() -> PathBuf {
 /// Snapshot the names of every registry entry loaded from the skills layer
 /// (`SlashCommand.loaded_from == Some("skills")`) — the Rust analog of the TS
 /// `new Set(r.map((p) => p.name))` over `ZR(n)`'s result.
-fn skill_loaded_names(reg: &CommandRegistry) -> Vec<Utf16JsonProjection> {
-    let mut names = Vec::new();
-    for command in reg
-        .list_all()
+fn skill_loaded_names(reg: &CommandRegistry) -> std::collections::HashSet<Vec<u16>> {
+    reg.list_all()
         .into_iter()
-        .filter(|command| command.loaded_from.as_deref() == Some("skills"))
-    {
-        if !names.contains(&command.name) {
-            names.push(command.name.clone());
-        }
-    }
-    names
+        .filter(|c| c.loaded_from.as_deref() == Some("skills"))
+        .filter_map(|c| c.name.string_units(""))
+        .collect()
 }
 
 /// Port of `Jtf`'s final template (v2.1.198):
@@ -290,13 +297,20 @@ impl ReloadSkillsHandler {
         install: impl FnOnce(&mut CommandRegistry) + Send,
     ) -> CommandResult {
         let eligible = !self.safe_mode && !self.managed_only && !self.additional_skills_only;
-        self.reload(eligible.then_some(cache), install).await
+        self.reload(eligible.then_some(cache), install, None).await
+    }
+
+    /// Replace the configured roots. The caller is deliberately installing a
+    /// new handler, unlike a command previously fetched from the registry.
+    pub async fn reload_configured(&self) -> CommandResult {
+        self.reload(None, |_| {}, None).await
     }
 
     async fn reload(
         &self,
         mut cache: Option<&mut NestedSkillSnapshot>,
         install: impl FnOnce(&mut CommandRegistry) + Send,
+        dispatched: Option<&ParsedSlashCommand>,
     ) -> CommandResult {
         let Some(registry) = self.registry.upgrade() else {
             return CommandResult::Done {
@@ -311,7 +325,20 @@ impl ReloadSkillsHandler {
         // If another reload published while scanning, re-read against its roots.
         use crate::{builtins::custom_commands, markdown_loader as disk};
         let before = loop {
-            let revision = registry.read().await.snapshot_revision();
+            let (revision, live) = {
+                let reg = registry.read().await;
+                (
+                    reg.snapshot_revision(),
+                    dispatched.and_then(|args| reg.get_handler(&args.name)),
+                )
+            };
+            if let (Some(args), Some(handler)) = (dispatched, live) {
+                // A sibling directory may have installed a newer handler after
+                // dispatch released the read lock, or during the previous scan.
+                if !std::ptr::addr_eq(Arc::as_ptr(&handler), self) {
+                    return handler.handle(args).await;
+                }
+            }
             let roots = &self.roots;
             let mut legacy = Vec::new();
             let mut skills = Vec::new();
@@ -363,6 +390,7 @@ impl ReloadSkillsHandler {
                     .await;
                 }
             }
+            let publish = self.post_reload_finalizer.as_ref().map(|prepare| prepare());
             let mut reg = registry.write().await;
             if !revision.ptr_eq(&reg.snapshot_revision()) {
                 continue;
@@ -385,7 +413,7 @@ impl ReloadSkillsHandler {
             } else {
                 custom_commands::register_skill_files(&mut reg, &roots.cwd, &skills);
             }
-            if let Some(finalizer) = &self.post_reload_finalizer {
+            if let Some(finalizer) = publish {
                 finalizer(&mut reg);
             }
             install(&mut reg);
@@ -408,8 +436,8 @@ impl ReloadSkillsHandler {
         };
 
         // `a = Un(s, (p) => !o.has(p.name))`, `l = Un(r, (p) => !i.has(p.name))`.
-        let added = after.iter().filter(|name| !before.contains(name)).count();
-        let removed = before.iter().filter(|name| !after.contains(name)).count();
+        let added = after.difference(&before).count();
+        let removed = before.difference(&after).count();
 
         CommandResult::Done {
             display: Some(
@@ -421,8 +449,8 @@ impl ReloadSkillsHandler {
 
 #[async_trait]
 impl BuiltinCommandHandler for ReloadSkillsHandler {
-    async fn handle(&self, _args: &ParsedSlashCommand) -> CommandResult {
-        self.reload(None, |_| {}).await
+    async fn handle(&self, args: &ParsedSlashCommand) -> CommandResult {
+        self.reload(None, |_| {}, Some(args)).await
     }
 
     fn name(&self) -> &str {
@@ -681,13 +709,19 @@ mod tests {
             )
         };
         let mut cache = NestedSkillSnapshot::default();
-        handler(vec![first.clone()])
-            .discover_nested(&mut cache, |_| {})
+        let one = Arc::new(handler(vec![first.clone()]));
+        one.discover_nested(&mut cache, |reg| reg.register_builtin_handler(one.clone()))
             .await;
+        let delayed = registry
+            .read()
+            .await
+            .get_handler(&"reload-skills".into())
+            .unwrap();
         assert!(registry.read().await.resolve(&"notes".into()).is_some());
         write_skill(&home.join("skills"), "base", "edited");
-        let two = handler(vec![first.clone(), second.clone()]);
-        two.discover_nested(&mut cache, |_| {}).await;
+        let two = Arc::new(handler(vec![first.clone(), second.clone()]));
+        two.discover_nested(&mut cache, |reg| reg.register_builtin_handler(two.clone()))
+            .await;
         {
             let reg = registry.read().await;
             assert!(reg.resolve(&"frontend:notes".into()).is_some());
@@ -700,7 +734,12 @@ mod tests {
                 Some("initial")
             );
         }
-        run(&two).await;
+        delayed.handle(&args()).await;
+        assert!(registry
+            .read()
+            .await
+            .resolve(&"backend:notes".into())
+            .is_some());
         handler(vec![first, second, third])
             .discover_nested(&mut cache, |_| {})
             .await;
