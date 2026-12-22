@@ -1646,6 +1646,8 @@ impl ModelRuntime {
             .get(&provider)
             .is_some_and(|policy| policy.allow_subscription_to_metered);
         let mut candidates = Vec::new();
+        let native = operation_model.starts_with("audio/NativeRealtime/");
+        let binding_check = operation_model == "audio/binding";
         for account in snapshot
             .accounts
             .iter()
@@ -1658,13 +1660,29 @@ impl ModelRuntime {
             if entry.identity_generation != Some(account.identity_generation) {
                 continue;
             }
-            if !matches!(
+            // A voice request must keep the exact selected execution binding. In
+            // particular, never spend an API key when ChatGPT voice is unavailable.
+            let codex = entry.auth == AuthStrategy::ChatGptOAuth;
+            let exact_binding = native
+                || (binding_check
+                    && (selected.is_some()
+                        || codex
+                        || original.auth == AuthStrategy::ChatGptOAuth));
+            if exact_binding
+                && (account.execution_binding_id != binding
+                    || (selected.is_some() && name != profile)
+                    || entry.auth != original.auth)
+            {
+                continue;
+            }
+            if !(matches!(
                 entry.auth,
                 AuthStrategy::ApiKey
                     | AuthStrategy::Bearer
                     | AuthStrategy::OAuthBearer
                     | AuthStrategy::GcpToken
-            ) {
+            ) || (codex && (native || binding_check)))
+            {
                 continue;
             }
             let compatible = entry.profile.pricing.billing_mode
@@ -1948,6 +1966,49 @@ impl ModelRuntime {
             .map(|(credential, _)| credential)
             .map_err(|error| error.error)
     }
+    pub(crate) async fn audio_credential_versioned(
+        &self,
+        profile: &str,
+        operation: lingxi_llm_client::audio::AudioOperation,
+    ) -> Result<
+        (crate::services::AudioCredential, Option<u64>),
+        crate::auth::provider::VersionedCredentialError,
+    > {
+        use crate::services::AudioCredential;
+        let entry = self.routes.get(profile).ok_or(LlmError::ModelUnavailable)?;
+        if entry.auth != AuthStrategy::ChatGptOAuth
+            || operation != lingxi_llm_client::audio::AudioOperation::NativeRealtime
+        {
+            return self
+                .service_credential_versioned(profile)
+                .await
+                .map(|(token, rev)| (AudioCredential::Service(token), rev));
+        }
+        let invalid = || LlmError::Authentication {
+            message: "ChatGPT voice requires a signed-in workspace account".into(),
+        };
+        let loaded = self
+            .load_versioned_credential(entry, profile)
+            .await?
+            .ok_or_else(invalid)?;
+        let Credential::ChatGptOAuth {
+            access_token,
+            account_id: Some(id),
+            fedramp,
+        } = loaded.credential
+        else {
+            return Err(invalid().into());
+        };
+        let login = lingxi_llm_client::providers::openai::codex_voice::VoiceLogin::new(
+            profile.into(),
+            lingxi_llm_client::protocol::Secret::new(access_token),
+            id,
+            fedramp,
+        )
+        .map_err(|_| invalid())?;
+        Ok((AudioCredential::Codex(login), loaded.credential_revision))
+    }
+
     pub(crate) async fn service_credential_versioned(
         &self,
         profile: &str,

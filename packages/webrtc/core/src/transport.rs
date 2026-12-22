@@ -41,6 +41,7 @@ struct Events(
     Option<tokio::sync::mpsc::Sender<Arc<dyn DataChannel>>>,
     AtomicBool,
     watch::Sender<RTCPeerConnectionState>,
+    &'static str,
 );
 
 // The upstream trait requires async-trait's boxed-future ABI.
@@ -55,7 +56,7 @@ impl PeerConnectionEventHandler for Events {
     {
         Box::pin(async move {
             if let Some(sender) = &self.1
-                && channel.label().await.as_deref() == Ok("lingxi-agent")
+                && channel.label().await.as_deref() == Ok(self.4)
                 && channel.ordered().await == Ok(true)
                 && !self.2.swap(true, Ordering::AcqRel)
                 && sender.try_send(channel.clone()).is_ok()
@@ -162,6 +163,24 @@ impl Transport {
         runtime: Arc<dyn webrtc::runtime::Runtime>,
         config: crate::SessionConfig,
     ) -> Result<Self> {
+        Self::build_channel(runtime, config, "lingxi-agent").await
+    }
+
+    /// A local Live offer carries audio and one ordered event channel.
+    pub async fn voice_offer_peer() -> Result<Self> {
+        Self::build_channel(
+            Arc::new(crate::transport_runtime::VoiceRuntime::default()),
+            crate::SessionConfig::default(),
+            "oai-events",
+        )
+        .await
+    }
+
+    async fn build_channel(
+        runtime: Arc<dyn webrtc::runtime::Runtime>,
+        config: crate::SessionConfig,
+        channel_label: &'static str,
+    ) -> Result<Self> {
         config.validate()?;
         let crate::SessionConfig {
             bind_addresses: addresses,
@@ -251,6 +270,7 @@ impl Transport {
                     (answerer && data_channel).then_some(accepted_tx),
                     AtomicBool::new(false),
                     state_tx,
+                    channel_label,
                 )))
                 .with_udp_addrs(addresses)
                 .with_tcp_addrs(vec!["0.0.0.0:0".into(), "[::]:0".into()])
@@ -302,7 +322,7 @@ impl Transport {
         let channel = Arc::new(OnceLock::new());
         if data_channel && !answerer {
             let created = match connection
-                .create_data_channel("lingxi-agent", /*options*/ None)
+                .create_data_channel(channel_label, /*options*/ None)
                 .await
             {
                 Ok(channel) => channel,
@@ -804,6 +824,17 @@ impl Transport {
 
     pub fn set_playback_suppressed(&self, suppressed: bool) -> Result<()> {
         self.incoming.set_suppressed(suppressed)
+    }
+
+    /// Extract an Opus payload, stripping the RTP header, padding and extensions.
+    pub fn take_opus(&mut self) -> Result<Option<(u16, bytes::Bytes)>> {
+        use rtc::shared::marshal::Unmarshal;
+        let Some(packet) = self.take_audio_packet()? else {
+            return Ok(None);
+        };
+        let rtp =
+            rtc::rtp::Packet::unmarshal(&mut packet.as_ref()).map_err(|_| "invalid audio RTP")?;
+        Ok(Some((rtp.header.sequence_number, rtp.payload)))
     }
 
     pub fn take_audio_rtp(&mut self) -> Result<Option<(std::time::Instant, Vec<u8>)>> {

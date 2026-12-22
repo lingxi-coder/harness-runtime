@@ -586,3 +586,58 @@ async fn turn_close_releases_allocation_before_reusing_source_port() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn live_voice_peer_receives_session_event_and_opus_payload() {
+    timeout(Duration::from_secs(30), async {
+        let mut caller = Transport::voice_offer_peer().await.unwrap();
+        let mut answerer = Transport::build_channel(
+            Arc::new(crate::transport_runtime::VoiceRuntime::default()),
+            crate::SessionConfig {
+                answerer: true,
+                ..Default::default()
+            },
+            "oai-events",
+        )
+        .await
+        .unwrap();
+        let answer = answerer
+            .answer(caller.offer().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            caller.apply_answer(answer).await.unwrap(),
+            AnswerOutcome::Ready
+        );
+        answerer.wait_ready().await.unwrap();
+        let event = r#"{"type":"session.started","session":{"id":"rtc_test"}}"#;
+        answerer
+            .channel
+            .get()
+            .unwrap()
+            .send_text(event)
+            .await
+            .unwrap();
+        let data = caller.receive().await.unwrap();
+        assert!(data.is_string);
+        assert_eq!(data.data.as_ref(), event.as_bytes());
+        caller.set_playback_suppressed(false).unwrap();
+        let silence = vec![0xf8, 0xff, 0xfe];
+        for _ in 0..100 {
+            answerer
+                .send_opus(silence.clone(), std::time::Instant::now())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if let Some((_, packet)) = caller.take_opus().unwrap() {
+                assert_eq!(packet.as_ref(), silence.as_slice());
+                caller.close().await.unwrap();
+                answerer.close().await.unwrap();
+                return;
+            }
+        }
+        panic!("no Opus packet arrived")
+    })
+    .await
+    .unwrap()
+}
