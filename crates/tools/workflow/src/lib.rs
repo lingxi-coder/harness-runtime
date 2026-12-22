@@ -774,7 +774,17 @@ pub trait WorkflowLauncher: Send + Sync {
     ) -> Result<WorkflowLaunched, WorkflowLaunchError>;
 }
 
-type SessionWorkflowFilter = Arc<dyn Fn(&WorkflowSlashDescriptor) -> bool + Send + Sync>;
+/// A predicate bound to the current session catalog.
+pub type WorkflowPredicate = Arc<dyn Fn(&WorkflowSlashDescriptor) -> bool + Send + Sync>;
+/// Build a fresh predicate with an optional explicit slash activation.
+pub type SessionWorkflowFilter = Arc<
+    dyn Fn(
+            Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = WorkflowPredicate> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// `WorkflowTool` — launch a workflow script as a background task.
 #[derive(Clone)]
@@ -825,6 +835,7 @@ pub struct WorkflowTool {
     /// production composition supplies the exact current allowlist.
     allowed_builtin_workflow_names: Option<HashSet<Vec<u16>>>,
     session_workflow_filter: Option<SessionWorkflowFilter>,
+    explicit_workflows: Arc<Mutex<std::collections::HashSet<lingxi_core::types::MessageId>>>,
     /// The current validated catalog shared by slash registration and named
     /// Workflow calls. A call pins one entry during `validate_input` and the
     /// launcher receives that exact script.
@@ -862,6 +873,7 @@ impl WorkflowTool {
             plugin_workflows: None,
             allowed_builtin_workflow_names: None,
             session_workflow_filter: None,
+            explicit_workflows: Default::default(),
             workflow_catalog: Arc::new(Mutex::new(Vec::new())),
             validated_workflow_selections: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -934,6 +946,66 @@ impl WorkflowTool {
         self.plugin_workflows
             .as_ref()
             .is_some_and(|wired| Arc::ptr_eq(wired, registry))
+    }
+
+    /// Resolve nested names through the same source precedence and pre-budget
+    /// policy as top-level calls. An explicit parent never delegates its grant.
+    pub async fn nested_script(&self, name: &str) -> Option<String> {
+        let selected = self
+            .refresh_workflow_catalog(&self.current_cwd())
+            .into_iter()
+            .find(|entry| entry.name.string_at("") == Some(name))?;
+        if let Some(filter) = &self.session_workflow_filter {
+            if !filter(None).await(&selected) {
+                return None;
+            }
+        }
+        Some(selected.script)
+    }
+
+    async fn workflow_policy(
+        &self,
+        ctx: &ToolUseContext,
+        inline: bool,
+        consume: bool,
+    ) -> Option<WorkflowPredicate> {
+        use lingxi_core::types::ConversationMessage;
+        let filter = self.session_workflow_filter.as_ref()?;
+        let mut activation = None;
+        if !inline && ctx.agent_id.is_none() {
+            for row in ctx.messages.iter().rev() {
+                if let ConversationMessage::User {
+                    id,
+                    origin,
+                    is_meta,
+                    ..
+                } = row
+                {
+                    if let Some(source) = origin
+                        .as_ref()
+                        .filter(|o| o.string_at("/type") == Some("skill_activation"))
+                    {
+                        if source.string_at("/invocation") == Some("explicit") {
+                            let mut consumed = self
+                                .explicit_workflows
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if !consumed.contains(id) {
+                                activation = Some(source.clone());
+                                if consume {
+                                    consumed.insert(*id);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    if !is_meta {
+                        break;
+                    }
+                }
+            }
+        }
+        Some(filter(activation).await)
     }
 
     fn current_cwd(&self) -> PathBuf {
@@ -1815,7 +1887,7 @@ impl Tool for WorkflowTool {
             }
             let catalog_cwd = ctx.cwd.clone().unwrap_or_else(|| self.current_cwd());
             let mut catalog = self.refresh_workflow_catalog(&catalog_cwd);
-            if let Some(allowed) = &self.session_workflow_filter {
+            if let Some(allowed) = self.workflow_policy(ctx, script.is_some(), false).await {
                 catalog.retain(|entry| allowed(entry));
             }
             if let Some(descriptor) = catalog
@@ -1952,8 +2024,8 @@ impl Tool for WorkflowTool {
                         )
                     })?;
                 if self
-                    .session_workflow_filter
-                    .as_ref()
+                    .workflow_policy(&ctx, spec.script.is_some(), true)
+                    .await
                     .is_some_and(|allows| !allows(&selected))
                 {
                     return Err(ToolError::InvalidInput(

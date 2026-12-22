@@ -2675,6 +2675,7 @@ impl OrchestratorHandle for ConversationOrchestrator {
             ));
         }
 
+        let history = self.fork_skill_history(history, &origin_session_id.to_string());
         let fork_msgs = lingxi_core::host::fork_subagent::build_forked_context(directive, &history);
         // Synthesize a short, stable display codename. Reused for BOTH the spawn
         // request's `name` (so the background spawner registers it for

@@ -368,6 +368,9 @@ async fn read_restored_transcript(
         let exact_strings = decoded.utf16_overrides.clone();
         let value = decoded.value;
         let row_projection = exact_source_row(line, &exact_strings)?;
+        if lingxi_core::host::invoked_skills::replay_agent_revocations(&mut history, &value)? {
+            continue;
+        }
         let attachment = value.get("attachment");
         if attachment.is_some_and(|attachment| {
             attachment.get("type").and_then(serde_json::Value::as_str) == Some("subagent_handback")

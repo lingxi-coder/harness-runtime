@@ -1115,3 +1115,62 @@ pub fn history_len_for_test() -> usize {
 pub fn content_sha256_for_test(content: &Utf16JsonProjection) -> [u8; 32] {
     content_sha256(content)
 }
+
+/// Apply an append-only subagent revocation to the original message instance.
+/// Re-enabling a definition authorizes a future activation, never this one.
+pub fn replay_agent_revocations(
+    history: &mut [crate::types::ConversationMessage],
+    row: &serde_json::Value,
+) -> Result<bool, String> {
+    if row.get("type").and_then(serde_json::Value::as_str) != Some("agent_skill_revoked") {
+        return Ok(false);
+    }
+    let ids: std::collections::HashSet<crate::types::MessageId> =
+        serde_json::from_value(row["ids"].clone())
+            .map_err(|e| format!("invalid agent skill revocation: {e}"))?;
+    for message in history {
+        if ids.contains(&message.id()) {
+            retire_agent_skill(message);
+        }
+    }
+    Ok(true)
+}
+
+pub fn retire_agent_skill(message: &mut crate::types::ConversationMessage) {
+    use crate::types::{ContentBlock, ConversationMessage};
+    if let ConversationMessage::User {
+        origin,
+        content,
+        api_message_override,
+        ..
+    } = message
+    {
+        let invoked =
+            origin.as_ref().and_then(|o| o.string_at("/type")) == Some("skill_activation");
+        *content = vec![ContentBlock::Text {
+            text: if invoked {
+                "The previously invoked skill is no longer available."
+            } else {
+                "The previously preloaded skill is no longer available."
+            }
+            .into(),
+            citations: None,
+        }];
+        *api_message_override = None;
+        *origin = None;
+    }
+}
+
+/// Split after the opening marker without normalizing the original body.
+pub fn split_skill_header(rest: &str) -> Option<(&str, &str)> {
+    rest.match_indices("\n---").find_map(|(end, marker)| {
+        let tail = &rest[end + marker.len()..];
+        let body = if tail.is_empty() {
+            ""
+        } else {
+            tail.strip_prefix("\r\n")
+                .or_else(|| tail.strip_prefix('\n'))?
+        };
+        Some((&rest[..end], body))
+    })
+}

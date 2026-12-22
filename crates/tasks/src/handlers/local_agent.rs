@@ -540,6 +540,25 @@ impl LocalAgentHandler {
 
 #[async_trait]
 impl Task for LocalAgentHandler {
+    async fn check_human_message(&self, task_id: &str, agent: AgentId) -> Result<(), TaskError> {
+        let name = self
+            .resume_recipes
+            .lock()
+            .unwrap()
+            .get(task_id)
+            .and_then(|(request, _)| request.forked_skill_name.clone());
+        if let Some(gate) = &self.fork_resume_gate {
+            gate.check_human_resume(agent, name.as_ref())
+                .await
+                .map_err(TaskError::Internal)?;
+        } else if name.is_some() {
+            return Err(TaskError::Internal(
+                "forked agent resume permission gate unavailable".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn has_live_worker(&self, task_id: &str) -> bool {
         self.workers.lock().await.contains_key(task_id)
     }

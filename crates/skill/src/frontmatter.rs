@@ -31,11 +31,8 @@ pub fn parse_skill_markdown(
 ) -> Result<Skill, SkillLoadError> {
     let raw = raw.strip_prefix(UTF8_BOM).unwrap_or(raw);
     let (fm, body): (SkillFrontmatter, String) = if let Some(rest) = raw.strip_prefix("---") {
-        let end = rest
-            .find("\n---\n")
+        let (yaml, body) = lingxi_core::host::invoked_skills::split_skill_header(rest)
             .ok_or_else(|| SkillLoadError::Parse("unterminated".into()))?;
-        let yaml = &rest[..end];
-        let body = &rest[end + 5..];
         let fm = parse_frontmatter_yaml(yaml).map_err(|e| SkillLoadError::Parse(e.to_string()))?;
         (fm, body.trim_start().to_string())
     } else {

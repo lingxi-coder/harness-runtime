@@ -2028,6 +2028,7 @@ async fn register_disk_commands(
     additional_command_dirs: &[std::path::PathBuf],
     additional_skill_dirs: &[std::path::PathBuf],
     project_names: Option<&mut std::collections::HashSet<String>>,
+    batch: &command_api::markdown_loader::SkillDiskBatch,
 ) -> (usize, usize) {
     if gates.bare {
         (
@@ -2065,6 +2066,7 @@ async fn register_disk_commands(
                     home,
                     additional_skill_dirs,
                     project_names.is_some(),
+                    batch,
                 )
                 .await;
                 if let Some(out) = project_names {
@@ -2084,6 +2086,7 @@ async fn register_disk_commands(
 /// core handlers with their orchestrator/auth-bound implementations.
 #[must_use]
 async fn desktop_command_registry(
+    owned: bool,
     native_defaults: bool,
     handle: Arc<dyn OrchestratorHandle>,
     cwd: &std::path::Path,
@@ -2203,6 +2206,7 @@ async fn desktop_command_registry(
         &additional_command_dirs,
         &additional_skill_dirs,
         None,
+        &command_api::markdown_loader::SkillDiskBatch::new(owned),
     )
     .await;
     reg.register_builtin_handler(Arc::new(

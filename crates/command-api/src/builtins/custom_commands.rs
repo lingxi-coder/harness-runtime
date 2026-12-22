@@ -49,7 +49,7 @@
 use crate::markdown_loader::{
     build_markdown_command, build_skill_command, load_additional_skill_markdown_files,
     load_command_markdown_files_with_roots, load_managed_command_markdown_files,
-    load_managed_skill_markdown_files, load_skill_markdown_files_with_roots,
+    load_managed_skill_markdown_files,
 };
 use crate::{CommandRegistry, SlashCommand};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
@@ -191,6 +191,7 @@ pub async fn load_and_register_skill_commands_with_roots(
         home,
         additional_skill_dirs,
         false,
+        &crate::markdown_loader::SkillDiskBatch::default(),
     )
     .await
     .0
@@ -205,15 +206,11 @@ pub async fn load_and_register_skill_catalog(
     home: &Path,
     additional_skill_dirs: &[PathBuf],
     collect_names: bool,
+    batch: &crate::markdown_loader::SkillDiskBatch,
 ) -> (usize, HashSet<String>) {
-    let files = load_skill_markdown_files_with_roots(
-        cwd,
-        lingxi_home,
-        managed_dir,
-        home,
-        additional_skill_dirs,
-    )
-    .await;
+    let files = batch
+        .files(cwd, lingxi_home, managed_dir, home, additional_skill_dirs)
+        .await;
     let names = files
         .iter()
         .filter(|f| {

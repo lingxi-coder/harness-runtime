@@ -68,6 +68,14 @@ pub trait Task: Send + Sync {
     async fn drain_shutdown(&self) -> Result<(), TaskError> {
         Ok(())
     }
+    /// Recheck the original fork before exposing human input to a live worker.
+    async fn check_human_message(
+        &self,
+        _task_id: &str,
+        _agent: lingxi_core::types::AgentId,
+    ) -> Result<(), TaskError> {
+        Ok(())
+    }
     /// Whether the task's execution loop still has a cancellable worker.
     async fn has_live_worker(&self, _task_id: &str) -> bool {
         false

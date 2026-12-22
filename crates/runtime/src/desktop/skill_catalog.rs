@@ -255,25 +255,38 @@ pub async fn desktop_skill_sources(
 /// project settings, plugin allowlist, aliases and workflow precedence.
 #[derive(Default)]
 pub struct DesktopSkillPreviewBatch {
+    base: std::sync::OnceLock<CommandRegistry>,
+    managed: tokio::sync::OnceCell<settings_watch::ManagedSettingsSnapshot>,
+    files: command_api::markdown_loader::SkillDiskBatch,
     archives: Arc<plugin::PluginArchiveSession>,
 }
 
 impl DesktopSkillPreviewBatch {
+    pub fn for_bot() -> Self {
+        Self {
+            files: command_api::markdown_loader::SkillDiskBatch::new(true),
+            ..Self::default()
+        }
+    }
+
     /// Discover a single workspace using this preview's archive lifetime.
     pub async fn sources(
         &self,
         home: &Path,
         cwd: &Path,
     ) -> Result<DesktopSkillSources, SettingsError> {
-        let mut reg = base_preview();
+        let mut reg = self.base.get_or_init(base_preview).clone();
         let cfg = DesktopConfig {
             cwd: cwd.to_owned(),
             lingxi_home: home.to_owned(),
             setting_source_scope: (true, false),
             ..DesktopConfig::default()
         };
-        let managed = settings_watch::managed_settings_snapshot_for_config(&cfg).await;
-        let settings = super::load_effective_settings_for_config(&cfg, Some(&managed))?;
+        let managed = self
+            .managed
+            .get_or_init(|| settings_watch::managed_settings_snapshot_for_config(&cfg))
+            .await;
+        let settings = super::load_effective_settings_for_config(&cfg, Some(managed))?;
         let strict = plugin::StrictPluginOnlyPolicy::from_settings_tiers(
             managed.effective_json().iter().map(String::as_str),
         )
@@ -291,6 +304,7 @@ impl DesktopSkillPreviewBatch {
             &[],
             &[],
             Some(&mut project_names),
+            &self.files,
         )
         .await;
         potential_host_skills(&mut reg);
@@ -314,7 +328,7 @@ impl DesktopSkillPreviewBatch {
             &[],
             false,
             None,
-            &managed,
+            managed,
             &Arc::new(telemetry::AnalyticsBus::disabled()),
         )
         .await;
@@ -328,7 +342,7 @@ impl DesktopSkillPreviewBatch {
         let workflow = apply_workflow_policy(
             WorkflowTool::new(None).with_plugin_workflows(registered),
             &settings,
-            managed_workflows_disabled(&managed),
+            managed_workflows_disabled(managed),
         );
         let descriptors = workflow.refresh_workflow_catalog(cwd);
         project_names.extend(
@@ -539,6 +553,22 @@ impl SkillCandidateSource for SessionCandidates {
                     CommandSource::Builtin | CommandSource::Mcp => continue,
                 };
                 let mut triggers = vec![name.to_owned()];
+                let mut auto_search = true;
+                if let command_api::SlashCommandKind::Markdown { frontmatter, .. }
+                | command_api::SlashCommandKind::Plugin { frontmatter, .. }
+                | command_api::SlashCommandKind::Bundled { frontmatter, .. } = &cmd.kind
+                {
+                    auto_search = frontmatter.auto_search.unwrap_or(true);
+                    if !entry.is_name_only {
+                        triggers.extend(
+                            frontmatter
+                                .triggers
+                                .iter()
+                                .filter(|s| !s.trim().is_empty())
+                                .cloned(),
+                        );
+                    }
+                }
                 if let Some(short) = cmd
                     .unqualified_name
                     .as_ref()
@@ -595,6 +625,7 @@ impl SkillCandidateSource for SessionCandidates {
                     frontmatter: SkillFrontmatter {
                         name: name.to_owned(),
                         triggers,
+                        auto_search,
                         ..Default::default()
                     },
                     source,

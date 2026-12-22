@@ -2102,6 +2102,7 @@ async fn top_level_args_global_reaches_the_script() {
         None,
         0,
         NestedConfig {
+            session_resolver: None,
             allow_nested: false,
             args: Some(r#"{"a":5}"#.to_string()),
             fs: None,
@@ -2148,6 +2149,7 @@ async fn workflow_runs_a_nested_scriptpath_inline_sharing_the_runtime() {
         None,
         0,
         NestedConfig {
+            session_resolver: None,
             allow_nested: true,
             args: None,
             fs: Some(fs),
@@ -2206,6 +2208,7 @@ async fn workflow_runs_a_nested_name_from_user_workflows_dir() {
         None,
         0,
         NestedConfig {
+            session_resolver: None,
             allow_nested: true,
             args: None,
             fs: Some(fs),
@@ -2284,6 +2287,7 @@ async fn workflow_runs_a_nested_name_from_plugin_workflow_registry() {
         None,
         0,
         NestedConfig {
+            session_resolver: None,
             allow_nested: true,
             args: None,
             fs: Some(fs),

@@ -79,9 +79,26 @@ impl TaskRegistry {
             Some(_) => return Err(TaskError::Unsupported),
             None => return Err(TaskError::NotFound(id)),
         };
+        // Do not publish an unchecked message: a resident worker can consume it
+        // as soon as it is visible, before the resume lock is acquired.
+        let handler = self
+            .handler_for(TaskType::LocalAgent)
+            .await
+            .ok_or(TaskError::Unsupported)?;
+        let epoch_before = self
+            .human_messages
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_default()
+            .epoch;
+        handler.check_human_message(&id, agent_id).await?;
         let (epoch, message_id, resume, cancel) = {
             let mut inboxes = self.human_messages.lock().unwrap();
             let inbox = inboxes.entry(id.clone()).or_default();
+            if inbox.epoch != epoch_before {
+                return Err(TaskError::TerminatedTask);
+            }
             let message_id = inbox.next_message;
             inbox.next_message = inbox.next_message.wrapping_add(1);
             inbox
@@ -104,17 +121,6 @@ impl TaskRegistry {
         if live && self.agent_message_receivers.lock().await.contains_key(&id) {
             return Ok(());
         }
-        let handler = match self.handler_for(TaskType::LocalAgent).await {
-            Some(handler) => handler,
-            None => {
-                if let Some(inbox) = self.human_messages.lock().unwrap().get_mut(&id) {
-                    inbox
-                        .messages
-                        .retain(|(_, queued_id, _)| *queued_id != message_id);
-                }
-                return Err(TaskError::Unsupported);
-            }
-        };
         if live && handler.has_live_worker(&id).await {
             return Ok(());
         }
@@ -192,15 +198,24 @@ impl TaskRegistry {
     ) -> Vec<Utf16JsonProjection> {
         let rows = self.tasks.read().await;
         let Some((id, _)) = rows.iter().find(|(_, state)| matches!(state, TaskState::LocalAgent(agent) if agent.agent_id == agent_id && !state.is_terminated())) else { return Vec::new(); };
+        let id = id.clone();
+        drop(rows);
+        if !self.has_human_messages(&id) {
+            return Vec::new();
+        }
+        let Some(handler) = self.handler_for(TaskType::LocalAgent).await else {
+            return Vec::new();
+        };
+        let allowed = handler.check_human_message(&id, agent_id).await.is_ok();
         let mut inboxes = self.human_messages.lock().unwrap();
-        let Some(inbox) = inboxes.get_mut(id) else {
+        let Some(inbox) = inboxes.get_mut(&id) else {
             return Vec::new();
         };
         let epoch = inbox.epoch;
         inbox
             .messages
             .drain(..)
-            .filter_map(|(queued, _, text)| (queued == epoch).then_some(text))
+            .filter_map(|(queued, _, text)| (allowed && queued == epoch).then_some(text))
             .collect()
     }
 

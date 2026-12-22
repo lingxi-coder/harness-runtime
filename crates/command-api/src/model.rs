@@ -736,6 +736,12 @@ impl Default for SlashCommandKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommandFrontmatter {
+    /// Author selection for automatic discovery, absent by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_search: Option<bool>,
+    /// Additional phrases for the existing Skill Search candidate registry.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
     /// Short user-facing description.
     pub description: String,
     /// Optional allow-list of tool names.

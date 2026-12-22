@@ -12,6 +12,98 @@ use lingxi_core::types::{utf16_json::Utf16JsonProjection, ConversationMessage, M
 use super::ConversationOrchestrator;
 use crate::OrchestratorError;
 
+impl ConversationOrchestrator {
+    /// Fork transcripts cannot consult the parent's attachment table after a
+    /// restart. Give each compacted member its own revocable identity now.
+    pub(crate) fn fork_skill_history(
+        &self,
+        history: Vec<ConversationMessage>,
+        session: &str,
+    ) -> Vec<ConversationMessage> {
+        use compaction::invoked_skills as active;
+        let epoch = active::context_epoch(active::InvokedSkillScopeRef::new(Some(session), None));
+        let retired = retired_skill_sources(&history, epoch);
+        let attachments = self
+            .transcript
+            .post_compact_skill_attachments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut result = Vec::with_capacity(history.len());
+        for row in history {
+            let ConversationMessage::User {
+                id,
+                origin: Some(origin),
+                ..
+            } = &row
+            else {
+                result.push(row);
+                continue;
+            };
+            if origin.string_at("/type") != Some("skill_activation")
+                || origin.subprojection("/skills").is_err()
+            {
+                if !origin
+                    .string_units("/skill_name")
+                    .is_some_and(|name| retired.contains(&(*id, name)))
+                {
+                    result.push(row);
+                }
+                continue;
+            }
+            let Some(bodies) = attachments.get(id) else {
+                continue;
+            };
+            for (index, content) in bodies.iter().enumerate() {
+                let Ok(source) = origin.subprojection(&format!("/skills/{index}")) else {
+                    continue;
+                };
+                let Ok(name) = source.subprojection("/name") else {
+                    continue;
+                };
+                let Some(path) = source.string_at("/path") else {
+                    continue;
+                };
+                if name
+                    .string_units("")
+                    .is_none_or(|units| retired.contains(&(*id, units)))
+                {
+                    continue;
+                }
+                let digest = source
+                    .string_at("/definition_sha256")
+                    .and_then(active::parse_definition_digest);
+                let mut identity = active::skill_activation_origin_with_digest(
+                    epoch,
+                    &name,
+                    std::path::Path::new(path),
+                    digest,
+                );
+                if source.string_at("/invocation") == Some("explicit") {
+                    identity
+                        .set_field("invocation", "explicit".into())
+                        .expect("skill origin");
+                }
+                let skill = compaction::RestoredSkill {
+                    name,
+                    path: path.into(),
+                    content: content.clone(),
+                };
+                if let Some(text) = compaction::render_invoked_skills_attachment(&[skill]) {
+                    result.push(
+                        ConversationMessage::user_meta_js_utf16(
+                            MessageId::new(),
+                            text.string_at("").unwrap().to_owned(),
+                            text.string_units("").unwrap(),
+                        )
+                        .with_origin(identity),
+                    );
+                }
+            }
+        }
+        result
+    }
+}
+
 struct SkillProjectionRow {
     id: MessageId,
     origin: Option<Utf16JsonProjection>,
