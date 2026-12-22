@@ -873,6 +873,12 @@ fn native_provider_model_metadata(
     request_model: &str,
 ) -> Option<lingxi_core::host::ModelMetadata> {
     let canonical = match (provider_kind, request_model) {
+        (ProviderKind::BedrockClaude, "global.anthropic.claude-opus-5-6")
+        | (ProviderKind::BedrockClaude, "us.anthropic.claude-opus-5-6")
+        | (ProviderKind::VertexClaude, "claude-opus-5-6") => "claude-opus-5-6",
+        (ProviderKind::BedrockClaude, "global.anthropic.claude-sonnet-5-6")
+        | (ProviderKind::BedrockClaude, "us.anthropic.claude-sonnet-5-6")
+        | (ProviderKind::VertexClaude, "claude-sonnet-5-6") => "claude-sonnet-5-6",
         (ProviderKind::BedrockClaude, "us.anthropic.claude-opus-5-5")
         | (ProviderKind::VertexClaude, "claude-opus-5-5") => "claude-opus-5-5",
         (ProviderKind::FoundryClaude, "claude-opus-4-6") => "claude-opus-4-6",
@@ -1214,6 +1220,8 @@ pub fn anthropic_model_profiles() -> Vec<ModelProfile> {
         model("claude-opus-5", "claude-opus-5", &[], true),
         // Native 2.1.295 `opus55` is the first-party Opus family default.
         model("claude-opus-5-5", "claude-opus-5-5", &[], true),
+        model("claude-sonnet-5-6", "claude-sonnet-5-6", &[], true),
+        model("claude-opus-5-6", "claude-opus-5-6", &[], true),
         model(
             "claude-haiku-4-20250307",
             "claude-haiku-4",
@@ -1965,7 +1973,14 @@ mod tests {
         );
 
         assert_eq!(profile.profile_name, "anthropic");
-        assert_eq!(profile.models.len(), 17);
+        assert_eq!(profile.models.len(), 19);
+        for id in ["claude-sonnet-5-6", "claude-opus-5-6"] {
+            assert!(profile.models.iter().any(|m| m.request_model == id));
+            assert_eq!(
+                crate::model::context_window::output_token_limit_for_model(id),
+                128_000
+            );
+        }
         assert!(profile
             .models
             .iter()

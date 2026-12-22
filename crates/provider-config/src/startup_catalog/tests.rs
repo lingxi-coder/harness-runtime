@@ -72,7 +72,16 @@ fn embedded_catalog_routes_new_first_party_models() {
         ("gemini", "gemini-4-neon"),
         ("gemini", "gemini-4-hydrogen"),
         ("gemini", "gemini-4-carbon"),
-        ("gemini", "gemini-4-argon"),
+        ("kimi", "kimi-k3.1-pro"),
+        ("kimi", "kimi-k3.1-pro-highspeed"),
+        ("kimi-code", "k3.2-flash"),
+        ("kimi-code", "k3.1-pro"),
+        ("kimi-code", "k3.1-pro-highspeed"),
+        ("minimax", "MiniMax-M4"),
+        ("minimax", "MiniMax-M4-Highspeed"),
+        ("minimax", "MiniMax-M3.1-Flash"),
+        ("anthropic", "claude-sonnet-5-6"),
+        ("anthropic", "claude-opus-5-6"),
         ("qwen", "qwen4-max"),
     ] {
         assert!(

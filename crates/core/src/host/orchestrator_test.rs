@@ -715,12 +715,12 @@ mod provider_boot_default_tests {
 
     #[test]
     fn kimi_profiles_use_accessible_defaults_and_curate_current_agent_models() {
-        assert_eq!(provider_default_model("kimi"), Some("kimi-k3"));
+        assert_eq!(provider_default_model("kimi"), Some("kimi-k3.1-pro"));
         assert!(is_curated_model("kimi", "kimi-k3"));
         assert!(!is_curated_model("kimi", "kimi-k2.7-code"));
         assert!(!is_curated_model("kimi", "kimi-k2.6"));
         assert!(!is_curated_model("kimi", "kimi-k2-thinking"));
-        assert_eq!(provider_default_model("kimi-code"), Some("k3"));
+        assert_eq!(provider_default_model("kimi-code"), Some("k3.2-flash"));
         assert!(is_curated_model("kimi-code", "k3"));
         assert!(!is_curated_model("kimi-code", "kimi-for-coding"));
     }
@@ -804,6 +804,27 @@ mod reasoning_controls_tests {
         reasoning_control_spec_for_model, validated_reasoning_selection_for_model,
         ReasoningSelection,
     };
+
+    #[test]
+    fn new_models_keep_provider_effort_defaults_without_an_off_switch() {
+        for (provider, model, default, count) in [
+            ("anthropic", "claude-sonnet-5-6", "medium", 5),
+            ("anthropic", "claude-opus-5-6", "medium", 5),
+            ("minimax", "MiniMax-M4", "max", 5),
+            ("minimax", "MiniMax-M3.1-Flash", "max", 5),
+            ("kimi", "kimi-k3.1-pro", "max", 3),
+            ("kimi-code", "k3.2-flash", "high", 3),
+        ] {
+            let spec = reasoning_control_spec_for_model(model, Some(provider));
+            assert_eq!(spec.available.len(), count + 1, "{model}");
+            assert!(!spec.available.contains(&ReasoningSelection::Disabled));
+            assert_eq!(
+                spec.provider_default,
+                ReasoningSelection::Level { id: default.into() },
+                "{model}"
+            );
+        }
+    }
 
     #[test]
     fn unknown_models_are_auto_only() {

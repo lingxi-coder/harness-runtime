@@ -181,7 +181,7 @@ opentelemetry-otlp = { version = "=0.31.1", default-features = false, features =
 opentelemetry-prometheus = "=0.31.0"
 prometheus = "=0.14.0"
 tonic = { version = "=0.14.2", default-features = false, features = ["transport", "tls-ring", "codegen"] }
-lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "79898f2483337cd1588f4370055de3dbd04c9001", default-features = false }
+lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "148203dcb3ee3ddd1202c526de5e7488e4b256d2", default-features = false }
 # All mobile Linux crates share one published SDK commit.
 mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "5fbadf4a26a7f4e1212dd4508b7bfadf8e36fd7f" }
 mobile-linux-core = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "5fbadf4a26a7f4e1212dd4508b7bfadf8e36fd7f" }

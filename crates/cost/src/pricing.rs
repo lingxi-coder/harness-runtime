@@ -250,6 +250,9 @@ pub fn first_party_name_to_canonical(name: &str) -> String {
     if name.contains("claude-mythos-5-1") {
         return "claude-mythos-5-1".into();
     }
+    if name.contains("claude-opus-5-6") {
+        return "claude-opus-5-6".into();
+    }
     if name.contains("claude-opus-5-5") {
         return "claude-opus-5-5".into();
     }
@@ -279,6 +282,9 @@ pub fn first_party_name_to_canonical(name: &str) -> String {
     // `includes("sonnet-5") → "claude-sonnet-5"` precedes the sonnet-4-6 /
     // sonnet-4-5 catches; the substrings are mutually exclusive —
     // "claude-sonnet-4-5" does NOT contain "sonnet-5").
+    if name.contains("claude-sonnet-5-6") {
+        return "claude-sonnet-5-6".into();
+    }
     if name.contains("claude-sonnet-5-5") {
         return "claude-sonnet-5-5".into();
     }
@@ -416,6 +422,7 @@ impl PricingCatalog {
         // and $2.50 five-minute cache writes.
         c.insert_anthropic("claude-sonnet-5", 2_000, 10_000, 2_500, 200);
         // Claude Code 2.1.322 tier_2_10_cache_read_0_10.
+        c.insert_anthropic("claude-sonnet-5-6", 2_000, 10_000, 2_500, 100);
         c.insert_anthropic("claude-sonnet-5-5", 2_000, 10_000, 2_500, 100);
         // $3/$15 tier — prior Sonnet variants (COST_TIER_3_15).
         c.insert_anthropic("claude-sonnet-4-6", 3_000, 15_000, 3_750, 300);
@@ -437,6 +444,7 @@ impl PricingCatalog {
         c.insert_anthropic("claude-opus-4-8", 5_000, 25_000, 6_250, 500);
         // Opus 5 keeps the current $5/$25 Opus rate.
         c.insert_anthropic("claude-opus-5", 5_000, 25_000, 6_250, 500);
+        c.insert_anthropic("claude-opus-5-6", 4_000, 20_000, 5_000, 200);
         c.insert_anthropic("claude-opus-5-5", 4_000, 20_000, 5_000, 200);
         // $10/$50 — Fable 5.1 and invite-only Mythos 5.1. Cache reads are
         // $0.25/MTok; both keep the $12.50/MTok five-minute cache-write rate.
@@ -1503,6 +1511,7 @@ mod tests {
     #[test]
     fn canonicalize_new_models() {
         for (raw, expected) in [
+            ("claude-opus-5-6", "claude-opus-5-6"),
             ("claude-opus-5-5", "claude-opus-5-5"),
             ("claude-opus-5-5-20261001", "claude-opus-5-5"),
             ("us.anthropic.claude-sonnet-5-5-v1:0", "claude-sonnet-5-5"),
@@ -1541,7 +1550,9 @@ mod tests {
     fn native_322_model_tiers_include_both_cache_write_durations() {
         let catalog = PricingCatalog::builtin_reference();
         for (model, input, output, write_5m, write_1h, read) in [
+            ("claude-sonnet-5-6", 2_000, 10_000, 2_500, 4_000, 100),
             ("claude-sonnet-5-5", 2_000, 10_000, 2_500, 4_000, 100),
+            ("claude-opus-5-6", 4_000, 20_000, 5_000, 8_000, 200),
             ("claude-opus-5-5", 4_000, 20_000, 5_000, 8_000, 200),
         ] {
             let (pricing, resolution) = catalog

@@ -109,7 +109,7 @@ pub fn capabilities_for(model_id: &str) -> &'static [&'static str] {
             "total_tokens_reminder",
             "tool_loaded_text",
         ],
-        "claude-sonnet-5-5" => &[
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => &[
             "effort",
             "max_effort",
             "xhigh_effort",
@@ -184,7 +184,7 @@ pub fn capabilities_for(model_id: &str) -> &'static [&'static str] {
             "total_tokens_reminder",
             "tool_loaded_text",
         ],
-        "claude-opus-5-5" => &[
+        "claude-opus-5-6" | "claude-opus-5-5" => &[
             "effort",
             "max_effort",
             "xhigh_effort",
@@ -257,6 +257,7 @@ const KNOWN_MODEL_IDS: &[&str] = &[
     "claude-sonnet-4-0",
     "claude-sonnet-4-5",
     "claude-sonnet-4-6",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-mythos-5-1",
     "claude-3-5-haiku",
@@ -270,6 +271,7 @@ const KNOWN_MODEL_IDS: &[&str] = &[
     "claude-opus-4-6",
     "claude-opus-4-7",
     "claude-opus-4-8",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-mythos-5",
     "claude-fable-5",
@@ -291,6 +293,7 @@ const NATIVE_BAKED_MODEL_CATALOG_IDS: &[&str] = &[
     "claude-sonnet-4-5",
     "claude-sonnet-4-6",
     "claude-sonnet-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-opus-4-0",
     "claude-opus-4-1",
@@ -299,6 +302,7 @@ const NATIVE_BAKED_MODEL_CATALOG_IDS: &[&str] = &[
     "claude-opus-4-7",
     "claude-opus-4-8",
     "claude-opus-5",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-fable-5",
     "claude-fable-5-1",
@@ -1226,6 +1230,7 @@ mod tests {
     #[test]
     fn initialize_projection_and_request_gate_share_fast_capability() {
         for id in [
+            "claude-opus-5-6",
             "claude-opus-5-5",
             "claude-opus-4-8",
             "claude-opus-5",

@@ -37,7 +37,9 @@ pub(crate) fn capabilities(provider: Provider, model: &str) -> EffortCapabilitie
 fn baked_catalog_default(model: &str) -> &'static str {
     match betas::beta_canonical(model).as_str() {
         "claude-opus-4-7" => "xhigh",
-        "claude-opus-5-5" | "claude-sonnet-5-5" => "medium",
+        "claude-opus-5-6" | "claude-sonnet-5-6" | "claude-opus-5-5" | "claude-sonnet-5-5" => {
+            "medium"
+        }
         _ => "high",
     }
 }

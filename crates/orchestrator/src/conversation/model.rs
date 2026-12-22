@@ -4095,7 +4095,7 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
                     (validated, ThinkingConfig::Adaptive, None, None)
                 }
             },
-            "gemini" => match &validated {
+            "gemini" | "minimax" | "minimax-intl" => match &validated {
                 lingxi_core::host::ReasoningSelection::Automatic => {
                     (validated, ThinkingConfig::Automatic, None, None)
                 }
@@ -4144,7 +4144,17 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
                 }
             },
             "kimi" | "kimi-code" => {
-                if matches!(model_lc.as_str(), "kimi-k3" | "k3" | "k3-256k") {
+                if matches!(
+                    model_lc.as_str(),
+                    "kimi-k3.1-pro"
+                        | "kimi-k3.1-pro-highspeed"
+                        | "kimi-k3"
+                        | "k3.2-flash"
+                        | "k3.1-pro"
+                        | "k3.1-pro-highspeed"
+                        | "k3"
+                        | "k3-256k"
+                ) {
                     match &validated {
                         lingxi_core::host::ReasoningSelection::Automatic => {
                             (validated, ThinkingConfig::Automatic, None, None)

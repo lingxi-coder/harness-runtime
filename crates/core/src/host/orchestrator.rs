@@ -2095,7 +2095,14 @@ pub fn reasoning_control_spec_for_model(
                 available: levels,
                 selections_persistable: true,
                 budget_range: None,
-                provider_default: level("high"),
+                provider_default: if matches!(
+                    model.as_str(),
+                    "claude-sonnet-5-6" | "claude-opus-5-6"
+                ) {
+                    level("medium")
+                } else {
+                    level("high")
+                },
                 forced: false,
                 modifiable: true,
                 disabled_reason: None,
@@ -2283,8 +2290,41 @@ pub fn reasoning_control_spec_for_model(
                 auto_only_reasoning_spec()
             }
         }
+        "minimax" | "minimax-intl"
+            if matches!(
+                model.as_str(),
+                "minimax-m4" | "minimax-m4-highspeed" | "minimax-m3.1-flash"
+            ) =>
+        {
+            ReasoningControlSpec {
+                available: vec![
+                    ReasoningSelection::Automatic,
+                    level("low"),
+                    level("medium"),
+                    level("high"),
+                    level("xhigh"),
+                    level("max"),
+                ],
+                selections_persistable: true,
+                budget_range: None,
+                provider_default: level("max"),
+                forced: false,
+                modifiable: true,
+                disabled_reason: None,
+            }
+        }
         "kimi" | "kimi-code" => {
-            if matches!(model.as_str(), "kimi-k3" | "k3" | "k3-256k") {
+            if matches!(
+                model.as_str(),
+                "kimi-k3.1-pro"
+                    | "kimi-k3.1-pro-highspeed"
+                    | "kimi-k3"
+                    | "k3.2-flash"
+                    | "k3.1-pro"
+                    | "k3.1-pro-highspeed"
+                    | "k3"
+                    | "k3-256k"
+            ) {
                 ReasoningControlSpec {
                     available: vec![
                         ReasoningSelection::Automatic,
@@ -2294,7 +2334,11 @@ pub fn reasoning_control_spec_for_model(
                     ],
                     selections_persistable: true,
                     budget_range: None,
-                    provider_default: level("high"),
+                    provider_default: if model.starts_with("kimi-k3.1-") {
+                        level("max")
+                    } else {
+                        level("high")
+                    },
                     forced: false,
                     modifiable: true,
                     disabled_reason: None,
@@ -2399,7 +2443,11 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
     match provider_id {
         "anthropic" | "builtin" => matches!(
             request_model,
-            "claude-opus-5"
+            "claude-sonnet-5-6"
+                | "claude-opus-5-6"
+                | "claude-opus-5-5"
+                | "claude-haiku-5-5"
+                | "claude-opus-5"
                 | "claude-fable-5-2"
                 | "claude-fable-5-1"
                 | "claude-sonnet-5"
@@ -2432,15 +2480,25 @@ pub fn is_curated_model(provider_id: &str, request_model: &str) -> bool {
                 | "gpt-5.6-luna"
         ),
         "deepseek" => matches!(request_model, "deepseek-flash" | "deepseek-v4-pro"),
-        "kimi" => request_model == "kimi-k3",
-        "kimi-code" => request_model == "k3",
+        "kimi" => matches!(
+            request_model,
+            "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed" | "kimi-k3"
+        ),
+        "kimi-code" => matches!(
+            request_model,
+            "k3.2-flash" | "k3.1-pro" | "k3.1-pro-highspeed" | "k3" | "k3-256k"
+        ),
+        "minimax" => matches!(
+            request_model,
+            "MiniMax-M4" | "MiniMax-M4-Highspeed" | "MiniMax-M3.1-Flash" | "MiniMax-M3"
+        ),
         "gemini" => matches!(
             request_model,
             "gemini-helium"
                 | "gemini-4-neon"
                 | "gemini-4-hydrogen"
                 | "gemini-4-carbon"
-                | "gemini-4-argon"
+                | "gemini-3.8-flash"
                 | "gemini-3.7-flash"
                 | "gemini-3.6-flash"
                 | "gemini-3.5-flash"
@@ -2500,6 +2558,7 @@ pub fn provider_has_curated_list(provider_id: &str) -> bool {
             | "deepseek"
             | "kimi"
             | "kimi-code"
+            | "minimax"
             | "gemini"
             | "github-copilot"
             | "zai"
@@ -2524,6 +2583,7 @@ pub fn provider_fallback_order() -> &'static [&'static str] {
         "deepseek",
         "kimi",
         "kimi-code",
+        "minimax",
         "gemini",
         "github-copilot",
         "zai",
@@ -2541,13 +2601,14 @@ pub fn provider_fallback_order() -> &'static [&'static str] {
 #[must_use]
 pub fn provider_default_model(provider_id: &str) -> Option<&'static str> {
     Some(match provider_id {
-        "anthropic" | "builtin" => "claude-sonnet-5",
+        "anthropic" | "builtin" => "claude-sonnet-5-6",
         "openai" => "gpt-6.1-sol",
         "openai-chatgpt" => "gpt-6.1-sol",
         "deepseek" => "deepseek-flash",
-        "kimi" => "kimi-k3",
-        "kimi-code" => "k3",
-        "gemini" => "gemini-3.7-flash",
+        "kimi" => "kimi-k3.1-pro",
+        "kimi-code" => "k3.2-flash",
+        "gemini" => "gemini-helium",
+        "minimax" => "MiniMax-M4",
         "github-copilot" => "claude-opus-5",
         "zai" => "glm-5.3",
         "glm-coding" => "glm-5.3",

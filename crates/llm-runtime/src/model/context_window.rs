@@ -76,8 +76,10 @@ fn model_supports_1m(model: &str) -> bool {
         || matches!(
             canonical.as_str(),
             "claude-sonnet-5"
+                | "claude-sonnet-5-6"
                 | "claude-sonnet-5-5"
                 | "claude-haiku-5-5"
+                | "claude-opus-5-6"
                 | "claude-opus-5-5"
                 | "claude-opus-4-6"
                 | "claude-opus-4-7"
@@ -103,8 +105,10 @@ pub fn model_native_1m(model: &str) -> bool {
     matches!(
         canonical.as_str(),
         "claude-sonnet-5"
+            | "claude-sonnet-5-6"
             | "claude-sonnet-5-5"
             | "claude-haiku-5-5"
+            | "claude-opus-5-6"
             | "claude-opus-5-5"
             | "claude-opus-4-7"
             | "claude-opus-4-8"
@@ -136,8 +140,14 @@ pub fn canonical_name(model: &str) -> String {
         return "claude-mythos-5-1".to_string();
     }
     // Fixed 2.1.295 registry entries preserve the 5.5 minor version.
+    if name.contains("claude-opus-5-6") {
+        return "claude-opus-5-6".to_string();
+    }
     if name.contains("claude-opus-5-5") {
         return "claude-opus-5-5".to_string();
+    }
+    if name.contains("claude-sonnet-5-6") {
+        return "claude-sonnet-5-6".to_string();
     }
     if name.contains("claude-sonnet-5-5") {
         return "claude-sonnet-5-5".to_string();
@@ -305,8 +315,10 @@ fn model_max_output_tokens(model: &str) -> (u64, u64) {
     let (default_tokens, upper_limit) = if matches!(
         m.as_str(),
         "claude-opus-5"
+            | "claude-opus-5-6"
             | "claude-opus-5-5"
             | "claude-sonnet-5"
+            | "claude-sonnet-5-6"
             | "claude-sonnet-5-5"
             | "claude-haiku-5-5"
             | "claude-fable-5-2"
