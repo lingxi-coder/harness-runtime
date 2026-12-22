@@ -109,11 +109,11 @@ impl ForkCapableSkills for RegistryForkCapableSkills {
         cmd.filter(|cmd| {
             cmd.is_enabled
                 && reg.execution_allowed(cmd)
-                && ((human
-                    && explicit
-                    && cmd.disable_model_invocation
-                    && cmd.user_invocable != Some(false))
-                    || (reg.session_skill_allowed(cmd) && listing.allows(cmd)))
+                && if cmd.disable_model_invocation {
+                    human && explicit && cmd.user_invocable != Some(false)
+                } else {
+                    reg.session_skill_allowed(cmd) && listing.allows(cmd)
+                }
         })
         .and_then(|cmd| match &cmd.kind {
             command_api::SlashCommandKind::Markdown { frontmatter, .. }
