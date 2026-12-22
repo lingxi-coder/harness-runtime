@@ -21,7 +21,13 @@ impl ConversationOrchestrator {
         session: &str,
     ) -> Vec<ConversationMessage> {
         use compaction::invoked_skills as active;
-        let epoch = active::context_epoch(active::InvokedSkillScopeRef::new(Some(session), None));
+        let scope = active::InvokedSkillScopeRef::new(Some(session), None);
+        let epoch = active::context_epoch(scope);
+        let current: HashSet<_> = active::activation_metadata_for_scope(scope)
+            .into_iter()
+            .filter(|record| record.effective)
+            .filter_map(|record| record.skill_name.string_units(""))
+            .collect();
         let retired = retired_skill_sources(&history, epoch);
         let attachments = self
             .transcript
@@ -49,6 +55,25 @@ impl ConversationOrchestrator {
                     result.push(row);
                 }
                 continue;
+            }
+            // A replacement can carry both revocations and retained bodies.
+            // Keep the original revocation semantics even when no body remains.
+            if origin.number_at("/context_epoch") == Some(epoch as f64) {
+                let updates: Vec<_> = retired_members(origin)
+                    .map(|(source, name)| Retirement {
+                        source,
+                        active_replacement: name
+                            .string_units("")
+                            .is_some_and(|n| current.contains(&n)),
+                        name,
+                    })
+                    .collect();
+                if !updates.is_empty() {
+                    result.push(ConversationMessage::user_meta(
+                        *id,
+                        retirement_body(&updates),
+                    ));
+                }
             }
             let Some(bodies) = attachments.get(id) else {
                 continue;
@@ -139,18 +164,24 @@ fn retired_sources(history: &[SkillProjectionRow], epoch: u64) -> HashSet<(Messa
         .iter()
         .filter_map(|row| row.origin.as_ref())
         .filter(|origin| origin.number_at("/context_epoch") == Some(epoch as f64))
-        .flat_map(|origin| {
-            (0..origin.array_len("/retired_activations").unwrap_or_default())
-                .filter_map(|index| {
-                    let pointer = format!("/retired_activations/{index}");
-                    let id = origin.string_at(&format!("{pointer}/message_id"))?;
-                    let id = uuid::Uuid::parse_str(id).ok().map(MessageId::from_uuid)?;
-                    let name = origin.string_units(&format!("{pointer}/skill_name"))?;
-                    Some((id, name))
-                })
-                .collect::<Vec<_>>()
-        })
+        .flat_map(retired_members)
+        .filter_map(|(id, name)| Some((id, name.string_units("")?)))
         .collect()
+}
+
+fn retired_members(
+    origin: &Utf16JsonProjection,
+) -> impl Iterator<Item = (MessageId, Utf16JsonProjection)> + '_ {
+    (0..origin.array_len("/retired_activations").unwrap_or_default()).filter_map(move |index| {
+        let pointer = format!("/retired_activations/{index}");
+        let id = origin.string_at(&format!("{pointer}/message_id"))?;
+        let id = uuid::Uuid::parse_str(id).ok().map(MessageId::from_uuid)?;
+        let name = origin
+            .subprojection(&format!("{pointer}/skill_name"))
+            .ok()?;
+        name.string_at("")?;
+        Some((id, name))
+    })
 }
 
 fn skill_names(origin: &Utf16JsonProjection) -> Option<Vec<Vec<u16>>> {
@@ -624,6 +655,11 @@ mod tests {
         );
         assert!(model.contains(&quoted), "identical user evidence survives");
         assert!(model.iter().any(|row| row.id() == new_id));
+        let child = orch.fork_skill_history(model, &session_id);
+        assert!(child.contains(&quoted));
+        assert!(!child.iter().any(|row| row.id() == old_id));
+        assert!(child.iter().any(|row| matches!(row,
+            ConversationMessage::User { content, .. } if replacement_has_body(content, "most recent active invocation"))));
     }
 
     #[tokio::test]
