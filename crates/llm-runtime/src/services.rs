@@ -518,7 +518,7 @@ impl ProviderServices {
                     AudioCredential::Codex(_) => {
                         return Err(crate::LlmError::InvalidRequest {
                             message: "ChatGPT voice requires a managed account".into(),
-                        })
+                        });
                     }
                 }
             };
@@ -780,6 +780,16 @@ mod account_tests {
             !api.audio_account_binding_is_current("openai", "account.b", &scope("a"))
                 .await
         );
+        // Choosing an exact account must survive revalidation, even if the
+        // other account has the same provider, price and credentials type.
+        assert!(
+            api.audio_account_binding_is_current("account.a", "account.a", &scope("a"))
+                .await
+        );
+        assert!(
+            !api.audio_account_binding_is_current("account.a", "account.b", &scope("b"))
+                .await
+        );
         source.armed.store(true, Ordering::SeqCst);
         assert!(
             !api.audio_account_binding_is_current("openai", "account.a", &scope("a"))
@@ -885,12 +895,11 @@ mod account_tests {
             .main
             .request_model;
         let old_model = old.account_coordinator(&model, Some("openai-next"));
-        assert!(old_model
-            .ok()
-            .flatten()
-            .is_none_or(|coordinator| coordinator
+        assert!(old_model.ok().flatten().is_none_or(|coordinator| {
+            coordinator
                 .permits(&scope, "account.a", &actual_model)
-                .is_none()));
+                .is_none()
+        }));
         assert!(rebound
             .account_coordinator(&model, Some("openai-next"))
             .unwrap()

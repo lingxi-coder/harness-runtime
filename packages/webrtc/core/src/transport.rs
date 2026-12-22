@@ -176,20 +176,6 @@ impl Transport {
         .await
     }
 
-    pub async fn send_voice_event(&self, text: &str) -> Result<()> {
-        if self.closed || text.is_empty() || text.len() > 16384 {
-            return Err("invalid voice event");
-        }
-        let channel = self.channel.get().ok_or("voice channel is unavailable")?;
-        if channel.label().await.as_deref() != Ok("oai-events") {
-            return Err("wrong voice channel");
-        }
-        timeout(WAIT, channel.send_text(text))
-            .await
-            .map_err(|_| "voice bootstrap timed out")?
-            .map_err(|_| "voice bootstrap failed")
-    }
-
     async fn build_channel(
         runtime: Arc<dyn webrtc::runtime::Runtime>,
         config: crate::SessionConfig,

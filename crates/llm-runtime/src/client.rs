@@ -1646,6 +1646,8 @@ impl ModelRuntime {
             .get(&provider)
             .is_some_and(|policy| policy.allow_subscription_to_metered);
         let mut candidates = Vec::new();
+        let native = operation_model.starts_with("audio/NativeRealtime/");
+        let binding_check = operation_model == "audio/binding";
         for account in snapshot
             .accounts
             .iter()
@@ -1660,9 +1662,13 @@ impl ModelRuntime {
             }
             // A voice request must keep the exact selected execution binding. In
             // particular, never spend an API key when ChatGPT voice is unavailable.
-            let native = operation_model.starts_with("audio/NativeRealtime/");
             let codex = entry.auth == AuthStrategy::ChatGptOAuth;
-            if (native || (operation_model == "audio/binding" && codex))
+            let exact_binding = native
+                || (binding_check
+                    && (selected.is_some()
+                        || codex
+                        || original.auth == AuthStrategy::ChatGptOAuth));
+            if exact_binding
                 && (account.execution_binding_id != binding
                     || (selected.is_some() && name != profile)
                     || entry.auth != original.auth)
@@ -1675,7 +1681,7 @@ impl ModelRuntime {
                     | AuthStrategy::Bearer
                     | AuthStrategy::OAuthBearer
                     | AuthStrategy::GcpToken
-            ) || (codex && (native || operation_model == "audio/binding")))
+            ) || (codex && (native || binding_check)))
             {
                 continue;
             }
