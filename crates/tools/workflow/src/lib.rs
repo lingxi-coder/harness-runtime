@@ -968,6 +968,7 @@ impl WorkflowTool {
         ctx: &ToolUseContext,
         inline: bool,
         consume: bool,
+        requested: &[u16],
     ) -> Option<WorkflowPredicate> {
         use lingxi_core::types::ConversationMessage;
         let filter = self.session_workflow_filter.as_ref()?;
@@ -985,7 +986,9 @@ impl WorkflowTool {
                         .as_ref()
                         .filter(|o| o.string_at("/type") == Some("skill_activation"))
                     {
-                        if source.string_at("/invocation") == Some("explicit") {
+                        if source.string_at("/invocation") == Some("explicit")
+                            && source.string_units("/skill_name").as_deref() == Some(requested)
+                        {
                             let mut consumed = self
                                 .explicit_workflows
                                 .lock()
@@ -1887,7 +1890,10 @@ impl Tool for WorkflowTool {
             }
             let catalog_cwd = ctx.cwd.clone().unwrap_or_else(|| self.current_cwd());
             let mut catalog = self.refresh_workflow_catalog(&catalog_cwd);
-            if let Some(allowed) = self.workflow_policy(ctx, script.is_some(), false).await {
+            if let Some(allowed) = self
+                .workflow_policy(ctx, script.is_some(), false, wf_name_units)
+                .await
+            {
                 catalog.retain(|entry| allowed(entry));
             }
             if let Some(descriptor) = catalog
@@ -2024,7 +2030,7 @@ impl Tool for WorkflowTool {
                         )
                     })?;
                 if self
-                    .workflow_policy(&ctx, spec.script.is_some(), true)
+                    .workflow_policy(&ctx, spec.script.is_some(), true, &name_units)
                     .await
                     .is_some_and(|allows| !allows(&selected))
                 {

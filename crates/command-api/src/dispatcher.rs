@@ -95,9 +95,8 @@ fn native_skill_turn_projections(
     Ok((command_row, body_row))
 }
 
-/// Only a directory-format Skill has restoration semantics. Native prompt
-/// commands, including legacy Markdown and MCP prompts, carry ordinary task
-/// content even when they use the same two-row expansion envelope.
+/// Preserve source identity for directory skills and explicit workflow
+/// expansions. Legacy Markdown and MCP prompts remain ordinary task content.
 fn directory_skill_identity(
     command: &crate::model::SlashCommand,
 ) -> Option<lingxi_core::host::SlashSkillIdentity> {
@@ -108,7 +107,9 @@ fn directory_skill_identity(
         .skill_root
         .clone()
         .or_else(|| {
-            (command.loaded_from.as_deref() == Some("syncedSkills")).then(std::path::PathBuf::new)
+            (command.loaded_from.as_deref() == Some("syncedSkills")
+                || command.native_slash_kind == Some(crate::NativeSlashKind::Workflow))
+            .then(std::path::PathBuf::new)
         })
         .map(|path| lingxi_core::host::SlashSkillIdentity {
             name: command.name.clone(),
