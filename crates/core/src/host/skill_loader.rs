@@ -51,7 +51,7 @@ pub struct SkillLoad {
 #[async_trait]
 pub trait SkillLoader: Send + Sync {
     /// A loader scoped to one preload or transcript validation pass.
-    fn batch(&self) -> Option<std::sync::Arc<dyn SkillLoader>> {
+    fn batch(&self, _owner: Option<String>) -> Option<std::sync::Arc<dyn SkillLoader>> {
         None
     }
 

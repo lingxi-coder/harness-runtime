@@ -205,7 +205,7 @@ impl SkillDescriptor {
         let body = self
             .dynamic_body
             .as_ref()
-            .and_then(|b| b.activation_definition_digest())
+            .map(|b| b.activation_digest_for(&self.name))
             .unwrap_or_else(|| compaction::invoked_skills::definition_digest(&self.body));
         let policy = serde_json::json!([
             "fork-v2",
@@ -1849,17 +1849,7 @@ impl Tool for SkillTool {
             &skill_path,
             desc.dynamic_body.as_ref().map_or_else(
                 || compaction::invoked_skills::definition_digest(&desc.body),
-                |builder| {
-                    builder.activation_definition_digest().unwrap_or_else(|| {
-                        compaction::invoked_skills::definition_digest(
-                            &format!(
-                                "bundled-command:{}",
-                                desc.name.string_at("").unwrap_or_default()
-                            )
-                            .into(),
-                        )
-                    })
-                },
+                |builder| builder.activation_digest_for(&desc.name),
             ),
         );
         let new_messages = vec![skill_message];

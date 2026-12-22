@@ -64,6 +64,16 @@ pub trait BundledPromptFn: Send + Sync {
         None
     }
 
+    /// Stable fallback for built-ins without a captured template. Both
+    /// dispatch and restore must use the same identity for such commands.
+    fn activation_digest_for(&self, name: &Utf16JsonProjection) -> [u8; 32] {
+        self.activation_definition_digest().unwrap_or_else(|| {
+            lingxi_core::host::invoked_skills::definition_digest(
+                &format!("bundled-command:{}", name.string_at("").unwrap_or_default()).into(),
+            )
+        })
+    }
+
     /// Local source of a file-backed dynamic command, for stable catalog identity.
     fn source_path(&self) -> Option<&std::path::Path> {
         None
@@ -432,20 +442,8 @@ impl SlashCommand {
             | SlashCommandKind::Plugin {
                 prompt_template, ..
             } => Some(definition_digest(prompt_template)),
-            _ if self.loaded_from.as_deref() == Some("syncedSkills") => self
-                .account_instruction_text()
-                .map(|text| definition_digest(&text)),
             SlashCommandKind::Bundled { prompt_fn, .. } => {
-                let builder = prompt_fn.as_ref()?;
-                Some(builder.activation_definition_digest().unwrap_or_else(|| {
-                    definition_digest(
-                        &format!(
-                            "bundled-command:{}",
-                            self.name.string_at("").unwrap_or_default()
-                        )
-                        .into(),
-                    )
-                }))
+                Some(prompt_fn.as_ref()?.activation_digest_for(&self.name))
             }
             _ => None,
         }

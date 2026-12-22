@@ -733,9 +733,20 @@ mod tests {
             .unwrap();
         assert!(registry.read().await.resolve(&"notes".into()).is_some());
         write_skill(&home.join("skills"), "base", "edited");
+        #[cfg(unix)]
+        crate::markdown_loader::CHECKED_FILES.set(Some(Vec::new()));
         let two = Arc::new(handler(vec![first.clone(), second.clone()]));
         two.discover_nested(&mut cache, |reg| reg.register_builtin_handler(two.clone()))
             .await;
+        #[cfg(unix)]
+        {
+            let calls = crate::markdown_loader::CHECKED_FILES.take().unwrap();
+            assert!(!calls.is_empty());
+            assert!(
+                calls.iter().all(|path| path.starts_with(&second)),
+                "{calls:?}"
+            );
+        }
         {
             let reg = registry.read().await;
             assert!(reg.resolve(&"frontend:notes".into()).is_some());

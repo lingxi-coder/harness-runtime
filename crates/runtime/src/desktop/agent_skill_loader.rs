@@ -54,10 +54,15 @@ pub(super) fn replace_prompt_text(
     projection_from_units(output)
 }
 
+struct SkillBatch {
+    owner: Option<String>,
+    snapshot: tokio::sync::Mutex<Option<(std::sync::Weak<()>, super::skill_loader::BotNames)>>,
+}
+
 /// [`SkillLoader`] backed by the shared desktop [`CommandRegistry`].
 #[derive(Clone)]
 pub struct AgentSkillLoader {
-    batch_names: Option<Arc<tokio::sync::OnceCell<super::skill_loader::BotNames>>>,
+    batch: Option<Arc<SkillBatch>>,
     listing: super::skill_loader::BotListing,
     registry: Arc<RwLock<CommandRegistry>>,
     /// Per-session id substituted for `${LINGXI_SESSION_ID}` in the skill body
@@ -72,16 +77,25 @@ pub struct AgentSkillLoader {
 
 impl AgentSkillLoader {
     async fn candidates(&self) -> super::skill_loader::BotNames {
-        let read = || async {
-            if let Some(refresh) = &self.command_snapshot_provider {
-                refresh().await;
-            }
-            self.listing.current().await
+        let mut cache = match &self.batch {
+            Some(batch) => Some(batch.snapshot.lock().await),
+            None => None,
         };
-        match self.batch_names.as_ref() {
-            Some(batch) => batch.get_or_init(read).await.clone(),
-            None => read().await,
+        if let Some(Some((revision, names))) = cache.as_deref() {
+            if revision.ptr_eq(&self.registry.read().await.snapshot_revision()) {
+                return names.clone();
+            }
         }
+        if let Some(refresh) = &self.command_snapshot_provider {
+            refresh().await;
+        }
+        let Some(snapshot) = cache.as_deref_mut() else {
+            return self.listing.current().await;
+        };
+        let revision = self.registry.read().await.snapshot_revision();
+        let names = self.listing.current().await;
+        *snapshot = Some((revision, names.clone()));
+        names
     }
 
     /// Wrap the shared command-registry handle (the SAME `Arc` the slash
@@ -93,7 +107,7 @@ impl AgentSkillLoader {
             registry,
             session_id,
             listing: Default::default(),
-            batch_names: None,
+            batch: None,
             prompt_cwd: None,
             shell_expansion: None,
             command_snapshot_provider: None,
@@ -277,7 +291,10 @@ impl AgentSkillLoader {
             let shell_ctx = provider.build_for_workspace(
                 frontmatter.allowed_tools.as_deref().unwrap_or(&[]),
                 frontmatter.shell,
-                self.session_id.clone(),
+                self.batch
+                    .as_ref()
+                    .and_then(|b| b.owner.clone())
+                    .or_else(|| self.session_id.clone()),
                 Some(cancellation.clone()),
                 cwd_override.map(std::path::Path::to_path_buf),
             );
@@ -331,9 +348,12 @@ impl AgentSkillLoader {
 
 #[async_trait::async_trait]
 impl SkillLoader for AgentSkillLoader {
-    fn batch(&self) -> Option<Arc<dyn SkillLoader>> {
+    fn batch(&self, owner: Option<String>) -> Option<Arc<dyn SkillLoader>> {
         Some(Arc::new(Self {
-            batch_names: Some(Arc::new(tokio::sync::OnceCell::new())),
+            batch: Some(Arc::new(SkillBatch {
+                owner,
+                snapshot: Default::default(),
+            })),
             ..self.clone()
         }))
     }
@@ -474,6 +494,112 @@ mod tests {
                 prompt_template: Utf16JsonProjection::from(body),
             },
             ..SlashCommand::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_skill_preload_uses_child_directory_and_process_owner() {
+        use command_api::{FrontmatterShell, ShellExpansionCtx, ShellOut, ShellPermissionDecision};
+        struct Local(PathBuf);
+        impl command_api::ShellPermissionGate for Local {
+            fn check(
+                &self,
+                _: &Utf16JsonProjection,
+                _: Option<FrontmatterShell>,
+            ) -> ShellPermissionDecision {
+                ShellPermissionDecision::Allow
+            }
+        }
+        #[async_trait::async_trait]
+        impl command_api::ShellRunner for Local {
+            async fn run(
+                &self,
+                _: &Utf16JsonProjection,
+                _: Option<FrontmatterShell>,
+                _: CancellationToken,
+            ) -> Result<ShellOut, command_api::ShellRunError> {
+                Ok(ShellOut {
+                    stdout: std::fs::read_to_string(self.0.join("marker")).unwrap(),
+                    stderr: String::new(),
+                    interrupted: false,
+                })
+            }
+        }
+        #[async_trait::async_trait]
+        impl command_api::ShellExpansionProvider for Local {
+            async fn git_worktree_context(&self) -> command_api::GitWorktreeContext {
+                unreachable!()
+            }
+            fn build(&self, _: &[String], _: Option<FrontmatterShell>) -> ShellExpansionCtx {
+                panic!("missing workspace scope");
+            }
+            fn build_for_workspace(
+                &self,
+                _: &[String],
+                _: Option<FrontmatterShell>,
+                owner: Option<String>,
+                cancel: Option<CancellationToken>,
+                cwd: Option<PathBuf>,
+            ) -> ShellExpansionCtx {
+                assert_eq!(owner.as_deref(), Some("child"));
+                assert!(cancel.is_some());
+                let local = Arc::new(Local(cwd.unwrap_or_else(|| self.0.clone())));
+                ShellExpansionCtx {
+                    runner: local.clone(),
+                    permission_gate: local,
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(dir.path().join("marker"), "PARENT").unwrap();
+        std::fs::write(child.join("marker"), "CHILD").unwrap();
+        let mut reg = CommandRegistry::new();
+        reg.register_command(md("notes", "!`cat marker`"));
+        let batch = AgentSkillLoader::new(Arc::new(RwLock::new(reg)), Some("parent".into()))
+            .with_shell_expansion(Arc::new(Local(dir.path().into())))
+            .batch(Some("child".into()))
+            .unwrap();
+        let skill = batch
+            .resolve_and_load(
+                "notes",
+                "helper",
+                Some(&child),
+                None,
+                &[],
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&skill.content[0], ContentBlock::TextJsUtf16 { text, .. } if text.contains("CHILD") && !text.contains("PARENT"))
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_skill_batch_refreshes_once_per_registry_revision() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let registry = Arc::new(RwLock::new(CommandRegistry::new()));
+        let count = Arc::clone(&calls);
+        let loader = AgentSkillLoader::new(registry.clone(), None).with_command_snapshot_provider(
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {})
+            }),
+        );
+        let batch = loader.batch(Some("worker".into())).unwrap();
+        for expected in 1..=2 {
+            registry.write().await.register_command(md("notes", "body"));
+            for _ in 0..8 {
+                let result = batch
+                    .resolve_and_load("notes", "helper", None, None, &[], CancellationToken::new())
+                    .await;
+                assert!(result.unwrap().is_some());
+            }
+            assert_eq!(calls.load(Ordering::Relaxed), expected);
         }
     }
 

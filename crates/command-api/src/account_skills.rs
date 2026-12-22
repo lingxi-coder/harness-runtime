@@ -19,6 +19,12 @@ struct AccountSkill {
 
 struct Instructions(String);
 impl BundledPromptFn for Instructions {
+    fn activation_definition_digest(&self) -> Option<[u8; 32]> {
+        Some(lingxi_core::host::invoked_skills::definition_digest(
+            &self.0.clone().into(),
+        ))
+    }
+
     fn skip_shell_expansion(&self) -> bool {
         true
     }
@@ -138,6 +144,16 @@ mod tests {
             panic!("missing prompt")
         };
         assert!(prompt.skip_shell_expansion());
+        assert_eq!(
+            prompt.activation_definition_digest(),
+            command.activation_definition_digest()
+        );
+        assert_eq!(
+            command.activation_definition_digest(),
+            Some(lingxi_core::host::invoked_skills::definition_digest(
+                &prompt.build(&"".into())
+            ))
+        );
         assert!(frontmatter.model.is_none() && frontmatter.allowed_tools.is_none());
         assert_eq!(
             prompt.build(&"sample".into()).string_at(""),

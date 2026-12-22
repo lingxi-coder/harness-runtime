@@ -650,7 +650,9 @@ mod tests {
         let provider = Arc::new(LazySkillListingProvider::new(move || {
             let counter = counter.clone();
             async move {
-                counter.fetch_add(1, Ordering::Relaxed);
+                if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Err(SettingsError::Missing("temporary".into()));
+                }
                 Ok(SkillListingSnapshot {
                     entries: vec![],
                     budget_settings: Default::default(),
@@ -674,19 +676,23 @@ mod tests {
             scope,
             lingxi_core::types::MessageId::new(),
         );
+        assert!(live.reconcile_activations(session).await.is_err());
+        assert!(active::activation_metadata_for_scope(scope)
+            .iter()
+            .any(|s| s.effective));
         scope_preparation_snapshot(async {
             live.reconcile_activations(session).await.unwrap();
             let pending = search.start("query".to_owned(), true).await;
             assert!(pending.is_ready());
             assert!(pending.take().await.is_empty());
             preparation_snapshot(&live).await.unwrap();
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(calls.load(Ordering::Relaxed), 2);
         })
         .await;
         assert!(!active::activation_metadata_for_scope(scope)
             .iter()
             .any(|s| s.effective));
         preparation_snapshot(&live).await.unwrap();
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
 }

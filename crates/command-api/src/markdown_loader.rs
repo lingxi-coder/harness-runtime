@@ -721,6 +721,12 @@ fn deduplicate_by_inode(all_files: Vec<MarkdownCommandFile>) -> Vec<MarkdownComm
 /// `None` (dedup disabled), matching the TS Windows fail-open note.
 #[cfg(unix)]
 pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(test)]
+    CHECKED_FILES.with_borrow_mut(|checks| {
+        if let Some(calls) = checks {
+            calls.push(path.to_owned());
+        }
+    });
     let meta = std::fs::symlink_metadata(path).ok()?;
     let dev = meta.dev();
     let ino = meta.ino();
@@ -733,6 +739,11 @@ pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
 #[cfg(not(unix))]
 pub(crate) fn file_identity(_path: &Path) -> Option<(u64, u64)> {
     None
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    pub(crate) static CHECKED_FILES: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Recursively load every `*.md` file under `dir`, parsing frontmatter. A
