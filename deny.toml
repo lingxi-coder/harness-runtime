@@ -1,7 +1,7 @@
 # cargo-deny config (schema v2 / cargo-deny >= 0.19). Run by the CI `supply-chain`
 # job's `cargo deny check` step.
 #
-# TOOLCHAIN NOTE: use the workspace Rust 1.94 toolchain for metadata and
+# TOOLCHAIN NOTE: use the workspace Rust 1.95 toolchain for metadata and
 # builds. cargo-deny >= 0.19 is required for CVSS-4.0 advisories.
 #
 # Scope: supply-chain hygiene (licenses / advisories / duplicate versions /

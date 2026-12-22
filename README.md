@@ -8,7 +8,7 @@
 
 ## 快速开始
 
-仓库固定使用 Rust 1.94。首次检出时在同级目录获取 `llm-client`：
+仓库固定使用 Rust 1.95。首次检出时在同级目录获取 `llm-client`：
 
 ```sh
 git clone https://github.com/lingxi-coder/llm-client.git

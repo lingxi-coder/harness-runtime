@@ -968,7 +968,7 @@ impl crate::auto_mode_producers::ProjectUsageSource for FsProjectUsageSource {
         }
         // Newest first, then capped -- so a busy project's OLD transcripts are
         // what falls off, not its recent ones.
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|item| std::cmp::Reverse(item.0));
         found.truncate(TRANSCRIPT_FILE_LIMIT);
         Some(found.into_iter().map(|(_, f)| f).collect())
     }
@@ -1500,7 +1500,7 @@ impl crate::auto_mode_producers::AllProjectsSource for FsAllProjectsSource {
 
         // Newest first, so a cap drops the OLDEST transcripts rather than an
         // arbitrary slice.
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_by_key(|item| std::cmp::Reverse(item.0));
         candidates.truncate(ALL_PROJECTS_FILE_LIMIT);
         scan.selected = candidates.len();
 

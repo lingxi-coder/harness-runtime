@@ -219,7 +219,7 @@ def main():
         logdir = logs or directory
         fixture = prepare_fixture(directory)
         env = native_env(compiler, args.sanitizer)
-        command = ["cargo", "+1.94.0", "build", "--locked", "-vv", "--manifest-path",
+        command = ["cargo", "+1.95.0", "build", "--locked", "-vv", "--manifest-path",
                    str(fixture / "Cargo.toml"), "--target-dir", str(directory / "target"),
                    "--message-format=json"]
         build = run(command, env=env, cwd=fixture, log=logdir / "native-build.log")
@@ -282,7 +282,7 @@ def main():
                 raise RuntimeError(f"{algorithm} run did not exercise native PSA entropy failure")
             results.append({"algorithm": algorithm, "cert_a_sha256": digest(cert_a),
                             "cert_b_sha256": digest(cert_b), "log_sha256": digest(logdir / f"{algorithm}.log")})
-        manifest = {"sanitizer": args.sanitizer, "rust_toolchain": "1.94.0", "cc_version": CC_VERSION,
+        manifest = {"sanitizer": args.sanitizer, "rust_toolchain": "1.95.0", "cc_version": CC_VERSION,
                     "native_source_files": count, "native_archives": {name: digest(native / name) for name in
                     ("libmbedtls.a", "libmbedx509.a", "libmbedcrypto.a")},
                     "native_config_sha256": digest(include / "mbedtls/mbedtls_config.h"),

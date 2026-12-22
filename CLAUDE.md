@@ -8,7 +8,7 @@ A multi-platform Rust runtime extracted from LingXi (agent execution, model host
 
 ## Commands
 
-Rust 1.94 is pinned by `rust-toolchain.toml`. Always pass `--locked`.
+Rust 1.95 is pinned by `rust-toolchain.toml`. Always pass `--locked`.
 
 ```sh
 # ../llm-client (a sibling llm-client checkout) is required to build

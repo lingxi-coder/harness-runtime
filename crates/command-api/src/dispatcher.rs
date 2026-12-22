@@ -801,7 +801,7 @@ impl RegistrySlashDispatcher {
             .into_iter()
             .cloned()
             .collect();
-        commands.sort_by(|a, b| a.name.string_units("").cmp(&b.name.string_units("")));
+        commands.sort_by_key(|item| item.name.string_units(""));
         commands
     }
 
@@ -813,7 +813,7 @@ impl RegistrySlashDispatcher {
         self.refresh_command_snapshot().await;
         let registry = self.registry.read().await;
         let mut commands = registry.palette_commands();
-        commands.sort_by(|a, b| a.name.string_units("").cmp(&b.name.string_units("")));
+        commands.sort_by_key(|item| item.name.string_units(""));
         commands
     }
 

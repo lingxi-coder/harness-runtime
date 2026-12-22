@@ -684,7 +684,7 @@ async fn bucket_transcripts_by_mtime(project_dir: &Path) -> Vec<(PathBuf, System
             files.push((path, metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
         }
     }
-    files.sort_by(|left, right| right.1.cmp(&left.1));
+    files.sort_by_key(|item| std::cmp::Reverse(item.1));
     files
 }
 
@@ -841,7 +841,7 @@ async fn append_repository_project_dirs(
         .iter()
         .map(|root| (root, project_dir_name(root)))
         .collect();
-    roots.sort_by(|left, right| right.1.len().cmp(&left.1.len()));
+    roots.sort_by_key(|item| std::cmp::Reverse(item.1.len()));
     let Ok(mut entries) = tokio::fs::read_dir(projects_root).await else {
         return Ok(false);
     };
@@ -2692,7 +2692,7 @@ pub fn search_sessions_by_custom_title(
             }
         })
         .collect();
-    matched.sort_by(|a, b| b.modified.cmp(&a.modified));
+    matched.sort_by_key(|item| std::cmp::Reverse(item.modified));
     if let Some(limit) = limit {
         matched.truncate(limit);
     }

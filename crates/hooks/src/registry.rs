@@ -671,7 +671,7 @@ impl HookRegistry {
                 }
             }
         }
-        matched.sort_by(|a, b| b.priority.cmp(&a.priority));
+        matched.sort_by_key(|item| std::cmp::Reverse(item.priority));
         drop_http_for_session_events(matched, &et)
     }
 
@@ -725,7 +725,7 @@ impl HookRegistry {
             true
         };
         let mut matched: Vec<&HookDefinition> = bucket.iter().filter(keep).collect();
-        matched.sort_by(|a, b| b.priority.cmp(&a.priority));
+        matched.sort_by_key(|item| std::cmp::Reverse(item.priority));
         matched
     }
 
@@ -779,7 +779,7 @@ impl HookRegistry {
         for hooks in self.plugin.values() {
             matched.extend(hooks.iter().filter(keep));
         }
-        matched.sort_by(|a, b| b.priority.cmp(&a.priority));
+        matched.sort_by_key(|item| std::cmp::Reverse(item.priority));
         matched
     }
 

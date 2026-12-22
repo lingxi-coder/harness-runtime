@@ -298,12 +298,11 @@ pub fn render_table(
             .iter()
             .enumerate()
             .map(|(i, &min)| {
-                if total_overflow == 0 {
-                    min
-                } else {
-                    let extra = overflows[i] * extra_space / total_overflow;
-                    min + extra
-                }
+                // No column overflows its minimum: there is nothing to share out.
+                let extra = (overflows[i] * extra_space)
+                    .checked_div(total_overflow)
+                    .unwrap_or(0);
+                min + extra
             })
             .collect()
     } else {

@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/llm-client
-      - uses: dtolnay/rust-toolchain@1.94.0
+      - uses: dtolnay/rust-toolchain@1.95.0
       - name: Run criterion benches (memory_ranking)
         run: |
           if cargo bench --locked -p memory --bench memory_ranking -- --quick 2>&1; then

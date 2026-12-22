@@ -260,8 +260,7 @@ impl ModCommandCatalog for RegistryModCommandCatalog {
         }
         let registry = self.registry.read().await;
         let mut commands = registry.palette_commands();
-        commands
-            .sort_by(|left, right| left.name.string_units("").cmp(&right.name.string_units("")));
+        commands.sort_by_key(|item| item.name.string_units(""));
         let entries = commands
             .into_iter()
             .map(|command| {

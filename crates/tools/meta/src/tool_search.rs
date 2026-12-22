@@ -628,7 +628,7 @@ fn search_tools_with_keywords_source(
         })
         .filter(|(_, score)| *score > 0)
         .collect();
-    scored.sort_by(|left, right| right.1.cmp(&left.1));
+    scored.sort_by_key(|item| std::cmp::Reverse(item.1));
     scored
         .into_iter()
         .take(max_results)

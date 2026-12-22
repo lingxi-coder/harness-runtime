@@ -4808,7 +4808,7 @@ fn list_resumable_session_ids(
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         found.push((mtime, stem.to_string()));
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|item| std::cmp::Reverse(item.0));
     found.into_iter().map(|(_, id)| (id.clone(), id)).collect()
 }
 

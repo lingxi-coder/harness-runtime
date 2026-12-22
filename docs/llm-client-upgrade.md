@@ -131,7 +131,7 @@ runtime 将 SDK 的 HTTP/Responses 空闲读取期限设为 `None`，由宿主�
 回归覆盖宿主协议投影、账户隔离、流式上传、原生内容重放和防重复发送。
 本次不使用真实提供方凭据；编译和模拟传输测试不等于真实账户或设备验收。
 
-在 macOS / Rust 1.94 使用以下命令验证：
+在 macOS / Rust 1.95 使用以下命令验证：
 
 ```sh
 CARGO_INCREMENTAL=0 cargo check --offline --locked -p harness-runtime --all-features

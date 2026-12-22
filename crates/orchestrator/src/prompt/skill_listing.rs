@@ -789,7 +789,7 @@ pub fn native_skill_listing_diagnostics(
             (description_length as f64 > max_desc_chars).then_some((index, description_length))
         })
         .collect::<Vec<_>>();
-    capped.sort_by(|left, right| right.1.cmp(&left.1));
+    capped.sort_by_key(|item| std::cmp::Reverse(item.1));
     let capped_skills = capped
         .into_iter()
         .map(|(index, _)| entries[index].name.clone())

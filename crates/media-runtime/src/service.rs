@@ -2591,8 +2591,7 @@ impl UnifiedMediaService {
                 }
             }
         }
-        statuses
-            .sort_by(|a, b| resource_sort_key(&a.resource).cmp(&resource_sort_key(&b.resource)));
+        statuses.sort_by_key(|item| resource_sort_key(&item.resource));
         Ok(MediaResult::Status {
             resources: statuses,
         })

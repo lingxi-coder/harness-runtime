@@ -374,7 +374,7 @@ pub async fn list_restorable(subagents_dir: &Path) -> Vec<ParkedAgentRow> {
         }
         out.push(row);
     }
-    out.sort_by(|a, b| a.agent_id.to_string().cmp(&b.agent_id.to_string()));
+    out.sort_by_key(|item| item.agent_id.to_string());
     out
 }
 

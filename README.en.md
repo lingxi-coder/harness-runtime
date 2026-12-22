@@ -8,7 +8,7 @@ The main Cargo package is `harness-runtime` in [`crates/runtime`](crates/runtime
 
 ## Quick start
 
-The repository pins Rust 1.94. Clone `llm-client` next to it on the first checkout:
+The repository pins Rust 1.95. Clone `llm-client` next to it on the first checkout:
 
 ```sh
 git clone https://github.com/lingxi-coder/llm-client.git
