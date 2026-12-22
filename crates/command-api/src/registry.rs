@@ -330,11 +330,12 @@ impl CommandRegistry {
             cmd.native_type = Some(NativeCommandType::Prompt);
         }
         if cmd.loaded_from.as_deref() == Some("commands_DEPRECATED") {
-            if let Some(prior) = self
-                .commands
-                .get(&name_units)
-                .filter(|prior| prior.source == CommandSource::Bundled)
-            {
+            if let Some(prior) = self.commands.get(&name_units).filter(|prior| {
+                matches!(
+                    prior.source,
+                    CommandSource::Builtin | CommandSource::Bundled
+                )
+            }) {
                 // Capability-backed host prompts are installed AFTER disk commands at boot.
                 if self.bundled_capability_gates.contains_key(&name_units) {
                     return;
@@ -1108,6 +1109,11 @@ impl CommandRegistry {
     pub fn set_session_skill_allowlist(&mut self, names: Option<Vec<String>>) {
         self.invalidate_snapshot();
         self.session_skill_allowlist = names;
+    }
+
+    #[cfg(feature = "builtin-handlers")]
+    pub(crate) fn has_session_skill_filter(&self) -> bool {
+        self.session_skill_filter.is_some()
     }
 
     /// Additional host policy evaluated against the current resolved command,

@@ -12,6 +12,123 @@ use lingxi_core::types::{utf16_json::Utf16JsonProjection, ConversationMessage, M
 use super::ConversationOrchestrator;
 use crate::OrchestratorError;
 
+impl ConversationOrchestrator {
+    /// Fork transcripts cannot consult the parent's attachment table after a
+    /// restart. Give each compacted member its own revocable identity now.
+    pub(crate) fn fork_skill_history(
+        &self,
+        history: Vec<ConversationMessage>,
+        session: &str,
+    ) -> Vec<ConversationMessage> {
+        use compaction::invoked_skills as active;
+        let scope = active::InvokedSkillScopeRef::new(Some(session), None);
+        let epoch = active::context_epoch(scope);
+        let current: HashSet<_> = active::activation_metadata_for_scope(scope)
+            .into_iter()
+            .filter(|record| record.effective)
+            .filter_map(|record| record.skill_name.string_units(""))
+            .collect();
+        let retired = retired_skill_sources(&history, epoch);
+        let attachments = self
+            .transcript
+            .post_compact_skill_attachments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut result = Vec::with_capacity(history.len());
+        for row in history {
+            let ConversationMessage::User {
+                id,
+                origin: Some(origin),
+                ..
+            } = &row
+            else {
+                result.push(row);
+                continue;
+            };
+            if origin.string_at("/type") != Some("skill_activation")
+                || origin.subprojection("/skills").is_err()
+            {
+                if !origin
+                    .string_units("/skill_name")
+                    .is_some_and(|name| retired.contains(&(*id, name)))
+                {
+                    result.push(row);
+                }
+                continue;
+            }
+            // A replacement can carry both revocations and retained bodies.
+            // Keep the original revocation semantics even when no body remains.
+            if origin.number_at("/context_epoch") == Some(epoch as f64) {
+                let updates: Vec<_> = retired_members(origin)
+                    .map(|(source, name)| Retirement {
+                        source,
+                        active_replacement: name
+                            .string_units("")
+                            .is_some_and(|n| current.contains(&n)),
+                        name,
+                    })
+                    .collect();
+                if !updates.is_empty() {
+                    result.push(ConversationMessage::user_meta(
+                        *id,
+                        retirement_body(&updates),
+                    ));
+                }
+            }
+            let Some(bodies) = attachments.get(id) else {
+                continue;
+            };
+            for (index, content) in bodies.iter().enumerate() {
+                let Ok(source) = origin.subprojection(&format!("/skills/{index}")) else {
+                    continue;
+                };
+                let Ok(name) = source.subprojection("/name") else {
+                    continue;
+                };
+                let Some(path) = source.string_at("/path") else {
+                    continue;
+                };
+                if name
+                    .string_units("")
+                    .is_none_or(|units| retired.contains(&(*id, units)))
+                {
+                    continue;
+                }
+                let digest = source
+                    .string_at("/definition_sha256")
+                    .and_then(active::parse_definition_digest);
+                let mut identity = active::skill_activation_origin_with_digest(
+                    epoch,
+                    &name,
+                    std::path::Path::new(path),
+                    digest,
+                );
+                if source.string_at("/invocation") == Some("explicit") {
+                    identity
+                        .set_field("invocation", "explicit".into())
+                        .expect("skill origin");
+                }
+                let skill = compaction::RestoredSkill {
+                    name,
+                    path: path.into(),
+                    content: content.clone(),
+                };
+                if let Some(text) = compaction::render_invoked_skills_attachment(&[skill]) {
+                    result.push(
+                        ConversationMessage::user_meta_js_utf16(
+                            MessageId::new(),
+                            text.string_at("").unwrap().to_owned(),
+                            text.string_units("").unwrap(),
+                        )
+                        .with_origin(identity),
+                    );
+                }
+            }
+        }
+        result
+    }
+}
+
 struct SkillProjectionRow {
     id: MessageId,
     origin: Option<Utf16JsonProjection>,
@@ -47,18 +164,24 @@ fn retired_sources(history: &[SkillProjectionRow], epoch: u64) -> HashSet<(Messa
         .iter()
         .filter_map(|row| row.origin.as_ref())
         .filter(|origin| origin.number_at("/context_epoch") == Some(epoch as f64))
-        .flat_map(|origin| {
-            (0..origin.array_len("/retired_activations").unwrap_or_default())
-                .filter_map(|index| {
-                    let pointer = format!("/retired_activations/{index}");
-                    let id = origin.string_at(&format!("{pointer}/message_id"))?;
-                    let id = uuid::Uuid::parse_str(id).ok().map(MessageId::from_uuid)?;
-                    let name = origin.string_units(&format!("{pointer}/skill_name"))?;
-                    Some((id, name))
-                })
-                .collect::<Vec<_>>()
-        })
+        .flat_map(retired_members)
+        .filter_map(|(id, name)| Some((id, name.string_units("")?)))
         .collect()
+}
+
+fn retired_members(
+    origin: &Utf16JsonProjection,
+) -> impl Iterator<Item = (MessageId, Utf16JsonProjection)> + '_ {
+    (0..origin.array_len("/retired_activations").unwrap_or_default()).filter_map(move |index| {
+        let pointer = format!("/retired_activations/{index}");
+        let id = origin.string_at(&format!("{pointer}/message_id"))?;
+        let id = uuid::Uuid::parse_str(id).ok().map(MessageId::from_uuid)?;
+        let name = origin
+            .subprojection(&format!("{pointer}/skill_name"))
+            .ok()?;
+        name.string_at("")?;
+        Some((id, name))
+    })
 }
 
 fn skill_names(origin: &Utf16JsonProjection) -> Option<Vec<Vec<u16>>> {
@@ -532,6 +655,11 @@ mod tests {
         );
         assert!(model.contains(&quoted), "identical user evidence survives");
         assert!(model.iter().any(|row| row.id() == new_id));
+        let child = orch.fork_skill_history(model, &session_id);
+        assert!(child.contains(&quoted));
+        assert!(!child.iter().any(|row| row.id() == old_id));
+        assert!(child.iter().any(|row| matches!(row,
+            ConversationMessage::User { content, .. } if replacement_has_body(content, "most recent active invocation"))));
     }
 
     #[tokio::test]

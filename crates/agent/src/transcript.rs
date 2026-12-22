@@ -1954,6 +1954,19 @@ impl AgentTranscriptWriter {
         Ok(entry)
     }
 
+    pub(crate) async fn record_skill_revocations(
+        &self,
+        ids: &[lingxi_core::types::MessageId],
+    ) -> Result<(), lingxi_core::host::FsError> {
+        self.append_projection(
+            Utf16JsonProjection::from_serde_value(&serde_json::json!({
+                "type": "agent_skill_revoked", "ids": ids
+            }))
+            .expect("message ids serialize"),
+        )
+        .await
+    }
+
     /// Persist explicit historical thinking ranges before the provider retry.
     pub async fn record_thinking_recovery(
         &self,

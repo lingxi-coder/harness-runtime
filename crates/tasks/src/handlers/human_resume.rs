@@ -72,6 +72,11 @@ impl LocalAgentHandler {
                     TaskError::Internal(format!("agent transcript is incomplete: {error}"))
                 })?;
             let value = decoded.value;
+            if lingxi_core::host::invoked_skills::replay_agent_revocations(&mut history, &value)
+                .map_err(TaskError::Internal)?
+            {
+                continue;
+            }
             if let Some(attachment) = value.get("attachment").filter(|attachment| {
                 attachment.get("type").and_then(serde_json::Value::as_str)
                     == Some("subagent_handback")

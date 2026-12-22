@@ -4940,6 +4940,9 @@ pub async fn build_with_credential_stack(
         );
         (executor, host)
     });
+    let session_workflows = Arc::new(std::sync::OnceLock::<
+        std::sync::Weak<tool_workflow::WorkflowTool>,
+    >::new());
     let local_workflow_handler = tasks::handlers::LocalWorkflowHandler::new(
         subagent_spawner.clone(),
         local_workflow_invoker.clone() as Arc<dyn lingxi_core::host::tool_invoker::ToolInvoker>,
@@ -4957,6 +4960,15 @@ pub async fn build_with_credential_stack(
         as Arc<dyn tasks::handlers::local_workflow::WorkflowProgressSink>)
     // Nested workflow names resolve against the same plugin registry.
     .with_plugin_workflows(plugin_workflow_registry.clone());
+    let local_workflow_handler = if cfg.session_skill_search {
+        let workflows = session_workflows.clone();
+        local_workflow_handler.with_session_resolver(Arc::new(move |name| {
+            let tool = workflows.get().and_then(std::sync::Weak::upgrade);
+            Box::pin(async move { tool?.nested_script(&name).await })
+        }))
+    } else {
+        local_workflow_handler
+    };
     let local_workflow_handler =
         local_workflow_handler.with_output_scopes(workflow_output_scopes.clone());
     task_registry_inner.register_handler(
@@ -6112,24 +6124,38 @@ pub async fn build_with_credential_stack(
         }
         if cfg.session_skill_search {
             let commands = Arc::downgrade(&shared_command_registry);
-            workflow_tool_builder =
-                workflow_tool_builder.with_session_workflow_filter(Arc::new(move |entry| {
-                    let Some(registry) = commands.upgrade() else {
-                        return false;
-                    };
-                    let Ok(reg) = registry.try_read() else {
-                        return false;
-                    };
-                    let command = crate::workflow_slash::workflow_slash_command(entry);
-                    reg.session_skill_allowed(&command)
-                        && reg.resolve(&entry.name).is_some_and(|live| {
-                            live.native_slash_kind == Some(command_api::NativeSlashKind::Workflow)
-                                && live.source == command.source
-                                && reg.session_skill_allowed(live)
-                        })
-                }));
+            let listing = skill_loader.bot_listing.clone();
+            workflow_tool_builder = workflow_tool_builder.with_session_workflow_filter(Arc::new(move |activation| {
+                let listing = listing.clone();
+                let commands = commands.clone();
+                Box::pin(async move {
+                    let names = listing.current().await;
+                    let allowed: tool_workflow::WorkflowPredicate = Arc::new(move |entry| {
+                        let Some(registry) = commands.upgrade() else { return false };
+                        let Ok(reg) = registry.try_read() else { return false };
+                        let command = crate::workflow_slash::workflow_slash_command(entry);
+                        let Some(live) = reg.resolve(&entry.name) else { return false };
+                        if live.native_slash_kind != Some(command_api::NativeSlashKind::Workflow)
+                            || live.source != command.source || live.plugin_name != command.plugin_name
+                            || !live.is_enabled || !reg.execution_allowed(live)
+                            || live.activation_definition_digest() != command.activation_definition_digest() {
+                            return false;
+                        }
+                        let manual = activation.as_ref().is_some_and(|origin| {
+                            origin.string_units("/skill_name") == entry.name.string_units("")
+                                && live.user_invocable != Some(false)
+                                && origin.string_at("/skill_definition_sha256")
+                                    .and_then(lingxi_core::host::invoked_skills::parse_definition_digest)
+                                    .is_some_and(|digest| Some(digest) == command.activation_definition_digest())
+                        });
+                        manual || (reg.session_skill_allowed(&command) && reg.session_skill_allowed(live) && names.allows(live))
+                    });
+                    allowed
+                })
+            }));
         }
         workflow_tool = Arc::new(workflow_tool_builder);
+        let _ = session_workflows.set(Arc::downgrade(&workflow_tool));
         *workflow_tool_slot.write().await = Some(workflow_tool.clone());
         repo_root_reloader
             .set_reload_finalizer(workflow_command_snapshot.prepare_reload(workflow_tool.clone()));
@@ -7451,6 +7477,7 @@ pub async fn build_with_credential_stack(
     // API-key writer over the host secure prompt (tui-supplied; headless no-op).
     // M8: also wire the ChatGPT OAuth seam (`/connect chatgpt`).
     let mut reg = desktop_command_registry(
+        cfg.session_skill_search,
         native_defaults,
         handle.clone(),
         &cfg.cwd,

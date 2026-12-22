@@ -949,6 +949,7 @@ pub struct LocalWorkflowHandler {
     /// saved-workflow directories have already missed (see
     /// [`resolve_nested_script`]).
     plugin_workflows: Option<Arc<workflow::PluginWorkflowRegistry>>,
+    session_resolver: Option<SessionWorkflowResolver>,
 }
 
 impl LocalWorkflowHandler {
@@ -980,6 +981,7 @@ impl LocalWorkflowHandler {
             output_scopes: None,
             turn_baseline_cell: None,
             plugin_workflows: None,
+            session_resolver: None,
         }
     }
 
@@ -987,6 +989,11 @@ impl LocalWorkflowHandler {
     /// to `plugin::PluginManager::with_plugin_workflows` and
     /// `tool_workflow::WorkflowTool::with_plugin_workflows`).
     #[must_use]
+    pub fn with_session_resolver(mut self, resolver: SessionWorkflowResolver) -> Self {
+        self.session_resolver = Some(resolver);
+        self
+    }
+
     pub fn with_plugin_workflows(
         mut self,
         registry: Arc<workflow::PluginWorkflowRegistry>,
@@ -2522,6 +2529,9 @@ mod captured_output_tests {
     }
 }
 
+pub type SessionWorkflowResolver =
+    Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+
 /// Nesting config for a workflow run: whether top-level `workflow()` is allowed
 /// (a nested run sets `false`, enforcing claude-code's one-level limit), the
 /// `args` global (JSON string), and a filesystem to resolve a nested
@@ -2539,6 +2549,7 @@ pub struct NestedConfig {
     /// `None` ⇒ only built-in/project/user workflows resolve, exactly
     /// today's behavior.
     pub plugin_workflows: Option<Arc<workflow::PluginWorkflowRegistry>>,
+    pub session_resolver: Option<SessionWorkflowResolver>,
     /// Session that owns this workflow run, kept even if the active
     /// router/model changes while a background workflow is still running.
     pub session_uuid: Option<String>,
@@ -2916,6 +2927,7 @@ async fn run_workflow_script_with_live_updates_recorded(
         args: nested_args,
         fs: nested_fs,
         plugin_workflows: nested_plugin_workflows,
+        session_resolver,
         session_uuid: workflow_session_uuid,
     } = nested;
     use std::sync::atomic::Ordering;
@@ -3159,6 +3171,7 @@ async fn run_workflow_script_with_live_updates_recorded(
                     let output_accounting_failed = output_accounting_failed.clone();
                     let nested_fs = nested_fs.clone();
                     let nested_plugin_workflows = nested_plugin_workflows.clone();
+                    let session_resolver = session_resolver.clone();
                     let budget_total = token_budget_total;
                     let baseline = turn_start_baseline;
                     let bus_call = bus.clone();
@@ -3250,6 +3263,12 @@ async fn run_workflow_script_with_live_updates_recorded(
                             phase_title,
                         ) = match plan {
                             Plan::Resolve(spec) => {
+                                if let (Some(resolve), Some(name)) = (session_resolver.as_ref(), spec.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())) {
+                                    return match resolve(name.to_owned()).await {
+                                        Some(script) => workflow::prepare_script_body(&script),
+                                        None => "throw new Error('Workflow unavailable in this session')".into(),
+                                    };
+                                }
                                 return match resolve_nested_script(
                                     &spec,
                                     nested_fs.as_ref(),
@@ -3777,6 +3796,7 @@ impl Task for LocalWorkflowHandler {
         let output_manager = self.output_manager.clone();
         let fs = ctx.fs.clone();
         let plugin_workflows = self.plugin_workflows.clone();
+        let session_resolver = self.session_resolver.clone();
         let runtime = ctx.runtime.clone();
         let token_budget_total = self.token_budget_total;
         // The shared `budget.spent()` pool (main loop + all workflows), published
@@ -4067,6 +4087,7 @@ impl Task for LocalWorkflowHandler {
                         args: workflow_args,
                         fs: Some(fs.clone()),
                         plugin_workflows: plugin_workflows.clone(),
+                        session_resolver: session_resolver.clone(),
                         session_uuid: session_uuid.clone(),
                     },
                     worker_cancel,

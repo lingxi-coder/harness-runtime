@@ -326,10 +326,11 @@ impl ReloadSkillsHandler {
         // If another reload published while scanning, re-read against its roots.
         use crate::{builtins::custom_commands, markdown_loader as disk};
         let before = loop {
-            let (revision, live) = {
+            let (revision, owned, live) = {
                 let reg = registry.read().await;
                 (
                     reg.snapshot_revision(),
+                    reg.has_session_skill_filter(),
                     dispatched.and_then(|args| reg.get_handler(&args.name)),
                 )
             };
@@ -385,14 +386,15 @@ impl ReloadSkillsHandler {
                         )
                         .await;
                     }
-                    skills = disk::load_skill_markdown_files_with_roots(
-                        &roots.cwd,
-                        &roots.lingxi_home,
-                        roots.managed_dir.as_deref(),
-                        &roots.home,
-                        &roots.additional_skill_dirs,
-                    )
-                    .await;
+                    skills = disk::SkillDiskBatch::new(owned)
+                        .files(
+                            &roots.cwd,
+                            &roots.lingxi_home,
+                            roots.managed_dir.as_deref(),
+                            &roots.home,
+                            &roots.additional_skill_dirs,
+                        )
+                        .await;
                 }
             }
             if cache.is_some() && identities.is_none() {

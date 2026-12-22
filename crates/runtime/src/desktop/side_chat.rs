@@ -168,7 +168,7 @@ impl SideChatFactory for DesktopSideChatFactory {
                             let revision = parent.read().await.snapshot_revision();
                             let inherited =
                                 child.read().await.mirrors_parent(&*parent.read().await);
-                            let start = if inherited { state.roots.len() } else { 0 };
+                            let start = if inherited { state.published } else { 0 };
                             let changed = if let Some(root) = &cwd {
                                 state
                                     .update(
@@ -194,19 +194,21 @@ impl SideChatFactory for DesktopSideChatFactory {
                                 )
                                 .await;
                             let extra = if inherited {
-                                let mut rows = std::mem::take(&mut state.side_files);
+                                let mut rows = state.side_files.clone();
                                 rows.extend(added);
                                 command_api::markdown_loader::deduplicate_skill_files_by_inode(rows)
                             } else {
                                 added
                             };
-                            state.side_files = extra.clone();
                             let mut target = child.write().await;
+                            let source = parent.read().await;
+                            state.side_files = extra.clone();
                             target.refresh_side_chat_with_skills(
-                                &*parent.read().await,
+                                &*source,
                                 cwd.as_deref().unwrap_or(std::path::Path::new("")),
                                 extra,
                             );
+                            state.published = state.roots.len();
                         } else {
                             *child.write().await = CommandRegistry::new();
                         }

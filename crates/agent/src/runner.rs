@@ -4456,10 +4456,29 @@ async fn run_subagent_loop(
     // turn-sets (matching the TS teammate's accumulated transcript). `max_turns`
     // is per-turn-set: the `_turn` counter re-zeroes each outer iteration, so
     // every injected message gets a fresh budget.
-    let mut revalidate_skills = ctx.resumed_history.is_some();
+    let mut revalidate_skills =
+        ctx.resumed_history.is_some() || ctx.fork_context_messages.is_some();
     loop {
         if revalidate_skills {
-            refresh_agent_skills(history, ctx.skill_loader.as_deref()).await;
+            let revoked = refresh_agent_skills(history, ctx.skill_loader.as_deref()).await;
+            if let Some(writer) = transcript.as_ref().filter(|_| !revoked.is_empty()) {
+                if writer.record_skill_revocations(&revoked).await.is_err() {
+                    emit_failed(
+                        &ctx,
+                        &out_tx,
+                        transcript.as_ref(),
+                        history,
+                        &mut transcript_written,
+                        agent_id,
+                        "Could not persist agent skill revocation".into(),
+                        cumulative_usage.clone(),
+                        &last_usage,
+                        live_hook_model_selection,
+                    )
+                    .await;
+                    return;
+                }
+            }
         }
         revalidate_skills = true;
         if let Some(handback) = &ctx.handback {
@@ -8213,8 +8232,9 @@ fn normalize_saved_skill_results(history: &mut [ConversationMessage]) {
 async fn refresh_agent_skills(
     history: &mut [lingxi_core::types::ConversationMessage],
     loader: Option<&dyn lingxi_core::host::skill_loader::SkillLoader>,
-) {
+) -> Vec<lingxi_core::types::MessageId> {
     use lingxi_core::types::{ContentBlock, ConversationMessage};
+    let mut revoked = Vec::new();
     let batch = loader.and_then(|loader| loader.batch(None));
     let loader = batch.as_deref().or(loader);
     for row in history {
@@ -8236,9 +8256,9 @@ async fn refresh_agent_skills(
                     if text.starts_with("<command-message>") && text.ends_with("</command-name>\n<skill-format>true</skill-format>"));
         let preload = *is_meta && kind == Some("agent_skill_preload");
         let invoked = kind == Some("skill_activation")
-            && origin
-                .as_ref()
-                .is_some_and(|o| o.string_at("/skill_path").is_some());
+            && origin.as_ref().is_some_and(|o| {
+                o.string_at("/skill_path").is_some() || o.subprojection("/skills").is_ok()
+            });
         if !legacy && !preload && !invoked {
             continue;
         }
@@ -8247,16 +8267,9 @@ async fn refresh_agent_skills(
             None => false,
         };
         if !valid {
-            *content = vec![ContentBlock::Text {
-                text: if invoked {
-                    "The previously invoked skill is no longer available."
-                } else {
-                    "The previously preloaded skill is no longer available."
-                }
-                .into(),
-                citations: None,
-            }];
-            *origin = None;
+            revoked.push(row.id());
+            lingxi_core::host::invoked_skills::retire_agent_skill(row);
         }
     }
+    revoked
 }

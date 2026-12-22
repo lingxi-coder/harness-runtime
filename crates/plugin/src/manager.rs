@@ -104,6 +104,12 @@ fn namespace_command_name(prefix: &str, name: &Utf16JsonProjection) -> Utf16Json
         name.string_units("")
             .expect("command name is a root string"),
     );
+    if units.len() > 128 {
+        return command_api::markdown_loader::bounded_command_name(String::from_utf16_lossy(
+            &units,
+        ))
+        .into();
+    }
     Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
         .expect("namespaced command name is a root string")
 }
@@ -1582,6 +1588,12 @@ impl PluginManager {
                     file.frontmatter_name.as_ref(),
                 );
                 cmds.push(command_api::SlashCommand {
+                    unqualified_name: base
+                        .name
+                        .string_at("")
+                        .map(|name| format!("{}:{name}", manifest.name))
+                        .filter(|s| s.encode_utf16().count() > 128)
+                        .map(Into::into),
                     name: namespaced_name,
                     source: command_api::CommandSource::Plugin,
                     kind: command_api::SlashCommandKind::Plugin {
@@ -1651,7 +1663,8 @@ impl PluginManager {
                     continue;
                 };
                 bare_skill_names.push(name.clone());
-                skill.name = format!("{plugin_name}:{name}");
+                let full_name = format!("{plugin_name}:{name}");
+                skill.name = command_api::markdown_loader::bounded_command_name(full_name.clone());
                 skill.plugin_id = Some(manifest.id);
                 if plugin_data_dir.is_none() && text_references_plugin_data(&skill.description) {
                     plugin_data_dir =
@@ -1705,6 +1718,7 @@ impl PluginManager {
                 cmds.push(command_api::SlashCommand {
                     name: skill.name.clone().into(),
                     source: command_api::CommandSource::Plugin,
+                    unqualified_name: (full_name != skill.name).then(|| full_name.into()),
                     kind: command_api::SlashCommandKind::Plugin {
                         plugin_id: manifest.id,
                         file_path: abs,
@@ -2490,9 +2504,9 @@ fn scope_plugin_skill_references(
         if !token.is_empty() && bare_names.contains(token) {
             output.push_str(&source[cursor..dollar]);
             output.push('$');
-            output.push_str(plugin_name);
-            output.push(':');
-            output.push_str(token);
+            output.push_str(&command_api::markdown_loader::bounded_command_name(
+                format!("{plugin_name}:{token}"),
+            ));
             cursor = token_end;
         }
     }

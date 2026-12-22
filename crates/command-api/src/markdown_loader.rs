@@ -104,6 +104,10 @@ pub struct SkillMarkdownCommandFile {
 /// keys are ignored (TS `[key: string]: unknown`).
 #[derive(Debug, Default, Deserialize)]
 struct RawFrontmatter {
+    #[serde(default, alias = "auto-search")]
+    auto_search: Option<Boolish>,
+    #[serde(default)]
+    triggers: Vec<String>,
     /// Native `X8t` display-name source. Its JS `String(...)` coercion is
     /// applied before the 256 UTF-16-unit cap.
     #[serde(default)]
@@ -136,7 +140,7 @@ struct RawFrontmatter {
     /// Gitignore-style patterns that make this a CONDITIONAL skill: it stays
     /// unlisted until the session touches a matching file (claude-code `lhr`).
     #[serde(default)]
-    paths: Option<Vec<String>>,
+    paths: Option<ToolsField>,
     /// `context: fork` runs the skill as a subagent under its own permission
     /// scoping instead of expanding it inline.
     #[serde(default)]
@@ -320,7 +324,7 @@ pub fn command_name_from_path(file: &Path, base_dir: &Path) -> String {
 
 /// Preserve a readable leaf and stable identity when a namespaced command
 /// exceeds the Skill tool's 128 UTF-16-unit limit.
-pub(crate) fn bounded_command_name(name: String) -> String {
+pub fn bounded_command_name(name: String) -> String {
     if name.encode_utf16().count() <= 128 {
         return name;
     }
@@ -570,29 +574,75 @@ pub async fn load_skill_markdown_files_with_roots(
     home: &Path,
     additional_skill_dirs: &[PathBuf],
 ) -> Vec<SkillMarkdownCommandFile> {
-    let mut all_files = Vec::new();
-    let collator = native_skill_name_collator();
-    if let Some(managed_dir) = managed_dir {
-        all_files.extend(load_skill_dir(
-            &managed_dir.join(branding::DOT_DIR).join("skills"),
-            CommandSource::Settings(lingxi_core::types::SettingsScope::Managed),
-            &collator,
-        ));
+    SkillDiskBatch::default()
+        .files(cwd, lingxi_home, managed_dir, home, additional_skill_dirs)
+        .await
+}
+
+/// One request's user and managed inputs. Never cache workspace overlays.
+#[derive(Default)]
+pub struct SkillDiskBatch {
+    owned: bool,
+    common: std::sync::OnceLock<(PathBuf, Option<PathBuf>, Vec<SkillMarkdownCommandFile>)>,
+}
+impl SkillDiskBatch {
+    /// Reject symlinked user entries for a private Bot home.
+    pub fn new(owned: bool) -> Self {
+        Self {
+            owned,
+            ..Default::default()
+        }
     }
-    all_files.extend(load_skill_dir(
-        &lingxi_home.join("skills"),
-        CommandSource::Settings(lingxi_core::types::SettingsScope::User),
-        &collator,
-    ));
-    for project_dir in project_dirs_up_to_home("skills", cwd, home) {
-        all_files.extend(load_skill_dir(
-            &project_dir,
-            CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
-            &collator,
-        ));
+    /// Combine the common layers with a fresh workspace and its explicit roots.
+    pub async fn files(
+        &self,
+        cwd: &Path,
+        lingxi_home: &Path,
+        managed_dir: Option<&Path>,
+        home: &Path,
+        additional_skill_dirs: &[PathBuf],
+    ) -> Vec<SkillMarkdownCommandFile> {
+        let collator = native_skill_name_collator();
+        let read = || {
+            let mut all_files = Vec::new();
+
+            if let Some(managed_dir) = managed_dir {
+                all_files.extend(load_skill_dir(
+                    &managed_dir.join(branding::DOT_DIR).join("skills"),
+                    CommandSource::Settings(lingxi_core::types::SettingsScope::Managed),
+                    &collator,
+                ));
+            }
+            all_files.extend(load_skill_dir_checked(
+                &lingxi_home.join("skills"),
+                CommandSource::Settings(lingxi_core::types::SettingsScope::User),
+                &collator,
+                self.owned,
+            ));
+            all_files
+        };
+        let (owner, policy, files) = self.common.get_or_init(|| {
+            (
+                lingxi_home.to_owned(),
+                managed_dir.map(Path::to_owned),
+                read(),
+            )
+        });
+        let mut all_files = if owner == lingxi_home && policy.as_deref() == managed_dir {
+            files.clone()
+        } else {
+            read()
+        };
+        for project_dir in project_dirs_up_to_home("skills", cwd, home) {
+            all_files.extend(load_skill_dir(
+                &project_dir,
+                CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
+                &collator,
+            ));
+        }
+        all_files.extend(load_additional_skill_markdown_files(additional_skill_dirs).await);
+        deduplicate_skill_files_by_inode(all_files)
     }
-    all_files.extend(load_additional_skill_markdown_files(additional_skill_dirs).await);
-    deduplicate_skill_files_by_inode(all_files)
 }
 
 /// Native bare mode admits explicitly registered roots without ambient skills.
@@ -631,16 +681,39 @@ fn load_skill_dir(
     source: CommandSource,
     collator: &CollatorBorrowed<'static>,
 ) -> Vec<SkillMarkdownCommandFile> {
+    load_skill_dir_checked(dir, source, collator, false)
+}
+
+fn load_skill_dir_checked(
+    dir: &Path,
+    source: CommandSource,
+    collator: &CollatorBorrowed<'static>,
+    owned: bool,
+) -> Vec<SkillMarkdownCommandFile> {
+    if owned
+        && (!std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+            || !dir
+                .parent()
+                .is_some_and(|home| std::fs::symlink_metadata(home).is_ok_and(|m| m.is_dir())))
+    {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let skill_root = entry.path();
+        if owned && !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         if !std::fs::metadata(&skill_root).is_ok_and(|m| m.is_dir()) {
             continue;
         }
         let file_path = skill_root.join("SKILL.md");
+        if owned && !std::fs::symlink_metadata(&file_path).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
         let Ok(raw) = std::fs::read_to_string(&file_path) else {
             continue;
         };
@@ -955,17 +1028,7 @@ fn parse_skill_frontmatter(raw: &str) -> (CommandFrontmatter, Option<Utf16JsonPr
     let raw = raw.strip_prefix(UTF8_BOM).unwrap_or(raw);
     if let Some(rest) = raw.strip_prefix("---") {
         // Parse delimiters by line while preserving the source body's original newlines.
-        if let Some((end, body)) = rest.match_indices("\n---").find_map(|(offset, marker)| {
-            let tail = &rest[offset + marker.len()..];
-            let body = if tail.is_empty() {
-                ""
-            } else {
-                tail.strip_prefix("\r\n")
-                    .or_else(|| tail.strip_prefix('\n'))?
-            };
-            Some((offset, body))
-        }) {
-            let yaml = &rest[..end];
+        if let Some((yaml, body)) = lingxi_core::host::invoked_skills::split_skill_header(rest) {
             let (frontmatter, frontmatter_name) = parse_frontmatter_yaml(yaml)
                 .map(|mut raw_frontmatter| {
                     let frontmatter_name = raw_frontmatter
@@ -1028,13 +1091,61 @@ fn native_effective_user_facing_name(
 /// failed retry returns no metadata to [`parse_frontmatter`].
 fn parse_frontmatter_yaml(yaml: &str) -> Option<RawFrontmatter> {
     if let Ok(value) = yaml_serde::from_str::<yaml_serde::Value>(yaml) {
-        return yaml_serde::from_value(value).ok();
+        return typed_frontmatter(value);
     }
 
     let repaired = quote_native_yaml_sensitive_scalars(yaml);
     let repaired = expand_native_yaml_leading_tabs(&repaired);
     let value = yaml_serde::from_str::<yaml_serde::Value>(&repaired).ok()?;
-    yaml_serde::from_value(value).ok()
+    typed_frontmatter(value)
+}
+
+// A bad optional field must not erase valid invocation or tool restrictions.
+fn typed_frontmatter(value: yaml_serde::Value) -> Option<RawFrontmatter> {
+    use yaml_serde::Value;
+    if let Ok(raw) = yaml_serde::from_value(value.clone()) {
+        return Some(raw);
+    }
+    let Value::Mapping(mut fields) = value else {
+        return None;
+    };
+    let mut unsafe_policy = false;
+    fields.retain(|key, value| {
+        let mut one = yaml_serde::Mapping::new();
+        one.insert(key.clone(), value.clone());
+        let valid = yaml_serde::from_value::<RawFrontmatter>(Value::Mapping(one)).is_ok();
+        if !valid
+            && matches!(
+                key.as_str(),
+                Some(
+                    "paths"
+                        | "allowed-tools"
+                        | "disallowed-tools"
+                        | "disallowedTools"
+                        | "disable-model-invocation"
+                        | "user-invocable"
+                        | "session-modes"
+                        | "context"
+                )
+            )
+        {
+            unsafe_policy = true;
+        }
+        valid
+    });
+    let parsed = yaml_serde::from_value::<RawFrontmatter>(Value::Mapping(fields));
+    let mut raw = match parsed {
+        Ok(raw) => raw,
+        Err(_) => {
+            unsafe_policy = true;
+            RawFrontmatter::default()
+        }
+    };
+    if unsafe_policy {
+        raw.disable_model_invocation = Some(Boolish::Bool(true));
+        raw.user_invocable = Some(Boolish::Bool(false));
+    }
+    Some(raw)
 }
 
 /// Native 2.1.295's `I` helper. It quotes unquoted top-level-looking lines
@@ -1222,7 +1333,15 @@ fn build_frontmatter(raw: RawFrontmatter) -> CommandFrontmatter {
         // Carried so the model-facing listing can withhold a conditional skill
         // until one of these matches; the command record is what that listing is
         // built from, so the field has to reach it or the filter has no key.
-        paths: raw.paths.filter(|p| !p.is_empty()),
+        paths: raw
+            .paths
+            .map(|p| match p {
+                ToolsField::One(value) => vec![value],
+                ToolsField::Many(values) => values,
+            })
+            .filter(|p| !p.is_empty()),
+        auto_search: raw.auto_search.as_ref().and_then(Boolish::coerce),
+        triggers: raw.triggers,
         user_invocable,
         effort: raw.effort.map(EffortField::into_raw),
     }
@@ -1867,6 +1986,18 @@ Return the fixed ordinary-malformed-frontmatter body fallback.
 
         assert_eq!(frontmatter, CommandFrontmatter::default());
         assert_eq!(body, "body\n");
+    }
+
+    #[test]
+    fn skill_permissions_survive_unrelated_field_errors() {
+        let (fm, _) = parse_frontmatter("---\nmodel: [wrong]\npaths: src/**\nauto_search: false\ntriggers: [example]\ndisable-model-invocation: true\n---\ntext");
+        assert!(fm.disable_model_invocation);
+        assert_eq!(fm.auto_search, Some(false));
+        assert_eq!(fm.triggers, ["example"]);
+        assert_eq!(fm.paths.unwrap(), ["src/**"]);
+        let (invalid, _) = parse_frontmatter("---\ndisallowed-tools: {bad: type}\n---\ntext");
+        assert!(invalid.disable_model_invocation);
+        assert_eq!(invalid.user_invocable, Some(false));
     }
 
     #[test]

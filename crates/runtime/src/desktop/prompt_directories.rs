@@ -74,6 +74,7 @@ impl DesktopRuntime {
 /// registry refresh, while keeping previously visited roots for this session.
 #[derive(Default)]
 pub(super) struct NestedDiscovery {
+    pub(super) published: usize,
     visited: std::collections::HashSet<PathBuf>,
     parsed: command_api::builtins::reload_skills::NestedSkillSnapshot,
     pub(super) roots: Vec<PathBuf>,
@@ -103,6 +104,7 @@ impl NestedDiscovery {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .skill_paths();
         let mut candidates = Vec::new();
+        let mut pending = std::collections::HashSet::new();
         for path in touched {
             let Ok(relative) = path.strip_prefix(cwd) else {
                 continue;
@@ -116,18 +118,20 @@ impl NestedDiscovery {
                     break;
                 }
                 root.push(part);
-                if self.visited.insert(root.clone()) && !self.roots.contains(&root) {
+                if !self.visited.contains(&root)
+                    && pending.insert(root.clone())
+                    && !self.roots.contains(&root)
+                {
                     candidates.push((root.clone(), path.clone()));
                 }
             }
         }
         if candidates.is_empty() {
-            return false;
+            return self.published < self.roots.len();
         }
         let Ok(real) = tokio::fs::canonicalize(cwd).await else {
             return false;
         };
-        let count = self.roots.len();
         for (root, witness) in candidates {
             let dir = root.join(branding::DOT_DIR).join("skills");
             if dir.is_dir()
@@ -139,10 +143,11 @@ impl NestedDiscovery {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remember_skill_path(&witness);
-                self.roots.push(root);
+                self.roots.push(root.clone());
             }
+            self.visited.insert(root);
         }
-        count != self.roots.len()
+        self.published < self.roots.len()
     }
 }
 
@@ -205,6 +210,7 @@ impl DesktopRepoRootReloader {
             }
         }
         if nested.len() == count {
+            state.published = state.roots.len();
             return;
         }
         let mut roots = self.native_skill_roots.clone();
@@ -230,6 +236,7 @@ impl DesktopRepoRootReloader {
             .await;
         if matches!(result, CommandResult::Done { .. }) {
             *self.nested_skill_roots.write().await = nested;
+            state.published = state.roots.len();
         }
     }
 
@@ -503,6 +510,39 @@ mod tests {
             &format!("agents/{name}.md"),
             &format!("---\nname: {name}\ndescription: {description}\n---\nAgent instructions.\n"),
         );
+    }
+
+    #[tokio::test]
+    async fn nested_skill_discovery_retries_after_cancelled_publication() {
+        use tool_api::read_file_state::new_read_file_state_map;
+        let (_temp, live) = fixture(true);
+        let live = Arc::new(live);
+        let root = live.cwd.join("packages/app");
+        write(
+            &root,
+            "skills/late/SKILL.md",
+            "---\ndescription: Retry\n---\ntext",
+        );
+        let files = new_read_file_state_map();
+        files
+            .lock()
+            .unwrap()
+            .remember_skill_path(&root.join("test.txt"));
+        let refresh = live.with_nested_skills(
+            Arc::new(|| Box::pin(async {})),
+            files,
+            true,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let gate = live.catalog_reload_lock.lock().await;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), refresh())
+                .await
+                .is_err()
+        );
+        drop(gate);
+        refresh().await;
+        assert!(live.nested_skill_roots.read().await.contains(&root));
     }
 
     #[tokio::test]

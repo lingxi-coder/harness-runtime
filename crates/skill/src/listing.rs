@@ -141,7 +141,8 @@ pub fn load_additional_file_skill_sections(
 }
 
 fn project_skills_dirs(cwd: &Path, lingxi_home: &Path) -> Vec<PathBuf> {
-    let home = lingxi_home.parent();
+    let user_home = std::env::home_dir();
+    let home = user_home.as_deref().or_else(|| lingxi_home.parent());
     let git_root = nearest_git_root(cwd);
     let mut dirs = Vec::new();
     let mut current = Some(cwd);
