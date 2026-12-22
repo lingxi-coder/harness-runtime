@@ -135,19 +135,35 @@ impl ProviderServices {
     }
 }
 
+/// A signed-in Codex account is never reduced to a reusable service token.
+#[derive(Clone)]
+pub enum AudioCredential {
+    Service(sdk::protocol::Secret<String>),
+    Codex(sdk::providers::openai::codex_voice::VoiceLogin),
+}
+impl AudioCredential {
+    pub fn service_token(&self) -> Option<sdk::protocol::Secret<String>> {
+        match self {
+            Self::Service(key) => Some(key.clone()),
+            Self::Codex(_) => None,
+        }
+    }
+}
+pub type SelectedAudioAccount = SelectedServiceAccount<AudioCredential>;
+
 /// One explicitly scoped independent operation. This owns a business probe
 /// lease; callers settle it after the operation and never replay output here.
-pub struct SelectedServiceAccount {
+pub struct SelectedServiceAccount<C = sdk::protocol::Secret<String>> {
     pub actual_profile: String,
     pub account_scope: String,
     pub account_id: Option<String>,
     pub identity_generation: Option<u64>,
-    pub credential: sdk::protocol::Secret<String>,
+    pub credential: C,
     pub services: ProviderServices,
     coordinator: Option<crate::accounts::AttemptCoordinator>,
     credential_revision: Option<u64>,
 }
-impl std::fmt::Debug for SelectedServiceAccount {
+impl<C> std::fmt::Debug for SelectedServiceAccount<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SelectedServiceAccount")
             .field("actual_profile", &self.actual_profile)
@@ -163,7 +179,7 @@ pub(crate) fn sdk_retry_after(error: &sdk::protocol::LlmError) -> Option<std::ti
     }
 }
 
-impl SelectedServiceAccount {
+impl<C> SelectedServiceAccount<C> {
     /// Record a typed SDK service failure, preserving machine codes and reset
     /// timing. This settles health only and never retries the operation.
     pub async fn failed_sdk(&mut self, error: &sdk::protocol::LlmError) -> bool {
@@ -400,7 +416,7 @@ impl ProviderServices {
         operation: audio::AudioOperation,
         model: Option<&str>,
         pinned_scope: Option<&str>,
-    ) -> Result<SelectedServiceAccount, crate::LlmError> {
+    ) -> Result<SelectedAudioAccount, crate::LlmError> {
         let current = self.current_operation_services().await?;
         let source = current
             .credential_source
@@ -448,40 +464,63 @@ impl ProviderServices {
                 Some(coordinator) => coordinator.select().await?.profile_name,
                 None => profile.to_owned(),
             };
-            let (credential, credential_revision) =
-                match source.service_credential_versioned(&actual_profile).await {
-                    Ok(credential) => credential,
-                    Err(failure) => {
-                        let error = failure.error;
-                        if let Some(coordinator) = coordinator.as_mut() {
-                            if matches!(
-                                error.classification_source(),
-                                crate::LlmError::Authentication { .. }
-                                    | crate::LlmError::OAuthRefreshDead
-                            ) {
-                                let current_revision = source
-                                    .current_service_credential_revision(&actual_profile)
-                                    .await?;
-                                if current_revision != failure.credential_revision {
-                                    return Err(error);
-                                }
-                            }
-                            coordinator
-                                .set_rejected_credential_revision(failure.credential_revision);
-                            if pinned_scope.is_none() && coordinator.failed(&error).await {
-                                continue;
+            // Establish eligibility before loading the OAuth grant, including without a pool.
+            if audio_eligible(
+                &current,
+                &actual_profile,
+                operation,
+                model,
+                "capability-check",
+            )
+            .is_none()
+            {
+                return Err(crate::LlmError::UnsupportedCapability {
+                    capability: "audio operation/model is unavailable on the selected account"
+                        .into(),
+                });
+            }
+            let (credential, credential_revision) = match source
+                .audio_credential_versioned(&actual_profile, operation)
+                .await
+            {
+                Ok(credential) => credential,
+                Err(failure) => {
+                    let error = failure.error;
+                    if let Some(coordinator) = coordinator.as_mut() {
+                        if matches!(
+                            error.classification_source(),
+                            crate::LlmError::Authentication { .. }
+                                | crate::LlmError::OAuthRefreshDead
+                        ) {
+                            let current_revision = source
+                                .current_service_credential_revision(&actual_profile)
+                                .await?;
+                            if current_revision != failure.credential_revision {
+                                return Err(error);
                             }
                         }
-                        return Err(error);
+                        coordinator.set_rejected_credential_revision(failure.credential_revision);
+                        if pinned_scope.is_none() && coordinator.failed(&error).await {
+                            continue;
+                        }
                     }
-                };
+                    return Err(error);
+                }
+            };
             let scope = coordinator
                 .as_ref()
                 .and_then(crate::accounts::AttemptCoordinator::active_scope);
             let account_scope = if let Some(scope) = scope.as_ref() {
                 serde_json::to_string(scope).expect("account resource scope")
             } else {
-                explicit_service_scope(&credential)
+                match &credential {
+                    AudioCredential::Service(key) => explicit_service_scope(key),
+                    AudioCredential::Codex(_) => {
+                        return Err(crate::LlmError::InvalidRequest {
+                            message: "ChatGPT voice requires a managed account".into(),
+                        })
+                    }
+                }
             };
             if scope.is_none() && pinned_scope.is_some_and(|expected| expected != account_scope) {
                 return Err(crate::LlmError::InvalidRequest {
