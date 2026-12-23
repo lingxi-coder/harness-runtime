@@ -83,7 +83,10 @@ fn unknown_qualified_ref_falls_back() {
     let listings = listings();
     assert_eq!(
         resolve_default_model_ref("nosuchprovider/nosuchmodel", &listings),
-        ("claude-sonnet-5-6".to_string(), Some("anthropic".to_string()))
+        (
+            "claude-sonnet-5-6".to_string(),
+            Some("anthropic".to_string())
+        )
     );
 }
 

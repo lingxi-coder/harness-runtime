@@ -7808,8 +7808,7 @@ pub async fn build_with_credential_stack(
         plugin_archive_session.clone(),
     );
     if ambient_plugins || inline_plugins || restricted_policy_plugins {
-        let plugins_dir = std::env::var_os("LINGXI_PLUGIN_CACHE_DIR")
-            .map_or_else(|| cfg.lingxi_home.join("plugins"), std::path::PathBuf::from);
+        let plugins_dir = plugin_cache_dir(&cfg.lingxi_home);
         // Primary (faithful) path: resolve the `settings.enabledPlugins`
         // allowlist (`plugin@marketplace` → enabled) to versioned cache dirs
         // `cache/{marketplace}/{plugin}/{version}/`, exactly as
@@ -8760,4 +8759,9 @@ pub(super) fn apply_server_fallback_model_policy(
         .and_then(|settings| settings.model_overrides.clone())
         .unwrap_or_default();
     config.server_fallback_default_model = Some(resolved_default.into());
+}
+
+pub(super) fn plugin_cache_dir(home: &std::path::Path) -> std::path::PathBuf {
+    std::env::var_os("LINGXI_PLUGIN_CACHE_DIR")
+        .map_or_else(|| home.join("plugins"), std::path::PathBuf::from)
 }

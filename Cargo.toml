@@ -404,7 +404,7 @@ opt-level = 1
 [profile.dev.package.llm-runtime]
 opt-level = 1
 
-[profile.dev.package.lingxi-llm-client]
+[profile.dev.package."lingxi-llm-client"]
 opt-level = 1
 
 # Exercise the classifier with optimized QuickJS while retaining its production deadline.

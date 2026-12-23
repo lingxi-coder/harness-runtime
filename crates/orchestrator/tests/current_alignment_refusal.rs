@@ -4,6 +4,9 @@
 //! source-preserving persisted stop_details field; it does not use a mock
 //! terminal formatter or construct the result text itself.
 
+// Linux needs additional trait resolution depth for the spawned turn's Send bound.
+#![recursion_limit = "256"]
+
 use async_trait::async_trait;
 use futures::StreamExt;
 use hooks::definition::{HookDefinition, HookExecutor as DefinitionHookExecutor, HookSource};

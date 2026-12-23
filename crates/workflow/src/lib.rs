@@ -2389,11 +2389,9 @@ where
     // every concurrently-pending agent as ONE batch + resolve), and repeat until
     // the workflow settles (no jobs and no queued agents).
     loop {
-        while rt
-            .execute_pending_job()
-            .map_err(|e| WorkflowError::Script(format!("{e:?}")))?
-        {}
         let pumped = ctx.with(|ctx| -> Result<bool, WorkflowError> {
+            ctx.drain_jobs()
+                .map_err(|e| WorkflowError::Script(format!("{e:?}")))?;
             let pump: Function = ctx
                 .globals()
                 .get("__wf_pump")

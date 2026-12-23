@@ -782,10 +782,10 @@ async fn previous_authorized_action_is_re_marked_across_local_steps_only_for_the
 #[tokio::test]
 async fn classifier_global_opt_out_keeps_composite_input_without_cache_hints() {
     // Avoid changing a process-wide setting under unrelated parallel tests.
-    if std::env::var_os("LINGXI_TEST_CLASSIFIER_CACHE_CHILD").is_none() {
+    if std::env::var_os("TEST_CLASSIFIER_CACHE_CHILD").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("classifier_global_opt_out_keeps_composite_input_without_cache_hints")
-            .env("LINGXI_TEST_CLASSIFIER_CACHE_CHILD", "1")
+            .env("TEST_CLASSIFIER_CACHE_CHILD", "1")
             .env("DISABLE_PROMPT_CACHING", "true")
             .status()
             .unwrap();

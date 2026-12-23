@@ -33,7 +33,7 @@ tree-sitter-javascript = "0.23"
 # property: a bare context has NO host bindings — no fs, no net, no process, no
 # env — so "deny by default" is the engine's starting state rather than
 # something this crate has to construct. See `function_hook::Sandbox`.
-rquickjs = { version = "=0.14.0" }
+rquickjs = { version = "=0.15.0" }
 
 [lints]
 workspace = true
@@ -47,4 +47,4 @@ nix = { version = "0.27", default-features = false, features = ["signal", "proce
 # rquickjs-sys 0.6 ships no pregenerated bindings for iOS/Android; mirror the
 # `workflow` crate's target-gated bindgen so mobile builds resolve identically.
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
-rquickjs = { version = "=0.14.0", features = ["bindgen"] }
+rquickjs = { version = "=0.15.0", features = ["bindgen"] }

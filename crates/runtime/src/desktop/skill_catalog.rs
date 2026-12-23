@@ -314,8 +314,7 @@ impl DesktopSkillPreviewBatch {
             permission::set_cwd::project_root_of(cwd).unwrap_or_else(|| cwd.to_owned()),
             archives.clone(),
         );
-        let plugins_dir = std::env::var_os("LINGXI_PLUGIN_CACHE_DIR")
-            .map_or_else(|| home.join("plugins"), std::path::PathBuf::from);
+        let plugins_dir = super::assembly::plugin_cache_dir(home);
         let plugins = super::discover_plugin_set(
             true,
             (true, false),
