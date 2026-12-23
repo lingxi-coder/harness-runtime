@@ -717,21 +717,73 @@ fn count_input_items(request: &Value, item_type: &str) -> usize {
         .count()
 }
 
+// Main Responses requests mark the two most recent eligible user messages.
+// These fixtures always include a historical user turn and the current turn.
+// As the window advances, only those wire hints can move. Keep the developer
+// marker, tool payloads, message boundaries and full text in the comparison.
+fn input_without_history_breakpoints(request: &Value) -> Vec<Value> {
+    let mut input = request["input"].as_array().unwrap().clone();
+    let mut marked = 0;
+    for item in &mut input {
+        if item["role"] != "user" {
+            continue;
+        }
+        let last = item["content"].as_array_mut().unwrap().last_mut().unwrap();
+        if let Some(marker) = last
+            .as_object_mut()
+            .unwrap()
+            .remove("prompt_cache_breakpoint")
+        {
+            assert_eq!(last["type"], "input_text");
+            assert_eq!(marker, json!({"mode": "explicit"}));
+            marked += 1;
+        }
+    }
+    assert_eq!(marked, 2, "expected two user history breakpoints");
+    input
+}
+
+#[test]
+fn moving_history_breakpoints_cannot_hide_changed_text_or_tool_payloads() {
+    let user = |text: &str| {
+        json!({"role":"user", "content":[{
+            "type":"input_text", "text":text, "prompt_cache_breakpoint":{"mode":"explicit"}
+        }]})
+    };
+    let before = json!({"input":[user("history"), {
+        "type":"tool_search_call", "arguments":{"prompt_cache_breakpoint":{"mode":"explicit"}}
+    }, user("today")]});
+    let mut after = before.clone();
+    after["input"][0]["content"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("prompt_cache_breakpoint");
+    after["input"].as_array_mut().unwrap().push(user("next"));
+    assert_input_prefix(&before, &after);
+
+    let expected = input_without_history_breakpoints(&before);
+    after["input"][0]["content"][0]["text"] = json!("rewritten");
+    after["input"][1]["arguments"] = json!({});
+    let actual = input_without_history_breakpoints(&after);
+    assert_ne!(expected[0], actual[0]);
+    assert_ne!(expected[1], actual[1]);
+}
+
 fn assert_input_prefix(before: &Value, after: &Value) {
     assert!(
         before["instructions"] == after["instructions"],
         "static instructions changed"
     );
     assert!(before["tools"] == after["tools"], "top-level tools changed");
-    let before = before["input"].as_array().unwrap();
-    let after = after["input"].as_array().unwrap();
+    let before = input_without_history_breakpoints(before);
+    let after = input_without_history_breakpoints(after);
     assert!(
         after.len() >= before.len(),
         "input shortened: {} -> {}",
         before.len(),
         after.len()
     );
-    for (index, (old, new)) in before.iter().zip(after).enumerate() {
+    for (index, (old, new)) in before.iter().zip(&after).enumerate() {
         assert!(
             old == new,
             "historical input changed at item {index}: {}",
