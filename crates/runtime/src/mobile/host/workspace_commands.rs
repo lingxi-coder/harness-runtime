@@ -27,7 +27,6 @@ pub(super) struct MobileWorkspaceCatalog {
 
 impl MobileWorkspaceCatalog {
     pub async fn reload(&self, cwd: &Path, roots: &[PathBuf]) -> Result<(), String> {
-        use command_api::BuiltinCommandHandler;
         let staged =
             std::sync::Arc::new(tokio::sync::RwLock::new(self.registry.read().await.clone()));
         let handler = super::mobile_reload_skills_handler(
@@ -41,9 +40,9 @@ impl MobileWorkspaceCatalog {
             self.workflow_commands.clone(),
             roots.to_vec(),
         );
-        let parsed = command_api::parse_slash_command(&"/reload-skills".into())
-            .ok_or("invalid reload command")?;
-        if let command_api::CommandResult::Failed { source } = handler.handle(&parsed).await {
+        // The cloned registry still contains the live handler for the old roots.
+        // Dispatch would redirect to that handler instead of updating this snapshot.
+        if let command_api::CommandResult::Failed { source } = handler.reload_configured().await {
             return Err(source.to_string());
         }
         let directories = agent::catalog::agent_dir_precedence(
@@ -844,6 +843,14 @@ mod tests {
                 .change_workspace(format!("{}/b", directories.projects_guest_path), owner)
                 .await
                 .unwrap();
+            assert!(handle
+                .inner
+                .slash_registry
+                .read()
+                .await
+                .list_all()
+                .iter()
+                .any(|command| command.name == "current-project".into()));
             handle
                 .submit(client::protocol::commands::ClientCommand::SkillAdmin {
                     command: client::protocol::commands::SkillAdminCommandDto {
