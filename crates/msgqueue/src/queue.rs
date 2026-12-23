@@ -404,7 +404,8 @@ impl MessageQueueManager {
     ) {
         let removed = Arc::new(CancellationToken::new());
         let uuid = cmd.uuid.clone();
-        self.enqueue_with_watcher(cmd, Some(removed.clone())).await;
+        self.enqueue_with_watcher(cmd, Some(removed.clone()), true)
+            .await;
         let queue = self.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -581,15 +582,22 @@ impl MessageQueueManager {
     /// is fired so the in-flight turn aborts and the run loop drains the urgent
     /// command (twin of print.ts:1858-1863).
     pub async fn enqueue(&self, cmd: QueuedCommand) {
-        self.enqueue_with_watcher(cmd, None).await;
+        self.enqueue_with_watcher(cmd, None, true).await;
+    }
+
+    /// Preserve queue order without firing a global abort. Durable hosts fence
+    /// cancellation by owner, and must never repeat it during checkpoint replay.
+    pub async fn enqueue_without_interrupt(&self, cmd: QueuedCommand) {
+        self.enqueue_with_watcher(cmd, None, false).await;
     }
 
     async fn enqueue_with_watcher(
         &self,
         cmd: QueuedCommand,
         watcher: Option<Arc<CancellationToken>>,
+        interrupt: bool,
     ) {
-        let is_now = cmd.priority == QueuePriority::Now;
+        let is_now = interrupt && cmd.priority == QueuePriority::Now;
         let op = QueueOperation::Enqueue {
             uuid: cmd.uuid.clone(),
             priority: cmd.priority,
