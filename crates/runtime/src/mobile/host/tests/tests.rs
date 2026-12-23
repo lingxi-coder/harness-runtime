@@ -7902,8 +7902,15 @@ fn mobile_skill_slash_runs_and_cold_resumes_the_source_preserving_batch() {
     let pending = Arc::new(PendingPromptStreamClient::new(entered_tx));
     let hook_process = Arc::new(CapturingUserPromptExpansionProcess::default());
     let first_listener = Arc::new(FakeListener::default());
+    // This fixture asserts a full auto_mode attachment. Lean prompt models
+    // can omit it on mobile, so pin the same full-prompt route on both boots.
+    let skill_config = || {
+        let mut config = test_config(tmp.path());
+        config.default_model = "anthropic/claude-opus-4-7".into();
+        config
+    };
     let first = new_engine_with_streaming(
-        test_config(tmp.path()),
+        skill_config(),
         Arc::new(
             HostFakePlatform::new(tmp.path().to_path_buf())
                 .with_process_runner(hook_process.clone()),
@@ -8329,7 +8336,7 @@ fn mobile_skill_slash_runs_and_cold_resumes_the_source_preserving_batch() {
     ]));
     let resumed_listener = Arc::new(FakeListener::default());
     let resumed = new_engine_with_streaming(
-        test_config(tmp.path()),
+        skill_config(),
         Arc::new(
             HostFakePlatform::new(tmp.path().to_path_buf())
                 .with_process_runner(hook_process.clone()),

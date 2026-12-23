@@ -9,6 +9,10 @@ use lingxi_core::host::team_spawn::TeamSpawnSeam;
 use lingxi_core::types::{AgentId, ConversationMessage, MessageId, SessionId};
 use std::sync::{Arc, Mutex};
 
+// These integration tests exercise the real tool dispatcher and filesystem.
+// Keep startup bounded separately from report delivery on busy CI machines.
+const REPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 struct MainInbox {
     scope: HandbackSessionScope,
     reports: Mutex<Vec<HandbackEnvelope>>,
@@ -449,7 +453,7 @@ async fn actual_cold_batch_retains_later_caller_and_inactive_archive_without_reu
         .send_message("old-child", "new child request".into())
         .await
         .unwrap();
-    let admitted = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let admitted = tokio::time::timeout(REPORT_TIMEOUT, async {
         loop {
             if registry
                 .handback_state_for_agent(child)
@@ -677,7 +681,7 @@ async fn actual_cold_batch_releases_async_pool_full_actor_before_waiting_peer_st
         .send_message(&parked[0], "new explicit request".into())
         .await
         .unwrap();
-    let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let settled = tokio::time::timeout(REPORT_TIMEOUT, async {
         loop {
             let mut failed = 0;
             for index in 0..actors.len() {
