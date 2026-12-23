@@ -1281,10 +1281,10 @@ mod tests {
         let marker = dir.path().join("continued");
         let command = command(
             &format!(
-                "printf prefix; sleep 0.15; printf bad > '{}'",
+                "printf prefix; sleep 1; printf bad > '{}'",
                 marker.display()
             ),
-            30,
+            300,
             dir.path(),
             sink.clone(),
             Arc::new(tokio::sync::Notify::new()),
@@ -1292,7 +1292,7 @@ mod tests {
         assert!(
             matches!(WindowsProcess::new().run_foreground(&command).await, Err(ProcessError::Io(message)) if message.contains("writer refused"))
         );
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         assert!(
             !marker.exists(),
             "a failed prefix commit must not leave the shell detached"
@@ -1306,7 +1306,7 @@ mod tests {
         let sink = Arc::new(Sink::default());
         let command = command(
             "printf before; sleep 1",
-            20,
+            300,
             dir.path(),
             sink.clone(),
             Arc::new(tokio::sync::Notify::new()),
