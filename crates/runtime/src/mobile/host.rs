@@ -4069,7 +4069,7 @@ fn mobile_prompt_command(
         content: msgqueue::QueuedCommandContent::UserInput {
             text: checkpoint.prompt.clone(),
         },
-        priority: msgqueue::QueuePriority::Next,
+        priority: checkpoint.priority.unwrap_or(msgqueue::QueuePriority::Next),
         queued_at: std::time::SystemTime::now(),
         source: msgqueue::QueueSource::PromptInput,
         agent_id: None,
@@ -4093,7 +4093,7 @@ pub(super) async fn enqueue_mobile_prompt_dispatch(
         return;
     }
     queue
-        .enqueue(mobile_prompt_command(session_id, checkpoint))
+        .enqueue_without_interrupt(mobile_prompt_command(session_id, checkpoint))
         .await;
 }
 
@@ -7577,6 +7577,7 @@ impl MobileEngineHandle {
         if let Some(active) = self.active_cancel.lock().await.clone() {
             self.persist_and_enqueue_mobile_prompt(
                 &active.session_id,
+                None,
                 client_turn_id,
                 client_turn_id,
                 command,
@@ -7601,6 +7602,7 @@ impl MobileEngineHandle {
         {
             self.persist_and_enqueue_mobile_prompt(
                 &session_id,
+                None,
                 client_turn_id,
                 client_turn_id,
                 command,
@@ -7933,6 +7935,7 @@ impl MobileEngineHandle {
             {
                 self.persist_and_enqueue_mobile_prompt(
                     &session_id,
+                    None,
                     turn_id,
                     original_client_turn_id,
                     text,
@@ -7989,6 +7992,7 @@ impl MobileEngineHandle {
                     let session_id = self.active_session_id();
                     self.persist_and_enqueue_mobile_prompt(
                         &session_id,
+                        None,
                         turn_id,
                         original_client_turn_id,
                         text,
@@ -8373,6 +8377,7 @@ impl MobileEngineHandle {
     async fn persist_and_enqueue_mobile_prompt(
         &self,
         session_id: &str,
+        priority: Option<msgqueue::QueuePriority>,
         requested_turn_id: Option<u64>,
         original_client_turn_id: Option<u64>,
         text: Utf16JsonProjection,
@@ -8383,7 +8388,9 @@ impl MobileEngineHandle {
             self.turn_admission
                 .with_allowed(session_id, original_client_turn_id, || {
                     self.durable_turns
-                        .admit_queued_prompt(
+                        .admit_queued_operation(
+                            crate::mobile::turn_durability::QueueOperationKind::Prompt,
+                            priority,
                             session_id,
                             requested_turn_id,
                             original_client_turn_id,
@@ -8409,7 +8416,9 @@ impl MobileEngineHandle {
             queue_sequence = checkpoint.queue_sequence,
             "mobile: durable queued prompt accepted"
         );
-        if !lingxi_core::host::env::background_tasks_disabled() {
+        if checkpoint.priority != Some(msgqueue::QueuePriority::Later)
+            && !lingxi_core::host::env::background_tasks_disabled()
+        {
             self.inner
                 .task_registry
                 .background_all_tasks_with_reason(
@@ -8665,6 +8674,43 @@ impl MobileEngineHandle {
     /// Poll engine commands on the owned runtime. Foreign executors, including
     /// Swift's cooperative pool, can have much smaller stacks than our workers.
     pub async fn submit(&self, command: ClientCommand) -> Result<(), ClientError> {
+        self.submit_prioritized(command, None).await
+    }
+
+    /// Submit a main-chat follow-up, preserving the owner captured by the composer.
+    pub async fn submit_follow_up(
+        &self,
+        command: ClientCommand,
+        owner_turn_id: u64,
+        priority: String,
+    ) -> Result<(), ClientError> {
+        let priority = match priority.as_str() {
+            "now" => msgqueue::QueuePriority::Now,
+            "next" => msgqueue::QueuePriority::Next,
+            "later" => msgqueue::QueuePriority::Later,
+            _ => {
+                return Err(ClientError::Rejected {
+                    message: "invalid follow-up priority".into(),
+                });
+            }
+        };
+        if !matches!(&command, ClientCommand::SendPrompt { turn_id: Some(id), prompt_mode: None, .. } if *id != owner_turn_id)
+        {
+            return Err(ClientError::Rejected {
+                message: "expected a new main-chat prompt".into(),
+            });
+        }
+        self.submit_prioritized(command, Some((owner_turn_id, priority)))
+            .await
+    }
+}
+
+impl MobileEngineHandle {
+    async fn submit_prioritized(
+        &self,
+        command: ClientCommand,
+        follow_up: Option<(u64, msgqueue::QueuePriority)>,
+    ) -> Result<(), ClientError> {
         if matches!(&command, ClientCommand::ForkSession { .. }) {
             return self.submit_owned_transition(command).await;
         }
@@ -8706,7 +8752,9 @@ impl MobileEngineHandle {
         let task = self.runtime().spawn(async move {
             #[cfg(test)]
             wait_for_submit_test_gate(test_gate, &command).await;
-            handle.submit_on_runtime(command, source_session).await
+            handle
+                .submit_on_runtime(command, source_session, follow_up)
+                .await
         });
         // Preserve cancellation when a foreign caller drops its Rust future.
         struct AbortCommand(tokio::task::AbortHandle);
@@ -8747,6 +8795,7 @@ impl MobileEngineHandle {
         &self,
         command: ClientCommand,
         source_session: Option<String>,
+        follow_up: Option<(u64, msgqueue::QueuePriority)>,
     ) -> Result<(), ClientError> {
         if self.firer_cfg.scheduler_controller {
             return Err(ClientError::Rejected {
@@ -8782,7 +8831,8 @@ impl MobileEngineHandle {
             self.turn_admission
                 .with_allowed(session_id, Some(*turn_id), || Ok(()))?;
         }
-        self.submit_impl_with_transition(command, transition).await
+        self.submit_impl_with_transition(command, transition, follow_up)
+            .await
     }
 }
 
@@ -8863,7 +8913,7 @@ impl MobileEngineHandle {
         // persistence and publication finish, even if its caller disappears.
         let task = self.runtime().spawn(async move {
             handle
-                .submit_impl_with_transition(command, transition)
+                .submit_impl_with_transition(command, transition, None)
                 .await
         });
         task.await.map_err(|error| ClientError::Internal {
@@ -8875,6 +8925,7 @@ impl MobileEngineHandle {
         &self,
         command: ClientCommand,
         transition: OwnedMutexGuard<()>,
+        follow_up: Option<(u64, msgqueue::QueuePriority)>,
     ) -> Result<(), ClientError> {
         // Serialize session mutation and turn reservation with wakeup publication.
         let _transition = transition;
@@ -9074,6 +9125,35 @@ impl MobileEngineHandle {
                     source_text,
                 )
                 .await;
+                if let Some((owner, priority)) = follow_up {
+                    // Publish the new checkpoint before interrupting. Session
+                    // transitions and slot reservations share this gate.
+                    self.persist_and_enqueue_mobile_prompt(
+                        &root_session,
+                        Some(priority),
+                        turn_id,
+                        turn_id,
+                        text,
+                        prompt_mode,
+                        images,
+                    )
+                    .await?;
+                    if priority == msgqueue::QueuePriority::Now
+                        && self
+                            .active_cancel
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_some_and(|active| {
+                                active.session_id == root_session && active.turn_id == Some(owner)
+                            })
+                    {
+                        drop(_transition);
+                        self.cancel_active_turn_for_session(Some(owner), Some(&root_session))
+                            .await?;
+                    }
+                    return Ok(());
+                }
                 self.start_streaming_turn(text, prompt_mode, images, turn_id, true)
                     .await
             }
@@ -10403,6 +10483,7 @@ impl MobileEngineHandle {
         &self,
         command: ClientCommand,
         source_session: Option<String>,
+        follow_up: Option<(u64, msgqueue::QueuePriority)>,
     ) -> Result<(), ClientError> {
         // A questionnaire parks work that can itself be holding the transition
         // lock (for example, a long-running workflow). Its answer is
@@ -10587,7 +10668,7 @@ impl MobileEngineHandle {
             | ClientCommand::MediaControlResponse { .. } => Err(ClientError::Rejected {
                 message: "host-private media transport is not accepted by the mobile session command path".into(),
             }),
-            command => Box::pin(self.submit_impl(command, source_session)).await,
+            command => Box::pin(self.submit_impl(command, source_session, follow_up)).await,
         }
     }
 

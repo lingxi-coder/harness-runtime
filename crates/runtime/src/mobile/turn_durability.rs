@@ -271,6 +271,7 @@ pub(crate) struct DurableTurnCheckpoint {
     pub(crate) prompt_mode: Option<PromptModeDto>,
     pub(crate) images: Vec<ImageRefDto>,
     pub(crate) queue_sequence: u64,
+    pub(crate) priority: Option<msgqueue::QueuePriority>,
     pub(crate) queue_operation: QueueOperationKind,
     pub(crate) bash_result: Option<DurableBashResult>,
     pub(crate) bash_result_row_id: Option<MessageId>,
@@ -299,6 +300,8 @@ struct StoredTurnMetadata {
     prompt_mode: Option<PromptModeDto>,
     images: Vec<ImageRefDto>,
     queue_sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    priority: Option<msgqueue::QueuePriority>,
     queue_operation: QueueOperationKind,
     bash_result: Option<DurableBashResult>,
     bash_result_row_id: Option<MessageId>,
@@ -571,6 +574,7 @@ impl DurableTurnCheckpoint {
             prompt_mode: self.prompt_mode,
             images: self.images.clone(),
             queue_sequence: self.queue_sequence,
+            priority: self.priority,
             queue_operation: self.queue_operation,
             bash_result: self.bash_result.clone(),
             bash_result_row_id: self.bash_result_row_id,
@@ -609,6 +613,7 @@ impl DurableTurnCheckpoint {
             prompt_mode: metadata.prompt_mode,
             images: metadata.images,
             queue_sequence: metadata.queue_sequence,
+            priority: metadata.priority,
             queue_operation: metadata.queue_operation,
             bash_result: metadata.bash_result,
             bash_result_row_id: metadata.bash_result_row_id,
@@ -882,6 +887,7 @@ impl DurableTurnStore {
             prompt_mode,
             images,
             queue_sequence: 0,
+            priority: None,
             queue_operation: QueueOperationKind::Prompt,
             bash_result: None,
             bash_result_row_id: None,
@@ -925,6 +931,7 @@ impl DurableTurnStore {
     ) -> Result<DurableTurnCheckpoint, DurableTurnStoreError> {
         self.admit_queued_operation(
             QueueOperationKind::Prompt,
+            None,
             session_id,
             turn_id,
             original_client_turn_id,
@@ -944,6 +951,7 @@ impl DurableTurnStore {
     ) -> Result<DurableTurnCheckpoint, DurableTurnStoreError> {
         self.admit_queued_operation(
             QueueOperationKind::Slash,
+            None,
             session_id,
             turn_id,
             original_client_turn_id,
@@ -953,9 +961,10 @@ impl DurableTurnStore {
         )
     }
 
-    fn admit_queued_operation(
+    pub(crate) fn admit_queued_operation(
         &self,
         queue_operation: QueueOperationKind,
+        priority: Option<msgqueue::QueuePriority>,
         session_id: &str,
         turn_id: Option<u64>,
         original_client_turn_id: Option<u64>,
@@ -1031,6 +1040,7 @@ impl DurableTurnStore {
             prompt_mode,
             images,
             queue_sequence,
+            priority,
             queue_operation,
             bash_result: None,
             bash_result_row_id: None,
@@ -4126,6 +4136,7 @@ mod tests {
             prompt_mode: None,
             images: Vec::new(),
             queue_sequence: 0,
+            priority: None,
             queue_operation: QueueOperationKind::Prompt,
             bash_result: None,
             bash_result_row_id: None,
@@ -4532,6 +4543,7 @@ mod tests {
             prompt_mode: None,
             images: Vec::new(),
             queue_sequence: 0,
+            priority: None,
             queue_operation: QueueOperationKind::Prompt,
             bash_result: None,
             bash_result_row_id: None,

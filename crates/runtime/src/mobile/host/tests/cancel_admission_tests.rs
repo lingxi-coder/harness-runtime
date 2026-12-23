@@ -1082,3 +1082,86 @@ fn cancel_admission_side_chat_is_owner_and_id_scoped() {
         handle.end_side_chat(side_b).await.unwrap();
     });
 }
+
+#[test]
+fn mobile_follow_up_priorities_survive_rebuild_without_interrupting_a_new_owner() {
+    use msgqueue::QueuePriority::{Later, Next, Now};
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, _) = build_submit_handle(temp.path());
+    handle.runtime().block_on(async {
+        let session = handle.active_session_id();
+        let owner = handle.reserve_turn(Some(73000)).await.unwrap();
+        for (id, priority, expected) in [
+            (73121, "later", Later),
+            (73122, "next", Next),
+            (73123, "now", Now),
+        ] {
+            handle
+                .submit_follow_up(send(id, None), 72999, priority.into())
+                .await
+                .unwrap();
+            assert_eq!(
+                handle.durable_turns.load(&session, id).unwrap().priority,
+                Some(expected)
+            );
+        }
+        super::super::rebuild_mobile_prompt_dispatch_cache(
+            &handle.message_queue,
+            &handle.durable_turns,
+            &session,
+        )
+        .await
+        .unwrap();
+        assert!(!owner.cancel.is_cancelled());
+        let prefix = handle
+            .message_queue
+            .peek_mid_turn_commands_until(|_| true)
+            .await
+            .unwrap();
+        assert_eq!(prefix.len(), 1);
+        assert_eq!(prefix[0].priority, Next);
+        for priority in [Now, Next, Later] {
+            let head = handle
+                .message_queue
+                .dequeue_filtered(|cmd| cmd.uuid.starts_with("mobile-prompt:"))
+                .await
+                .unwrap();
+            assert_eq!(head.priority, priority);
+        }
+        handle.release_unspawned_turn(&owner).await;
+    });
+}
+
+#[test]
+fn mobile_follow_up_now_persists_before_cancelling_its_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, _) = build_submit_handle(temp.path());
+    handle.runtime().block_on(async {
+        let owner = handle.reserve_turn(Some(73000)).await.unwrap();
+        let session = handle.active_session_id();
+        assert!(handle
+            .submit_follow_up(send(73120, None), 73000, "invalid".into())
+            .await
+            .is_err());
+        assert!(!owner.cancel.is_cancelled());
+        let sender = handle.clone();
+        let task = tokio::spawn(async move {
+            sender
+                .submit_follow_up(send(73120, None), 73000, "now".into())
+                .await
+        });
+        tokio::time::timeout(WAIT, owner.cancel.cancelled())
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.durable_turns.load(&session, 73120).unwrap().priority,
+            Some(msgqueue::QueuePriority::Now)
+        );
+        handle.release_unspawned_turn(&owner).await;
+        tokio::time::timeout(WAIT, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    });
+}
