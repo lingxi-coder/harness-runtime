@@ -1,4 +1,5 @@
-//! End-to-end schema rejection for the production Bash tool.
+//! End-to-end schema rejection for the production Bash tool, and what the model
+//! reads of a command that failed.
 //!
 //! The command carries a control character that Native 2.1.291 rejects in the
 //! Bash input schema. The real `BashTool` is registered in the real turn loop;
@@ -249,4 +250,64 @@ async fn actual_bash_tool_control_refinement_reaches_dispatch_error_path() {
     assert!(is_error);
     assert_eq!(permission_checks.load(Ordering::SeqCst), 0);
     assert_eq!(process_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_failed_command_without_output_does_not_read_like_a_success() {
+    let context = tool_api::test_support::shell_test_ctx(ProcessOutput {
+        stdout: String::new(),
+        stderr: String::new(),
+        exit_code: 1,
+        timed_out: false,
+    });
+    let mut registry = ToolRegistry::new();
+    registry.register_builtin(Arc::new(BashTool::new(context)));
+    let tool_use_id = ToolUseId::new();
+    let api = Arc::new(MockApiClient::new(vec![
+        mock_message_response(
+            vec![LlmContentBlock::ToolCall {
+                id: tool_use_id.to_string(),
+                name: "Bash".into(),
+                input: lingxi_llm_client::protocol::JsonPayload::parse(r#"{"command":"false"}"#)
+                    .unwrap(),
+            }],
+            Some("tool_use"),
+        ),
+        mock_message_response(
+            vec![LlmContentBlock::Text {
+                text: "done".into(),
+                cache_control: None,
+                citations: None,
+            }],
+            Some("end_turn"),
+        ),
+    ]));
+    let orch = ConversationOrchestrator::new(
+        OrchestratorConfig::default(),
+        api,
+        Arc::new(registry),
+        orchestrator::test_support::noop_hook_executor(),
+        Arc::new(CountingPermissionGate(Arc::new(AtomicUsize::new(0)))),
+        Arc::new(MockOutputStream::new()),
+        Arc::new(StaticMemoryProvider::empty()),
+        std::env::temp_dir(),
+    );
+    orch.run_turn("run a command that fails").await.unwrap();
+
+    let session = orch.session();
+    let state = session.lock().await;
+    let told = state.history.iter().find_map(|message| {
+        let ConversationMessage::User { content, .. } = message else {
+            return None;
+        };
+        content.iter().find_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id: result_id,
+                content,
+                ..
+            } if result_id == &tool_use_id => content.string_at("").map(str::to_owned),
+            _ => None,
+        })
+    });
+    assert_eq!(told.as_deref(), Some("Exit code 1"));
 }

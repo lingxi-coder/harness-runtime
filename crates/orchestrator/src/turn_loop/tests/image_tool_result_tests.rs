@@ -46,6 +46,40 @@ fn bash_isimage_result_maps_stdout_data_uri_with_sniffed_media_type() {
     );
 }
 
+/// The picture alone would hide that the command failed, and why.
+#[test]
+fn a_failed_bash_command_tells_its_exit_code_before_its_picture() {
+    use super::bash_image_tool_result_blocks;
+    const IMAGE: &str = r#"{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}"#;
+    for (stderr, interpretation, text) in [
+        (
+            "Traceback\n",
+            "Command failed with exit code 1",
+            Some(r#"{"type":"text","text":"Exit code 1\nTraceback"}"#),
+        ),
+        (
+            "",
+            "Command failed with exit code 1",
+            Some(r#"{"type":"text","text":"Exit code 1"}"#),
+        ),
+        ("warning\n", "No matches found", None),
+    ] {
+        let data = json!({
+            "stdout": "data:image/png;base64,iVBORw0KGgo=",
+            "stderr": stderr,
+            "interrupted": false,
+            "isImage": true,
+            "returnCodeInterpretation": interpretation,
+        });
+        let blocks = bash_image_tool_result_blocks(&source(&data)).expect("data-URI maps");
+        let expected: Vec<&str> = text.into_iter().chain([IMAGE]).collect();
+        assert_eq!(
+            serialized_blocks(blocks),
+            format!("[{}]", expected.join(","))
+        );
+    }
+}
+
 #[test]
 fn bash_isimage_misses_fall_back_to_none() {
     use super::bash_image_tool_result_blocks;
