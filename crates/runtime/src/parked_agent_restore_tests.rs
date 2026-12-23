@@ -439,6 +439,12 @@ async fn actual_cold_batch_retains_later_caller_and_inactive_archive_without_reu
         startup_diagnostics(&registry, &aliases, &model, &main).await,
     );
     wait_for_restored_mailboxes(&registry, &aliases, 2, &model).await;
+    // A completed caller without live children is not a readable report
+    // destination. Explicitly reopen it before the child begins its new run.
+    registry
+        .send_message("old-caller", "wait for the fresh report".into())
+        .await
+        .unwrap();
     registry
         .send_message("old-child", "new child request".into())
         .await
