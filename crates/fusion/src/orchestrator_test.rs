@@ -1164,6 +1164,7 @@ impl SubagentSpawner for CancelOnFirstAllocationSpawner {
 }
 
 struct FakeSpawner {
+    allocation_barrier: Option<tokio::sync::Barrier>,
     by_model: Mutex<HashMap<String, FakePanel>>,
     prompts: Mutex<Vec<Utf16JsonProjection>>,
     requests: Mutex<Vec<SubagentSpawnRequest>>,
@@ -1239,6 +1240,7 @@ const ANALYST_SCRIPT: &str = "__analyst__";
 impl FakeSpawner {
     fn new(map: HashMap<String, FakePanel>) -> Arc<Self> {
         Arc::new(Self {
+            allocation_barrier: None,
             by_model: Mutex::new(map),
             prompts: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
@@ -1246,6 +1248,18 @@ impl FakeSpawner {
             peak: AtomicUsize::new(0),
         })
     }
+    // Both abort tests require allocated siblings. An equal sleep duration
+    // cannot guarantee their observers run before the failing panel returns.
+    fn failing_with_allocated_siblings() -> Arc<Self> {
+        let mut spawner = Self::new(HashMap::from([
+            ("claude-sonnet-5".into(), FakePanel::Fail),
+            ("gpt-5.6-terra".into(), FakePanel::Hang),
+            ("deepseek-v4-pro".into(), FakePanel::Hang),
+        ]));
+        Arc::get_mut(&mut spawner).unwrap().allocation_barrier = Some(tokio::sync::Barrier::new(3));
+        spawner
+    }
+
     fn live(&self) -> usize {
         self.live.load(Ordering::SeqCst)
     }
@@ -1316,6 +1330,9 @@ impl FakeSpawner {
             Some(FakePanel::SpawnErr) | Some(FakePanel::SlowSpawnErr)
         ) {
             Self::emit_allocated(&observer, &request).await;
+            if let Some(barrier) = &self.allocation_barrier {
+                barrier.wait().await;
+            }
         }
         match script {
             Some(FakePanel::SlowSpawnErr) => {
@@ -6398,7 +6415,7 @@ async fn a_pool_full_spawn_error_aborts_the_still_running_sibling() {
 /// siblings immediately rather than letting them burn their full 5s
 /// `panel_total_timeout_ms` for a run that `check_panel_bar`'s later,
 /// separate `PanelSetIncomplete` check was always going to fail anyway.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn early_abort_seals_on_the_callers_effective_partial_ok_not_just_config() {
     let mut config = test_config();
     config.min_successful_panels = 2;
@@ -6408,13 +6425,9 @@ async fn early_abort_seals_on_the_callers_effective_partial_ok_not_just_config()
         "the settings-level default must stay true so this scenario is only \
          reachable through the caller-supplied effective value"
     );
-    let map = HashMap::from([
-        ("claude-sonnet-5".into(), FakePanel::Fail),
-        ("gpt-5.6-terra".into(), FakePanel::Hang),
-        ("deepseek-v4-pro".into(), FakePanel::Hang),
-    ]);
-    let spawner = FakeSpawner::new(map);
-    let wall_started = std::time::Instant::now();
+    let spawner = FakeSpawner::failing_with_allocated_siblings();
+    // Measure the same clock as the panel deadline, excluding host scheduling delays.
+    let started = tokio::time::Instant::now();
     let panels = crate::panel::run_panels(
         spawner.clone(),
         &inherit(),
@@ -6446,11 +6459,11 @@ async fn early_abort_seals_on_the_callers_effective_partial_ok_not_just_config()
     .expect("panel collection");
 
     assert!(
-        wall_started.elapsed() < std::time::Duration::from_millis(1_000),
+        started.elapsed() < std::time::Duration::from_millis(1_000),
         "run_panels took {:?}, which means the two hanging siblings ran out \
          their full 5s panel_total_timeout_ms instead of being aborted the \
          moment the first panel failed under an effective partial_ok=false",
-        wall_started.elapsed()
+        started.elapsed()
     );
     for _ in 0..200 {
         if spawner.live() == 0 {
@@ -6492,7 +6505,7 @@ async fn early_abort_seals_on_the_callers_effective_partial_ok_not_just_config()
 /// above — can make it pass. Reverting orchestrator.rs's `request.partial_ok
 /// && config.partial_ok` back to plain `config.partial_ok` must turn this
 /// red even though the test above stays green.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn end_to_end_run_seals_on_request_level_no_partial_even_though_config_partial_ok_is_true() {
     let mut config = test_config();
     config.min_successful_panels = 2;
@@ -6504,31 +6517,27 @@ async fn end_to_end_run_seals_on_request_level_no_partial_even_though_config_par
         "config.partial_ok must stay at its default true so the seal below \
          can only be coming from the request-level opt-out"
     );
-    let map = HashMap::from([
-        ("claude-sonnet-5".into(), FakePanel::Fail),
-        ("gpt-5.6-terra".into(), FakePanel::Hang),
-        ("deepseek-v4-pro".into(), FakePanel::Hang),
-    ]);
-    let spawner = FakeSpawner::new(map);
+    let spawner = FakeSpawner::failing_with_allocated_siblings();
     let side = ScriptedAnalyst::new(AnalystMode::PickFirst, vec![]);
     let (orch, sink) = orch_with_telemetry(spawner.clone(), side, config).await;
 
     let mut req = request("task");
     req.partial_ok = false; // e.g. `/fusion --no-partial`
 
-    let wall_started = std::time::Instant::now();
+    // Measure the same clock as the panel deadline, excluding host scheduling delays.
+    let started = tokio::time::Instant::now();
     let error = orch
         .run(req, inherit(), None)
         .await
         .expect_err("one real failure plus two host-aborted siblings leaves zero successes");
 
     assert!(
-        wall_started.elapsed() < std::time::Duration::from_secs(30),
+        started.elapsed() < std::time::Duration::from_secs(30),
         "orch.run() took {:?}, meaning the request-level partial_ok:false \
          opt-out never reached the early-abort bar and the two hanging \
          siblings ran out their full 60s panel_total_timeout_ms instead of \
          being sealed the moment the first panel failed",
-        wall_started.elapsed()
+        started.elapsed()
     );
     // See [Finding 20]'s non-blocking note: with the early-abort bar
     // synthesizing the two aborted siblings as failed slots, `ok` drops to
