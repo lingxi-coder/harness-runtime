@@ -466,6 +466,49 @@ fn owner_only_acl(descriptor: &Local, user: Handle, directory: bool) -> std::io:
     }
 }
 
+// CreateDirectoryW has a shorter legacy limit than OpenOptions. Only extend
+// validated drive paths whose components keep their meaning in verbatim syntax.
+fn bot_directory_name(path: &Path) -> std::io::Result<Vec<u16>> {
+    let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if name.len() >= 248 {
+        let invalid = || std::io::Error::other("unsafe long Bot storage path");
+        let normalized = std::path::absolute(path)?;
+        if normalized.as_os_str() != path.as_os_str() {
+            return Err(invalid());
+        }
+        for component in path.components() {
+            if let std::path::Component::Normal(part) = component {
+                let text = part.to_str().ok_or_else(invalid)?;
+                let stem = text
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_ascii_uppercase();
+                if text.ends_with(['.', ' '])
+                    || text.contains(':')
+                    || matches!(
+                        stem.as_str(),
+                        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                    )
+                    || stem
+                        .strip_prefix("COM")
+                        .or_else(|| stem.strip_prefix("LPT"))
+                        .is_some_and(|suffix| {
+                            matches!(suffix.as_bytes(), [b'0'..=b'9'])
+                                || matches!(suffix, "¹" | "²" | "³")
+                        })
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        name.splice(..0, r"\\?\".encode_utf16());
+    }
+    name.push(0);
+    Ok(name)
+}
+
 /// Create with a protected inheritable DACL, never repair an existing object.
 /// Inspection is on a no-follow handle and rejects junctions as well as links.
 pub fn bot_storage(path: &Path, create: bool, directory: bool) -> std::io::Result<(u32, u64)> {
@@ -490,7 +533,7 @@ pub fn bot_storage(path: &Path, create: bool, directory: bool) -> std::io::Resul
             descriptor: descriptor.0,
             inherit: 0,
         };
-        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let name = bot_directory_name(path)?;
         // SAFETY: descriptor and terminated path stay live through creation.
         if unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } == 0 {
             let e = last_error();
@@ -548,6 +591,22 @@ mod private_bot_tests {
         let shared = root.path().join("shared");
         create_test_directory_with_sddl_for_bot(&shared);
         assert!(bot_storage(&shared, true, true).is_err());
+    }
+    #[test]
+    fn long_bot_storage_paths_retain_private_identity_and_reject_aliases() {
+        let root = tempfile::tempdir().unwrap();
+        let mut parent = root.path().to_owned();
+        for _ in 0..5 {
+            parent.push("a".repeat(64));
+            let identity = bot_storage(&parent, true, true).unwrap();
+            assert_eq!(identity, bot_storage(&parent, false, true).unwrap());
+        }
+        let file = parent.join("page");
+        std::fs::write(&file, b"private").unwrap();
+        bot_storage(&file, false, false).unwrap();
+        for alias in ["..", "state.", "state ", "NUL.txt", "COM1", "x:stream"] {
+            assert!(bot_storage(&parent.join(alias), true, true).is_err());
+        }
     }
     fn create_test_directory_with_sddl_for_bot(path: &Path) {
         let descriptor = descriptor_from_sddl("D:P(A;;GA;;;WD)").unwrap();
