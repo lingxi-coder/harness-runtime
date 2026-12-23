@@ -1,0 +1,25 @@
+# Unresolved code generation findings
+
+Single AI source review by Codex, 2026-12-23. No human sign-off. I read the published and original manifests and all production Rust source in the indicated archives. Each crate has one Rust source file and no build script. I checked the archive hashes against the corresponding lock files. The findings below prevent me from proposing safe-to-deploy records. The decision for each covers the public generator, including plausible callers beyond the current projects.
+
+## munge_macro 0.4.7
+
+Archive SHA-256 4568f25ccbd45ab5d5603dc34318c1ec56b117531781260002151b8530a9f931. Locked in App through munge 0.4.7.
+
+The proc macro parses the crate path and let patterns using syn and emits tokens using quote. There is no observed compiler-host I/O. It rejects reference bindings and subpatterns. Unsupported cases can fail expansion. The generated dead branch type-checks a stripped pattern. The rest-pattern check requires borrowing and the receiver test attempts to prevent implicit reference traversal. In live code the tuple, slice and named-field branches compute raw pointers with addr_of_mut! and pass them to unsafe restructuring operations for identifiers and wildcards. An aligned parent pointer does not establish alignment of a packed field. In the companion munge library the move implementation for MaybeUninit uses ptr::read with an alignment precondition. A compile-only example using a C packed aggregate with u8 and u64 fields passed cargo check through the safe interface. The u64 field is at offset one and the aggregate has alignment one. This path was never executed. I cannot justify the emitted unsafe call for such inputs.
+
+There is also a distinct projection error. Tuple and array positions are numbered after removing rest tokens. The isolated array pattern [.., tail] against a borrowed Cell containing [4,5,6] returned the first element 4 instead of the last element 6. A nested ordinary tuple of disjoint cells behaved correctly. I have no evidence of a reachable packed projection or this specific positional pattern in the application.
+
+## string_cache_codegen 0.5.4
+
+Archive SHA-256 c711928715f1fe0fe509c53b43e993a9a557babc2d0a3567d0a3006f1ac931a0. Locked in both projects via markup5ever 0.12.1.
+
+The generator takes trusted identifiers, Rust module tokens and a destination writer or file path. File creation can truncate the selected path. Malformed tokens can panic. No network or subprocess behavior appeared. The generator deduplicates with a BTreeSet, adds the empty string, packs nonempty UTF-8 strings of at most seven bytes at bit positions 8 through 56, and computes static table entries, displacements and hashes for the other strings. The inline encoding uses the original valid UTF-8 bytes and bounded length required by string_cache 0.8.9, which later performs unchecked UTF-8 conversion. Large static indices are narrowed to u32 and inputs should be bounded. I also examined the matching packers and dereference branches for context.
+
+The final write_to pass globally rewrites whitespace in the serialized tokens. Four replacements target bracket and quote spacing, quote and comma spacing, parenthesis and quote spacing, and semicolon followed by space. The last can rewrite plain string contents after packing and hashing. Independently confirmed the long atom "12345678; abc" was emitted with an actual newline replacing the space. This agrees with the earlier App hold in supply-chain/reviews/2026-11-03/batch002-lane-a-continuation.md. Ordinary string data can therefore change the static table or generated literal matching while packed values and precomputed hashes retain the original input. I did not establish correctness for general string sets or resolve the existing hold.
+
+The markup5ever build script supplies packaged local names, their ASCII lowercase variants, and fixed namespace data. I checked the namespace constants and tested all 1,132 distinct local names and lowercased variants through the compiled markup5ever macro against their text and runtime interning. These matched. Empty, duplicate, seven-byte and eight-byte strings including multibyte UTF-8 also round-tripped in a separate generated atom set. No application-level exploit or actual corruption of these particular sets was demonstrated.
+
+## Reproduction scope
+
+The smoke directory is a standalone consumer seeded from App Cargo.lock. The three archives were substituted as exact path sources and the remaining resolved registry packages match App by name, version and checksum. Debug tests passed on Rust 1.95.0 and 1.98.1 and release tests on 1.98.1 on aarch64-apple-darwin. The leading-rest result was printed as an observation. The code generation defect is checked by an assertion in the consumer build script. The packed case was checked only for compilation. The examples reject and reject_lifetime are expected compilation failures for a different package. To repeat use cargo test --locked --offline --lib --tests -- --nocapture and cargo check --locked --offline --example packed inside smoke. No Miri, other platform or full downstream audit was performed.

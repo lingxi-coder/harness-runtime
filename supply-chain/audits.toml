@@ -97,6 +97,12 @@ criteria = "safe-to-deploy"
 version = "1.2.1"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/format-and-helpers.md (SHA-256 3121885b5ec0c47a02bdd5362ee94804ac36182585940e9ffa56f2b7118481c5). Safe downcasts via Any."
 
+[[audits.dyn-clone]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.20"
+notes = "Single AI source review, archive SHA-256 d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555. See supply-chain/reviews/2026-12-23/more-small.md (SHA-256 603dc14e59200eb9fd60009cee377d9aa9698efae41e0921b92a7d6d95fa9e44) for allocation ownership, current Rust wide-pointer layout assumptions, probes and limits."
+
 [[audits.foreign-types-macros]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -354,6 +360,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.4.0"
 notes = "Single AI source review with four upstream tests. Noncryptographic generator only. supply-chain/reviews/2026-12-18/rand-xorshift.md (SHA-256 2bbff241a24f3ad030cd554656e6e293277cf3f3d9c0d353f03ecf1a1adb42f2)."
+
+[[audits.ref-cast]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.25"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/reference-casts.md (SHA-256 65314f1f9dcd6f81e49026f2eb9833106f3c55b68e93cde77d5e6081f78bcd32). Assumes trusted Cargo environment, matching derive and transparent wrappers whose additional invariants are validated by callers."
 
 [[audits.rquickjs]]
 who = "Codex (AI)"
