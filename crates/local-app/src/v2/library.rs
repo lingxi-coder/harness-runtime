@@ -127,21 +127,92 @@ pub fn native_tool_publication_request_id(
     Ok(Uuid::from_bytes(bytes).to_string())
 }
 fn ensure_directory(path: &Path) -> Result<(), AppError> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(AppError::Invalid(format!(
-                "not a real directory: {}",
-                path.display()
-            )));
+    ensure_directory_with(path, |dir| fs::create_dir(dir).map_err(Into::into))
+}
+
+fn ensure_directory_with(
+    path: &Path,
+    create: fn(&Path) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => check_directory(path, &meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                ensure_directory_with(parent, create)?;
+            }
+            create(path)
         }
-    } else {
-        if let Some(parent) = path.parent() {
-            ensure_directory(parent)?;
-        }
-        fs::create_dir(path)?;
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn check_directory(path: &Path, meta: &fs::Metadata) -> Result<(), AppError> {
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(AppError::Invalid(format!(
+            "not a real directory: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
+
+fn create_shared_directory(path: &Path) -> Result<(), AppError> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        // Desktop can persist its first authoring intent while the library
+        // process starts. Revalidate a concurrent creator without following links.
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            check_directory(path, &fs::symlink_metadata(path)?)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_creator_must_leave_a_real_directory() {
+        // Exercise the precise interleaving after the NotFound check.
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("v2");
+        fs::create_dir(&path).unwrap();
+        create_shared_directory(&path).unwrap();
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, b"occupied").unwrap();
+        assert!(matches!(
+            create_shared_directory(&path),
+            Err(AppError::Invalid(_))
+        ));
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(root.path(), &path).unwrap();
+            assert!(matches!(
+                create_shared_directory(&path),
+                Err(AppError::Invalid(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn concurrent_library_open_and_desktop_authoring_share_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("config");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                fs::create_dir_all(home.join("local-apps").join("v2")).unwrap();
+            });
+            barrier.wait();
+            let library = AppLibrary::open(&home).unwrap();
+            assert!(library.root().join("apps").is_dir());
+        });
+    }
+}
+
 fn checked_file(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
     relative_path(relative)?;
     let mut current = root.to_path_buf();
@@ -537,13 +608,13 @@ impl AppLibrary {
         if !supplied.is_absolute() {
             return Err(AppError::Invalid("config home must be absolute".into()));
         }
-        ensure_directory(supplied)?;
+        ensure_directory_with(supplied, create_shared_directory)?;
         let config_home = fs::canonicalize(supplied)?;
         let root = config_home.join("local-apps/v2");
-        ensure_directory(&root)?;
-        ensure_directory(&root.join("apps"))?;
-        ensure_directory(&root.join("transactions"))?;
-        ensure_directory(&root.join("pending-authoring"))?;
+        ensure_directory_with(&root, create_shared_directory)?;
+        ensure_directory_with(&root.join("apps"), create_shared_directory)?;
+        ensure_directory_with(&root.join("transactions"), create_shared_directory)?;
+        ensure_directory_with(&root.join("pending-authoring"), create_shared_directory)?;
         let library = Self { config_home, root };
         #[cfg(target_vendor = "apple")]
         source_identity::upgrade_current_sources(&library)?;
