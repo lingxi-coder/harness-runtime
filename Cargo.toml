@@ -183,11 +183,11 @@ prometheus = "=0.14.0"
 tonic = { version = "=0.14.2", default-features = false, features = ["transport", "tls-ring", "codegen"] }
 lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "7cc9835df1d9af4967d4a3e54f17e936dfc15bab", default-features = false }
 # All mobile Linux crates share one published SDK commit.
-mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "58b53b466a8c3c49ff03bd39810f3fb26332c21e" }
-mobile-linux-core = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "58b53b466a8c3c49ff03bd39810f3fb26332c21e" }
-mobile-linux-android = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "58b53b466a8c3c49ff03bd39810f3fb26332c21e" }
-mobile-linux-ios = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "58b53b466a8c3c49ff03bd39810f3fb26332c21e" }
-platform-pty = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "58b53b466a8c3c49ff03bd39810f3fb26332c21e" }
+mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
+mobile-linux-core = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
+mobile-linux-android = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
+mobile-linux-ios = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
+platform-pty = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "313f696f7b1376a9280973ea3456beaf3547abbb" }
 
 # Single source of truth for the product namespace (paths, filenames, env
 # prefix, brand name). Path is workspace-root-relative so every member uses
