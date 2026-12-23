@@ -1,5 +1,5 @@
 //! One restricted shell per invocation. This runs before the Bridge starts any
-//! threads. No workspace ACL, network capability or parent environment is granted.
+//! threads. No workspace ACL, network capability or ambient credentials are granted.
 #![allow(unsafe_code)]
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::{
@@ -50,6 +50,30 @@ impl Drop for Attributes {
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
+
+// Windows resolves the AppContainer profile under LOCALAPPDATA during
+// CreateProcessW. Its absence can fail process creation with error 203.
+pub(crate) fn local_app_data() -> io::Result<String> {
+    use std::path::{Component, Path, Prefix};
+
+    let value =
+        std::env::var("LOCALAPPDATA").map_err(|_| io::Error::other("missing LOCALAPPDATA"))?;
+    let path = Path::new(&value);
+    if !path.is_absolute()
+        || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+    {
+        return Err(io::Error::other("invalid LOCALAPPDATA"));
+    }
+    Ok(value)
+}
+
+fn shell_environment(local: &str, dir: &str, root: &str) -> Vec<u16> {
+    // Sorted entries, each NUL terminated. wide adds the final block terminator.
+    wide(&format!(
+        "LOCALAPPDATA={local}\0PATH={dir}\0SystemRoot={root}\0WINDIR={root}\0"
+    ))
+}
+
 fn checked(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
@@ -198,7 +222,7 @@ pub fn run(script: &str) -> io::Result<u32> {
             "powershell.exe -NoLogo -NoProfile -NonInteractive -Command {}",
             command_argument(script)
         ));
-        let env = wide(&format!("PATH={dir}\0SystemRoot={root}\0WINDIR={root}\0"));
+        let env = shell_environment(&local_app_data()?, &dir, root);
         let mut child = PROCESS_INFORMATION::default();
         checked(CreateProcessW(
             exe.as_ptr(),
@@ -252,5 +276,27 @@ pub fn run(script: &str) -> io::Result<u32> {
         let mut code = 0;
         checked(GetExitCodeProcess(child.hProcess, &mut code))?;
         Ok(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_environment_only_includes_app_container_and_system_paths() {
+        let block = shell_environment(r"C:\用户\Local", r"C:\Windows\System32", r"C:\Windows");
+        let text = String::from_utf16(&block).unwrap();
+        assert_eq!(
+            text.split('\0').collect::<Vec<_>>(),
+            [
+                r"LOCALAPPDATA=C:\用户\Local",
+                r"PATH=C:\Windows\System32",
+                r"SystemRoot=C:\Windows",
+                r"WINDIR=C:\Windows",
+                "",
+                "",
+            ]
+        );
     }
 }

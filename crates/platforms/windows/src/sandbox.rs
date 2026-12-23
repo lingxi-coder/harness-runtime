@@ -79,7 +79,16 @@ impl Sandbox for WindowsSandbox {
             cwd: exe.parent().map(std::path::Path::to_owned),
             timeout: cmd.timeout,
             stdin: None,
-            env: std::collections::HashMap::new(),
+            // Preserve only the profile location needed by the trusted
+            // AppContainer launcher, never caller-provided command variables.
+            env: std::collections::HashMap::from([
+                #[cfg(windows)]
+                (
+                    "LOCALAPPDATA".to_owned(),
+                    crate::process::app_container::local_app_data()
+                        .map_err(|_| SandboxError::Unsupported)?,
+                ),
+            ]),
         };
         Ok(SandboxedCommand::__new_sandboxed(
             wrapped,
