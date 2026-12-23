@@ -7,6 +7,9 @@ version = "0.10"
 [imports.bytecode-alliance]
 url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
 
+[imports.curated-2026-12-23]
+url = "https://raw.githubusercontent.com/lingxi-coder/lingxi-app/8d16b909bc5240d47965ba172873ecd287097e11/supply-chain/reviews/2026-12-23/audits.toml"
+
 [imports.curated-embark-studios]
 url = "https://raw.githubusercontent.com/lingxi-coder/lingxi-app/f5ab635ad9b093ded46f53b744ea71bf695b21dc/supply-chain/curated-imports/2026-11-03/embark-studios.toml"
 

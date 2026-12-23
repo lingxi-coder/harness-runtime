@@ -307,6 +307,10 @@ jobs:
         run: cargo deny check
       - name: cargo audit
         run: cargo audit --deny warnings
+      - name: Test pinned review verification
+        run: python3 scripts/tests/test_reviewed_import.py
+      - name: Verify reviewed cargo-vet imports
+        run: python3 scripts/verify_reviewed_import.py
       - name: cargo vet
         # Source reviews are required; the checked-in audit store has no exemptions.
         run: cargo vet check --locked
