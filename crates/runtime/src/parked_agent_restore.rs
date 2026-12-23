@@ -510,8 +510,8 @@ async fn read_restored_transcript(
 /// [`session::agent_rows::list_restorable`] yields, so a caller can report
 /// exactly what happened rather than a count.
 ///
-/// A restored agent's row is REWRITTEN by the handler as soon as it parks
-/// again; a refused or failed one keeps its row, so the next process can try
+/// Restoration alone keeps the mailbox idle and leaves the durable row intact.
+/// A new turn rewrites it on rest. Refused or failed agents keep their row to try
 /// again once (for example) the skill it needs is back.
 /// The parent mode comes from its current trusted enforcing gate. Every
 /// eligible runner starts only after the batch has published its peers.

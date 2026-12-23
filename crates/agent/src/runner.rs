@@ -4328,10 +4328,11 @@ async fn run_subagent_loop(
             })
         }));
     }
-    // Mark a child as live before its first round-trip. A persistent child may
-    // later transition to `idle` without terminating; the lifecycle records
-    // make that distinction observable to mobile clients tailing the file.
-    if let Some(writer) = transcript.as_ref() {
+    // Only the cold parked-agent batch restores an idle mailbox. Human
+    // resumes also carry history but already have work to process.
+    let mut wait_for_input = ctx.persistent && ctx.handback_restore_start.is_some();
+    // Preserve the transcript's idle state until an actual wake.
+    if let Some(writer) = transcript.as_ref().filter(|_| !wait_for_input) {
         let _ = writer.record_terminal("running", None).await;
     }
     // A RESTORED run starts with its transcript already on disk, so its
@@ -4369,7 +4370,10 @@ async fn run_subagent_loop(
 
     // A restored human-owned turn drains its typed inbox before the first API
     // request. The persisted-history watermark above excludes these new inputs.
-    if ctx.resumed_history.is_some() && fold_task_notifications(&ctx, history).await {
+    if !wait_for_input
+        && ctx.resumed_history.is_some()
+        && fold_task_notifications(&ctx, history).await
+    {
         flush_transcript(transcript.as_ref(), history, &mut transcript_written).await;
     }
 
@@ -4479,7 +4483,7 @@ async fn run_subagent_loop(
 
     // Outer loop: one iteration per turn-set. In non-persistent mode the
     // turn-set runs exactly once (we `return` after it). In persistent mode the
-    // runner parks at the bottom awaiting the next inbound `UserMessage` and
+    // runner parks before each subsequent turn (including cold restores) and
     // loops back here to run the next turn-set, retaining `history` across
     // turn-sets (matching the TS teammate's accumulated transcript). `max_turns`
     // is per-turn-set: the `_turn` counter re-zeroes each outer iteration, so
@@ -4487,6 +4491,144 @@ async fn run_subagent_loop(
     let mut revalidate_skills =
         ctx.resumed_history.is_some() || ctx.fork_context_messages.is_some();
     loop {
+        if wait_for_input {
+            loop {
+                // Subscribe was established before the turn; checking after registering
+                // the revision prevents a notification between check and park being lost.
+                // Completed is consumed asynchronously by the handler. Wait for
+                // its rest acknowledgement before starting a notification turn,
+                // otherwise the old Completed can park a newly running owner.
+                let handler_rested = match &ctx.task_registry {
+                    Some(registry) => {
+                        registry
+                            .can_wake_agent_for_task_notification(agent_id)
+                            .await
+                    }
+                    None => true,
+                };
+                let before_notifications = history.len();
+                if handler_rested {
+                    drain_peer_messages(
+                        &ctx,
+                        &mut pending_peer_messages,
+                        history,
+                        transcript.as_ref(),
+                        &mut transcript_written,
+                        &out_tx,
+                    )
+                    .await;
+                    if history.len() != before_notifications {
+                        if let Some(registry) = &ctx.task_registry {
+                            registry
+                                .activate_agent_for_task_notification(agent_id)
+                                .await;
+                        }
+                        break;
+                    }
+                }
+                if handler_rested && fold_task_notifications(&ctx, history).await {
+                    for message in &history[before_notifications..] {
+                        emit_message(&out_tx, agent_id, message).await;
+                    }
+                    break;
+                }
+                let event = tokio::select! {
+                    event = event_rx.recv() => event,
+                    _ = tokio::time::sleep(Duration::from_millis(100)), if !pending_peer_messages.is_empty() => { continue; }
+                    changed = async {
+                        match notification_changes.as_mut() {
+                            Some(receiver) => receiver.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if changed.is_err() { notification_changes = None; }
+                        continue;
+                    }
+                };
+                match event {
+                    Some(lingxi_core::Event::PeerMessage { envelope }) => {
+                        pending_peer_messages.push(envelope);
+                        // Consume only after the preceding Completed has rested;
+                        // the next loop iteration performs the durable projection.
+                        continue;
+                    }
+                    Some(lingxi_core::Event::UserMessage { content, .. }) => {
+                        // Append the injected message to history (minting our own
+                        // MessageId, consistent with the assistant-id minting above —
+                        // the event's message_id / request_id are the host's bookkeeping)
+                        // and resume the inner turn loop with a fresh `max_turns` budget.
+                        let message = ConversationMessage::user(MessageId::new(), content);
+                        history.push(message.clone());
+                        // Publish the wake before the next provider call, which may
+                        // stall: observers use this user message to leave idle.
+                        emit_message(&out_tx, agent_id, &message).await;
+                        break;
+                    }
+                    Some(lingxi_core::Event::UserMessageJsUtf16 {
+                        content,
+                        utf16_code_units,
+                        ..
+                    }) => {
+                        let message = ExactHookText {
+                            display: content,
+                            utf16_code_units,
+                        }
+                        .to_conversation_message(MessageId::new(), false);
+                        history.push(message.clone());
+                        emit_message(&out_tx, agent_id, &message).await;
+                        break;
+                    }
+                    Some(lingxi_core::Event::UserExit | lingxi_core::Event::UserInterrupt) => {
+                        if let Some(executor) = &ctx.hook_executor {
+                            executor.discard_agent_prompt_transcript(
+                                ctx.hook_session_id,
+                                ctx.agent_id,
+                                ctx.subagent_stop_firer.as_ref(),
+                            );
+                        }
+                        emit_killed(
+                            &ctx,
+                            &out_tx,
+                            transcript.as_ref(),
+                            history,
+                            &mut transcript_written,
+                            agent_id,
+                            &last_usage,
+                            live_hook_model_selection,
+                        )
+                        .await;
+                        return;
+                    }
+                    // Ignore any other event while idle and keep parking.
+                    Some(_) => {}
+                    // Channel closed -> graceful terminal shutdown. A persistent
+                    // child is idle only while this channel remains open.
+                    None => {
+                        if !cleanup_before_terminal(
+                            &ctx,
+                            &out_tx,
+                            transcript.as_ref(),
+                            cumulative_usage.clone(),
+                            history,
+                            &last_usage,
+                            live_hook_model_selection,
+                        )
+                        .await
+                        {
+                            return;
+                        }
+                        if let Some(writer) = transcript.as_ref() {
+                            let _ = writer.record_terminal("completed", None).await;
+                        }
+                        return;
+                    }
+                }
+            }
+            if let Some(writer) = transcript.as_ref() {
+                let _ = writer.record_terminal("running", None).await;
+            }
+        }
+        wait_for_input = true;
         if revalidate_skills {
             let revoked = refresh_agent_skills(history, ctx.skill_loader.as_deref()).await;
             if let Some(writer) = transcript.as_ref().filter(|_| !revoked.is_empty()) {
@@ -7216,144 +7358,6 @@ async fn run_subagent_loop(
                 let _ = writer.record_terminal("completed", None).await;
             }
             return;
-        }
-        loop {
-            // Subscribe was established before the turn; checking after registering
-            // the revision prevents a notification between check and park being lost.
-            // Completed is consumed asynchronously by the handler. Wait for
-            // its rest acknowledgement before starting a notification turn,
-            // otherwise the old Completed can park a newly running owner.
-            let handler_rested = match &ctx.task_registry {
-                Some(registry) => {
-                    registry
-                        .can_wake_agent_for_task_notification(agent_id)
-                        .await
-                }
-                None => true,
-            };
-            let before_notifications = history.len();
-            if handler_rested {
-                drain_peer_messages(
-                    &ctx,
-                    &mut pending_peer_messages,
-                    history,
-                    transcript.as_ref(),
-                    &mut transcript_written,
-                    &out_tx,
-                )
-                .await;
-                if history.len() != before_notifications {
-                    if let Some(registry) = &ctx.task_registry {
-                        registry
-                            .activate_agent_for_task_notification(agent_id)
-                            .await;
-                    }
-                    break;
-                }
-            }
-            if handler_rested && fold_task_notifications(&ctx, history).await {
-                for message in &history[before_notifications..] {
-                    emit_message(&out_tx, agent_id, message).await;
-                }
-                break;
-            }
-            let event = tokio::select! {
-                event = event_rx.recv() => event,
-                _ = tokio::time::sleep(Duration::from_millis(100)), if !pending_peer_messages.is_empty() => { continue; }
-                changed = async {
-                    match notification_changes.as_mut() {
-                        Some(receiver) => receiver.changed().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    if changed.is_err() { notification_changes = None; }
-                    continue;
-                }
-            };
-            match event {
-                Some(lingxi_core::Event::PeerMessage { envelope }) => {
-                    pending_peer_messages.push(envelope);
-                    // Consume only after the preceding Completed has rested;
-                    // the next loop iteration performs the durable projection.
-                    continue;
-                }
-                Some(lingxi_core::Event::UserMessage { content, .. }) => {
-                    if let Some(writer) = transcript.as_ref() {
-                        let _ = writer.record_terminal("running", None).await;
-                    }
-                    // Append the injected message to history (minting our own
-                    // MessageId, consistent with the assistant-id minting above —
-                    // the event's message_id / request_id are the host's bookkeeping)
-                    // and resume the inner turn loop with a fresh `max_turns` budget.
-                    let message = ConversationMessage::user(MessageId::new(), content);
-                    history.push(message.clone());
-                    // Publish the wake before the next provider call, which may
-                    // stall: observers use this user message to leave idle.
-                    emit_message(&out_tx, agent_id, &message).await;
-                    break;
-                }
-                Some(lingxi_core::Event::UserMessageJsUtf16 {
-                    content,
-                    utf16_code_units,
-                    ..
-                }) => {
-                    if let Some(writer) = transcript.as_ref() {
-                        let _ = writer.record_terminal("running", None).await;
-                    }
-                    let message = ExactHookText {
-                        display: content,
-                        utf16_code_units,
-                    }
-                    .to_conversation_message(MessageId::new(), false);
-                    history.push(message.clone());
-                    emit_message(&out_tx, agent_id, &message).await;
-                    break;
-                }
-                Some(lingxi_core::Event::UserExit | lingxi_core::Event::UserInterrupt) => {
-                    if let Some(executor) = &ctx.hook_executor {
-                        executor.discard_agent_prompt_transcript(
-                            ctx.hook_session_id,
-                            ctx.agent_id,
-                            ctx.subagent_stop_firer.as_ref(),
-                        );
-                    }
-                    emit_killed(
-                        &ctx,
-                        &out_tx,
-                        transcript.as_ref(),
-                        history,
-                        &mut transcript_written,
-                        agent_id,
-                        &last_usage,
-                        live_hook_model_selection,
-                    )
-                    .await;
-                    return;
-                }
-                // Ignore any other event while idle and keep parking.
-                Some(_) => {}
-                // Channel closed -> graceful terminal shutdown. A persistent
-                // child is idle only while this channel remains open.
-                None => {
-                    if !cleanup_before_terminal(
-                        &ctx,
-                        &out_tx,
-                        transcript.as_ref(),
-                        cumulative_usage.clone(),
-                        history,
-                        &last_usage,
-                        live_hook_model_selection,
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                    if let Some(writer) = transcript.as_ref() {
-                        let _ = writer.record_terminal("completed", None).await;
-                    }
-                    return;
-                }
-            }
         }
     }
 }

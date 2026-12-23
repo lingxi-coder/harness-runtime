@@ -8246,6 +8246,39 @@ async fn loop_user_interrupt_mid_flight_surfaces_killed() {
 // ---- Persist-mode tests (ctx.persistent = true) ----------------------
 
 #[tokio::test]
+async fn cold_parked_agent_closes_without_replaying_a_completed_turn() {
+    use lingxi_core::host::handback::HandbackRestoreBatch;
+    let api = MockSubagentApiClient::new(vec![Ok(text_response("duplicate", Some("end_turn")))]);
+    let mut ctx = loop_ctx(api.clone(), None, 4);
+    ctx.persistent = true;
+    ctx.resumed_history = Some(vec![
+        ConversationMessage::user(MessageId::new(), "original task".into()),
+        ConversationMessage::Assistant {
+            id: MessageId::new(),
+            content: vec![ContentBlock::Text {
+                text: "done".into(),
+                citations: None,
+            }],
+            stop_reason: Some("end_turn".into()),
+            per_turn_effort: None,
+            resumable: None,
+        },
+    ]);
+    let batch = HandbackRestoreBatch::new([ctx.agent_id]);
+    ctx.handback_restore_start = batch.participant(ctx.agent_id);
+    let (event_tx, event_rx) = mpsc::channel(1);
+    let (out_tx, out_rx) = mpsc::channel(16);
+    // Drive startup all the way to mailbox shutdown, without a timing-based sleep.
+    drop(event_tx);
+    Box::pin(run_subagent(ctx, event_rx, out_tx)).await;
+    assert_eq!(api.call_count(), 0);
+    assert!(
+        drain(out_rx).await.is_empty(),
+        "no second completion or usage"
+    );
+}
+
+#[tokio::test]
 async fn persistent_resume_emits_user_message_before_stalled_provider_once() {
     struct ResumeApi {
         calls: AtomicUsize,

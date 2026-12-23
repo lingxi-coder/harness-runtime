@@ -1015,6 +1015,7 @@ impl LocalAgentHandler {
                         sink: status_sink.clone(),
                         human_epoch,
                     });
+                    let restore_idle = request.restore_handback_start.is_some();
                     let started = if request.resumed_history.is_some() {
                         streaming
                             .restore_persistent_with_observer(
@@ -1085,11 +1086,6 @@ impl LocalAgentHandler {
                             .link_transcript(&worker_spool_path, target)
                             .await;
                     }
-                    // Register the live agent id so `send_message` can resume it.
-                    agent_ids
-                        .lock()
-                        .await
-                        .insert(worker_task_id.clone(), agent_id);
                     if let Some(handle) = agent_worktree.clone() {
                         persistent_worktrees
                             .lock()
@@ -1098,6 +1094,15 @@ impl LocalAgentHandler {
                     }
                     if let Some(name) = fork_name.clone() {
                         fork_names.lock().await.insert(worker_task_id.clone(), name);
+                    }
+                    // Publish the mailbox and idle state together. A concurrent
+                    // send must not have its Running transition overwritten.
+                    {
+                        let mut ids = agent_ids.lock().await;
+                        ids.insert(worker_task_id.clone(), agent_id);
+                        if restore_idle {
+                            status_sink.restore_parked_agent(&worker_task_id).await;
+                        }
                     }
                     // The MOST RECENT turn-set's answer + usage. A persistent
                     // agent reports once per rest and then parks; when it finally
@@ -2325,6 +2330,23 @@ mod tests {
         })
         .await
         .expect("failed startup slots release the real surviving runner");
+        use lingxi_core::host::team_spawn::TeamSpawnSeam;
+        assert_eq!(api.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for id in &task_ids {
+            if registry.is_alive(id).await {
+                registry
+                    .send_message(id, "wake after restore".into())
+                    .await
+                    .unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while registry.get(id).await.unwrap().base().status != TaskStatus::Completed {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+        }
         assert_eq!(api.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(handler
             .resume_recipes

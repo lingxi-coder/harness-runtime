@@ -5,6 +5,7 @@ use super::*;
 use futures_util::StreamExt;
 use lingxi_core::host::handback::*;
 use lingxi_core::host::permission_gate::*;
+use lingxi_core::host::team_spawn::TeamSpawnSeam;
 use lingxi_core::types::{AgentId, ConversationMessage, MessageId, SessionId};
 use std::sync::{Arc, Mutex};
 
@@ -227,6 +228,16 @@ async fn persisted_agent(
             MessageId::new(),
             format!("<system-reminder>\n{HANDBACK_REMINDER}\n</system-reminder>"),
         ),
+        ConversationMessage::Assistant {
+            id: MessageId::new(),
+            content: vec![lingxi_core::types::ContentBlock::Text {
+                text: "previous completed answer".into(),
+                citations: None,
+            }],
+            stop_reason: Some("end_turn".into()),
+            per_turn_effort: None,
+            resumable: None,
+        },
     ];
     let body = rows
         .iter()
@@ -238,6 +249,39 @@ async fn persisted_agent(
     )
     .await
     .unwrap();
+}
+
+async fn wait_for_restored_mailboxes(
+    registry: &tasks::registry::TaskRegistry,
+    aliases: &[String],
+    expected: usize,
+    model: &Model,
+) -> Vec<String> {
+    let parked = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut parked = Vec::new();
+            for alias in aliases {
+                if let Some(row) = registry.get(alias).await {
+                    if row.base().status == tasks::TaskStatus::Completed {
+                        assert!(row.base().notified);
+                        assert!(registry.is_alive(alias).await);
+                        parked.push(alias.clone());
+                    }
+                }
+            }
+            if parked.len() == expected {
+                break parked;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        model.calls.lock().unwrap().is_empty(),
+        "cold restore must not query the model"
+    );
+    parked
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -394,6 +438,11 @@ async fn actual_cold_batch_retains_later_caller_and_inactive_archive_without_reu
         "actual restore launch failed: {outcomes:#?}; {}",
         startup_diagnostics(&registry, &aliases, &model, &main).await,
     );
+    wait_for_restored_mailboxes(&registry, &aliases, 2, &model).await;
+    registry
+        .send_message("old-child", "new child request".into())
+        .await
+        .unwrap();
     let admitted = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if registry
@@ -616,6 +665,12 @@ async fn actual_cold_batch_releases_async_pool_full_actor_before_waiting_peer_st
         "capacity failure must occur in asynchronous startup, launch outcomes={outcomes:#?}; {}",
         startup_diagnostics(&registry, &aliases, &model, &main).await
     );
+    let parked = wait_for_restored_mailboxes(&registry, &aliases, 1, &model).await;
+    assert!(main.reports.lock().unwrap().is_empty());
+    registry
+        .send_message(&parked[0], "new explicit request".into())
+        .await
+        .unwrap();
     let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let mut failed = 0;
@@ -650,5 +705,9 @@ async fn actual_cold_batch_releases_async_pool_full_actor_before_waiting_peer_st
         1,
         "accepted cold runner reaches its real model API"
     );
+    let input = serde_json::to_string(&model.calls.lock().unwrap()[0]).unwrap();
+    assert!(input.contains("previous completed answer"));
+    assert_eq!(input.matches("new explicit request").count(), 1);
+    assert!(!input.contains("original prompt must not replay"));
     registry.shutdown_background_tasks().await.unwrap();
 }
