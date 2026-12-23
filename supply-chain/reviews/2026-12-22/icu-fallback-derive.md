@@ -1,0 +1,25 @@
+# Locale fallback and borrowed data derive
+
+Single source review by Codex (AI), 2026-12-22. No independent second review. I reviewed the library sources, procedural macro expansion paths and manifests of these two crates.io packages. Neither runs a build script. Both project Cargo.lock checksums matched the SHA-256 of each archive and I checked every archived file against Cargo's local extraction. Dependent macros, implementations of unsafe traits, data, parsers, trusted application source and other package versions need separate review. Consumer tests ran offline with rustc 1.98.1 on aarch64-apple-darwin using a lock seeded from Runtime. No Miri, alternate target, exhaustive feature test or formal proof.
+
+## icu_locale_fallback 2.3.0
+
+Archive 251af8e57c9400e3eb58242fe5b8b1152b2a64fdf4cf632f923c38ccee6f2fa9.
+
+Reviewed provider.rs, lib.rs and algorithms.rs. The constructors load the two named payloads through the supplied provider, use baked data, or initialize empty maps and unknown defaults. Loading failures propagate through Result. The compiled-data constructor's one explicit unsafe transmute shortens a borrowed view of two static singleton references. Neither field exposes mutation. The concrete maps contain static key and value types with lifetime-bearing backing containers. I checked the matching ZeroMap definition and Yokeable contract, including the VarZeroVec backing for PotentialUtf8 and fixed-width vector storage. Shortening these shared borrows preserves the layout and validity of the baked data. The provider derives request manual covariance checks on precisely these maps. static_to_owned accepts only the static view.
+
+Normalization retains only a compatible subdivision, can infer the region and elides the default script. Each step handles one state change. Language and script priorities may consult an explicit parent, with variant, region and subdivision backups restored on applicable paths. Region priority can retain a region while falling back to an unknown language. The API relies on callers stopping at the unknown locale. Stepping beyond the end can trip a debug assertion. Only use consistent trusted parent tables. A cyclic external table could cause callers to repeat indefinitely, so bound traversal with custom providers. This library does no direct filesystem, process or network work.
+
+Reused the crate's published fallback test module with public imports in an isolated consumer. Its 28 cases, each with language, script and region priority, passed in debug and release using both baked and empty data cases. These checks sample locale semantics and do not validate the full database or third-party providers.
+
+## yoke-derive 0.8.4
+
+Archive ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71.
+
+Reviewed the complete derive implementation, lifetime folder, visitor, example and manifests. Source tokens are parsed with syn and synstructure. The visitor handles raw identifiers and computes fresh generated binders from higher-ranked lifetime names. The folder replaces occurrences of the selected lifetime. Multiple input lifetimes cause a compile error. Const-generic support is incomplete. Treat compiler input and dependencies as trusted. In particular, avoid relying on lifetime analysis inside opaque macro tokens.
+
+For a type without a lifetime the output is Self and conversions are identity with static parameter bounds. The normal single-lifetime path requires the borrowed and owned conversions to type-check by subtyping. The raw pointer check prevents an implicit reference coercion alone from satisfying the covariance check. Under the Yokeable contract the reverse unsafe conversion changes only a lifetime, requiring the backing storage to outlive the resulting value. Mutation keeps the exclusive borrow and requires a static callback generic over the temporary borrow.
+
+In manual mode the implementation walks the same immutable variant and field order when gathering metadata and emitting checks. It generates compile-time checks against actual field bindings using raw const addresses of references. Visible lifetime-bearing fields require a Yokeable static form. Fields without a visible lifetime require a static output form. Generic fields using both parameters also get bounds relating the associated output and lifetime-substituted field type. The emitted transmutations rely on real covariance and matching layouts. The manual attribute requires a review of the concrete field types and any external unsafe trait implementations. Neither the visitor nor a passing example establishes that property for arbitrary custom field types. No file access or subprocess calls in this proc macro.
+
+The packaged example compiled. Debug and optimized consumers exercised owned mutation, a borrowing Cow and an explicitly checked ZeroMap record with yoke 0.8.3. Three negative compilation checks verified ordinary rejection of an invariant Cell reference, a missing Yokeable bound for that field in manual mode and rejection of multiple lifetimes. I checked the actual compiler diagnostics for all three. The yoke runtime itself is outside this review.

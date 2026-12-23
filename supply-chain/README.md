@@ -4,9 +4,8 @@
 all-features dependency graph. `deny.toml` has no advisory ignores.
 
 `cargo vet check --locked` separately requires `safe-to-deploy` source review.
-The store imports published Mozilla, Google and Bytecode Alliance reviews.
-It has no generated exemptions, publisher-trust rules or claimed local audits.
-The empty local `audits.toml` is intentional until a real review is recorded.
+The store combines published reviews, pinned third-party snapshots and
+local source reviews. The store has no exemptions or publisher-trust rules.
 
 On 2026-09-29 the locked check reports 608 unvetted dependencies. Published
 reviews of different versions do not certify these locked versions. Resolving
@@ -25,3 +24,15 @@ cargo vet certify <package> <version> --criteria safe-to-deploy
 
 The imports lock file pins the imported evidence used by CI. Do not generate
 exemptions or use an `|| echo` fallback to turn a failed review into success.
+
+## Reviewing evidence
+
+Run `python3 scripts/verify_reviewed_import.py` with Python 3.11 or later
+to verify the December snapshot and its locked records. See
+[the selection notes](reviews/2026-12-23/README.md) for upstream provenance.
+The [local review reports](reviews/2026-12-22/) describe individual versions,
+delta baselines, tests and limitations. Entries attributed to Codex (AI)
+are automated-agent reviews. They carry no human sign-off.
+
+Use `cargo vet check --locked` for the current coverage gap. Snapshot
+integrity checks alone do not establish coverage of the dependency graph.
