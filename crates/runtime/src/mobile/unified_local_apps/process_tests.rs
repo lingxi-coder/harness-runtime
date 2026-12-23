@@ -611,21 +611,22 @@ async fn cancellation_during_native_spawn_waits_until_handle_is_registered_and_r
     let (_root, service, runtime, id) = setup(true).await;
     runtime.delay_spawn.store(true, Ordering::SeqCst);
     runtime.fail_first_kill.store(false, Ordering::SeqCst);
-    let waiting = service.clone();
-    let app_id = id.clone();
-    let task = tokio::spawn(async move {
-        waiting
-            .request_for_tool(json!({"op":"start","appId":app_id}))
-            .await
-    });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        runtime.spawning.notified(),
-    )
-    .await
-    .unwrap();
-    task.abort();
-    let _ = task.await;
+    // Only cancel after the native runtime acknowledges entry. Setup also
+    // includes blocking filesystem work on the shared app executor, which
+    // can queue behind other tests. Report an early start error immediately.
+    {
+        let start = service
+            .clone()
+            .request_for_tool(json!({"op":"start","appId":id}));
+        tokio::select! {
+            () = runtime.spawning.notified() => {}
+            result = start => panic!("start finished before the spawn barrier: {result:?}"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
+                panic!("native spawn never reached the cancellation barrier")
+            }
+        }
+        // Dropping the losing start future cancels its AbortWait guard.
+    }
     assert!(runtime.kills.lock().unwrap().is_empty());
     runtime.release_spawn.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
