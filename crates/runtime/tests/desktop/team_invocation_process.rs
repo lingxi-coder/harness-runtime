@@ -1577,6 +1577,7 @@ async fn archived_catchup_dispatches_the_mention_and_the_next_worker_resumes() {
                 &input.shared_bot_id,
                 &input.conversation_id,
                 input.session_epoch,
+                &input.session_partition,
                 &input.batch_id,
                 1u64,
                 1u64,

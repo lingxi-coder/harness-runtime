@@ -3133,45 +3133,6 @@ async fn chat_schedule_list_can_resume_and_read_pages_and_details_without_steps(
 }
 
 #[tokio::test]
-async fn chat_schedule_list_retains_a_durable_step_with_a_legacy_host() {
-    use harness_runtime::desktop::team_process::TeamScheduleManagement;
-    let (_temp, root) = root();
-    let task = Task::new();
-    let args = json!({"action":"list"});
-    let server = Server::new(vec![
-        Reply::Tool("TeamChatSchedule", args.clone()),
-        Reply::Text("There are no schedules.".into()),
-    ])
-    .await;
-    let offer: TeamScheduleManagement = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(serde_json::to_value(&offer).unwrap(), json!({}));
-    let mut request = task.request(&root, task.chat_model(&server.endpoint));
-    request.schedule_management = Some(offer);
-    let broker = list_broker(
-        &root,
-        vec![Some(TeamOperationResult {
-            succeeded: true,
-            result: json!({"schedules":[]}),
-        })],
-    );
-    let result = run_to_end(
-        TeamProcessStart::prepare(&root, request).unwrap(),
-        broker.clone(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
-    let ops = broker.operations.lock().unwrap();
-    assert_eq!(ops.len(), 1);
-    assert!(ops[0].1);
-    assert_eq!(ops[0].0.arguments, args);
-    assert_eq!(
-        ops[0].0.logical_step_id,
-        Some(format!("{}/t0/c0", task.task_id))
-    );
-}
-
-#[tokio::test]
 async fn chat_schedule_creation_is_scoped_and_uses_a_durable_receipt() {
     use harness_runtime::desktop::team_process::TeamScheduleManagement;
     let (_temp, root) = root();
@@ -3248,7 +3209,7 @@ async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
     use harness_runtime::desktop::team_process::{
         recover_result, TeamScheduleManagement, TeamScheduledOccurrence,
     };
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let (_temp, root) = root();
     let mut task = Task::new();
     task.input.messages.last_mut().unwrap().author = serde_json::from_value(
@@ -3280,9 +3241,20 @@ async fn chat_schedule_occurrence_executes_saved_prompt_after_bot_history() {
             .create(directory)
             .unwrap();
     }
-    let manifest = occurrence_root.join("scheduled-workspace");
-    std::fs::write(&manifest, workspace.to_str().unwrap()).unwrap();
-    std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // The host binds the run to its workspace and pins the two directories in it.
+    let identity = |name: &str| {
+        let directory = std::fs::metadata(workspace.join(name)).unwrap();
+        format!("{}:{}", directory.dev(), directory.ino())
+    };
+    let identities = format!("{}\n{}", identity("work"), identity("outputs"));
+    for (name, text) in [
+        ("scheduled-workspace", workspace.to_str().unwrap()),
+        ("scheduled-directory-identities", &identities),
+    ] {
+        let path = occurrence_root.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let mut due = task.request(&occurrence_root, task.chat_model(&server.endpoint));
     due.scheduled_occurrence = Some(TeamScheduledOccurrence {
         schedule_id: "schedule_001".into(),
@@ -3360,7 +3332,7 @@ fn chat_schedule_operations_validate_read_filters_and_exact_mutation_steps() {
         json!({"action":"list","scheduleId":"schedule_01"}),
     ] {
         assert!(read(valid.clone()), "{valid}");
-        assert!(check(valid), "legacy reads may include a valid task step");
+        assert!(!check(valid), "a read has no step");
     }
     for invalid in [
         json!({"action":"list","teamId":"other-team"}),
