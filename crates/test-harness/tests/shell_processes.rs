@@ -60,6 +60,32 @@ async fn call(tool: &dyn Tool, command: &str, timeout: u64) -> (bool, serde_json
     (result.is_error, serde_json::from_str(&data).unwrap())
 }
 
+/// The tool appends to the command, which must not depend on how it ends.
+#[tokio::test]
+async fn a_bash_command_may_end_with_anything() {
+    for sandboxed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let tool = BashTool::new(context(&dir, sandboxed));
+        let sub = dir.join("sub").display().to_string();
+        for (command, output) in [
+            ("cat > made.txt <<'END'\nit's here\nEND", ""),
+            ("cat made.txt # all of it", "it's here"),
+            ("echo one;", "one"),
+            ("echo two\n", "two"),
+            ("true &", ""),
+            ("mkdir sub; cd sub # and stay", ""),
+            ("pwd", &sub),
+            ("cd ..; false", ""),
+            ("pwd", &sub),
+        ] {
+            let (failed, data) = call(&tool, command, 60_000).await;
+            assert_eq!(failed, command.ends_with("false"), "{command}: {data}");
+            assert_eq!(data["stdout"], output, "{command}: {data}");
+        }
+    }
+}
+
 /// Unless there is no `pwsh`; GitHub's Linux runners have one.
 fn powershell(dir: &Path, sandboxed: bool) -> Option<PowerShellTool> {
     if tool_shell::powershell::resolve_powershell_path().is_none() {
