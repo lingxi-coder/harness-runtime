@@ -187,7 +187,7 @@ hot resume. These integration repairs are under final validation below.
 - PowerShell now has `run_in_background`, goes on in the background after a
   timeout or a stop, and shares the folder of the session with Bash.
   `test-harness/tests/shell_processes.rs` runs it with a real `pwsh` on Linux and
-  macOS.
+  macOS, `tools/shell/tests/powershell_windows.rs` on Windows.
 - MCP-hosted shell deadline exemption (`backgroundDeadlineDisabled`) needs a
   composition-path audit; the ordinary-session timer default is not enough.
 - A stalled output sink can delay process termination because drain awaits an

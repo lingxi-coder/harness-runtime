@@ -423,6 +423,11 @@ jobs:
           }
       - name: Check desktop runtime against the native platform
         run: cargo check --locked -p harness-runtime --no-default-features --features desktop
+      - name: Test PowerShell on Windows
+        if: runner.os == 'Windows'
+        env:
+          RUST_MIN_STACK: "16777216"
+        run: cargo test --locked -p tool-shell --test powershell_windows
 
   harness-ios:
     name: Harness iOS (${{ matrix.target }})

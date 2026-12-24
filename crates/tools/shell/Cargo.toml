@@ -39,6 +39,7 @@ nix = { version = "0.27", default-features = false, features = ["user"] }
 [dev-dependencies]
 tool-api = { path = "../../tool-api", features = ["test-support"] }
 tool-file = { path = "../file" }
+platform-windows = { path = "../../platforms/windows" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs"] }
 # PHASE-2: `CancellationToken` for the Bash cancel-returns-Aborted unit test
 # (the production `ToolUseContext::cancel` token type, via tool-api's surface).

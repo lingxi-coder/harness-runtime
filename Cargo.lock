@@ -6980,6 +6980,7 @@ dependencies = [
  "nix 0.27.1",
  "once_cell",
  "permission",
+ "platform-windows",
  "sandbox",
  "serde",
  "serde_json",
