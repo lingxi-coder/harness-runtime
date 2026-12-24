@@ -1,0 +1,15 @@
+# WebAssembly binding schema support
+
+Single AI source review by Codex on 2026-12-23, without human or independent sign-off. Assessed cargo-vet safe-to-deploy for the exact published crate. The toolchain, dependencies, consuming macros, generated applications and JavaScript runtimes require separate review.
+
+## wasm-bindgen-shared 0.2.122
+
+Archive SHA-256 9a929b2c61f11ba3e9bc35b50c1f25cb38e0e892c0c231ae2b8cf78d5dad4437. Both project locks matched. All eleven files compared byte-for-byte with the extracted archive. I examined both manifests, the shipped lock file, build.rs and all four Rust files in src.
+
+The manifest uses the Cargo links key to enforce one version. I saw no native link instruction, unsafe block or FFI call. The build script reads src/lib.rs beneath CARGO_MANIFEST_DIR, normalizes Windows line endings and emits a schema change indicator via DefaultHasher. This is a maintenance check. It also invokes git rev-parse HEAD through PATH with fixed arguments and no shell. It uses up to the first nine bytes of UTF-8 stdout when at least nine bytes are available, without checking exit status. A missing executable or short output leaves that override unset. This assumes a trusted build directory, PATH, Git configuration, metadata and environment. Unexpected multibyte output can panic at the slice boundary. The revision prefix may appear in version strings. There was no explicit networking or direct file writing in the package.
+
+The no_std library with alloc supplies a declarative data schema to a caller-supplied macro and assigns numeric type tags by expansion. It does not execute embedded JS or resolve module names. It constructs symbol names from namespaces, lowercase names and simplified export suffixes. Distinct names such as a.b[2] and a_b2 collide after conversion. Identifier classification uses unicode-ident with additional code points, with keyword testing separate from identifier syntax. Empty or invalid inputs normalize to underscores and recognized keywords receive a prefix. The keyword list is fixed and context-sensitive cases such as await require caller checks. String escaping covers backslashes, single and double quotes, CR and LF. Use trusted binding definitions and handle uniqueness and output context in the generator. In particular, do not use this helper to sanitize HTML or template literals.
+
+On aarch64-apple-darwin with Rust 1.95.0, cargo test --locked --offline using the extracted manifest passed its one schema approval test. A separate host test linked to that library checked package and schema versions, first and last type tags, qualified and dynamic names, field names, the suffix collision, escape sequences, empty input, Unicode identifiers and the distinct keyword and syntax results for class. For every Unicode scalar placed alone and following x, the transformed name passed the crate's own identifier syntax check. This is internal consistency evidence. No independent ECMAScript parser comparison or WebAssembly execution was performed.
+
+Conclusion under the stated trusted-build and trusted-input assumptions is safe-to-deploy.

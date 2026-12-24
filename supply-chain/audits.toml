@@ -19,6 +19,12 @@ criteria = "safe-to-deploy"
 version = "0.2.0"
 notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 daec5ea52ce2e8a57320c97dd36696273f28e4e4d97aed9b01f2530d2339eb08). See package-specific limits in the report."
 
+[[audits.async-compat]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.5"
+notes = "Single AI source review. Archive SHA-256 a1ba85bc55464dcbf728b56d97e119d673f4cf9062be330a9a26f3acf504a590. See supply-chain/reviews/2026-12-23/batch-af.md (SHA-256 61704e4d7eb44091d50f20ffca5377c983e4f1c2d4899d92a75ac17c48bc876d) for pinning, runtime lifetime, I/O and seek behavior, host probes and limitations."
+
 [[audits.borrow-or-share]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -163,11 +169,41 @@ criteria = "safe-to-deploy"
 version = "1.1.0"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8. AI-assisted full exact-version source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/gethostname-1.1.0.md (SHA-256 74956558b70b797324841f51472a10c2e2e0a94890ce96d5b559fde91b4f70f1); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/diff-gethostname-cross-review.md (SHA-256 40963ae12dc46429d6d9bc22eaf2dedb6af492cd41e81d295557170295b1683a). Windows API errors or a hostname-change race can panic. Caller owns hostname privacy and semantics; rustix/windows-link are separate dependency audits."
 
+[[audits.globset]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.15"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/shared-gp2.md (archive SHA-256 15f1ce686646e7f1e19bf7d5533fe443a45dbfb990e00629110797578b42fb19, report SHA-256 6f0b8967d3c99e8e6071f958c3cd1f5f021199269a17bb200e5d6ac806402d9a). Bounded lexical path matching only. Independently enforce access controls."
+
+[[audits.grep-matcher]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.7"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/shared-gp.md (archive SHA-256 47a3141a10a43acfedc7c98a60a834d7ba00dfe7bec9071cbfc19b55b292ac02, report SHA-256 c488579011230684c42206e07f92c9f3841817ca43075ac36dde452bbbb4ef5b). Requires conforming match and capture offsets and bounded replacement output."
+
+[[audits.grep-regex]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.13"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/shared-gp2.md (archive SHA-256 9edd147c7e3296e7a26bd3a81345ce849557d5a8e48ed88f736074e760f91f7e, report SHA-256 6f0b8967d3c99e8e6071f958c3cd1f5f021199269a17bb200e5d6ac806402d9a). Bound pattern construction and inputs. Byte bans are not input validation."
+
 [[audits.http-body]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "1.0.1"
 notes = "Single AI source review, supply-chain/reviews/2026-12-19/http-body.md (SHA-256 336424f08db00a86d2f20ea80bf42d3c6c341172fca13826828de4394159862c). Pin projections checked against http 1.4.0. Size hints are advisory."
+
+[[audits.http-body-util]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.3"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/shared-gp2.md (archive SHA-256 b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a, report SHA-256 6f0b8967d3c99e8e6071f958c3cd1f5f021199269a17bb200e5d6ac806402d9a). Reviewed pinned projection. Limit data, trailers and frames before buffering."
+
+[[audits.hyper-timeout]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.5.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/shared-gp.md (archive SHA-256 2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0, report SHA-256 c488579011230684c42206e07f92c9f3841817ca43075ac36dde452bbbb4ef5b). Use Tokio timers, bounded durations and an independent overall deadline."
 
 [[audits.icu_collator_data]]
 who = "Codex (AI)"
@@ -355,6 +391,18 @@ criteria = "safe-to-deploy"
 delta = "0.1.4 -> 0.1.6"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/icu-text.md (SHA-256 dbba12b92750ee876659917612efd9230f2e2a3d1463fb307c71bc1778a72c79). Transparent slice casts and boxed ownership."
 
+[[audits.proc-macro-crate]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "3.4.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-23/shared-gp.md (archive SHA-256 219cb19e96be00ab2e37d6e299658a0cfa83e52429179969b0f0121b4ac46983, report SHA-256 c488579011230684c42206e07f92c9f3841817ca43075ac36dde452bbbb4ef5b). Build-time manifest lookup and direct Cargo invocation. Trust Cargo and the build environment."
+
+[[audits.quick-error]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.2.3"
+notes = "Single AI source review and host tests, supply-chain/reviews/2026-12-23/batch-rt.md (SHA-256 49745db6887da905ab7fe93dd65a470763061cd2c3f3b4817cabda44ab48919f). Trust macro inputs and guard diagnostic data."
+
 [[audits.rand_xorshift]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -367,11 +415,23 @@ criteria = "safe-to-deploy"
 version = "1.0.25"
 notes = "Single AI source review, supply-chain/reviews/2026-12-23/reference-casts.md (SHA-256 65314f1f9dcd6f81e49026f2eb9833106f3c55b68e93cde77d5e6081f78bcd32). Assumes trusted Cargo environment, matching derive and transparent wrappers whose additional invariants are validated by callers."
 
+[[audits.ref-cast-impl]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "1.0.25"
+notes = "Single AI source review and host probes, supply-chain/reviews/2026-12-23/batch-qz.md (SHA-256 beb8dcb1598982f828087d3056fc6599b69063f11ae9c26fd27f32cca5eb9793). Generated unsafe casts require valid wrapper invariants and matching companion helpers."
+
 [[audits.rquickjs]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.15.0"
 notes = "Facade only. See supply-chain/reviews/2026-12-22/facade.md (SHA-256 fcdd327f585120ac26dc27f1a6c63015afe600b565fa1416e27f7efadd032bd0) for archive identity, review, probe and scope."
+
+[[audits.rusty-fork]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.3.1"
+notes = "Single AI source review and host tests, supply-chain/reviews/2026-12-23/batch-rt.md (SHA-256 49745db6887da905ab7fe93dd65a470763061cd2c3f3b4817cabda44ab48919f). Trusted test executables, environment and arguments only. No containment or output limits."
 
 [[audits.scopeguard]]
 who = "Codex (AI)"
@@ -385,6 +445,12 @@ criteria = "safe-to-deploy"
 version = "0.10.3"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/root-export-and-secrecy.md (SHA-256 7f5d5f09f7a6d24aa5ccb716d1d6217c5a83ad8033d2c02d63d421740cc5eeee). Package scope only. Dependencies and root data excluded."
 
+[[audits.serde_path_to_error]]
+who = "Codex (AI)"
+criteria = "safe-to-run"
+delta = "0.1.11 -> 0.1.20"
+notes = "Single AI delta review and host tests, supply-chain/reviews/2026-12-23/batch-rt.md (SHA-256 49745db6887da905ab7fe93dd65a470763061cd2c3f3b4817cabda44ab48919f). Requires Firefox 0.1.11 baseline. Bound input and protect diagnostic map keys."
+
 [[audits.serde_repr]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -396,6 +462,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.6.9"
 notes = "Single AI source review with offline host probe, supply-chain/reviews/2026-12-18/borrow-and-span.md (SHA-256 56b9f6924967e9c90ed1365271b32b4d0b1e7288736c0c85fa1f008cfebd094a). Package scope only. Dependency code excluded."
+
+[[audits.serde_urlencoded]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.7.1"
+notes = "Single AI source review and host probes, supply-chain/reviews/2026-12-23/batch-qz.md (SHA-256 beb8dcb1598982f828087d3056fc6599b69063f11ae9c26fd27f32cca5eb9793). Bound reads externally and validate permissive form decoding."
 
 [[audits.shell-words]]
 who = "Codex (AI)"
@@ -504,6 +576,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.2.122"
 notes = "Single AI source review with host probes, supply-chain/reviews/2026-12-18/compile-time.md (SHA-256 daec5ea52ce2e8a57320c97dd36696273f28e4e4d97aed9b01f2530d2339eb08). See package-specific limits in the report."
+
+[[audits.wasm-bindgen-shared]]
+who = "Codex (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.122"
+notes = "Single AI source review and host probes, supply-chain/reviews/2026-12-23/batch-qz2.md (SHA-256 612582755cdd62f79700525da3a49b0f94b314e2d81ea42d988699419a548e99). Trusted build environment and binding inputs required. See symbol collisions and output-context limits."
 
 [[audits.webpki-roots]]
 who = "Codex (AI)"

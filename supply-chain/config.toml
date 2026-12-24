@@ -16,6 +16,9 @@ url = "https://raw.githubusercontent.com/lingxi-coder/lingxi-app/f5ab635ad9b093d
 [imports.curated-isrg]
 url = "https://raw.githubusercontent.com/lingxi-coder/lingxi-app/f5ab635ad9b093ded46f53b744ea71bf695b21dc/supply-chain/curated-imports/2026-11-03/isrg.toml"
 
+[imports.curated-supplement-2026-12-23]
+url = "https://raw.githubusercontent.com/lingxi-coder/lingxi-app/63247ed192d0137a4b50dcc974da12e796815fff/supply-chain/reviews/2026-12-24/audits.toml"
+
 [imports.curated-zcash]
 url = "https://raw.githubusercontent.com/lingxi-coder/lingxi-app/f5ab635ad9b093ded46f53b744ea71bf695b21dc/supply-chain/curated-imports/2026-11-03/zcash.toml"
 

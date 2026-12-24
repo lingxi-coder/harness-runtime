@@ -10,6 +10,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import verify_reviewed_import as checker
+import verify_supplement as supplement
 
 
 class ReviewedImportTests(unittest.TestCase):
@@ -22,6 +23,21 @@ class ReviewedImportTests(unittest.TestCase):
             shutil.copyfile(REPO / "supply-chain" / filename, self.root / "supply-chain" / filename)
         self.config = self.root / "supply-chain/config.toml"
         self.lock = self.root / "supply-chain/imports.lock"
+
+    def test_supplement_rejects_changed_anchor_and_duplicate_records(self):
+        shutil.copytree(REPO / supplement.FOLDER, self.root / supplement.FOLDER)
+        supplement.validate(self.root)
+        original = self.config.read_text()
+        self.config.write_text(original.replace(supplement.COMMIT, "0" * 40))
+        with self.assertRaises(ValueError):
+            supplement.validate(self.root)
+        self.config.write_text(original)
+        lock = self.lock.read_text()
+        start = lock.index("[[audits." + supplement.ALIAS + ".")
+        end = lock.index("\n[[", start + 1)
+        self.lock.write_text(lock + "\n" + lock[start:end] + "\n")
+        with self.assertRaises(ValueError):
+            supplement.validate(self.root)
 
     def reject(self, path, replacement):
         original = path.read_text()
