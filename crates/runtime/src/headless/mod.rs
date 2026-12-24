@@ -813,10 +813,24 @@ async fn run_owned(
         ));
     }
     if let Err(error) = runtime.services.runtime_ready(&runtime.inner).await {
-        let _ = runtime.output.write_line(&error).await;
         exit.code = exit_codes::RUNTIME_ERROR;
         exit.reason = HeadlessExitReason::RuntimeError;
-        exit.errors.push(error);
+        exit.errors.push(error.clone());
+        // The host can reject an already assembled session. Stop admission
+        // and drain accepted input while its transcript writer is still live.
+        if let Some(mut prepared) = prepared_stdio.take() {
+            exit.errors.extend(
+                prepared
+                    .shutdown_after_assembly_failure(
+                        "Headless startup failed",
+                        stdio::FailedStartupJournal::Unbound(
+                            runtime.orchestrator.session_transcript_writer(),
+                        ),
+                    )
+                    .await,
+            );
+        }
+        let _ = runtime.output.write_line(&error).await;
         let report = runtime.session_lifecycle.shutdown_and_drain().await;
         exit.shutdown = if report.complete {
             HeadlessShutdownStatus::Complete
@@ -1184,6 +1198,110 @@ mod tests {
             }
             std::task::Poll::Pending
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_runtime_ready_journals_and_discards_accepted_input() {
+        use tokio::io::AsyncReadExt;
+
+        struct RejectHost {
+            admitted: Arc<tokio::sync::Notify>,
+            transcript: Mutex<Option<std::path::PathBuf>>,
+        }
+
+        #[async_trait::async_trait]
+        impl HeadlessHostServices for RejectHost {
+            async fn runtime_ready(
+                &self,
+                runtime: &crate::desktop::DesktopRuntime,
+            ) -> Result<(), String> {
+                self.admitted.notified().await;
+                let writer = runtime.orchestrator.session_transcript_writer().unwrap();
+                *self.transcript.lock().unwrap() = Some(writer.active_path());
+                Err("host rejected session".into())
+            }
+
+            fn environment_variable(&self, _: &str) -> Option<String> {
+                None
+            }
+
+            fn update_environment_variables(
+                &self,
+                _: std::collections::HashMap<String, String>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let mut desktop = crate::desktop::DesktopConfig::default();
+        desktop.cwd = root.path().join("project");
+        std::fs::create_dir_all(&desktop.cwd).unwrap();
+        desktop.lingxi_home = root.path().join("home");
+        desktop.isolated_credential_storage = true;
+        desktop.session_persistence = true;
+        desktop.composition = Some(crate::desktop::DesktopSessionComposition::HeadlessCli);
+        let host = Arc::new(RejectHost {
+            admitted: Arc::new(tokio::sync::Notify::new()),
+            transcript: Mutex::new(None),
+        });
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let frame = serde_json::json!({
+            "type": "user", "uuid": uuid,
+            "message": {"role": "user", "content": "queued before rejection"}
+        });
+        // The router reaches the pending read only after processing the first line.
+        let input = std::io::Cursor::new(format!("{frame}\n").into_bytes()).chain(PendingInput {
+            entered: Some(host.admitted.clone()),
+        });
+        let (stdout, mut reader) = tokio::io::duplex(64 * 1024);
+        let exit = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run(
+                HeadlessConfig {
+                    desktop,
+                    options: HeadlessOptions {
+                        input_format: InputFormat::StreamJson,
+                        output_format: OutputFormat::StreamJson,
+                        verbose: true,
+                        ..Default::default()
+                    },
+                    session_start: SessionStart::New,
+                },
+                host.clone(),
+                HeadlessIo::new(input, stdout, tokio::io::sink()),
+                HeadlessSignals::default(),
+            ),
+        )
+        .await
+        .expect("runtime rejection must stop the open reader");
+        assert_eq!(exit.reason, HeadlessExitReason::RuntimeError);
+        assert_eq!(exit.errors, ["host rejected session"]);
+        let path = host.transcript.lock().unwrap().take().unwrap();
+        let enqueues: Vec<_> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["type"] == "queue-operation")
+            .collect();
+        assert_eq!(enqueues.len(), 1);
+        assert_eq!(enqueues[0]["operation"], "enqueue");
+        assert_eq!(enqueues[0]["content"], "queued before rejection");
+        let mut output = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            reader.read_to_string(&mut output),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let states: Vec<_> = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["command_uuid"] == uuid)
+            .map(|row| row["state"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(states, ["queued", "discarded"]);
     }
 
     #[tokio::test]
