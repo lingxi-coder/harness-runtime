@@ -1601,6 +1601,7 @@ impl OrchestratorHandle for MockOrchestratorHandle {
 
     async fn set_active_goal(&self, condition: &Utf16JsonProjection) {
         *self.active_goal.lock().unwrap() = Some(ActiveGoalSnapshot {
+            paused_by_user: false,
             condition: condition.clone(),
             set_at: std::time::SystemTime::now(),
             last_reason: None,

@@ -444,6 +444,9 @@ pub struct RegisterRepoRootOutcome {
 /// Session-scoped `/goal` state surfaced through [`OrchestratorHandle`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveGoalSnapshot {
+    /// True only for durable user interruptions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused_by_user: bool,
     /// User-supplied goal condition.
     #[serde(with = "crate::types::utf16_json::raw_json_serde")]
     pub condition: Utf16JsonProjection,
@@ -463,6 +466,19 @@ pub struct ActiveGoalSnapshot {
     /// Cumulative session output tokens at activation time.
     #[serde(default)]
     pub tokens_at_start: u64,
+}
+
+impl From<&crate::session::ActiveGoalState> for ActiveGoalSnapshot {
+    fn from(goal: &crate::session::ActiveGoalState) -> Self {
+        Self {
+            paused_by_user: matches!(goal.paused_reason, Some(crate::session::GoalPause::User)),
+            condition: goal.condition.clone(),
+            set_at: goal.set_at,
+            last_reason: goal.last_reason.clone(),
+            iterations: goal.iterations,
+            tokens_at_start: goal.tokens_at_start,
+        }
+    }
 }
 
 /// Why a goal was torn down — the `reason` field of `tengu_goal_cleared`.

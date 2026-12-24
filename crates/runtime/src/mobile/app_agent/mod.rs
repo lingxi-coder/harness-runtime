@@ -658,15 +658,11 @@ impl AppAgentFactory {
             let mut runtime = replayed.handle_runtime_snapshot();
             runtime.model = model.model_id.clone();
             runtime.model_profile = Some(model.provider_id.clone());
-            let active_goal = replayed.state.active_goal.clone().map(|goal| {
-                lingxi_core::host::ActiveGoalSnapshot {
-                    condition: goal.condition,
-                    set_at: goal.set_at,
-                    last_reason: goal.last_reason,
-                    iterations: goal.iterations,
-                    tokens_at_start: goal.tokens_at_start,
-                }
-            });
+            let active_goal = replayed
+                .state
+                .active_goal
+                .as_ref()
+                .map(lingxi_core::host::ActiveGoalSnapshot::from);
             orch.resume_session(
                 session_id,
                 replayed.state.history.clone(),

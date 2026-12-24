@@ -4876,7 +4876,14 @@ impl ConversationOrchestrator {
         let tokens = output_tokens.saturating_sub(goal.tokens_at_start);
         let attachment = match status {
             lingxi_core::host::GoalStatusKind::Set => {
-                lingxi_core::host::GoalStatusAttachment::sentinel_set(condition, None)
+                lingxi_core::host::GoalStatusAttachment::sentinel_set(
+                    condition,
+                    matches!(
+                        goal.paused_reason,
+                        Some(lingxi_core::session::GoalPause::User)
+                    )
+                    .then(|| goal.into()),
+                )
             }
             lingxi_core::host::GoalStatusKind::Cleared => {
                 lingxi_core::host::GoalStatusAttachment::sentinel_cleared(condition)

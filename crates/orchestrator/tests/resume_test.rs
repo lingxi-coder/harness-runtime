@@ -576,6 +576,7 @@ fn resume_prefers_typed_goal_status_attachment_and_honors_achieved() {
     let sid = Uuid::new_v4();
     let set_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let snapshot = lingxi_core::host::ActiveGoalSnapshot {
+        paused_by_user: false,
         condition: "ship it".into(),
         set_at,
         last_reason: Some("tests pending".into()),

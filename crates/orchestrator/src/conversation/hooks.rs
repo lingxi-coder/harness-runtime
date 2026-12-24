@@ -1734,7 +1734,12 @@ impl ConversationOrchestrator {
                 goal.set_at = std::time::SystemTime::now();
                 goal.iterations = 0;
                 goal.last_reason = None;
-                goal.paused_reason = None;
+                if matches!(
+                    goal.paused_reason,
+                    Some(lingxi_core::session::GoalPause::Model(_))
+                ) {
+                    goal.paused_reason = None;
+                }
                 goal.tokens_at_start = output_tokens;
             }
         }
@@ -1805,13 +1810,7 @@ impl ConversationOrchestrator {
                     let goal = s.active_goal.take();
                     let cleared = goal
                         .as_ref()
-                        .map(|goal| lingxi_core::host::ActiveGoalSnapshot {
-                            condition: goal.condition.clone(),
-                            set_at: goal.set_at,
-                            last_reason: goal.last_reason.clone(),
-                            iterations: goal.iterations,
-                            tokens_at_start: goal.tokens_at_start,
-                        });
+                        .map(lingxi_core::host::ActiveGoalSnapshot::from);
                     // Remove the old registry role before any persistence/analytics
                     // await lets a newer goal publish its own hook.
                     let _ = self
@@ -2109,10 +2108,10 @@ impl ConversationOrchestrator {
         if self.side_chat {
             return false;
         }
-        if crate::native_user_message_source::queued_turn_authority().unwrap_or(true) {
-            if let Some(goal) = self.session.lock().await.active_goal.as_mut() {
-                goal.paused_reason = None;
-            }
+        if crate::scheduled_turn::current().is_none()
+            && crate::native_user_message_source::queued_turn_authority().unwrap_or(true)
+        {
+            self.set_user_goal_paused(false).await;
         }
         let prompt_display = prompt.string_at("").unwrap_or_default();
         // The JSONL append immediately before this seam minted the stable
@@ -2370,7 +2369,9 @@ impl ConversationOrchestrator {
             (false, false, None)
         };
         // Exclude only the built-in evaluator when its workspace or hook policy disallows it.
-        let goal_evaluator_restricted = !workspace_trusted
+        let goal_evaluator_restricted = goal_before.as_ref().is_some_and(|g| {
+            matches!(g.paused_reason, Some(lingxi_core::session::GoalPause::User))
+        }) || !workspace_trusted
             || lingxi_core::host::OrchestratorHandle::hooks_restricted(self).await;
         let agg = self
             .hooks
@@ -2571,7 +2572,7 @@ impl ConversationOrchestrator {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match session.active_goal.clone() {
-                Some(goal) if !deferring.is_empty() => {
+                Some(goal) if goal.paused_reason.is_none() && !deferring.is_empty() => {
                     let deferred_since = state.deferred_since;
                     let checkin = state.advance(
                         &goal.condition,
@@ -2622,7 +2623,9 @@ impl ConversationOrchestrator {
             {
                 let mut session = self.session.lock().await;
                 if !session.active_goal.as_ref().is_some_and(|active| {
-                    active.set_at == goal.set_at && active.condition == goal.condition
+                    active.paused_reason.is_none()
+                        && active.set_at == goal.set_at
+                        && active.condition == goal.condition
                 }) {
                     return (false, false, None);
                 }
@@ -2963,7 +2966,11 @@ impl ConversationOrchestrator {
 
             let goal = {
                 let locked = session.lock().await;
-                let Some(goal) = locked.active_goal.clone() else {
+                let Some(goal) = locked
+                    .active_goal
+                    .clone()
+                    .filter(|goal| goal.paused_reason.is_none())
+                else {
                     goal_checkin
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2995,7 +3002,9 @@ impl ConversationOrchestrator {
             let (state_before, deferred_since_before, body, checkin_count, idle_checkin_count) = {
                 let current = session.lock().await;
                 if !current.active_goal.as_ref().is_some_and(|active| {
-                    active.set_at == goal.set_at && active.condition == goal.condition
+                    active.paused_reason.is_none()
+                        && active.set_at == goal.set_at
+                        && active.condition == goal.condition
                 }) {
                     return;
                 }
@@ -3038,7 +3047,9 @@ impl ConversationOrchestrator {
                 if !orch.queue_goal_checkin(body, &goal).await {
                     let current = session.lock().await;
                     if !current.active_goal.as_ref().is_some_and(|active| {
-                        active.set_at == goal.set_at && active.condition == goal.condition
+                        active.paused_reason.is_none()
+                            && active.set_at == goal.set_at
+                            && active.condition == goal.condition
                     }) {
                         return;
                     }
@@ -3059,7 +3070,9 @@ impl ConversationOrchestrator {
                 if deferring.is_empty() {
                     let current = session.lock().await;
                     if current.active_goal.as_ref().is_some_and(|active| {
-                        active.set_at == goal.set_at && active.condition == goal.condition
+                        active.paused_reason.is_none()
+                            && active.set_at == goal.set_at
+                            && active.condition == goal.condition
                     }) {
                         goal_checkin
                             .lock()
@@ -3093,7 +3106,9 @@ impl ConversationOrchestrator {
             let session = self.session.lock().await;
             (session.session_id, session.active_goal.clone())
         };
-        let Some(goal) = goal else {
+        let Some(goal) = goal
+            .filter(|g| !matches!(g.paused_reason, Some(lingxi_core::session::GoalPause::User)))
+        else {
             return (None, GoalEvalOutcome::Absent);
         };
         // A user may clear or replace a goal while its evaluator is running.

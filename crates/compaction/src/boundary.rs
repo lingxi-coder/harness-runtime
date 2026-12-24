@@ -32,6 +32,10 @@ pub fn compact_active_goal_from_engine(
     goal: &lingxi_core::session::ActiveGoalState,
 ) -> CompactActiveGoalState {
     CompactActiveGoalState {
+        paused_by_user: matches!(
+            goal.paused_reason,
+            Some(lingxi_core::session::GoalPause::User)
+        ),
         condition: goal.condition.clone(),
         set_at: goal.set_at,
         last_reason: goal.last_reason.clone(),
@@ -54,7 +58,9 @@ pub fn compact_active_goal_into_engine(
     goal: CompactActiveGoalState,
 ) -> lingxi_core::session::ActiveGoalState {
     lingxi_core::session::ActiveGoalState {
-        paused_reason: None,
+        paused_reason: goal
+            .paused_by_user
+            .then_some(lingxi_core::session::GoalPause::User),
         condition: goal.condition,
         set_at: goal.set_at,
         last_reason: goal.last_reason,
@@ -454,7 +460,7 @@ mod tests {
     #[test]
     fn active_goal_conversion_is_typed_and_roundtrips() {
         let goal = lingxi_core::session::ActiveGoalState {
-            paused_reason: None,
+            paused_reason: Some(lingxi_core::session::GoalPause::User),
             condition: "ship only when tests pass".into(),
             set_at: std::time::SystemTime::UNIX_EPOCH
                 + std::time::Duration::from_secs(1_700_000_000),

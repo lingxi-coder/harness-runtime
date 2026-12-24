@@ -205,7 +205,7 @@ impl ConversationOrchestrator {
             if reason.is_empty() {
                 return Err("The reason is empty once whitespace and invisible characters are removed. Give a visible reason.".into());
             }
-            goal.paused_reason = Some(reason.clone());
+            goal.paused_reason = Some(lingxi_core::session::GoalPause::Model(reason.clone()));
             self.reset_goal_interruption();
             goal.condition.clone()
         };

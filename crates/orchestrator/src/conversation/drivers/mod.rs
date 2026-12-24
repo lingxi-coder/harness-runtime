@@ -595,7 +595,7 @@ impl ConversationOrchestrator {
     /// Read the active turn's [`crate::prompt::mid_turn_input::CancelReason`] from
     /// the wired flag, defaulting to `UserInterrupt` when no flag is wired (so an
     /// un-wired turn always takes the user-interrupt branch — today's behavior).
-    fn cancel_reason_now(&self) -> crate::prompt::mid_turn_input::CancelReason {
+    pub(super) fn cancel_reason_now(&self) -> crate::prompt::mid_turn_input::CancelReason {
         self.cancel_reason.get().map_or(
             crate::prompt::mid_turn_input::CancelReason::UserInterrupt,
             |f| f.get(),

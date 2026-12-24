@@ -26,7 +26,7 @@ impl Drop for GoalRetryState {
 }
 impl GoalRetryState {
     fn retry_is_valid(&self, id: &str, current: Option<&ActiveGoalState>) -> bool {
-        let Some(current) = current else {
+        let Some(current) = current.filter(|g| g.paused_reason.is_none()) else {
             return false;
         };
         let matches_current = |(set_at, condition): &GoalIdentity| {
@@ -84,6 +84,36 @@ impl ConversationOrchestrator {
         state.paused?.text().split(" · ").nth(1)
     }
 
+    pub(super) async fn set_user_goal_paused(&self, paused: bool) {
+        use lingxi_core::session::GoalPause;
+
+        let ((), notices) = self
+            .with_deferred_storage_notifications(async {
+                let _transition = self.lifecycle_runtime.goal_transition.lock().await;
+                let snapshot = {
+                    let mut session = self.session.lock().await;
+                    let Some(goal) = session.active_goal.as_mut() else {
+                        return;
+                    };
+                    let was_paused = matches!(goal.paused_reason, Some(GoalPause::User));
+                    if paused == was_paused {
+                        if !paused {
+                            goal.paused_reason = None;
+                        }
+                        return;
+                    }
+                    goal.paused_reason = paused.then_some(GoalPause::User);
+                    self.reset_goal_interruption();
+                    self.reset_goal_deferral_for_goal_transition();
+                    goal.clone()
+                };
+                self.persist_active_goal_state_to_jsonl(Some(&snapshot))
+                    .await;
+            })
+            .await;
+        self.emit_deferred_storage_notifications(notices).await;
+    }
+
     pub(crate) fn reset_goal_interruption(&self) {
         self.lifecycle_runtime
             .goal_retry
@@ -126,7 +156,9 @@ impl ConversationOrchestrator {
             if let Some((session_id, hook_id, goal)) = expected {
                 if session.session_id != session_id
                     || !session.active_goal.as_ref().is_some_and(|current| {
-                        current.set_at == goal.set_at && current.condition == goal.condition
+                        current.paused_reason.is_none()
+                            && current.set_at == goal.set_at
+                            && current.condition == goal.condition
                     })
                     || self
                         .hooks
@@ -144,7 +176,11 @@ impl ConversationOrchestrator {
                 self.reset_goal_interruption();
                 return true;
             }
-            let Some(goal) = session.active_goal.as_ref() else {
+            let Some(goal) = session
+                .active_goal
+                .as_ref()
+                .filter(|g| g.paused_reason.is_none())
+            else {
                 self.reset_goal_interruption();
                 return true;
             };
@@ -233,7 +269,9 @@ impl ConversationOrchestrator {
     async fn matches_active_goal(&self, goal: &ActiveGoalState) -> bool {
         let session = self.session.lock().await;
         session.active_goal.as_ref().is_some_and(|current| {
-            current.set_at == goal.set_at && current.condition == goal.condition
+            current.paused_reason.is_none()
+                && current.set_at == goal.set_at
+                && current.condition == goal.condition
         })
     }
 

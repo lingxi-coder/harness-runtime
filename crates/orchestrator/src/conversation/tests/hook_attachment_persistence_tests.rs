@@ -600,7 +600,9 @@ async fn goal_attachments_match_native_bytes_after_restoring_usage_baseline() {
         goal.tokens_at_start = 3;
         goal.iterations = 4;
         goal.last_reason = Some("Previous run".into());
-        goal.paused_reason = Some("Previous pause".into());
+        goal.paused_reason = Some(lingxi_core::session::GoalPause::Model(
+            "Previous pause".into(),
+        ));
     }
     orch.restart_restored_goal_metrics().await;
     let resumed = orch.get_active_goal().await.unwrap();
@@ -1057,4 +1059,58 @@ async fn sink_atomically_persists_oversized_hook_output_in_session_storage() {
         std::fs::read_to_string(saved).expect("full output"),
         body.display
     );
+}
+
+#[tokio::test]
+async fn user_paused_goal_survives_reload_until_a_human_prompt() {
+    use lingxi_core::host::OrchestratorHandle;
+    use lingxi_core::session::GoalPause;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let orch = orch_with_writer(dir.path(), path.clone());
+    let id = orch.session.lock().await.session_id.as_uuid();
+    let replay = || {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let rows = session::jsonl::route_lines(&source);
+        crate::resume::state_from_messages(id, &rows.messages_in_order)
+            .active_goal
+            .unwrap()
+    };
+    orch.set_active_goal(&"finish".into()).await;
+    orch.emit_turn_terminal("aborted_streaming", &orch.snapshot_cost_real().await)
+        .await;
+    let restored = replay();
+    assert_eq!(restored.paused_reason, Some(GoalPause::User));
+    orch.session.lock().await.active_goal = Some(restored);
+    orch.restart_restored_goal_metrics().await;
+    let prompt = projection_string("continue");
+    crate::native_user_message_source::with_queued_turn_authority(
+        false,
+        orch.fire_user_prompt_submit(&prompt, MessageId::new()),
+    )
+    .await;
+    assert!(orch.get_active_goal().await.unwrap().paused_by_user);
+    assert_eq!(replay().paused_reason, Some(GoalPause::User));
+    orch.fire_user_prompt_submit(&prompt, MessageId::new())
+        .await;
+    assert!(!orch.get_active_goal().await.unwrap().paused_by_user);
+    assert_eq!(replay().paused_reason, None);
+}
+
+#[tokio::test]
+async fn automatic_cancellation_does_not_pause_the_goal() {
+    use crate::prompt::mid_turn_input::{CancelReason, CancelReasonFlag};
+    use lingxi_core::host::OrchestratorHandle;
+    let dir = tempfile::tempdir().unwrap();
+    let reason = CancelReasonFlag::new();
+    let orch = orch_with_writer(dir.path(), dir.path().join("session.jsonl"))
+        .with_cancel_reason(reason.clone());
+    orch.set_active_goal(&"finish".into()).await;
+    for cause in [CancelReason::QueueNowCommand, CancelReason::ServiceShutdown] {
+        reason.reset();
+        reason.set(cause);
+        orch.emit_turn_terminal("aborted_tools", &orch.snapshot_cost_real().await)
+            .await;
+        assert!(!orch.get_active_goal().await.unwrap().paused_by_user);
+    }
 }

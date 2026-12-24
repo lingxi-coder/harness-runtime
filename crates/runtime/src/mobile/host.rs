@@ -5829,15 +5829,11 @@ impl MobileEngineHandle {
                         lingxi_core::types::SessionId::from_uuid(uuid),
                         replayed.state.history.clone(),
                         replayed.last_message_uuid.map(|id| id.to_string()),
-                        replayed.state.active_goal.clone().map(|goal| {
-                            lingxi_core::host::ActiveGoalSnapshot {
-                                condition: goal.condition,
-                                set_at: goal.set_at,
-                                last_reason: goal.last_reason,
-                                iterations: goal.iterations,
-                                tokens_at_start: goal.tokens_at_start,
-                            }
-                        }),
+                        replayed
+                            .state
+                            .active_goal
+                            .as_ref()
+                            .map(lingxi_core::host::ActiveGoalSnapshot::from),
                         resume_runtime,
                     )
                     .await

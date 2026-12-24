@@ -1939,7 +1939,9 @@ impl ConversationOrchestrator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     runtime.model_reminder_attachments.into_iter().collect();
                 s.active_goal = active_goal.map(|goal| lingxi_core::session::ActiveGoalState {
-                    paused_reason: None,
+                    paused_reason: goal
+                        .paused_by_user
+                        .then_some(lingxi_core::session::GoalPause::User),
                     condition: goal.condition,
                     set_at: goal.set_at,
                     last_reason: goal.last_reason,
@@ -2425,13 +2427,9 @@ impl OrchestratorHandle for ConversationOrchestrator {
 
     async fn get_active_goal(&self) -> Option<ActiveGoalSnapshot> {
         let s = self.session.lock().await;
-        s.active_goal.as_ref().map(|goal| ActiveGoalSnapshot {
-            condition: goal.condition.clone(),
-            set_at: goal.set_at,
-            last_reason: goal.last_reason.clone(),
-            iterations: goal.iterations,
-            tokens_at_start: goal.tokens_at_start,
-        })
+        s.active_goal
+            .as_ref()
+            .map(lingxi_core::host::ActiveGoalSnapshot::from)
     }
 
     async fn last_achieved_goal(&self) -> Option<lingxi_core::host::GoalStatusAttachment> {
@@ -2493,7 +2491,11 @@ impl OrchestratorHandle for ConversationOrchestrator {
             .as_ref()
             .filter(|goal| goal.set_at == set_at)?
             .paused_reason
-            .clone()
+            .as_ref()
+            .map(|pause| match pause {
+                lingxi_core::session::GoalPause::User => "Paused by user".to_owned(),
+                lingxi_core::session::GoalPause::Model(reason) => reason.clone(),
+            })
     }
 
     async fn active_goal_interruption_reason(&self, set_at: SystemTime) -> Option<&'static str> {

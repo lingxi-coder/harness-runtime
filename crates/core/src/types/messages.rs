@@ -803,6 +803,9 @@ pub struct PreservedMessages {
 /// from `protocol` back to `engine`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactActiveGoalState {
+    /// True only for durable user interruptions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused_by_user: bool,
     /// User-supplied goal condition.
     #[serde(with = "crate::types::utf16_json::raw_json_serde")]
     pub condition: Utf16JsonProjection,
@@ -2786,6 +2789,7 @@ mod tests {
         let metadata = CompactBoundaryMetadata {
             user_context: Some(exact(context_units.clone())),
             active_goal: Some(CompactActiveGoalState {
+                paused_by_user: false,
                 condition: exact(condition_units.clone()),
                 set_at: std::time::SystemTime::UNIX_EPOCH,
                 last_reason: Some(exact(reason_units.clone())),

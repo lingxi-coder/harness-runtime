@@ -3118,7 +3118,9 @@ fn goal_state_from_message(message: &JsonlMessage) -> Option<Option<ActiveGoalSt
             }
             if let Some(goal) = status.goal_state {
                 return Some(Some(ActiveGoalState {
-                    paused_reason: None,
+                    paused_reason: goal
+                        .paused_by_user
+                        .then_some(lingxi_core::session::GoalPause::User),
                     condition: goal.condition,
                     set_at: goal.set_at,
                     last_reason: goal.last_reason,

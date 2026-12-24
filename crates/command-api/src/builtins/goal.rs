@@ -279,9 +279,11 @@ fn sdk_active_status(
     }
     if let Some(reason) = pause_reason {
         parts.extend([
-            PromptPart::Text(
-                "\nSend a message to continue, or run /goal clear.\nClaude's reason: ",
-            ),
+            PromptPart::Text(if goal.paused_by_user {
+                "\nSend a message to continue, or run /goal clear.\nReason: "
+            } else {
+                "\nSend a message to continue, or run /goal clear.\nClaude's reason: "
+            }),
             PromptPart::Text(reason),
         ]);
     }
@@ -325,7 +327,11 @@ fn interactive_active_status(
     ]);
     if let Some(reason) = pause_reason {
         parts.extend([
-            PromptPart::Text("\nClaude's reason: "),
+            PromptPart::Text(if goal.paused_by_user {
+                "\nReason: "
+            } else {
+                "\nClaude's reason: "
+            }),
             PromptPart::Text(reason),
         ]);
     } else if let Some(reason) = interruption {
@@ -435,6 +441,7 @@ mod tests {
     #[test]
     fn interactive_status_matches_native_active_and_paused_panel_text() {
         let mut goal = ActiveGoalSnapshot {
+            paused_by_user: false,
             condition: "Fixture completion requires verified evidence.".into(),
             set_at: SystemTime::UNIX_EPOCH,
             last_reason: None,
@@ -599,6 +606,7 @@ mod tests {
             ("\u{feff}evidence\u{feff}", "\nLast check: evidence"),
         ] {
             handle.set_active_goal_snapshot(Some(ActiveGoalSnapshot {
+                paused_by_user: false,
                 condition: "ship".into(),
                 set_at: SystemTime::now(),
                 last_reason: Some(reason.into()),
@@ -725,6 +733,7 @@ mod tests {
         let (handle, h) = mock_handler();
         handle.set_goal_non_interactive(true);
         handle.set_active_goal_snapshot(Some(ActiveGoalSnapshot {
+            paused_by_user: false,
             condition: "ship".into(),
             set_at: SystemTime::now(),
             last_reason: Some("tests pending".into()),
@@ -738,6 +747,7 @@ mod tests {
         );
 
         handle.set_active_goal_snapshot(Some(ActiveGoalSnapshot {
+            paused_by_user: false,
             condition: "ship".into(),
             set_at: SystemTime::now(),
             last_reason: Some("review pending".into()),
@@ -752,6 +762,7 @@ mod tests {
 
         // `Hr(t)` keeps only the first line of a multi-line evaluator reason.
         handle.set_active_goal_snapshot(Some(ActiveGoalSnapshot {
+            paused_by_user: false,
             condition: "ship".into(),
             set_at: SystemTime::now(),
             last_reason: Some("  first line\nsecond line\nthird  ".into()),
@@ -800,6 +811,7 @@ mod tests {
                 .is_some_and(|state| !state.is_null())
             {
                 handle.set_active_goal_snapshot(Some(ActiveGoalSnapshot {
+                    paused_by_user: false,
                     condition: case
                         .at_pointer("/state/condition")
                         .unwrap()
