@@ -1633,6 +1633,120 @@ fn multiple_staged_environment_rows_keep_their_source_order_in_the_request() {
 }
 
 #[test]
+fn accepted_order_keeps_other_rows_in_place() {
+    let [a, b, c, d, x, y] = std::array::from_fn(|_| MessageId::new());
+    let mut ids = vec![x, a, d, y, c];
+    restore_accepted_order(&mut ids, &[a, b, c, d]);
+    assert_eq!(ids, [x, a, b, c, y, d]);
+
+    let mut ids = vec![x, y];
+    restore_accepted_order(&mut ids, &[]);
+    assert_eq!(ids, [x, y]);
+}
+
+#[test]
+fn regular_prompt_replays_its_attachments_in_the_same_order_on_every_request() {
+    run_with_large_stack(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let orch = orchestrator(
+            &cwd,
+            &root.path().join("session.jsonl"),
+            Arc::new(PosixFileSystem::new(root.path().to_owned())),
+        );
+        let prompt = ConversationMessage::user(MessageId::new(), "prompt".into());
+        let prompt_id = prompt.id();
+        orch.session.lock().await.history.push(prompt.clone());
+        orch.persist_message_to_jsonl(&prompt).await;
+        // Native source order. The reminder collector omits the deferred delta
+        // and returns the MCP instructions after the skill listing.
+        let staged = [
+            "environment",
+            "model",
+            "deferred_tools_delta",
+            "agent_listing_delta",
+            "mcp_instructions_delta",
+            "skill_listing",
+        ]
+        .map(|kind| staged_system_attachment(kind, kind));
+        let expected = staged
+            .iter()
+            .map(|row| row.message.id())
+            .chain([prompt_id])
+            .collect::<Vec<_>>();
+        let order = |messages: &[ConversationMessage]| {
+            messages
+                .iter()
+                .map(ConversationMessage::id)
+                .filter(|id| expected.contains(id))
+                .collect::<Vec<_>>()
+        };
+
+        let context = request_prompt_context(prompt_id);
+        *context.staged_ingress_attachments.lock().unwrap() = Some(staged.to_vec());
+        REQUEST_CONTEXT
+            .scope(context, async {
+                let first = orch
+                    .prepare_turn_step(ModelCallPath::Batched, None, true, true, None)
+                    .await
+                    .unwrap();
+                assert!(prompt_ingress_batch_finalized());
+                assert_eq!(order(&first.snapshot), expected, "first request");
+
+                // A retry rebuilds the request from durable history.
+                let mut retry = orch.session.lock().await.history.clone();
+                orch.reattach_outgoing_context(
+                    &mut retry,
+                    first.deferred_reminder.as_ref(),
+                    first.date_change_reminder.as_ref(),
+                    &mut first.turn_reminders.clone(),
+                    &mut Vec::new(),
+                    &first.context_announcements,
+                    false,
+                )
+                .await;
+                assert_eq!(order(&retry), expected, "retry of the first request");
+
+                let tool_use_id = lingxi_core::types::ToolUseId::from("toolu_order");
+                let assistant = ConversationMessage::Assistant {
+                    per_turn_effort: None,
+                    id: MessageId::new(),
+                    content: vec![ContentBlock::ToolUse {
+                        id: tool_use_id.clone(),
+                        name: "Read".into(),
+                        input: Utf16JsonProjection::parse("{}").unwrap(),
+                        provider_id: None,
+                    }],
+                    stop_reason: Some("tool_use".into()),
+                    resumable: None,
+                };
+                let mut tool_result = ConversationMessage::user(MessageId::new(), String::new());
+                if let ConversationMessage::User { content, .. } = &mut tool_result {
+                    *content = vec![ContentBlock::ToolResult {
+                        tool_use_id,
+                        content: "read complete".into(),
+                        is_error: Some(false),
+                        provider_tool_use_id: None,
+                        content_blocks: None,
+                    }];
+                }
+                orch.session
+                    .lock()
+                    .await
+                    .history
+                    .extend([assistant, tool_result]);
+                let continuation = orch
+                    .prepare_turn_step(ModelCallPath::Batched, None, true, false, None)
+                    .await
+                    .unwrap();
+                assert_eq!(order(&continuation.snapshot), expected, "tool continuation");
+            })
+            .await;
+    });
+}
+
+#[test]
 fn cancelled_fallback_append_finishes_before_catching_up_the_transcript_tip() {
     run_with_large_stack(|| async {
         let root = tempfile::tempdir().unwrap();

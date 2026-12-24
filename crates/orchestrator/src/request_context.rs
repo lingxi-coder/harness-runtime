@@ -2241,10 +2241,23 @@ fn context_rows(
 
 /// Record this turn's physical message ordering around the request-owned
 /// rows. The IDs are stable across PTL and fallback history reconstruction.
+///
+/// Later requests replay the accepted ingress batch in its durable source
+/// order, while reminder collectors run in another order and omit the deferred
+/// tool delta. Give the batch its durable order here as well; otherwise the
+/// second request changes the first user item and loses the cached prefix.
 pub(crate) fn set_turn_projection(
-    before_request_rows: Vec<MessageId>,
+    mut before_request_rows: Vec<MessageId>,
     after_request_rows: Vec<MessageId>,
 ) {
+    if prompt_ingress_batch_finalized() {
+        let accepted = staged_prompt_ingress_attachments()
+            .unwrap_or_default()
+            .iter()
+            .map(|row| row.message.id())
+            .collect::<Vec<_>>();
+        restore_accepted_order(&mut before_request_rows, &accepted);
+    }
     let _ = REQUEST_CONTEXT.try_with(|context| {
         *context
             .turn_projection
@@ -2252,6 +2265,26 @@ pub(crate) fn set_turn_projection(
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some((before_request_rows, after_request_rows));
     });
+}
+
+/// Order the accepted rows in `ids` as in `accepted`, adding any that are
+/// missing. Every other row keeps its place among them.
+fn restore_accepted_order(ids: &mut Vec<MessageId>, accepted: &[MessageId]) {
+    for (index, id) in accepted.iter().enumerate() {
+        if !ids.contains(id) {
+            let position = ids
+                .iter()
+                .position(|other| accepted[index + 1..].contains(other))
+                .unwrap_or(ids.len());
+            ids.insert(position, *id);
+        }
+    }
+    let mut ordered = accepted.iter();
+    for id in ids.iter_mut().filter(|id| accepted.contains(id)) {
+        if let Some(next) = ordered.next() {
+            *id = *next;
+        }
+    }
 }
 
 /// Stop relocating durable request rows when the turn has moved past its
