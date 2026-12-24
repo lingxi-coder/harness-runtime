@@ -6729,6 +6729,105 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
         assert!(req.worktree.is_some(), "handle still carried");
     }
 
+    /// The model may name a folder, though no schema tells it so.
+    #[tokio::test]
+    async fn an_agent_outside_the_folders_of_the_session_needs_a_yes() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        for folder in ["proj/sub", "added/sub", "caller/sub", "other"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let project = dir.join("proj");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("other"), project.join("link")).unwrap();
+        let mut bctx = wired_ctx(
+            arc_mock_spawner(),
+            arc_mock_task_registry(),
+            arc_mock_mailbox(),
+            arc_mock_budget(u64::MAX),
+        );
+        bctx.session_cwd =
+            tool_api::SessionCwd::new(project.clone(), vec![project.clone(), dir.join("added")]);
+        let tool = AgentTool::new(bctx);
+        let at = |path: &str| dir.join(path).to_string_lossy().into_owned();
+        for (cwd, asks) in [
+            ("sub".to_owned(), None),
+            (".".to_owned(), None),
+            (at("proj/sub"), None),
+            (at("added/sub"), None),
+            (at("caller/sub"), Some(at("caller/sub"))),
+            ("../other".to_owned(), Some(at("other"))),
+            (at("proj/../other"), Some(at("other"))),
+            #[cfg(unix)]
+            ("link".to_owned(), Some(at("other"))),
+            // It may come to be a way to anywhere.
+            (at("proj/later"), Some(at("proj/later"))),
+        ] {
+            let input = source_fixture(&serde_json::json!({
+                "description": "d", "prompt": "p", "subagent_type": "general-purpose", "cwd": cwd,
+            }));
+            let mut ctx = fresh_ctx_with_registry(Arc::new(ToolRegistry::new()));
+            match (tool.check_permissions(&input, &ctx).await, asks) {
+                (PermissionResult::Allow { .. }, None) => {}
+                (
+                    PermissionResult::Ask {
+                        prompt, metadata, ..
+                    },
+                    Some(folder),
+                ) => {
+                    let message = prompt.message.string_at("").unwrap();
+                    assert!(message.contains(&format!("\"{folder}\"")), "{message}");
+                    // Without it an allow rule for the tool would skip the question.
+                    assert_eq!(metadata.blocked_path, Some(folder));
+                }
+                (result, _) => panic!("{cwd}: {result:?}"),
+            }
+            ctx.trusted_effective_permission_mode = Some("bypassPermissions".into());
+            let result = tool.check_permissions(&input, &ctx).await;
+            assert!(matches!(result, PermissionResult::Allow { .. }), "{cwd}");
+        }
+
+        // An agent may stay in the folder it has been given.
+        let mut ctx = fresh_ctx_with_registry(Arc::new(ToolRegistry::new()));
+        ctx.cwd = Some(dir.join("caller"));
+        for (cwd, asks) in [("sub", false), ("..", true)] {
+            let input = source_fixture(&serde_json::json!({
+                "description": "d", "prompt": "p", "subagent_type": "general-purpose", "cwd": cwd,
+            }));
+            let result = tool.check_permissions(&input, &ctx).await;
+            assert_eq!(
+                matches!(result, PermissionResult::Ask { .. }),
+                asks,
+                "{cwd}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_relative_folder_begins_in_the_callers() {
+        let _g = AGENT_PROMPT_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (caller, expected) in [(None, "/tmp/sub"), (Some("/caller"), "/caller/sub")] {
+            let spawner = arc_mock_spawner();
+            let tool = AgentTool::new(wired_ctx(
+                spawner.clone(),
+                arc_mock_task_registry(),
+                arc_mock_mailbox(),
+                arc_mock_budget(u64::MAX),
+            ));
+            let mut ctx = fresh_ctx_with_registry(Arc::new(ToolRegistry::new()));
+            ctx.cwd = caller.map(PathBuf::from);
+            let input = serde_json::json!({
+                "description": "d", "prompt": "p", "subagent_type": "general-purpose", "cwd": "sub",
+            });
+            tool.call(input, ctx, fresh_tx()).await.expect("launch ok");
+            let request = &spawner.invocations()[0].request;
+            assert_eq!(request.cwd.as_deref(), Some(expected));
+        }
+    }
+
     // P1-01: the SYNC path still owns its keep/cleanup judgment (now via the
     // shared `lingxi_core::host::worktree::agent_worktree_result` helper): a DIRTY
     // worktree is KEPT (worktreePath/worktreeBranch spread into data), a CLEAN

@@ -75,6 +75,7 @@ pub struct PromptShellRunner {
     sandbox: Arc<dyn lingxi_core::host::sandbox::Sandbox>,
     workspace: std::path::PathBuf,
     agent_root: bool,
+    sandbox_root: std::path::PathBuf,
     // ===== Sandbox-decision inputs, captured from the `BuiltinToolContext`
     // (mirrors what `BashTool::call` reads off `self.ctx`). 1:1 with claude-code
     // `shouldUseSandbox.ts`, which has NO permission-mode, project-trust, or
@@ -430,7 +431,7 @@ impl ShellRunner for PromptShellRunner {
                         &self.sandbox_runtime,
                         self.platform,
                         Some(shell_path),
-                        Some(self.workspace.as_path()),
+                        Some(self.sandbox_root.as_path()),
                     )
                     .await
                 {
@@ -615,6 +616,8 @@ struct PolicyShellPermissionGate {
     live_gate: Option<Arc<dyn lingxi_core::host::permission_gate::PermissionGate>>,
     /// Frontmatter allow rules injected only for this prompt command.
     transient_allow_rules: Vec<String>,
+    /// The folder in which the commands start.
+    cwd: std::path::PathBuf,
     /// Actual registered command tool name (`Shell` on mobile, otherwise the
     /// frontmatter-selected desktop shell tool).
     mobile_shell: bool,
@@ -656,6 +659,7 @@ impl ShellPermissionGate for PolicyShellPermissionGate {
                 tool_name,
                 &input,
                 &self.transient_allow_rules,
+                &self.cwd,
             )
         }) {
             return match decision {
@@ -1774,13 +1778,13 @@ impl ShellExpansionProvider for PromptShellExpansionProvider {
         cwd: Option<std::path::PathBuf>,
     ) -> ShellExpansionCtx {
         let agent_root = cwd.is_some();
-        let workspace = cwd.unwrap_or_else(|| self.ctx.cwd());
-        let scope = if agent_root {
-            sandbox::root::SandboxRootScope::Agent
-        } else {
-            sandbox::root::SandboxRootScope::Session
+        let (sandbox_root, scope) = match &cwd {
+            Some(dir) => self.ctx.agent_sandbox_root(dir),
+            None => (self.ctx.cwd(), sandbox::root::SandboxRootScope::Session),
         };
-        let sandbox_runtime = self.ctx.sandbox_runtime_at(&workspace, scope);
+        let sandbox_runtime = self.ctx.sandbox_runtime_at(&sandbox_root, scope);
+        let workspace = cwd.unwrap_or_else(|| sandbox_root.clone());
+        let gate_cwd = workspace.clone();
         let mobile_shell = self.ctx.mobile_shell();
         let shell_enabled = mobile_shell.is_some_and(|carrier| carrier.enabled);
         let runner = Arc::new(PromptShellRunner {
@@ -1796,6 +1800,7 @@ impl ShellExpansionProvider for PromptShellExpansionProvider {
             sandbox: self.ctx.sandbox.clone(),
             agent_root,
             workspace,
+            sandbox_root,
             sandbox_available: self.ctx.sandbox_available,
             sandbox_runtime: sandbox_runtime.clone(),
             platform: self.ctx.platform,
@@ -1829,6 +1834,7 @@ impl ShellExpansionProvider for PromptShellExpansionProvider {
             mode: self.ctx.permission_mode,
             live_gate: self.ctx.permission_gate.clone(),
             transient_allow_rules: allowed_tools.to_vec(),
+            cwd: gate_cwd,
             mobile_shell: mobile_shell.is_some(),
             shell_enabled,
         });
@@ -2690,6 +2696,62 @@ mod tests {
         );
     }
 
+    /// As for Bash: the model may have chosen the folder of the agent.
+    #[tokio::test]
+    async fn the_sandbox_of_a_prompt_is_not_rooted_at_any_folder_of_an_agent() {
+        struct Folders(Mutex<Vec<PathBuf>>);
+        #[async_trait]
+        impl lingxi_core::host::permission_gate::PermissionGate for Folders {
+            async fn check(
+                &self,
+                _: &str,
+                _: &Utf16JsonProjection,
+            ) -> lingxi_core::host::permission_gate::PermissionDecision {
+                lingxi_core::host::permission_gate::PermissionDecision::Allow
+            }
+            fn check_noninteractive_with_allow_rules(
+                &self,
+                _: &str,
+                _: &Utf16JsonProjection,
+                _: &[String],
+                cwd: &Path,
+            ) -> Option<lingxi_core::host::permission_gate::NonInteractivePermissionDecision>
+            {
+                self.0.lock().unwrap().push(cwd.to_path_buf());
+                None
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path().canonicalize().unwrap();
+        let hooks = project.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let mut ctx = test_ctx();
+        let process = Arc::new(RecordingSandbox::default());
+        let roots = Arc::new(tool_api::test_support::SandboxRootRecorder::default());
+        let gate = Arc::new(Folders(Mutex::default()));
+        ctx.sandbox = process.clone();
+        ctx.process = Arc::new(RecordingProcessRunner);
+        ctx.permission_gate = Some(gate.clone());
+        ctx.sandbox_available = true;
+        ctx.sandbox_runtime.enabled = true;
+        ctx.sandbox_runtime.filesystem.allow_write = vec![".".into()];
+        ctx.sandbox_runner = roots.clone();
+        ctx.session_cwd = tool_api::SessionCwd::new(project.clone(), vec![project.clone()]);
+        let folder = Some(hooks.clone());
+        let expansion =
+            build_prompt_shell_provider(&ctx).build_for_workspace(&[], None, None, None, folder);
+        let command = Utf16JsonProjection::from("echo ok");
+        let cancel = lingxi_core::host::CancellationToken::new();
+        expansion.permission_gate.check(&command, None);
+        let ran = expansion.runner.run(&command, None, cancel).await;
+        ran.unwrap();
+        // The command starts there, though.
+        assert_eq!(*gate.0.lock().unwrap(), [hooks]);
+        let writable = vec![project.to_string_lossy().into_owned()];
+        assert_eq!(*roots.0.lock().unwrap(), [(project, writable)]);
+    }
+
     #[tokio::test]
     async fn sandbox_skill_refuses_missing_agent_directory() {
         let mut ctx = test_ctx();
@@ -2832,6 +2894,7 @@ mod tests {
                 tool_name: &str,
                 input: &Utf16JsonProjection,
                 _allow_rules: &[String],
+                _cwd: &Path,
             ) -> Option<lingxi_core::host::permission_gate::NonInteractivePermissionDecision>
             {
                 self.0

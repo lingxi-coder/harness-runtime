@@ -1047,9 +1047,9 @@ mod agent_output;
 /// claude resolves the AgentTool's advertised schema as `yJp().omit({cwd:!0})`
 /// (`eEo`): `cwd` exists on the call signature — set internally by
 /// `isolation:"worktree"` or an explicit override — but is NEVER advertised to
-/// the model, so the model cannot pass it. `AGENT_INPUT_SCHEMA` (with `cwd`)
-/// stays the canonical/full schema for deserialization; this projection is what
-/// [`Tool::input_schema`] exposes.
+/// the model. If it passes one all the same, [`AgentTool::other_folder_ask`]
+/// decides. `AGENT_INPUT_SCHEMA` (with `cwd`) stays the canonical/full schema for
+/// deserialization; this projection is what [`Tool::input_schema`] exposes.
 ///
 static AGENT_INPUT_SCHEMA_MODEL: Lazy<Value> = Lazy::new(|| {
     let mut schema = AGENT_INPUT_SCHEMA.clone();
@@ -2688,6 +2688,64 @@ impl AgentTool {
             },
             pending_classifier_check: None,
             metadata: PermissionMetadata::default(),
+        })
+    }
+
+    /// The folder that a call names for its agent; a relative one begins in the
+    /// caller's.
+    fn named_folder(&self, cwd: &str, ctx: &ToolUseContext) -> PathBuf {
+        let caller = ctx.cwd.clone().unwrap_or_else(|| self.ctx.cwd());
+        caller.join(cwd)
+    }
+
+    /// The shell commands of an agent may use its folder like one of the session. If it
+    /// is none of those, ask the user, for the model has chosen it.
+    fn other_folder_ask(
+        &self,
+        input: &Utf16JsonProjection,
+        ctx: &ToolUseContext,
+    ) -> Option<PermissionResult> {
+        let parsed = parse_agent_tool_input(input).ok()?;
+        let folder = self.named_folder(parsed.cwd.as_deref()?, ctx);
+        let mode = parent_permission_mode(ctx, self.ctx.permission_gate.as_ref());
+        if mode.as_deref() == Some("bypassPermissions") {
+            return None;
+        }
+        let mut known = self.ctx.trusted_dirs();
+        known.extend([self.ctx.cwd(), self.ctx.session_cwd.project_root()]);
+        known.extend(ctx.cwd.clone());
+        let real = |path: &PathBuf| path.canonicalize().ok();
+        let is_known = |folder: &PathBuf| {
+            known
+                .iter()
+                .filter_map(real)
+                .any(|it| folder.starts_with(it))
+        };
+        // One that does not exist yet may turn out to be anywhere.
+        let exists = real(&folder);
+        if exists.as_ref().is_some_and(is_known) {
+            return None;
+        }
+        let folder = exists.unwrap_or(folder).to_string_lossy().into_owned();
+        let message = Utf16JsonProjection::from(format!(
+            "Run this agent in \"{}\"? This folder is outside the working directories of this session, and the agent's shell commands could use it like one of them.",
+            lingxi_core::host::display::sanitize_display(&folder)
+        ));
+        Some(PermissionResult::Ask {
+            reason: PermissionDecisionReason::WorkingDirectory {
+                reason: message.clone(),
+            },
+            prompt: permission::result::PermissionPrompt {
+                title: "Run agent in another folder".into(),
+                message,
+                options: Vec::new(),
+            },
+            pending_classifier_check: None,
+            // It also keeps an allow rule for the tool from skipping the question.
+            metadata: PermissionMetadata {
+                blocked_path: Some(folder),
+                ..PermissionMetadata::default()
+            },
         })
     }
 
@@ -4782,7 +4840,10 @@ impl Tool for AgentTool {
         input: &Utf16JsonProjection,
         ctx: &ToolUseContext,
     ) -> PermissionResult {
-        if let Some(ask) = self.fusion_implement_ask(input, ctx) {
+        let ask = self
+            .fusion_implement_ask(input, ctx)
+            .or_else(|| self.other_folder_ask(input, ctx));
+        if let Some(ask) = ask {
             return ask;
         }
         PermissionResult::Allow {
@@ -6399,7 +6460,10 @@ Use /mcp to configure and authenticate the required MCP servers.",
             other => other,
         };
         let mut agent_worktree: Option<lingxi_core::host::worktree::WorktreeHandle> = None;
-        let mut resolved_cwd: Option<String> = if is_fork { None } else { parsed.cwd.clone() };
+        let named_folder = parsed.cwd.as_deref().filter(|_| !is_fork);
+        let mut resolved_cwd = named_folder
+            .map(|cwd| self.named_folder(cwd, &ctx))
+            .map(|folder| folder.to_string_lossy().into_owned());
         if effective_isolation.as_deref() == Some("worktree") {
             let slug = format!("agent-{invocation_id}");
             match self.ctx.worktree.create_worktree(&slug, None, &[]).await {

@@ -604,8 +604,9 @@ analyst 默认仍是一次严格 schema 的 side query，看不到工作区。�
 
 | 调用方 | 根目录 | 范围 |
 |---|---|---|
-| 子 agent 带 cwd 覆盖（`isolation: "worktree"` 或显式 `cwd`） | 该目录 | `Agent`：只加根目录自己的设置/技能禁写；主仓库（含 `.git`）只读，沙箱内不能 `git commit` |
-| 主循环、技能提示 shell | 会话工作区（`SessionCwd`，跟随 EnterWorktree） | `Session`：若根目录是 linked worktree，按上游 `worktreeMainRepoPath` 放开主仓库，但禁写其 `.git/hooks` 与 `.git/config` |
+| 子 agent 在自己的 worktree 里（`isolation: "worktree"`） | 该 worktree | `Agent`：只加根目录自己的设置/技能禁写；主仓库（含 `.git`）只读，沙箱内不能 `git commit` |
+| 子 agent 带显式 `cwd`，该目录在会话工作区内 | 会话工作区 | `AgentIn(cwd)`：`cwd` 可能由模型选择，所以相对条目按会话工作区解析，会话的禁止规则照样有效；`.` 只放开该目录；该目录位于被禁止的位置时，规则与会话相同 |
+| 主循环、技能提示 shell、显式 `cwd` 在会话工作区之外的子 agent | 会话工作区（`SessionCwd`，跟随 EnterWorktree） | `Session`：若根目录是 linked worktree，按上游 `worktreeMainRepoPath` 放开主仓库，但禁写其 `.git/hooks` 与 `.git/config` |
 | 宿主 `Sandbox::prepare`（`platforms/posix`） | 命令的 `cwd` | `Agent` |
 
 实现：
@@ -614,6 +615,7 @@ analyst 默认仍是一次严格 schema 的 side query，看不到工作区。�
   里的相对条目（`.`、`./x`、`../x`、相对 glob）按根目录解析成绝对路径，规则与后端一致（词法解析，
   符号链接仍由后端处理）；追加根目录下 `.lingxi/settings.json`、`settings.local.json`、`skills`
   的禁写。根目录不是绝对路径时原样返回。
+- `BuiltinToolContext::agent_sandbox_root(cwd)`：按上表给出子 agent 的根目录和范围。
 - `BuiltinToolContext::sandbox_runtime_at(root, scope)`：带 `/sandbox` 开关与禁写符号链接校正的
   定根配置。Bash、PowerShell、技能提示 shell 在包装前取用，并把同一个根目录作为
   `SandboxRunner::wrap` 的 `cwd` 传入。**不再使用 shell 当前 `cd` 的目录**。
@@ -624,11 +626,11 @@ analyst 默认仍是一次严格 schema 的 side query，看不到工作区。�
 - `sandbox::wrap::wrap_with_sandbox_at(command, cfg, platform, cwd)`；`LegacyWrapRunner` 使用它。
 - 桌面实时运行器：文件系统路径不再计入结构性配置键，而是每条命令作为 `SandboxManager` 的 custom
   config 传入，避免不同根目录的 agent 交替执行时反复重启代理。
-- PowerShell 工具原先忽略 agent 的 cwd 覆盖，现在与 Bash 一致：在 agent 目录里运行并以之为沙箱根。
+- PowerShell 工具原先忽略 agent 的 cwd 覆盖，现在与 Bash 一致：在 agent 目录里运行，沙箱根也相同。
 
 测试：`sandbox::root` 单测（相对条目解析、禁写去重、相对根目录、linked worktree 的 Session/Agent
-差异）、`bash::tests::sandbox_is_rooted_at_the_agent_dir_or_the_session_workspace`、实时运行器的
-结构键测试。
+差异）、`agent_sandbox_root` 的单测（worktree 和其他目录）、
+`bash::tests::sandbox_is_rooted_at_the_session_workspace`、实时运行器的结构键测试。
 
 ## 兼容性
 
