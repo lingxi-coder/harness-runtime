@@ -157,6 +157,27 @@ host-injected `window.localApp.agent` and the official AG-UI 1.0 message/event
 contract, backed by the bundled official SDK 1.0.3. Never embed a provider key,
 reuse the creating conversation, or expose a Remote Control chat endpoint.
 
+For voice input and readback, check `LocalApp({"action":"agent_catalog"})` for
+`sdk.voice`. On macOS Desktop, check `const voice = window.localApp.agent.voice`
+and `const support = await voice?.capabilities()`. Keep typing and visible text
+available in remote browsers and when voice is unavailable, denied or cancelled.
+
+- Dictation requires both `agent` and `microphone` in the manifest and native
+  grants. If `support?.listen`, call `await voice.listen({language:"zh-CN"})`
+  from a user click. Use the requested language. `voice.finishListening()` ends
+  capture early and `voice.cancel()` discards it. Let the user edit the returned
+  `{text, language?}` draft before sending the text. If the host advertises
+  `sdk.ask`, a disposable text turn with `await localApp.agent.ask(text)`
+  returns `{result, newMessages}`.
+- Readback requires Agent access. If `support?.speak` and the user wants audio,
+  use `await voice.speak(replyText, {language:"zh-CN"})` for a short reply.
+  Use system or installed offline speech services. Voice is foreground only.
+- For live pronunciation practice, if `support?.realtime`, open a session from
+  a user click with `await voice.openRealtime(port, {signal})`. Connect the
+  other end of the dedicated `MessagePort` to a local speech model. Call
+  `session.close()` when speech ends. Keep raw audio out of AG-UI messages.
+  Never judge pronunciation or tone from a transcript alone.
+
 For a short-lived independent request where losing the browser session is
 acceptable, construct one standard user message and fresh run and thread IDs.
 For an independent Mobile run or any independent request that needs recovery,

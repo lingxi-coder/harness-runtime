@@ -121,6 +121,16 @@ audio, video, remote URLs or main-chat Media grants. Preserve unavailable
 Chats and original identifiers. In a multi-user app enforce identity and data
 access in the app itself. A thread ID is a conversation identifier.
 
+On macOS Desktop, check `agent_catalog` for `sdk.voice` and inspect
+`await window.localApp.agent.voice?.capabilities()` before enabling voice.
+Dictation needs both `agent` and `microphone` grants and a user gesture.
+Keep the transcript editable before sending. For a disposable text turn on
+hosts with `sdk.ask`, use `await localApp.agent.ask(text)`. Readback via
+`voice.speak` requires Agent access. Keep text controls available in remote
+browsers and when voice fails. Live pronunciation practice uses a dedicated
+`MessagePort` to a local speech model via `voice.openRealtime` when supported.
+See product `docs/LOCAL_APP_AGENT.md` for capture and cancellation details.
+
 Check Harness `crates/local-app/assets/skill/SKILL.md`,
 `crates/tools/ui/src/desktop_local_app.rs` and `crates/runtime/src/app_agent_input.rs`.
 For platform details see product
