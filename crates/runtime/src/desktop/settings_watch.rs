@@ -350,7 +350,11 @@ pub const MANAGED_DIR_ENV: &str = "LINGXI_MANAGED_DIR";
 /// OS-specific path.
 #[must_use]
 pub fn managed_settings_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(MANAGED_DIR_ENV).filter(|v| !v.is_empty()) {
+    let dir = std::env::var_os(MANAGED_DIR_ENV).filter(|v| !v.is_empty());
+    // It is the folder of the test that holds the lock, not of those beside it.
+    #[cfg(test)]
+    let dir = dir.filter(|_| super::tests::MANAGED_ENV_LOCK.is_held_here());
+    if let Some(dir) = dir {
         return PathBuf::from(dir);
     }
     if cfg!(target_os = "macos") {

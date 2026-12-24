@@ -210,56 +210,45 @@ impl lingxi_core::host::budget::BudgetEnforcerHandle for MockBudget {
     }
 }
 
-/// Yield until the scripted api client has recorded at least one round-trip, or
-/// the budget runs out.
+/// Wait until `done`. Only a failed test comes to the limit: under load each step
+/// can take long.
+async fn eventually<F: std::future::Future<Output = bool>>(done: impl Fn() -> F) -> bool {
+    let wait = async {
+        while !done().await {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(60);
+    tokio::time::timeout(limit, wait).await.is_ok()
+}
+
+/// Wait until the scripted api client has recorded at least one round-trip.
 async fn await_round_trip(api: &Arc<ScriptedApiClient>) -> bool {
-    for _ in 0..2000 {
-        if api.call_count() >= 1 {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    api.call_count() >= 1
+    eventually(|| async { api.call_count() >= 1 }).await
 }
 
-/// Yield until the completed scripted turn leaves the persistent worker idle.
+/// Wait until the completed scripted turn leaves the persistent worker idle.
 async fn await_worker_idle(team: &Arc<coordinator::TeamRegistry>) -> bool {
-    for _ in 0..2000 {
-        let workers = team.list().await;
-        if matches!(
-            workers.first().map(|w| &w.status),
+    eventually(|| async {
+        matches!(
+            team.list().await.first().map(|w| &w.status),
             Some(coordinator::WorkerStatus::Idle)
-        ) {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    matches!(
-        team.list().await.first().map(|w| &w.status),
-        Some(coordinator::WorkerStatus::Idle)
-    )
+        )
+    })
+    .await
 }
 
-/// Yield until a `CoordinatorStatus { active_workers > 0 }` reaches the sink, or
-/// the budget runs out.
+/// Wait until a `CoordinatorStatus { active_workers > 0 }` reaches the sink.
 async fn await_coordinator_status(sink: &Arc<MockSink>) -> bool {
-    for _ in 0..2000 {
-        if sink.events().await.iter().any(|e| {
+    eventually(|| async {
+        sink.events().await.iter().any(|e| {
             matches!(
                 e,
                 ClientEvent::CoordinatorStatus { active_workers, .. } if *active_workers >= 1
             )
-        }) {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    sink.events().await.iter().any(|e| {
-        matches!(
-            e,
-            ClientEvent::CoordinatorStatus { active_workers, .. } if *active_workers >= 1
-        )
+        })
     })
+    .await
 }
 
 /// Implicit creation starts the handler and feeds the real client adapter.

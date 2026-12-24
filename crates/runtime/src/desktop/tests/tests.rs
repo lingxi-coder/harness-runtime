@@ -6834,8 +6834,38 @@ fn sandbox_runtime_config_ignores_project_merged_ripgrep_without_override() {
 // `LINGXI_MANAGED_DIR` is process-global; serialize so a managed dir one test
 // sets can't leak into another running in parallel. `#[tokio::test]` defaults
 // to a current-thread runtime, so holding the (non-Send) `MutexGuard` across
-// the `.await`s here is fine.
-pub(super) static MANAGED_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// the `.await`s here is fine. The many tests that call `build()` without the lock
+// do not see the folder either: `managed_settings_dir` asks who holds it.
+pub(super) static MANAGED_ENV_LOCK: ManagedEnvLock = ManagedEnvLock(std::sync::Mutex::new(()));
+
+thread_local! {
+    static HOLDS_MANAGED_ENV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) struct ManagedEnvLock(std::sync::Mutex<()>);
+
+pub(super) struct ManagedEnvGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl ManagedEnvLock {
+    pub(super) fn lock(&'static self) -> std::sync::LockResult<ManagedEnvGuard> {
+        let guard = self
+            .0
+            .lock()
+            .map_err(|error| std::sync::PoisonError::new(ManagedEnvGuard(error.into_inner())));
+        HOLDS_MANAGED_ENV.set(true);
+        guard.map(ManagedEnvGuard)
+    }
+
+    pub(super) fn is_held_here(&self) -> bool {
+        HOLDS_MANAGED_ENV.get()
+    }
+}
+
+impl Drop for ManagedEnvGuard {
+    fn drop(&mut self) {
+        HOLDS_MANAGED_ENV.set(false);
+    }
+}
 
 /// (1) No user/project/local `sandbox` block; managed `managed-settings.json`
 /// `{"sandbox":{"enabled":true}}` → managed alone enables.

@@ -14,6 +14,9 @@ use tool_api::tool_trait::{
 };
 use tool_api::{ToolProgressSender, ToolUseContext};
 
+/// Only a failed test waits that long: starting a shell takes a while on a busy computer.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 struct Feed {
     chunk: Cursor<Vec<u8>>,
     incoming: sync_mpsc::UnboundedReceiver<Option<Vec<u8>>>,
@@ -286,7 +289,7 @@ async fn replay_case(block: bool) {
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+    tokio::time::timeout(WAIT, started.notified())
         .await
         .expect("actual replay tool entered");
     assert!(plane.is_busy().await);
@@ -318,10 +321,7 @@ async fn replay_case(block: bool) {
         release.notify_one();
     }
     assert_eq!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), running)
-            .await
-            .unwrap()
-            .unwrap(),
+        tokio::time::timeout(WAIT, running).await.unwrap().unwrap(),
         exit_codes::SUCCESS
     );
     assert_eq!(completed.load(std::sync::atomic::Ordering::SeqCst), block);
@@ -385,7 +385,7 @@ async fn typed_bash_interrupt_keeps_cwd_owner_until_native_child_is_reaped() {
     let (feed, incoming) = sync_mpsc::unbounded_channel();
     let _close = CloseFeed(feed.clone());
     let frame =
-        json!({"type":"bash_command","command":"printf '%s' \"$$\" > typed.pid; exec sleep 30"});
+        json!({"type":"bash_command","command":"printf '%s' \"$$\" > typed.pid; exec sleep 300"});
     feed.send(Some(format!("{frame}\n").into_bytes())).unwrap();
     let lifecycle = Arc::new(crate::headless::queued_commands::QueueLifecycle::new(
         stream.outbound_tx(),
@@ -431,7 +431,7 @@ async fn typed_bash_interrupt_keeps_cwd_owner_until_native_child_is_reaped() {
         )
         .await
     });
-    let pid: u32 = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let pid: u32 = tokio::time::timeout(WAIT, async {
         loop {
             if let Ok(text) = std::fs::read_to_string(project.join("typed.pid")) {
                 if let Ok(pid) = text.parse() {
@@ -465,7 +465,7 @@ async fn typed_bash_interrupt_keeps_cwd_owner_until_native_child_is_reaped() {
     );
     assert_eq!(runtime.session_cwd.cwd(), project);
     feed.send(Some(b"{\"type\":\"control_request\",\"request_id\":\"stop\",\"request\":{\"subtype\":\"interrupt\"}}\n".to_vec())).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         while plane.is_busy().await {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -480,10 +480,7 @@ async fn typed_bash_interrupt_keeps_cwd_owner_until_native_child_is_reaped() {
         .success());
     feed.send(Some(b"{\"type\":\"control_request\",\"request_id\":\"end\",\"request\":{\"subtype\":\"end_session\"}}\n".to_vec())).unwrap();
     assert_eq!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), running)
-            .await
-            .unwrap()
-            .unwrap(),
+        tokio::time::timeout(WAIT, running).await.unwrap().unwrap(),
         exit_codes::SUCCESS
     );
     tasks.abort_and_join().await;
