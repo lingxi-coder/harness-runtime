@@ -39,6 +39,7 @@ use tool_api::tool_trait::{
     DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolInputRepairMetadata,
     ToolInputRepairSchema, ToolInputSchemaProvenance, ToolStaticContext, ValidationError,
 };
+use tool_api::util::command_semantics::interpret_command_result;
 use tool_api::util::output_truncation::{truncate_shell_output, MAX_TOOL_OUTPUT_LENGTH};
 use tool_api::BuiltinToolContext;
 
@@ -484,7 +485,7 @@ impl Tool for ShellMobileTool {
         let effective_timeout = timeout_ms.unwrap_or(SHELL_DEFAULT_TIMEOUT_MS);
         let pcmd = ProcessCommand {
             command: shell_path,
-            args: vec!["-c".to_string(), command],
+            args: vec!["-c".to_string(), command.clone()],
             cwd: Some(self.ctx.cwd()),
             env: HashMap::new(),
             timeout: Some(Duration::from_millis(effective_timeout)),
@@ -634,23 +635,28 @@ impl Tool for ShellMobileTool {
         let (stdout, truncated_out) = truncate_shell_output(out.stdout, limit);
         let (stderr, truncated_err) = truncate_shell_output(out.stderr, limit);
 
-        let permission_denied = output_reports_permission_denial(&stdout, &stderr);
-        let command_failed = out.exit_code != 0 || permission_denied;
+        // The rules of the Bash tool: a `grep` without a match did not fail.
+        let interpretation = interpret_command_result(&command, out.exit_code);
+        // A command that masks Android/SELinux denial with `|| true` still
+        // reports failure to the model and Android timeline.
+        let failed = interpretation.is_error || output_reports_permission_denial(&stdout, &stderr);
+        let mut data = json!({
+            "exit_code": out.exit_code,
+            "stdout":    stdout,
+            "stderr":    stderr,
+            "is_error":  failed,
+            "timed_out": false,
+            "truncated": truncated_out || truncated_err,
+        });
+        if let Some(text) = interpretation.into_return_code_interpretation(out.exit_code) {
+            data["returnCodeInterpretation"] = json!(text);
+        }
         Ok(ToolCallResult {
-            data: tool_api::tool_trait::generated_builtin_result(&json!({
-                "exit_code": out.exit_code,
-                "stdout":    stdout,
-                "stderr":    stderr,
-                "is_error":  command_failed,
-                "timed_out": false,
-                "truncated": truncated_out || truncated_err,
-            })),
+            data: tool_api::tool_trait::generated_builtin_result(&data),
             model_content: None,
             new_messages: vec![],
             context_modifier: None,
-            // A command that masks Android/SELinux denial with `|| true` still
-            // reports failure to the model and Android timeline.
-            is_error: permission_denied,
+            is_error: failed,
             mcp_meta: None,
             subagent_hooks_fired: false,
         })
@@ -1225,6 +1231,39 @@ mod tests {
             message.string_at("").unwrap()
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// As with Bash: the flag tells the model and picks the hook, the data tells
+    /// the clients.
+    #[tokio::test]
+    async fn a_failed_command_is_an_error_and_an_empty_search_is_not() {
+        for (command, exit_code, failed, words) in [
+            ("echo hi", 0, false, None),
+            ("false", 1, true, Some("Command failed with exit code 1")),
+            ("grep a f", 1, false, Some("No matches found")),
+            ("grep a f", 2, true, Some("Command failed with exit code 2")),
+        ] {
+            let (ctx, _, _) = enabled_ctx(ProcessOutput {
+                exit_code,
+                ..ok_output("")
+            });
+            let input = source_input(&json!({ "command": command }));
+            let result = ShellMobileTool::new(ctx)
+                .call(input, fresh_ctx(), fresh_tx())
+                .await
+                .unwrap();
+            let data = &result.data;
+            assert_eq!(result.is_error, failed, "{command} {exit_code}");
+            assert_eq!(
+                data.at_pointer("/is_error").and_then(|v| v.as_bool()),
+                Some(failed)
+            );
+            assert_eq!(data.string_at("/returnCodeInterpretation"), words);
+            assert_eq!(
+                tool_api::tool_result_media::shell_result_is_error(data),
+                failed
+            );
+        }
     }
 
     #[tokio::test]

@@ -402,12 +402,16 @@ fn orch_with(
 
 /// Two API turns: turn 1 emits a `tool_use` for `tool_name`, turn 2 ends.
 fn two_turn_api(tool_use_id: ToolUseId, tool_name: &str) -> Arc<MockApiClient> {
+    two_turn_api_with(tool_use_id, tool_name, "{}")
+}
+
+fn two_turn_api_with(tool_use_id: ToolUseId, tool_name: &str, input: &str) -> Arc<MockApiClient> {
     Arc::new(MockApiClient::new(vec![
         mock_message_response(
             vec![LlmContentBlock::ToolCall {
                 id: tool_use_id.to_string(),
                 name: tool_name.into(),
-                input: lingxi_llm_client::protocol::JsonPayload::parse("{}").unwrap(),
+                input: lingxi_llm_client::protocol::JsonPayload::parse(input).unwrap(),
             }],
             Some("tool_use"),
         ),
@@ -496,6 +500,47 @@ async fn succeeded_tool_fires_post_tool_use_not_failure() {
         }
         other @ Seen::PostFailure { .. } => {
             panic!("successful tool must fire PostToolUse, got: {other:?}")
+        }
+    }
+}
+
+/// The mobile `Shell` tool has no text of its own: the model and the hook read
+/// its data.
+#[tokio::test]
+async fn failed_mobile_shell_command_fires_post_tool_use_failure() {
+    for exit_code in [0, 3] {
+        let mut ctx = tool_api::test_support::shell_test_ctx(mobile_linux_api::ProcessOutput {
+            stdout: "out".into(),
+            stderr: String::new(),
+            exit_code,
+            timed_out: false,
+        });
+        ctx.mobile_shell = Some(tool_api::MobileShellToolCtx::mobile_linux_guest(
+            true,
+            vec!["sh".into()],
+            None,
+        ));
+        let mut registry = ToolRegistry::new();
+        tool_shell_mobile::register_all(&mut registry, ctx);
+        let api = two_turn_api_with(ToolUseId::new(), "Shell", r#"{"command":"make"}"#);
+        let log = Arc::new(Mutex::new(Vec::<Seen>::new()));
+        let hooks = exec_recording(log.clone()).await;
+        let orch = orch_with(api, hooks, registry);
+        orch.run_turn("build it").await.expect("turn ok");
+
+        let seen = log.lock().unwrap().clone();
+        match seen.as_slice() {
+            [Seen::Post { .. }] => assert_eq!(exit_code, 0),
+            [Seen::PostFailure { error, .. }] => {
+                let error = error.string_at("").expect("the error is text");
+                let data: serde_json::Value = serde_json::from_str(error).unwrap();
+                assert_eq!(data["exit_code"], exit_code);
+                assert_eq!(
+                    data["returnCodeInterpretation"],
+                    "Command failed with exit code 3"
+                );
+            }
+            other => panic!("one event expected after exit code {exit_code}, got {other:?}"),
         }
     }
 }
