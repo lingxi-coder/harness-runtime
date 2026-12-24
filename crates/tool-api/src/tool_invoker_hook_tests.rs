@@ -156,7 +156,8 @@ impl ToolHookRunner for ScriptedHooks {
         let result = match result {
             ToolHookResult::Success { output } => format!("ok {}", text(&output)),
             ToolHookResult::Failure { error, interrupted } => {
-                format!("failed {} interrupted={interrupted}", text(&error))
+                let error = error.string_at("").expect("the error is text");
+                format!("failed {error} interrupted={interrupted}")
             }
         };
         self.events
@@ -474,7 +475,7 @@ async fn a_hook_ask_denies_when_nobody_can_be_asked() {
 #[tokio::test]
 async fn hooks_learn_why_a_tool_failed() {
     type Outcome = fn() -> Result<ToolCallResult, ToolError>;
-    let cases: [(Outcome, &str); 3] = [
+    let cases: [(Outcome, &str); 4] = [
         (
             || Err(ToolError::Internal("no disk".into())),
             "failed no disk interrupted=false",
@@ -489,6 +490,15 @@ async fn hooks_learn_why_a_tool_failed() {
                 })
             },
             "failed server said no interrupted=false",
+        ),
+        (
+            || {
+                Ok(ToolCallResult {
+                    is_error: true,
+                    ..ToolCallResult::from_data(json(r#"{"exit_code":3}"#))
+                })
+            },
+            r#"failed {"exit_code":3} interrupted=false"#,
         ),
     ];
     for (outcome, expected) in cases {

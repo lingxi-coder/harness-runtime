@@ -9076,12 +9076,14 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         };
         // The tool mapper owns field presence. Glob and most successful
         // builtins omit is_error; Bash explicitly carries interrupted:false.
-        // Keep execution failure classification separate from the wire shape.
-        let model_is_error = if is_error || (orch.is_persistent_app_chat() && persistence.replaced)
-        {
+        // Keep execution failure classification separate from the wire shape:
+        // a failed command that drew a picture stays unmarked there.
+        let model_is_error = if orch.is_persistent_app_chat() && persistence.replaced {
             Some(true)
         } else {
-            tool_handle.map_result_is_error(&emit_payload)
+            tool_handle
+                .map_result_is_error(&emit_payload)
+                .or_else(|| is_error.then_some(true))
         };
         results.push(ContentBlock::ToolResult {
             tool_use_id: tool_use_id.clone(),

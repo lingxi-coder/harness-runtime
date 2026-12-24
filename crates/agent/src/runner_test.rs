@@ -1102,6 +1102,36 @@ fn agent_read_result_preserves_pdf_fallback_and_extracted_page_images_on_wire() 
     }
 }
 
+/// The API takes only text in an error, so the picture of a failed command stays
+/// unmarked.
+#[test]
+fn a_failed_bash_result_is_marked_unless_it_is_a_picture() {
+    let picture = "data:image/png;base64,iVBORw0KGgo=";
+    for (stdout, is_image) in [("out", false), (picture, true)] {
+        let invocation = lingxi_core::host::tool_invoker::ToolInvocationResult {
+            is_error: true,
+            data: test_projection(&serde_json::json!({
+                "stdout": stdout, "stderr": "", "interrupted": false, "isImage": is_image,
+                "returnCodeInterpretation": "Command failed with exit code 3",
+            })),
+            model_content: Some("Exit code 3".into()),
+            ..inline_pdf_read_invocation()
+        };
+        let blocks =
+            successful_live_tool_result_blocks("Bash", &ToolUseId::new(), None, &invocation);
+        let [ContentBlock::ToolResult {
+            is_error,
+            content_blocks,
+            ..
+        }] = blocks.as_slice()
+        else {
+            panic!("one result expected: {blocks:?}");
+        };
+        assert_eq!(*is_error, Some(!is_image));
+        assert_eq!(content_blocks.is_some(), is_image);
+    }
+}
+
 #[async_trait]
 impl lingxi_core::host::ToolInvoker for CaptureLiveInvocationContexts {
     async fn invoke(

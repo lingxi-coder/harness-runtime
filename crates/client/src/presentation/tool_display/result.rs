@@ -7,6 +7,7 @@
 //! wrapper to unwrap here.
 
 use serde_json::Value;
+use tool_api::tool_result_media::COMMAND_FAILED;
 
 use crate::presentation::render::diff;
 
@@ -61,12 +62,28 @@ pub fn added_removed_header(additions: usize, removals: usize) -> Option<String>
 
 /// Whether a tool-result payload represents an error.
 ///
-/// The engine shapes every failure as `{ "error": … }` (`turn_loop.rs`), so
-/// the check is structural. Moved out of `client::adapter`'s private
+/// The engine shapes every failure as `{ "error": … }` (`turn_loop.rs`), apart
+/// from that of a shell command, which keeps its result data
+/// (`tool_result_media::shell_result_is_error`), so the check is structural.
+/// Moved out of `client::adapter`'s private
 /// `AdapterOutputStream::result_is_error` so the terminal and the wire agree.
 #[must_use]
 pub fn result_is_error(result: &Value) -> bool {
     result.get("error").is_some()
+        || is_true(result, "interrupted")
+        || (failed_exit_code(result).is_some() && !is_true(result, "isImage"))
+}
+
+fn is_true(result: &Value, key: &str) -> bool {
+    result.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+/// The exit code of a shell command that failed, from its result data.
+fn failed_exit_code(result: &Value) -> Option<&str> {
+    result
+        .get("returnCodeInterpretation")?
+        .as_str()?
+        .strip_prefix(COMMAND_FAILED)
 }
 
 /// The first non-empty line of `text`, trimmed.
@@ -217,6 +234,26 @@ pub fn result_headline_parts(
         english,
     };
 
+    if matches!(tool, "Bash" | "Shell" | "PowerShell") {
+        if is_true(result, "interrupted") {
+            return Some(counted(
+                HeadlineKind::Interrupted,
+                Vec::new(),
+                "Interrupted".to_string(),
+            ));
+        }
+        // A failed command: its result data live, the text the model got on
+        // RESUME. What it printed is the body.
+        let exit_code = match result.as_str() {
+            Some(text) if is_error => {
+                first_line(text).filter(|line| line.starts_with("Exit code "))
+            }
+            _ => failed_exit_code(result).map(|code| format!("Exit code {code}")),
+        };
+        if let Some(exit_code) = exit_code {
+            return Some(plain(HeadlineKind::Failed, exit_code));
+        }
+    }
     if is_error {
         let message = result
             .get("error")
@@ -344,13 +381,6 @@ pub fn result_headline_parts(
             ))
         }
         "Bash" | "Shell" | "PowerShell" => {
-            if result.get("interrupted").and_then(Value::as_bool) == Some(true) {
-                return Some(counted(
-                    HeadlineKind::Interrupted,
-                    Vec::new(),
-                    "Interrupted".to_string(),
-                ));
-            }
             let stdout = result.get("stdout").and_then(Value::as_str).unwrap_or("");
             let stderr = result.get("stderr").and_then(Value::as_str).unwrap_or("");
             match first_line(stdout).or_else(|| first_line(stderr)) {
@@ -697,6 +727,57 @@ mod tests {
         assert_eq!(
             result_headline("Bash", None, &stopped, false).as_deref(),
             Some("Interrupted")
+        );
+    }
+
+    #[test]
+    fn a_failed_command_headlines_its_exit_code_live_and_resumed() {
+        let live = |interpretation: &str, is_image: bool| {
+            json!({
+                "stdout": "out", "stderr": "err", "interrupted": false, "isImage": is_image,
+                "returnCodeInterpretation": interpretation,
+            })
+        };
+        let failed = live("Command failed with exit code 3", false);
+        let resumed = json!("Exit code 3\nout\nerr");
+        assert!(result_is_error(&failed));
+        for result in [&failed, &resumed] {
+            let headline = result_headline_parts("Bash", None, result, true).unwrap();
+            assert_eq!(headline.kind, HeadlineKind::Failed);
+            assert_eq!(headline.english, "Exit code 3");
+        }
+        assert_eq!(result_body("Bash", &failed).as_deref(), Some("out\nerr"));
+
+        // The block of a picture is unmarked, but the command did fail.
+        let picture = live("Command failed with exit code 3", true);
+        assert!(!result_is_error(&picture));
+        assert_eq!(
+            result_headline("Bash", None, &picture, false).as_deref(),
+            Some("Exit code 3")
+        );
+
+        // Neither a search without a match nor a success that prints such a line.
+        let no_match = live("No matches found", false);
+        assert!(!result_is_error(&no_match));
+        assert_eq!(
+            result_headline("Bash", None, &no_match, false).as_deref(),
+            Some("out")
+        );
+        let printed = result_headline_parts("Bash", None, &resumed, false).unwrap();
+        assert_eq!(printed.kind, HeadlineKind::Plain);
+
+        // A stopped command is an error that says "Interrupted".
+        let stopped = json!({"stdout": "partial", "stderr": "", "interrupted": true});
+        assert!(result_is_error(&stopped));
+        assert_eq!(
+            result_headline("Bash", None, &stopped, true).as_deref(),
+            Some("Interrupted")
+        );
+
+        // Any other error text of a shell tool keeps its headline.
+        assert_eq!(
+            result_headline("Bash", None, &json!("no such tool"), true).as_deref(),
+            Some("Failed")
         );
     }
 

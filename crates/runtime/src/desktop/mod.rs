@@ -2402,13 +2402,7 @@ impl DesktopBashRunner {
                 tool_api::bash_runner::BashRunOutput {
                     stdout: field("stdout"),
                     stderr: field("stderr"),
-                    exit_code: result
-                        .data
-                        .at_pointer("/exit_code")
-                        .and_then(|value| value.as_number())
-                        .filter(|value| value.is_finite() && value.fract() == 0.0)
-                        .and_then(|value| i32::try_from(value as i64).ok())
-                        .unwrap_or_default(),
+                    exit_code: tool_shell::command_semantics::exit_code_of_result(&result.data),
                 }
             }
             // A spawn/IO/validation error surfaces as stderr text so the TUI

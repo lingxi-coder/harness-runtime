@@ -151,6 +151,36 @@ async fn desktop_typed_bash_api_interrupt_stops_real_shell() {
 }
 
 #[tokio::test]
+async fn typed_bash_reports_the_exit_code_of_the_command() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("file"), "text\n").unwrap();
+    let mut ctx = tool_api::test_support::shell_test_ctx_in(
+        mobile_linux_api::ProcessOutput {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+            timed_out: false,
+        },
+        temp.path().to_path_buf(),
+    );
+    ctx.process = Arc::new(platform_posix::PosixProcess::new());
+    let runner = DesktopBashRunner { ctx };
+    for (command, exit_code) in [
+        ("true", 0),
+        ("false", 1),
+        ("printf out; exit 3", 3),
+        ("grep text file", 0),
+        // Not a failure, but still what the shell returned.
+        ("grep needle file", 1),
+        ("grep needle missing", 2),
+        ("not-a-command-of-any-kind", 127),
+    ] {
+        let output = runner.run(command).await;
+        assert_eq!(output.exit_code, exit_code, "{command}: {}", output.stderr);
+    }
+}
+
+#[tokio::test]
 async fn typed_bash_supervisor_helper() {
     let Ok(role) = std::env::var("HARNESS_TYPED_SUPERVISOR_ROLE") else {
         return;

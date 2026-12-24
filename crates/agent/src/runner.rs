@@ -1322,10 +1322,13 @@ fn successful_live_tool_result_blocks(
             .and_then(|_| tool_api::tool_result_media::ephemeral_summary(data))
             .unwrap_or(mapped_text)
     });
+    // The API takes only text in an error. The text before the picture of a failed
+    // command tells its exit code.
+    let is_error = invocation.is_error && !(name == "Bash" && content_blocks.is_some());
     let mut blocks = vec![ContentBlock::ToolResult {
         tool_use_id: id.clone(),
         content,
-        is_error: Some(invocation.is_error),
+        is_error: Some(is_error),
         provider_tool_use_id: provider_id.map(str::to_owned),
         content_blocks,
     }];
