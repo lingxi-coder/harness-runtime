@@ -3396,6 +3396,7 @@ pub async fn build_with_credential_stack(
     // claude-code `Nle` reading `wi()`. `None` when enforcement is off (no
     // `PolicyPermissionGate` is built, so there is no live surface to gate).
     let mut loop_classifier_cell = None;
+    let mut gate_shell_cwd_cell = None;
     let mut live_model_provider_cell: Option<
         Arc<std::sync::OnceLock<permission::LiveModelProvider>>,
     > = None;
@@ -3980,6 +3981,7 @@ pub async fn build_with_credential_stack(
         );
         live_model_provider_cell = Some(enforcing.live_model_provider_handle());
         loop_classifier_cell = Some(enforcing.loop_classifier_handle());
+        gate_shell_cwd_cell = Some(enforcing.shell_cwd_handle());
         Arc::new(enforcing)
     } else {
         // Enforcement off: the settings `additionalDirectories` tiers are not
@@ -5648,8 +5650,11 @@ pub async fn build_with_credential_stack(
     // `build()` returns, so the loader never reads the empty registry.
     let workflow_tool_slot = Arc::new(RwLock::new(None));
     // Share the same mutable cwd observed by Bash, worktree swaps, the
-    // orchestrator, and the workflow snapshot cache key.
+    // orchestrator, the permission gate, and the workflow snapshot cache key.
     let current_cwd_cell = std::sync::Arc::new(std::sync::Mutex::new(session_cwd.cwd()));
+    if let Some(cell) = gate_shell_cwd_cell {
+        let _ = cell.set(current_cwd_cell.clone());
+    }
     session_cwd.link_live_cwd(current_cwd_cell.clone());
     let workflow_command_snapshot =
         Arc::new(crate::workflow_catalog::WorkflowCommandSnapshot::new(

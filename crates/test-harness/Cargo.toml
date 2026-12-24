@@ -115,6 +115,8 @@ session = { path = "../session" }
 # Used by the M6-05 parity driver (parity_tui_permission_dialogs) to drive
 # `events::keymap::handle_key` end-to-end against the locked fixture. Dev-only.
 permission = { path = "../permission" }
+# The list of background tasks behind the real shells of `shell_processes`.
+tasks = { path = "../tasks" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 platform-posix = { path = "../platforms/posix" }

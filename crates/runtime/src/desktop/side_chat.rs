@@ -239,6 +239,7 @@ impl SideChatFactory for DesktopSideChatFactory {
         ));
         let mut tools = ToolRegistry::new();
         let live_cwd = Arc::new(std::sync::Mutex::new(snapshot.cwd.clone()));
+        let _ = policy_gate.shell_cwd_handle().set(live_cwd.clone());
         tool_file::register_all_with_live_cwd(&mut tools, ctx.clone(), Some(live_cwd.clone()));
         tool_shell::register_all_with_cwd_firer(
             &mut tools,
