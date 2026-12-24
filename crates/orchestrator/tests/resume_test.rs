@@ -548,6 +548,31 @@ fn compact_boundary_alone_preserves_only_a_user_pause_on_cold_resume() {
 }
 
 #[test]
+fn resume_recovers_paused_goal_from_camelized_sdk_boundary() {
+    let sid = Uuid::new_v4();
+    let boundary = serde_json::from_value(json!({
+        "type":"system", "subtype":"compact_boundary", "uuid":Uuid::new_v4(),
+        "sessionId":sid, "parentUuid":null, "message":{},
+        "timestamp":"2026-07-19T00:00:00.000Z", "cwd":"/tmp", "version":"0.12.0",
+        "isSidechain":false, "compactMetadata":{"activeGoal":{
+            "condition":"finish", "pausedByUser":true, "lastReason":"blocked",
+            "setAt":{"secsSinceEpoch":42,"nanosSinceEpoch":123}
+        }}
+    }))
+    .unwrap();
+    let goal = state_from_messages(sid, &[boundary]).active_goal.unwrap();
+    assert_eq!(
+        goal.paused_reason,
+        Some(lingxi_core::session::GoalPause::User)
+    );
+    assert_eq!(
+        goal.set_at,
+        std::time::UNIX_EPOCH + std::time::Duration::new(42, 123)
+    );
+    assert_eq!(goal.last_reason.unwrap().string_at(""), Some("blocked"));
+}
+
+#[test]
 fn resume_recovers_active_goal_from_compact_metadata_and_later_updates() {
     let sid = Uuid::new_v4();
     let line = |value: serde_json::Value| serde_json::from_value(value).unwrap();

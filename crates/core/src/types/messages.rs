@@ -804,13 +804,17 @@ pub struct PreservedMessages {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactActiveGoalState {
     /// True only for durable user interruptions.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        alias = "pausedByUser",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     pub paused_by_user: bool,
     /// User-supplied goal condition.
     #[serde(with = "crate::types::utf16_json::raw_json_serde")]
     pub condition: Utf16JsonProjection,
     /// When the goal became active.
-    #[serde(alias = "setAt")]
+    #[serde(alias = "setAt", deserialize_with = "deserialize_compact_goal_time")]
     pub set_at: std::time::SystemTime,
     /// Most recent stop-time evaluation reason, when available.
     #[serde(
@@ -832,6 +836,27 @@ pub struct CompactActiveGoalState {
     /// upstream's compact metadata does by dumping the whole goal object.
     #[serde(default)]
     pub origin: CompactGoalOrigin,
+}
+
+// SDK replay may camelize the nested SystemTime fields as well as set_at.
+// Keep serializing the original SystemTime wire shape for local transcripts.
+fn deserialize_compact_goal_time<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::time::SystemTime, D::Error> {
+    #[derive(Deserialize)]
+    struct Timestamp {
+        #[serde(alias = "secsSinceEpoch")]
+        secs_since_epoch: u64,
+        #[serde(alias = "nanosSinceEpoch")]
+        nanos_since_epoch: u32,
+    }
+    let timestamp = Timestamp::deserialize(deserializer)?;
+    std::time::Duration::from_secs(timestamp.secs_since_epoch)
+        .checked_add(std::time::Duration::from_nanos(u64::from(
+            timestamp.nanos_since_epoch,
+        )))
+        .and_then(|duration| std::time::UNIX_EPOCH.checked_add(duration))
+        .ok_or_else(|| serde::de::Error::custom("compact goal timestamp out of range"))
 }
 
 /// The `protocol`-side mirror of the engine's `GoalOrigin`.

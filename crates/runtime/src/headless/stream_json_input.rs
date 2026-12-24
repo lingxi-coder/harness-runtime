@@ -1524,7 +1524,7 @@ mod tests {
     #[test]
     fn compact_boundary_history_preserves_camelized_active_goal() {
         let action = process_line(
-            r#"{"type":"system","subtype":"compact_boundary","uuid":"11111111-1111-1111-1111-111111111111","compact_metadata":{"trigger":"manual","active_goal":{"condition":"finish","set_at":{"secs_since_epoch":1700000000,"nanos_since_epoch":0},"last_reason":"working"}}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"11111111-1111-1111-1111-111111111111","compact_metadata":{"trigger":"manual","active_goal":{"condition":"finish","paused_by_user":true,"set_at":{"secs_since_epoch":1700000000,"nanos_since_epoch":0},"last_reason":"working"}}}"#,
             &mut fresh_seen(),
         )
         .unwrap();
@@ -1540,6 +1540,7 @@ mod tests {
             panic!("expected typed compact boundary");
         };
         let goal = metadata.active_goal.expect("active goal");
+        assert!(goal.paused_by_user);
         assert_eq!(goal.condition.string_at(""), Some("finish"));
         assert_eq!(
             goal.last_reason
