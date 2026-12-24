@@ -337,6 +337,8 @@ impl Platform for HostFakePlatform {
 pub struct FakeListener {
     /// Every [`ClientEvent`] the adapter delivered, in arrival order.
     pub received: Mutex<Vec<ClientEvent>>,
+    /// A single test waiter can observe newly recorded events without a polling sleep.
+    pub event_arrived: tokio::sync::Notify,
     /// Every direct structured workflow update, in arrival order.
     pub workflow_progress: Mutex<
         Vec<(
@@ -352,6 +354,7 @@ pub struct FakeListener {
 impl ClientEventListener for FakeListener {
     async fn on_event(&self, event: ClientEvent) {
         self.received.lock().await.push(event);
+        self.event_arrived.notify_one();
     }
 
     async fn on_workflow_progress(

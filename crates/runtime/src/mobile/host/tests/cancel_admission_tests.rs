@@ -594,6 +594,19 @@ fn cancel_admission_initial_slash_admit_and_claim_settle_before_dispatch() {
             tokio::time::timeout(WAIT, async {
                 while !owner.cancel.is_cancelled() { tokio::task::yield_now().await; }
             }).await.unwrap();
+            // Terminal delivery is detached from both submit futures. The recording
+            // listener stores events before notifying its single waiter, so the
+            // exact predicate also sees delivery that precedes the first await.
+            let cancelled = async {
+                loop {
+                    if listener.received.lock().await.iter().any(|event| matches!(event,
+                        Ev::TurnRecoveryState { snapshot } if snapshot.session_id == session
+                            && snapshot.turn_id == id && snapshot.state == TurnRecoveryStateDto::Cancelled)) {
+                        break;
+                    }
+                    listener.event_arrived.notified().await;
+                }
+            };
             gate.release.notify_one();
             tokio::time::timeout(WAIT, task).await.unwrap().unwrap().unwrap();
             tokio::time::timeout(WAIT, cancel).await.unwrap().unwrap().unwrap();
@@ -601,10 +614,10 @@ fn cancel_admission_initial_slash_admit_and_claim_settle_before_dispatch() {
                 handle.durable_turns.load(&session, id).unwrap().state,
                 Some(TurnRecoveryStateDto::Cancelled)
             );
+            tokio::time::timeout(WAIT, cancelled)
+                .await
+                .unwrap_or_else(|_| panic!("missing Cancelled event for turn {id}, pause_after_claim={pause_after_claim}"));
             let events = listener.received.lock().await;
-            assert!(events.iter().any(|event| matches!(event,
-                Ev::TurnRecoveryState { snapshot } if snapshot.session_id == session
-                    && snapshot.turn_id == id && snapshot.state == TurnRecoveryStateDto::Cancelled)));
             assert!(!events.iter().any(|event| matches!(event,
                 Ev::SlashCommandResult { turn_id: Some(result_id), .. } if *result_id == id)));
         });
