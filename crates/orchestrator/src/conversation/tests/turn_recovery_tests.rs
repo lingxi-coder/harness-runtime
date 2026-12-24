@@ -1263,8 +1263,8 @@ async fn async_hook_rewake_runs_without_persisting_a_synthetic_user_prompt() {
     );
 }
 
-#[tokio::test]
-async fn reset_after_async_hook_prompt_preparation_blocks_stream_dispatch() {
+fn async_hook_stream_reset_fixture() -> (Arc<ConversationOrchestrator>, Arc<ResetAtStreamAdmission>)
+{
     let generation = lingxi_core::host::CancellationToken::new();
     let guard: Arc<dyn hooks::attachment::HookPublicationGuard> = Arc::new(
         crate::autonomous_tool_scheduler::ToolDispatchPublicationFence::new(
@@ -1297,6 +1297,39 @@ async fn reset_after_async_hook_prompt_preparation_blocks_stream_dispatch() {
         })),
     );
 
+    (orch, streaming)
+}
+
+#[tokio::test]
+async fn invalidated_async_hook_generation_does_not_pause_the_goal() {
+    use lingxi_core::host::OrchestratorHandle;
+
+    let (orch, streaming) = async_hook_stream_reset_fixture();
+    orch.set_active_goal(&"finish the review".into()).await;
+    // Desktop supplies the same token to the hook publication guard and
+    // the re-wake. ResetAtStreamAdmission invalidates it at request dispatch.
+    let result = orch
+        .run_async_hook_rewake(Some(streaming.generation.clone()))
+        .await
+        .unwrap();
+    assert_eq!(result, TurnOutcome::Cancelled);
+    assert!(!streaming
+        .dispatched
+        .load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!orch.get_active_goal().await.unwrap().paused_by_user);
+    assert!(
+        !orch
+            .snapshot_history()
+            .await
+            .iter()
+            .any(|message| matches!(message, ConversationMessage::User { is_meta: false, .. })),
+        "invalidating an async hook must not append a user interruption"
+    );
+}
+
+#[tokio::test]
+async fn reset_after_async_hook_prompt_preparation_blocks_stream_dispatch() {
+    let (orch, streaming) = async_hook_stream_reset_fixture();
     let result = orch.run_async_hook_rewake(None).await;
     assert!(
         matches!(result, Ok(crate::conversation::TurnOutcome::EndTurn)),

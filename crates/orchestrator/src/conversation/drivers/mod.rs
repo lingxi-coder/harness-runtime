@@ -87,6 +87,10 @@ tokio::task_local! {
     /// The streaming driver then runs the model loop on the already durable
     /// history instead of admitting a new prompt.
     static RESUME_EXISTING_HISTORY: bool;
+
+    /// Async hooks carry the publication generation's invalidation token.
+    /// Its cancellation is never an explicit request to pause the user's goal.
+    static ASYNC_HOOK_REWAKE: ();
 }
 
 /// One queued prompt, retaining its own transcript identity and origin class.
@@ -607,6 +611,7 @@ impl ConversationOrchestrator {
     /// must not be replayed as a user pause.
     pub(super) async fn pause_goal_for_user_cancellation(&self) {
         if !self.side_chat
+            && ASYNC_HOOK_REWAKE.try_with(|_| ()).is_err()
             && crate::scheduled_turn::current().is_none()
             && self.cancel_reason_now()
                 == crate::prompt::mid_turn_input::CancelReason::UserInterrupt
@@ -821,6 +826,9 @@ impl ConversationOrchestrator {
     /// Inject and record Native's typed query interruption event. Both source
     /// variants are ordinary user rows and contribute one yielded-user count.
     pub(super) async fn inject_query_user_interruption(&self, kind: QueryUserInterruptionKind) {
+        if ASYNC_HOOK_REWAKE.try_with(|_| ()).is_ok() {
+            return;
+        }
         let message = match kind {
             QueryUserInterruptionKind::Streaming => INTERRUPT_MESSAGE,
             QueryUserInterruptionKind::Tools => INTERRUPT_MESSAGE_FOR_TOOL_USE,
@@ -1509,7 +1517,11 @@ impl ConversationOrchestrator {
         let Some(turn_guard) = turn_guard else {
             return Ok(TurnOutcome::Cancelled);
         };
-        self.run_meta_rewake_under_gate_with_cancel(generation_cancel, &turn_guard)
+        ASYNC_HOOK_REWAKE
+            .scope(
+                (),
+                self.run_meta_rewake_under_gate_with_cancel(generation_cancel, &turn_guard),
+            )
             .await
     }
 
