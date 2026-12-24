@@ -235,8 +235,8 @@ pub(crate) struct StreamingToolExecutor<'a> {
     /// Completed-only suffix yielded by the terminal Tn(false) drain.
     actor_terminal_ready_indices: VecDeque<usize>,
     scheduler_failed: AtomicBool,
-    /// User-interrupt token. The actor cancels only Cancel-behavior calls and
-    /// synthesizes queued Cancel results; Block calls keep running.
+    /// User-interrupt token. The actor passes the interruption on to every call
+    /// and synthesizes queued Cancel results; Block calls keep their results.
     user_cancel: Option<tokio_util::sync::CancellationToken>,
     /// Outstanding ids survive completion until the result is handed to the
     /// driver, and are removed explicitly when the host sweeps this executor.
@@ -1176,8 +1176,8 @@ impl<'a> StreamingToolExecutor<'a> {
     }
 
     /// Reconcile user cancellation in the autonomous actor. The actor cancels
-    /// only executing `InterruptBehavior::Cancel` calls and converts queued
-    /// Cancel calls to completed records; Block calls keep running/queued.
+    /// every executing call and converts queued `InterruptBehavior::Cancel` calls
+    /// to completed records; the dispatcher answers a queued Block call.
     pub(crate) async fn apply_abort_to_pending_owned(&mut self) {
         if self.scheduler.apply_user_interrupt().await.is_err() {
             self.scheduler_failed.store(true, Ordering::Release);

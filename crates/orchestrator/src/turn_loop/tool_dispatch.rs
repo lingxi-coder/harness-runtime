@@ -8003,8 +8003,8 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // HTTP future that does not observe `ToolUseContext.cancel`. Race that
         // future at the boundary so a user cancellation always drops it and
         // yields the same `ToolError::Aborted` path as a cooperative tool.
-        // `Block` tools intentionally keep their existing wait-to-completion
-        // behavior.
+        // `Block` tools have the same token, but are never dropped: they settle
+        // by themselves.
         let interrupt_behavior = tool_handle.interrupt_behavior(&effective_input);
         let dispatch_cancel = ctx.cancel.clone();
         let result_context = ctx.clone();

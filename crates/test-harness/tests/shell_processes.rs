@@ -3,16 +3,30 @@
 
 use async_trait::async_trait;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
+use lingxi_core::types::ToolUseId;
 use mobile_linux_api::ProcessOutput;
+use orchestrator::test_support::{
+    noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate, StaticMemoryProvider,
+};
+use orchestrator::test_support_stream::{
+    content_block_start_tool_use, content_block_stop, input_json_delta, message_delta_stop,
+    message_start, message_stop, MockStreamingApiClient,
+};
+use orchestrator::{scripted, ConversationOrchestrator, OrchestratorConfig, TurnOutcome};
+use platform_posix::PosixProcess;
 use sandbox::runtime_config::{Platform, SandboxRuntimeConfig};
 use sandbox::wrap::SandboxWrapError;
+use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+use tool_api::builtin_context::MobileShellToolCtx;
+use tool_api::registry::ToolRegistry;
 use tool_api::test_support::{fresh_ctx, fresh_tx, shell_test_ctx_in};
-use tool_api::{BuiltinToolContext, SandboxRunner, Tool, ToolError};
+use tool_api::{BuiltinToolContext, SandboxRunner, Tool};
 use tool_shell::{BashTool, PowerShellTool};
+use tool_shell_mobile::ShellMobileTool;
 
 /// Starts `<shell> -c <command>`, as the sandboxes do.
 struct ShellRunner;
@@ -40,21 +54,18 @@ fn context(dir: &Path, sandboxed: bool) -> BuiltinToolContext {
         timed_out: false,
     };
     let mut ctx = shell_test_ctx_in(unused, dir.to_path_buf());
-    ctx.process = Arc::new(platform_posix::PosixProcess::new());
+    ctx.process = Arc::new(PosixProcess::new());
     ctx.sandbox_available = sandboxed;
     ctx.sandbox_runtime.enabled = sandboxed;
     ctx.sandbox_runner = Arc::new(ShellRunner);
     ctx
 }
 
-fn input(command: &str, timeout: u64) -> Utf16JsonProjection {
-    let input = serde_json::json!({"command": command, "timeout": timeout});
-    Utf16JsonProjection::from_serde_value(&input).unwrap()
-}
-
 /// Whether the call failed, and its data.
 async fn call(tool: &dyn Tool, command: &str, timeout: u64) -> (bool, serde_json::Value) {
-    let call = tool.call(input(command, timeout), fresh_ctx(), fresh_tx());
+    let input = json!({"command": command, "timeout": timeout});
+    let input = Utf16JsonProjection::from_serde_value(&input).unwrap();
+    let call = tool.call(input, fresh_ctx(), fresh_tx());
     let result = call.await.unwrap();
     let data = result.data.to_json_string().unwrap();
     (result.is_error, serde_json::from_str(&data).unwrap())
@@ -177,33 +188,59 @@ async fn powershell_leaves_nothing_running_at_the_timeout() {
     }
 }
 
-/// Cancels the turn once the program runs.
-async fn cancel_leaves_nothing_running(tool: &dyn Tool, dir: &Path) {
-    let mut ctx = fresh_ctx();
-    let cancel = ctx.cancel.insert(CancellationToken::new()).clone();
+/// Stops the conversation once the program runs.
+async fn a_stop_leaves_nothing_running(tool: Arc<dyn Tool>, dir: &Path) {
+    let call = json!({"command": GOES_ON, "timeout": 90_000}).to_string();
+    let turn = scripted![
+        message_start("m1", "claude-opus-4-7"),
+        content_block_start_tool_use(0, ToolUseId::new(), tool.name()),
+        input_json_delta(0, &call),
+        content_block_stop(0),
+        message_delta_stop("tool_use"),
+        message_stop(),
+    ];
+    let mut tools = ToolRegistry::new();
+    tools.register_builtin(tool);
+    let conversation =
+        ConversationOrchestrator::into_shared(ConversationOrchestrator::new_with_streaming(
+            OrchestratorConfig::default(),
+            Arc::new(MockApiClient::new(Vec::new())),
+            Arc::new(MockStreamingApiClient::with_turns(vec![turn])),
+            Arc::new(tools),
+            noop_hook_executor(),
+            Arc::new(NoOpPermissionGate),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            dir.to_path_buf(),
+        ));
+    let cancel = CancellationToken::new();
     let stop = async {
         while started(dir).is_none() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         cancel.cancel();
     };
-    let call = tool.call(input(GOES_ON, 90_000), ctx, fresh_tx());
-    let both = async { tokio::join!(call, stop).0 };
-    let result = tokio::time::timeout(Duration::from_secs(80), both).await;
-    assert!(matches!(result, Ok(Err(ToolError::Aborted))), "{result:?}");
+    let turn = conversation.run_turn_streaming_with_cancel("go", cancel.clone());
+    let both = async { tokio::join!(turn, stop).0 };
+    let outcome = tokio::time::timeout(Duration::from_secs(80), both).await;
+    assert_eq!(outcome.unwrap().unwrap(), TurnOutcome::Cancelled);
     has_ended(&started(dir).unwrap()).await;
 }
 
 #[tokio::test]
-async fn a_cancelled_turn_leaves_nothing_running() {
+async fn a_stopped_conversation_leaves_nothing_running() {
     for sandboxed in [false, true] {
         // Without a list of tasks Bash has no background either.
         let dir = tempfile::tempdir().unwrap();
         let bash = BashTool::new(context(dir.path(), sandboxed));
-        cancel_leaves_nothing_running(&bash, dir.path()).await;
+        a_stop_leaves_nothing_running(Arc::new(bash), dir.path()).await;
         let dir = tempfile::tempdir().unwrap();
         if let Some(tool) = powershell(dir.path(), sandboxed) {
-            cancel_leaves_nothing_running(&tool, dir.path()).await;
+            a_stop_leaves_nothing_running(Arc::new(tool), dir.path()).await;
         }
     }
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = context(dir.path(), false);
+    ctx.mobile_shell = Some(MobileShellToolCtx::mobile_linux_guest(true, vec![], None));
+    a_stop_leaves_nothing_running(Arc::new(ShellMobileTool::new(ctx)), dir.path()).await;
 }

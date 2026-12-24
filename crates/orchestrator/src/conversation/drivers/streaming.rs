@@ -4518,8 +4518,8 @@ impl StreamingTurnDriver<'_> {
                 // claude-code returns with NO further `callModel`, honoring
                 // REJECT_MESSAGE's "STOP what you are doing and wait for the user".
                 // Looping into the `Some("tool_use") => continue` arm below would (1)
-                // issue a wasted extra round-trip after every ESC and (2) let a
-                // Block-behavior tool emitted on that continuation actually EXECUTE
+                // issue a wasted extra round-trip after every ESC and (2) dispatch a
+                // Block-behavior tool emitted on that continuation
                 // (`abort_reason_for` returns `None` for Block tools) despite the
                 // interrupt — both of which claude-code structurally prevents by
                 // returning here first. `None` token (plain `run_turn_streaming`) →

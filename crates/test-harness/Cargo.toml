@@ -79,6 +79,7 @@ memory = { path = "../memory" }
 tool-api = { path = "../tool-api", features = ["test-support"] }
 tool-file = { path = "../tools/file" }
 tool-shell = { path = "../tools/shell" }
+tool-shell-mobile = { path = "../tools/shell-mobile" }
 tool-task = { path = "../tools/task" }
 tool-web = { path = "../tools/web" }
 tool-plan = { path = "../tools/plan" }

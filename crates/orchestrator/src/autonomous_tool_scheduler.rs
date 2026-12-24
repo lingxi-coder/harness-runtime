@@ -582,8 +582,9 @@ impl ToolScheduler {
         transient_publications: Option<Arc<TransientPublicationGate>>,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        // User interruption is per-tool (InterruptBehavior::Cancel). The root
-        // token belongs only to executor reset/discard and must not cancel Block tools.
+        // A user interruption reaches every call through its own token (see
+        // `apply_user_interrupts`). The root token belongs only to executor
+        // reset/discard.
         let root = session_root.child_token();
         let root_cancel_slot = Arc::new(Mutex::new(root.clone()));
         let reset_cancel_requested = Arc::new(AtomicBool::new(false));
@@ -1155,6 +1156,7 @@ impl Actor {
             return Ok(false);
         }
         self.apply_user_interrupts();
+        let user_cancelled = self.user_cancelled();
         let generation = self.generation;
         let Some(record) = self.records.get_mut(index) else {
             return Err(SchedulerStopped::Unavailable);
@@ -1170,6 +1172,11 @@ impl Actor {
         }
         record.status = Status::Executing;
         call.cancellation = self.root.child_token();
+        if user_cancelled {
+            // A queued `Block` call is dispatched all the same: the dispatcher
+            // answers it with `CANCEL_MESSAGE` instead of running the tool.
+            call.cancellation.cancel();
+        }
         let call_cancellation = call.cancellation.clone();
         // Each admitted call picks up all preceding context layers at dispatch.
         call.tool_context_state = self.tool_context_state.clone();
@@ -1259,10 +1266,7 @@ impl Actor {
         }
         let concurrency_safe = record.meta.concurrency_safe;
         let permits = record.required_permits(self.max_safe_concurrency);
-        let user_cancelled = self
-            .user_cancel
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled);
+        let user_cancelled = self.user_cancelled();
         let interrupt_behavior = record
             .meta
             .resolved_tool
@@ -1343,26 +1347,35 @@ impl Actor {
         Ok(())
     }
 
-    fn apply_user_interrupts(&mut self) {
-        if !self
-            .user_cancel
+    fn user_cancelled(&self) -> bool {
+        self.user_cancel
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
-        {
+    }
+
+    /// Every call hears of the interruption, as in the batched dispatcher and
+    /// in claude-code, where all calls share one abort signal. The behavior of
+    /// a tool only decides what becomes of its call: `Cancel` is dropped, while
+    /// `Block` settles by itself and keeps its result. A shell, for example,
+    /// moves its command to the background or ends it.
+    fn apply_user_interrupts(&mut self) {
+        if !self.user_cancelled() {
             return;
         }
         let generation = self.generation;
-        for record in self.records.iter_mut().filter(|record| {
-            record.generation == generation
-                && record.meta.resolved_tool.as_ref().is_some_and(|tool| {
-                    matches!(
-                        tool.interrupt_behavior(&record.meta.input),
-                        tool_api::tool_trait::InterruptBehavior::Cancel
-                    )
-                })
-        }) {
+        for record in self
+            .records
+            .iter_mut()
+            .filter(|record| record.generation == generation)
+        {
+            let dropped = record.meta.resolved_tool.as_ref().is_some_and(|tool| {
+                matches!(
+                    tool.interrupt_behavior(&record.meta.input),
+                    tool_api::tool_trait::InterruptBehavior::Cancel
+                )
+            });
             match record.status {
-                Status::Queued => {
+                Status::Queued if dropped => {
                     record.queued_call = None;
                     record.status = Status::Completed;
                     record.outcome = Some(Err(OrchestratorError::StreamingProtocol(
@@ -1375,7 +1388,7 @@ impl Actor {
                         cancellation.cancel();
                     }
                 }
-                Status::Completed | Status::Yielded => {}
+                Status::Queued | Status::Completed | Status::Yielded => {}
             }
         }
     }
@@ -2836,7 +2849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_interrupt_keeps_block_calls_running_and_promotes_queued_block() {
+    async fn user_interrupt_reaches_block_calls_and_keeps_their_results() {
         let (started_tx, mut started_rx) =
             tokio::sync::mpsc::unbounded_channel::<(ToolUseId, CancellationToken)>();
         let release = Arc::new(Mutex::new(
@@ -2886,30 +2899,29 @@ mod tests {
             .unwrap();
 
         user_cancel.cancel();
-        tokio::task::yield_now().await;
-        assert!(
-            !first_cancel.is_cancelled(),
-            "Block call keeps its context token"
-        );
+        bounded(first_cancel.cancelled()).await;
         assert!(started_rx.try_recv().is_err(), "B remains behind running A");
 
         let _ = release_senders.remove(&first).unwrap().send(());
         let (next_id, next_cancel) = bounded(started_rx.recv()).await.unwrap();
-        assert_eq!(next_id, second, "Block B starts after Block A completes");
-        assert!(!next_cancel.is_cancelled());
+        assert_eq!(next_id, second, "Block B is dispatched after Block A");
+        assert!(
+            next_cancel.is_cancelled(),
+            "the dispatcher answers B without running its tool"
+        );
         let _ = release_senders.remove(&second).unwrap().send(());
         bounded(scheduler.wait_for_completed_count(2))
             .await
             .unwrap();
+        let ready = bounded(scheduler.take_ready()).await.unwrap();
         assert_eq!(
-            bounded(scheduler.take_ready())
-                .await
-                .unwrap()
+            ready
                 .iter()
                 .map(|entry| entry.meta.id.clone())
                 .collect::<Vec<_>>(),
             vec![first, second]
         );
+        assert!(ready.iter().all(|entry| entry.outcome.is_ok()));
     }
 
     #[tokio::test]

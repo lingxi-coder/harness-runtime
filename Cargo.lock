@@ -6334,6 +6334,7 @@ dependencies = [
  "tool-meta",
  "tool-plan",
  "tool-shell",
+ "tool-shell-mobile",
  "tool-skill",
  "tool-task",
  "tool-ui",

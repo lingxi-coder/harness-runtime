@@ -5528,7 +5528,8 @@ mod tests {
     }
 
     /// Queued Cancel-behavior tool under a fired user-cancel gets the bare
-    /// REJECT_MESSAGE via `apply_abort_to_pending`; a queued Block tool runs.
+    /// REJECT_MESSAGE via `apply_abort_to_pending`; a queued Block tool is left to
+    /// the dispatcher.
     #[tokio::test]
     async fn apply_abort_to_pending_user_interrupt_rejects_cancel_tool_only() {
         let orch = ConversationOrchestrator::into_shared(orch_with_cancel_and_block_tools());

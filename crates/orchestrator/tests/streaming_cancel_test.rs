@@ -15,6 +15,7 @@ use orchestrator::test_support_stream::{
 use orchestrator::{scripted, ConversationOrchestrator, OrchestratorConfig, TurnOutcome};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tool_api::progress::ToolProgressSender;
@@ -127,18 +128,29 @@ async fn handle_trait_run_turn_streaming_with_cancel_pre_cancelled_returns_cance
 /// assertion (the orchestrator's copy is private to the crate).
 const REJECT_MESSAGE: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
 
+/// claude-code `CANCEL_MESSAGE` (utils/messages.ts:210), the answer to a call that
+/// was not started yet.
+const CANCEL_MESSAGE: &str = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+
 /// A concurrency-SAFE tool whose `interrupt_behavior()==Cancel`. It blocks on its
 /// `ctx.cancel` token (the per-tool child of the turn's user-interrupt token), so
 /// it stays in-flight until the user interrupts; on cancel it returns `Aborted`.
+///
+/// With `block_runs` it is a tool with the default behavior instead, which has to
+/// run alone: like a shell it settles by itself on cancel and returns a result.
 struct CancelBlockingTool {
     started: Arc<tokio::sync::Notify>,
     observed_scope: Arc<std::sync::Mutex<Option<tool_api::context::ToolCancellationScope>>>,
+    block_runs: Option<Arc<AtomicUsize>>,
 }
 
 #[async_trait]
 impl Tool for CancelBlockingTool {
     fn name(&self) -> &str {
-        "CancelTool"
+        match self.block_runs {
+            None => "CancelTool",
+            Some(_) => "BlockTool",
+        }
     }
     fn input_schema(&self) -> &lingxi_core::types::utf16_json::Utf16JsonProjection {
         static SCHEMA: once_cell::sync::Lazy<serde_json::Value> =
@@ -165,7 +177,7 @@ impl Tool for CancelBlockingTool {
         &self,
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) -> bool {
-        true
+        self.block_runs.is_none()
     }
     fn is_read_only(&self, _input: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
         true
@@ -174,7 +186,10 @@ impl Tool for CancelBlockingTool {
         &self,
         _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) -> InterruptBehavior {
-        InterruptBehavior::Cancel
+        match self.block_runs {
+            None => InterruptBehavior::Cancel,
+            Some(_) => InterruptBehavior::Block,
+        }
     }
     async fn validate_input(
         &self,
@@ -218,6 +233,20 @@ impl Tool for CancelBlockingTool {
     ) -> Result<ToolCallResult, ToolError> {
         *self.observed_scope.lock().unwrap() = Some(ctx.cancellation_scope);
         let token = ctx.cancel.clone();
+        if let Some(runs) = &self.block_runs {
+            runs.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            let told = token.expect("a call has a token");
+            let told = tokio::time::timeout(std::time::Duration::from_secs(5), told.cancelled());
+            let text = match told.await {
+                Ok(()) => "ended by the stop",
+                Err(_) => "never told of the stop",
+            };
+            return Ok(ToolCallResult {
+                model_content: Some(text.into()),
+                ..ToolCallResult::from_data(text.into())
+            });
+        }
         match token {
             Some(t) => {
                 self.started.notify_one();
@@ -245,6 +274,7 @@ fn build_orch_with_cancel_tool(
     api: Arc<MockStreamingApiClient>,
     started: Arc<tokio::sync::Notify>,
     observed_scope: Arc<std::sync::Mutex<Option<tool_api::context::ToolCancellationScope>>>,
+    block_runs: Option<Arc<AtomicUsize>>,
 ) -> Arc<ConversationOrchestrator> {
     let batched = Arc::new(MockApiClient::new(Vec::new()));
     let output = Arc::new(MockOutputStream::new());
@@ -252,6 +282,7 @@ fn build_orch_with_cancel_tool(
     registry.register_builtin(Arc::new(CancelBlockingTool {
         started,
         observed_scope,
+        block_runs,
     }) as Arc<dyn Tool>);
     let hooks = orchestrator::test_support::noop_hook_executor();
     let perms = Arc::new(NoOpPermissionGate);
@@ -298,7 +329,8 @@ async fn user_interrupt_rejects_in_flight_tool_and_stops_turn_no_extra_model_cal
     let api = Arc::new(MockStreamingApiClient::with_turns(vec![turn1]));
     let started = Arc::new(tokio::sync::Notify::new());
     let observed_scope = Arc::new(std::sync::Mutex::new(None));
-    let orch = build_orch_with_cancel_tool(api.clone(), started.clone(), observed_scope.clone());
+    let orch =
+        build_orch_with_cancel_tool(api.clone(), started.clone(), observed_scope.clone(), None);
     let cancel = CancellationToken::new();
 
     // Cancel only after the tool actually enters call(), regardless of how
@@ -364,12 +396,85 @@ async fn user_interrupt_rejects_in_flight_tool_and_stops_turn_no_extra_model_cal
     );
 }
 
+/// A tool with the default `Block` behavior is not dropped, but it hears of the
+/// interruption too and its own result stays. The call behind it, which had to
+/// wait for it, does not run any more.
+#[tokio::test]
+async fn user_interrupt_tells_in_flight_block_tool_and_does_not_start_the_next() {
+    let ids = [ToolUseId::new(), ToolUseId::new()];
+    let turn1 = scripted![
+        message_start("m1", "claude-opus-4-7"),
+        content_block_start_tool_use(0, ids[0].clone(), "BlockTool"),
+        content_block_stop(0),
+        content_block_start_tool_use(1, ids[1].clone(), "BlockTool"),
+        content_block_stop(1),
+        message_delta_stop("tool_use"),
+        message_stop(),
+    ];
+    let api = Arc::new(MockStreamingApiClient::with_turns(vec![turn1]));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let orch = build_orch_with_cancel_tool(
+        api.clone(),
+        started.clone(),
+        Arc::default(),
+        Some(runs.clone()),
+    );
+    let cancel = CancellationToken::new();
+    let stop = async {
+        started.notified().await;
+        cancel.cancel();
+    };
+    let turn = orch.run_turn_streaming_with_cancel("call the tool twice", cancel.clone());
+    let both = async { tokio::join!(turn, stop).0 };
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), both)
+        .await
+        .expect("interrupted turn must settle")
+        .expect("turn must end gracefully");
+    assert_eq!(outcome, TurnOutcome::Cancelled);
+    assert_eq!(api.captured_calls().await.len(), 1);
+
+    let session = orch.session();
+    let session = session.lock().await;
+    let results: Vec<_> = session
+        .history
+        .iter()
+        .filter_map(|message| match message {
+            ConversationMessage::User { content, .. } => Some(content),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                ..
+            } => Some((
+                tool_use_id.clone(),
+                content.string_at("").unwrap_or_default().to_owned(),
+                is_error.unwrap_or(false),
+            )),
+            _ => None,
+        })
+        .collect();
+    let [first, second] = ids;
+    assert_eq!(
+        results,
+        [
+            (first, "ended by the stop".to_owned(), false),
+            (second, CANCEL_MESSAGE.to_owned(), true),
+        ]
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn host_tool_dispatch_preserves_request_cancellation_scope() {
     let api = Arc::new(MockStreamingApiClient::with_turns(vec![]));
     let started = Arc::new(tokio::sync::Notify::new());
     let observed_scope = Arc::new(std::sync::Mutex::new(None));
-    let orch = build_orch_with_cancel_tool(api, started.clone(), observed_scope.clone());
+    let orch = build_orch_with_cancel_tool(api, started.clone(), observed_scope.clone(), None);
     let cancel = CancellationToken::new();
     let operation = {
         let orch = orch.clone();
@@ -410,7 +515,7 @@ async fn host_tool_dispatch_preserves_request_cancellation_scope() {
 
 /// Parity guard for Consequence 2 (semantic violation): if the loop incorrectly
 /// continued after a user interrupt, a Block-behavior tool emitted on the
-/// continuation would actually EXECUTE (abort_reason_for returns None for Block
+/// continuation would still be dispatched (abort_reason_for returns None for Block
 /// tools). claude-code never reaches that point — it returns `aborted_streaming`
 /// at the TOP of the loop (query.ts:1015) before any further sampling. This test
 /// fires the cancel BEFORE the (text-only) turn completes; with the top-of-loop
