@@ -2661,7 +2661,8 @@ impl StreamJsonStream {
         denial_kind: Option<&str>,
         user_feedback: Option<&str>,
     ) -> Utf16JsonProjection {
-        let is_error = result.get_property("error").is_some();
+        let is_error = result.get_property("error").is_some()
+            || tool_api::tool_result_media::shell_result_is_error(result);
         let uuid = uuid::Uuid::new_v4().to_string();
         let timestamp = format!("{:.3}", jiff::Timestamp::now());
         let session_id = self.session_id.lock().await.clone();
@@ -7082,6 +7083,24 @@ mod tests {
         );
         assert_eq!(f3["message"]["content"][0]["is_error"], true);
         assert_eq!(f3["tool_use_result"], err);
+
+        // A failed command keeps its `data`, which says so.
+        let failed = json!({
+            "stdout": "out", "stderr": "", "interrupted": false, "isImage": false,
+            "returnCodeInterpretation": "Command failed with exit code 3"
+        });
+        let f4 = projected_value(
+            &stream
+                .build_tool_result_frame(
+                    tuid,
+                    &Utf16JsonProjection::from("Exit code 3\nout"),
+                    &project_json_value(&failed),
+                )
+                .await,
+        );
+        assert_eq!(f4["message"]["content"][0]["content"], "Exit code 3\nout");
+        assert_eq!(f4["message"]["content"][0]["is_error"], true);
+        assert_eq!(f4["tool_use_result"], failed);
     }
 
     /// A denied tool result carries `tool_result_meta` on the user frame

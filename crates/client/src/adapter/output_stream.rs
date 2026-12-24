@@ -43,7 +43,8 @@
 //! `{ "error": "<message>" }` (verified `orchestrator/src/turn_loop.rs:319-333`).
 //! The adapter therefore derives `is_error` structurally: a JSON object carrying
 //! a top-level `"error"` key is an error result. This mirrors the engine's own
-//! error-payload contract rather than inventing a new signal.
+//! error-payload contract rather than inventing a new signal. A shell command that
+//! failed keeps its result data, and that says so.
 //!
 //! ## `stop_reason` → `TurnOutcomeDto`
 //!
@@ -447,11 +448,13 @@ impl AdapterOutputStream {
     /// Derive the `is_error` flag from a tool-result payload.
     ///
     /// The orchestrator emits a failed tool result as a JSON object with a
-    /// top-level `"error"` key (`orchestrator/src/turn_loop.rs:327`); any other
-    /// shape is a success payload. This keeps the adapter aligned with the
-    /// engine's existing error-payload contract.
+    /// top-level `"error"` key (`orchestrator/src/turn_loop.rs:327`) or as the
+    /// data of a shell command that failed; any other shape is a success
+    /// payload. This keeps the adapter aligned with the engine's existing
+    /// error-payload contract.
     fn result_is_error(result: &Utf16JsonProjection) -> bool {
         result.contains_property("error")
+            || tool_api::tool_result_media::shell_result_is_error(result)
     }
 
     /// Materialize a display-only view for the existing tool-card renderer.
@@ -2080,6 +2083,43 @@ mod tests {
         match &events[0] {
             ClientEvent::ToolUseResult { is_error, .. } => assert!(*is_error),
             other => panic!("expected ToolUseResult, got {other:?}"),
+        }
+    }
+
+    /// A failed command keeps its result data. Live it shows what a resumed
+    /// session shows of the block that the model got.
+    #[tokio::test]
+    async fn emit_tool_result_of_a_failed_command_sets_is_error() {
+        for (interpretation, failed, headline) in [
+            ("Command failed with exit code 3", true, "Exit code 3"),
+            ("No matches found", false, "out"),
+        ] {
+            let sink = MockSink::arc();
+            let stream = AdapterOutputStream::new(sink.clone());
+            let result = serde_json::json!({
+                "stdout": "out", "stderr": "", "interrupted": false, "isImage": false,
+                "returnCodeInterpretation": interpretation,
+            });
+            stream
+                .emit_tool_result(
+                    &lingxi_core::types::ToolUseId::new(),
+                    "Bash",
+                    &projection("Exit code 3\nout"),
+                    &json_projection(&result),
+                    None,
+                )
+                .await;
+
+            let events = sink.events().await;
+            let [ClientEvent::ToolUseResult {
+                is_error, display, ..
+            }] = events.as_slice()
+            else {
+                panic!("one ToolUseResult expected, got {events:?}");
+            };
+            assert_eq!(*is_error, failed);
+            assert_eq!(display.headline.as_deref(), Some(headline));
+            assert_eq!(display.body.as_deref(), Some("out"));
         }
     }
 
