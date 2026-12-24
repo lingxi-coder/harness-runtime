@@ -188,6 +188,11 @@ hot resume. These integration repairs are under final validation below.
   timeout or a stop, and shares the folder of the session with Bash.
   `test-harness/tests/shell_processes.rs` runs it with a real `pwsh` on Linux and
   macOS, `tools/shell/tests/powershell_windows.rs` on Windows.
+- The permission gate judges the files of a shell command from the folder in which
+  the command starts, and asks in `acceptEdits` before one writes a protected file
+  (`permission/tests/shell_files.rs`). It is stricter than claude-code in one
+  point: a relative deny rule such as `Read(./secrets/**)` also holds from the
+  original folder, so `cd secrets` does not turn it off.
 - MCP-hosted shell deadline exemption (`backgroundDeadlineDisabled`) needs a
   composition-path audit; the ordinary-session timer default is not enough.
 - A stalled output sink can delay process termination because drain awaits an

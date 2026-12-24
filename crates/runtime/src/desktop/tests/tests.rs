@@ -1083,6 +1083,39 @@ async fn desktop_workflow_script_path_is_read_gated_before_launcher_io() {
     assert!(!rendered.contains("secret workflow contents"));
 }
 
+/// A deny rule must hold in the folder to which an earlier command went.
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_permission_rules_follow_the_shell() {
+    let (_tmp, mut cfg) = test_config(false);
+    std::fs::create_dir(cfg.cwd.join("secrets")).unwrap();
+    for file in ["secrets/token.txt", "notes.txt"] {
+        std::fs::write(cfg.cwd.join(file), "the text\n").unwrap();
+    }
+    cfg.flag_settings = Some(
+        serde_json::from_value(serde_json::json!({
+            "permissions": { "deny": ["Read(./secrets/**)"] }
+        }))
+        .unwrap(),
+    );
+    let output = Arc::new(orchestrator::test_support::MockOutputStream::new());
+    let sink = Arc::new(RecordingPermissionSink::default());
+    let runtime = build(cfg, output, sink).await.unwrap();
+    for (command, expected) in [
+        ("cd secrets; pwd", "/secrets"),
+        ("cat ../notes.txt", "the text"),
+        ("cat token.txt", "has been denied"),
+    ] {
+        let input = generated_test_source(serde_json::json!({ "command": command }));
+        let id = lingxi_core::types::ToolUseId::new();
+        let call = runtime
+            .orchestrator
+            .call_tool_from_host(id, "Bash".into(), input, None);
+        let result = format!("{:?}", call.await.unwrap().unwrap());
+        assert!(result.contains(expected), "{command}: {result}");
+    }
+}
+
 /// (M4 cc2.1.198) `--agents` flag agents merge with `flagSettings`
 /// precedence (`XXt`: flag REPLACES a same-named user/project agent, else
 /// appends) and are IGNORED in safe mode (warn — the `--agents: ignored in

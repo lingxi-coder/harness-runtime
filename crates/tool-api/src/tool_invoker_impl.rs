@@ -716,6 +716,7 @@ impl RegistryToolInvoker {
                 tool_check_ceiling,
                 pause_observer: ctx.permission_pause_observer.clone(),
                 worker,
+                cwd: tool_use_ctx.cwd.clone(),
                 tool_use_id: ctx.tool_use_id.clone(),
                 requires_user_interaction: tool
                     .requires_user_interaction_for_context(&tool_use_ctx),
@@ -3096,6 +3097,7 @@ mod tests {
         let pause = lingxi_core::host::permission_gate::PermissionPauseObserver::new(|_| {});
         let mut invocation_context = ctx_with_tool_use_id("toolu_abc123");
         invocation_context.permission_pause_observer = Some(pause.clone());
+        invocation_context.cwd = Some("/worktree".into());
         invoker
             .invoke("TestEcho", json!({ "a": 1 }), invocation_context)
             .await
@@ -3114,6 +3116,11 @@ mod tests {
             ctx.pause_observer,
             Some(pause),
             "real worker pause sink must reach the transport"
+        );
+        assert_eq!(
+            ctx.cwd,
+            Some("/worktree".into()),
+            "relative paths of the worker's commands begin in its own folder"
         );
         assert!(!ctx.requires_user_interaction);
         let worker = ctx
