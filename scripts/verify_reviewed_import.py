@@ -82,7 +82,10 @@ def validate(root):
 
 if __name__ == "__main__":
     try:
-        validate(Path(__file__).resolve().parents[1])
+        import verify_supplement
+        root = Path(__file__).resolve().parents[1]
+        validate(root)
+        verify_supplement.validate(root)
     except (ValueError, TypeError, AttributeError, KeyError, OSError) as exc:
         sys.exit(f"Reviewed import verification failed — {exc}")
     print("Verified December snapshot and locked attestations")

@@ -1,0 +1,1160 @@
+{
+  "sources": {
+    "google": {
+      "url": "https://raw.githubusercontent.com/google/supply-chain/640a51eb32e2f47d7ee8017a128485f7e1ce6780/audits.toml",
+      "sha256": "3d933832eb671c4c470ccead30df5ab4321a62f7848115206adf282a50ddb0ea",
+      "git_blob": "a65a1f6fca82570d7c0b1cdbfa7bea71a36049ab"
+    },
+    "mozilla": {
+      "url": "https://raw.githubusercontent.com/mozilla/supply-chain/5dae66f53e31a4e62457f207014a52a9edda5a52/audits.toml",
+      "sha256": "8387880f1b28b4b559556570ad6e2ee24502dd340dd2613bbf38ad5a7b674337",
+      "git_blob": "e40465aeb07f27aeff65e36c793943c97d653c33"
+    },
+    "OpenDevicePartnership-bq25723-01a832cd": {
+      "url": "https://raw.githubusercontent.com/OpenDevicePartnership/bq25723/7d4c68dc974f94a740f5c59c58be0c6211c0e031/supply-chain/audits.toml",
+      "sha256": "63ca536b9f2c789865f1d1590a9b7b73b8c257935716b5e9fc8f8aed1d9a1d07",
+      "git_blob": "01a832cd2f1287f0c50b528a166138ce5fb19f2d"
+    },
+    "mozilla-firefox-firefox-cd60ef74": {
+      "url": "https://raw.githubusercontent.com/mozilla-firefox/firefox/ea99c8e596d9ea298bab30943a18d7a01238ab69/supply-chain/audits.toml",
+      "sha256": "e95cad436aef217d114d50c55a5342286b10d91aaaa427728d99712a87502d15",
+      "git_blob": "cd60ef74a51429cf9be297e752ce31599dfa10d0"
+    },
+    "bytecode-alliance": {
+      "url": "https://raw.githubusercontent.com/bytecodealliance/wasmtime/3f5e0fff80fd712b67939b6222dd97baa5127e5b/supply-chain/audits.toml",
+      "sha256": "25bcdfa9e6a41b7140d3a503a14f8530183f3affe677f7fb50fc3a19e1beaa49",
+      "git_blob": "096a798676417295d765d99fb3c23bccb10d082e"
+    },
+    "himmelblau-idm-himmelblau-1a491651": {
+      "url": "https://raw.githubusercontent.com/himmelblau-idm/himmelblau/619a0c5c0ced657c005c63a719b475fc11d885b8/supply-chain/audits.toml",
+      "sha256": "452eae2267347f47dde9044b5cb455d5d2921942d78c4d709110084d9a5ad91b",
+      "git_blob": "1a4916517e004c30e130802142870ca0d4111f3a"
+    },
+    "loot-libloot-81bb23bc": {
+      "url": "https://raw.githubusercontent.com/loot/libloot/1cfc73b0da5f5e707f14bbb0f79b274f81369e91/supply-chain/audits.toml",
+      "sha256": "06ed2bd9ccccdb0169ad4b2cd84ad97c5464a6f77888a9f76a22101fa82d61f6",
+      "git_blob": "81bb23bc3430cf33cdec728369ca82cc21ada970"
+    },
+    "OpenDevicePartnership-embedded-services": {
+      "url": "https://raw.githubusercontent.com/OpenDevicePartnership/embedded-services/967fe0e8a0494f666b2c1e4cb079f8fb9b4e030d/supply-chain/audits.toml",
+      "sha256": "a4d405af6847fdb5a1237660d2fce144f4ffd554bcd2d814c02c536a4f097080",
+      "git_blob": "e4325652477a0042a44ed90155c8d0cae2254f63"
+    },
+    "aranya-project-aranya-core": {
+      "url": "https://raw.githubusercontent.com/aranya-project/aranya-core/b4f065c8f5345dcc0b10601e5772a404eb9a594b/supply-chain/audits.toml",
+      "sha256": "71de8c1e476465f1c450b72b24fe4645157d7997e984f70b09991e5c61c83fd0",
+      "git_blob": "b800a27799d59e86c0558449a705401780e49efc"
+    },
+    "OpenDevicePartnership-systemview-tracing": {
+      "url": "https://raw.githubusercontent.com/OpenDevicePartnership/systemview-tracing/365af8c1ae08d1b762883ed5ed21539e03f0d206/supply-chain/audits.toml",
+      "sha256": "c8713789bf30600d8fa07cd9ad8c47710a0ffe01b979036cf73c523299aa9950",
+      "git_blob": "0127de8a52f9b55df9f1bc3127660eb482564f5c"
+    },
+    "loot-loot-9d74fed1": {
+      "url": "https://raw.githubusercontent.com/loot/loot/e62802231734d1d3c12e16c29b5aeed855292525/supply-chain/audits.toml",
+      "sha256": "ba58df7d3e998878a971cae8b980338c4b133ec5b8abb16ee06412935aa5ab85",
+      "git_blob": "9d74fed1b06c2db70873a156d8e6ce9dee278952"
+    },
+    "aranya-project-aranya": {
+      "url": "https://raw.githubusercontent.com/aranya-project/aranya/3b4be06a42327d21e3657dc7b14589daf3e5a1e6/supply-chain/audits.toml",
+      "sha256": "c9de2fd94f006d757eea1a98c5579de88f959d59bbb34b03fdd4912cabc785cd",
+      "git_blob": "024bf46884cc4c197062cb0f805cb28afec62054"
+    },
+    "OpenDevicePartnership-ffa": {
+      "url": "https://raw.githubusercontent.com/OpenDevicePartnership/ffa/7ae6ef86b6a0d23d0bfa81ff8140d76a0137f346/supply-chain/audits.toml",
+      "sha256": "b53e7771550b31d5a8001b0342ec44ec6f2eaa5774b8f7355e3adb583f9cb5be",
+      "git_blob": "ff3bdd1d3c2af8c2c9adc6c85a0d2e17ac06eed2"
+    }
+  },
+  "records": [
+    {
+      "source": "google",
+      "line": 1277,
+      "name": "bitflags",
+      "entry": {
+        "who": "Lukasz Anforowicz <lukasza@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-1"
+        ],
+        "version": "2.4.2",
+        "notes": "Audit notes:\n\n* I've checked for any discussion in Google-internal cl/546819168 (where audit\n  of version 2.3.3 happened)\n* `src/lib.rs` contains `#![cfg_attr(not(test), forbid(unsafe_code))]`\n* There are 2 cases of `unsafe` in `src/external.rs` but they seem to be\n  correct in a straightforward way - they just propagate the marker trait's\n  impl (e.g. `impl bytemuck::Pod`) from the inner to the outer type\n* Additional discussion and/or notes may be found in https://crrev.com/c/5238056\n",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 1294,
+      "name": "bitflags",
+      "entry": {
+        "who": "Adrian Taylor <adetaylor@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-2"
+        ],
+        "delta": "2.4.2 -> 2.5.0",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 1300,
+      "name": "bitflags",
+      "entry": {
+        "who": "Adrian Taylor <adetaylor@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-2"
+        ],
+        "delta": "2.5.0 -> 2.6.0",
+        "notes": "The changes from the previous version are negligible and thus it retains the same properties.",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 1307,
+      "name": "bitflags",
+      "entry": {
+        "who": "Lukasz Anforowicz <lukasza@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-2"
+        ],
+        "delta": "2.6.0 -> 2.8.0",
+        "notes": "No changes related to `unsafe impl ... bytemuck` pieces from `src/external.rs`.",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 1314,
+      "name": "bitflags",
+      "entry": {
+        "who": "Daniel Cheng <dcheng@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-2"
+        ],
+        "delta": "2.8.0 -> 2.9.0",
+        "notes": "Adds a straightforward clear() function, but no new unsafe code.",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 1865,
+      "name": "bitflags",
+      "entry": {
+        "who": "Nika Layzell <nika@thelayzells.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "2.9.0 -> 2.9.1",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla/cargo-vet/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "OpenDevicePartnership-bq25723-01a832cd",
+      "line": 9,
+      "name": "bitflags",
+      "entry": {
+        "who": "matteotullo <matteotullo@microsoft.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "2.9.1 -> 2.9.4"
+      }
+    },
+    {
+      "source": "mozilla-firefox-firefox-cd60ef74",
+      "line": 1335,
+      "name": "bitflags",
+      "entry": {
+        "who": "Benjamin VanderSloot <bvandersloot@mozilla.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "2.9.4 -> 2.10.0"
+      }
+    },
+    {
+      "source": "bytecode-alliance",
+      "line": 2244,
+      "name": "bitflags",
+      "entry": {
+        "who": "Alex Crichton <alex@alexcrichton.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "2.10.0 -> 2.11.1",
+        "notes": "Minor updates, nothing awry here."
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 172,
+      "name": "bitflags",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "2.11.1 -> 2.13.2"
+      }
+    },
+    {
+      "name": "serde_path_to_error",
+      "line": 6837,
+      "source": "mozilla-firefox-firefox-cd60ef74",
+      "entry": {
+        "who": "Ben Dean-Kawamura <bdk@mozilla.com>",
+        "criteria": "safe-to-deploy",
+        "version": "0.1.11"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 417,
+      "name": "crc32c",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "version": "0.6.8"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 592,
+      "name": "fs2",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "version": "0.4.3"
+      }
+    },
+    {
+      "source": "OpenDevicePartnership-embedded-services",
+      "line": 873,
+      "name": "itertools",
+      "entry": {
+        "who": "Felipe Balbi <febalbi@microsoft.com>",
+        "criteria": "safe-to-deploy",
+        "version": "0.11.0",
+        "notes": "Used as a dependency for embassy-imxrt."
+      }
+    },
+    {
+      "source": "aranya-project-aranya-core",
+      "line": 105,
+      "name": "itertools",
+      "entry": {
+        "who": "Eric Lagergren <elagergren@spideroak.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.11.0 -> 0.13.0"
+      }
+    },
+    {
+      "source": "OpenDevicePartnership-embedded-services",
+      "line": 868,
+      "name": "itertools",
+      "entry": {
+        "who": "Robert Zieba <robertzieba@microsoft.com>",
+        "criteria": "safe-to-deploy",
+        "version": "0.10.5"
+      }
+    },
+    {
+      "source": "bytecode-alliance",
+      "line": 3637,
+      "name": "itertools",
+      "entry": {
+        "who": "Nick Fitzgerald <fitzgen@gmail.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.10.5 -> 0.12.1",
+        "notes": "Minimal `unsafe` usage. Few blocks that existed looked reasonable. Does what it\nsays on the tin: lots of iterators.\n"
+      }
+    },
+    {
+      "source": "bytecode-alliance",
+      "line": 3646,
+      "name": "itertools",
+      "entry": {
+        "who": "Alex Crichton <alex@alexcrichton.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.12.1 -> 0.14.0",
+        "notes": "Lots of new iterators and shuffling some things around. Some new unsafe code but\nit's well-documented and well-tested. Nothing suspicious.\n"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 5568,
+      "name": "itertools",
+      "entry": {
+        "who": "Erich Gubler <erichdongubler@gmail.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.14.0 -> 0.15.0",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "OpenDevicePartnership-systemview-tracing",
+      "line": 142,
+      "name": "libloading",
+      "entry": {
+        "who": "Jerry Xie <jerryxie@microsoft.com>",
+        "criteria": "safe-to-deploy",
+        "version": "0.8.6",
+        "notes": "Dynamic library loading. Unsafe for dlopen/dlsym FFI. Assisted-by: copilot-cli:claude-opus-4.6"
+      }
+    },
+    {
+      "source": "loot-libloot-81bb23bc",
+      "line": 169,
+      "name": "libloading",
+      "entry": {
+        "who": "Oliver Hamlet <git@ortham.net>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.8.6 -> 0.8.9",
+        "notes": "Mostly formatting changes, plus swaps windows-targets for windows-link, and adds a new function that looks fine."
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 992,
+      "name": "nom",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "7.1.3 -> 8.0.0"
+      }
+    },
+    {
+      "source": "loot-loot-9d74fed1",
+      "line": 99,
+      "name": "same-file",
+      "entry": {
+        "who": "Oliver Hamlet <git@ortham.net>",
+        "criteria": "safe-to-deploy",
+        "version": "1.0.6"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1527,
+      "name": "serde_derive_internals",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "version": "0.29.1"
+      }
+    },
+    {
+      "source": "loot-libloot-81bb23bc",
+      "line": 390,
+      "name": "syn",
+      "entry": {
+        "who": "Oliver Hamlet <git@ortham.net>",
+        "criteria": "safe-to-deploy",
+        "delta": "2.0.117 -> 3.0.3"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1687,
+      "name": "tempfile",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "version": "3.3.0"
+      }
+    },
+    {
+      "source": "bytecode-alliance",
+      "line": 5063,
+      "name": "tempfile",
+      "entry": {
+        "who": "Pat Hickey <phickey@fastly.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.3.0 -> 3.5.0"
+      }
+    },
+    {
+      "source": "bytecode-alliance",
+      "line": 5068,
+      "name": "tempfile",
+      "entry": {
+        "who": "Alex Crichton <alex@alexcrichton.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.5.0 -> 3.6.0",
+        "notes": "Dependency updates and new optimized trait implementations, but otherwise everything looks normal."
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9411,
+      "name": "tempfile",
+      "entry": {
+        "who": "Mike Hommey <mh+mozilla@glandium.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.6.0 -> 3.8.0",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9417,
+      "name": "tempfile",
+      "entry": {
+        "who": "Mike Hommey <mh+mozilla@glandium.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.8.0 -> 3.9.0",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9423,
+      "name": "tempfile",
+      "entry": {
+        "who": "Mike Hommey <mh+mozilla@glandium.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.9.0 -> 3.10.1",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9429,
+      "name": "tempfile",
+      "entry": {
+        "who": "Chris Martin <cmartin@mozilla.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.10.1 -> 3.16.0",
+        "notes": "Big change, but nothing unsafe and lots of it is documentation and convenience APIs",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9436,
+      "name": "tempfile",
+      "entry": {
+        "who": "Jim Blandy <jimb@red-bean.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "3.16.0 -> 3.27.0",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "aranya-project-aranya",
+      "line": 545,
+      "name": "time",
+      "entry": {
+        "who": "gknopf <gknopf@spideroak.com>",
+        "criteria": "safe-to-deploy",
+        "version": "0.3.44",
+        "notes": "Date & time library compatible with the standard libarary. No networking code. Documented use of unsafe. No file I/O except for reading timezone from libc."
+      }
+    },
+    {
+      "source": "aranya-project-aranya",
+      "line": 551,
+      "name": "time",
+      "entry": {
+        "who": "Steve Sweetney <ssweetney@spideroak.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.3.44 -> 0.3.46",
+        "notes": "New 'unsafe' blocks were not added.\nUpdates to existing 'unsafe' blocks seem to align with the corresponding comments.\n"
+      }
+    },
+    {
+      "source": "aranya-project-aranya",
+      "line": 560,
+      "name": "time",
+      "entry": {
+        "who": "Steve Sweetney <ssweetney@spideroak.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.3.46 -> 0.3.47",
+        "notes": "Resolves RUSTSEC-2026-0009.\n\nNew 'unsafe' blocks are reasonable with 'SAFETY' comments describing invariants that must be upheld or why the code is\nsafe to execute.\n"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1717,
+      "name": "time",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.3.47 -> 0.3.51"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1722,
+      "name": "time",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.3.51 -> 0.3.55"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9663,
+      "name": "time-macros",
+      "entry": {
+        "who": "Kershaw Chang <kershaw@mozilla.com>",
+        "criteria": "safe-to-deploy",
+        "version": "0.2.6",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9675,
+      "name": "time-macros",
+      "entry": {
+        "who": "Kershaw Chang <kershaw@mozilla.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.2.6 -> 0.2.10",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9681,
+      "name": "time-macros",
+      "entry": {
+        "who": "Alex Franchuk <afranchuk@mozilla.com>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.2.10 -> 0.2.18",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9687,
+      "name": "time-macros",
+      "entry": {
+        "who": "Lars Eggert <lars@eggert.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.2.18 -> 0.2.22",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "mozilla",
+      "line": 9693,
+      "name": "time-macros",
+      "entry": {
+        "who": "Lars Eggert <lars@eggert.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.2.22 -> 0.2.27",
+        "notes": "Refactors some unsafe code, nothing new",
+        "aggregated-from": "https://raw.githubusercontent.com/mozilla-firefox/firefox/main/supply-chain/audits.toml"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1742,
+      "name": "time-macros",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.2.27 -> 0.2.30"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1747,
+      "name": "time-macros",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "0.2.30 -> 0.2.32"
+      }
+    },
+    {
+      "source": "bytecode-alliance",
+      "line": 5163,
+      "name": "tinyvec",
+      "entry": {
+        "who": "Alex Crichton <alex@alexcrichton.com>",
+        "criteria": "safe-to-deploy",
+        "version": "1.6.0",
+        "notes": "This crate, while it implements collections, does so without `std::*` APIs and\nwithout `unsafe`. Skimming the crate everything looks reasonable and what one\nwould expect from idiomatic safe collections in Rust.\n"
+      }
+    },
+    {
+      "source": "google",
+      "line": 13969,
+      "name": "tinyvec",
+      "entry": {
+        "who": "Adrian Taylor <adetaylor@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-0"
+        ],
+        "delta": "1.6.0 -> 1.6.1",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 13975,
+      "name": "tinyvec",
+      "entry": {
+        "who": "Adrian Taylor <adetaylor@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-0"
+        ],
+        "delta": "1.6.1 -> 1.7.0",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 13981,
+      "name": "tinyvec",
+      "entry": {
+        "who": "Dustin J. Mitchell <djmitche@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-0"
+        ],
+        "delta": "1.7.0 -> 1.8.0",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 13987,
+      "name": "tinyvec",
+      "entry": {
+        "who": "Adrian Taylor <adetaylor@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-0"
+        ],
+        "delta": "1.8.0 -> 1.8.1",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "google",
+      "line": 13993,
+      "name": "tinyvec",
+      "entry": {
+        "who": "Daniel Cheng <dcheng@chromium.org>",
+        "criteria": [
+          "safe-to-deploy",
+          "does-not-implement-crypto",
+          "ub-risk-0"
+        ],
+        "delta": "1.8.1 -> 1.9.0",
+        "notes": "Larger delta, but no unsafe code introduced. Deltas for:\n- borsh (Binary Object Representation Serializer for Hashing) serialization/deserialization support behind the `borsh` feature.\n- trait implementations to interoperate with the generic-array crate\n- miscellaneous helper functions and support code, e.g. `into_vec()`.\n",
+        "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1752,
+      "name": "tinyvec",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "1.9.0 -> 1.11.0"
+      }
+    },
+    {
+      "source": "loot-loot-9d74fed1",
+      "line": 175,
+      "name": "typed-path",
+      "entry": {
+        "who": "Oliver Hamlet <git@ortham.net>",
+        "criteria": "safe-to-deploy",
+        "version": "0.13.0"
+      }
+    },
+    {
+      "source": "OpenDevicePartnership-ffa",
+      "line": 16,
+      "name": "uuid",
+      "entry": {
+        "who": "Jerry Xie <jerryxie@microsoft.com>",
+        "criteria": "safe-to-deploy",
+        "version": "1.23.1",
+        "notes": "Full: UUID per RFC 9562. Minimal unsafe: repr(transparent) transmute, NonZeroU128. Assisted-by: copilot-cli:claude-opus-4.6"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1956,
+      "name": "uuid",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "1.23.1 -> 1.23.4"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1961,
+      "name": "uuid",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "1.23.4 -> 1.24.0"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1966,
+      "name": "uuid",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "1.24.0 -> 1.24.1"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1971,
+      "name": "uuid",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "1.24.1 -> 1.26.0"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1976,
+      "name": "uuid",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "delta": "1.26.0 -> 1.26.1"
+      }
+    },
+    {
+      "source": "himmelblau-idm-himmelblau-1a491651",
+      "line": 1986,
+      "name": "wait-timeout",
+      "entry": {
+        "who": "David Mulder <dmulder@samba.org>",
+        "criteria": "safe-to-deploy",
+        "version": "0.2.1"
+      }
+    }
+  ],
+  "targets": {
+    "lingxi-app": [
+      {
+        "name": "bitflags",
+        "version": "2.13.2",
+        "checksum": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+        "chain": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      {
+        "name": "crc32c",
+        "version": "0.6.8",
+        "checksum": "3a47af21622d091a8f0fb295b88bc886ac74efcc613efc19f5d0b21de5c89e47",
+        "chain": [
+          11
+        ]
+      },
+      {
+        "name": "fs2",
+        "version": "0.4.3",
+        "checksum": "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213",
+        "chain": [
+          12
+        ]
+      },
+      {
+        "name": "itertools",
+        "version": "0.13.0",
+        "checksum": "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186",
+        "chain": [
+          13,
+          14
+        ]
+      },
+      {
+        "name": "itertools",
+        "version": "0.14.0",
+        "checksum": "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285",
+        "chain": [
+          15,
+          16,
+          17
+        ]
+      },
+      {
+        "name": "itertools",
+        "version": "0.15.0",
+        "checksum": "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
+        "chain": [
+          15,
+          16,
+          17,
+          18
+        ]
+      },
+      {
+        "name": "libloading",
+        "version": "0.8.9",
+        "checksum": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",
+        "chain": [
+          19,
+          20
+        ]
+      },
+      {
+        "name": "nom",
+        "version": "8.0.0",
+        "checksum": "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405",
+        "chain": [
+          {
+            "existing": "lingxi-app/google",
+            "entry": {
+              "who": "danakj@chromium.org",
+              "criteria": "safe-to-deploy",
+              "version": "7.1.3",
+              "notes": "Reviewed in https://chromium-review.googlesource.com/c/chromium/src/+/5046153\n",
+              "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+            }
+          },
+          21
+        ]
+      },
+      {
+        "name": "same-file",
+        "version": "1.0.6",
+        "checksum": "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502",
+        "chain": [
+          22
+        ]
+      },
+      {
+        "name": "serde_derive_internals",
+        "version": "0.29.1",
+        "checksum": "18d26a20a969b9e3fdf2fc2d9f21eda6c40e2de84c9408bb5d3b05d499aae711",
+        "chain": [
+          23
+        ]
+      },
+      {
+        "name": "syn",
+        "version": "3.0.3",
+        "checksum": "53e9bae58849f64dfa4f5d5ae372c8341f7305f82a3868709269343628b659a3",
+        "chain": [
+          {
+            "existing": "lingxi-app/curated-2026-12-23",
+            "entry": {
+              "who": "Felipe Balbi <febalbi@microsoft.com>",
+              "criteria": "safe-to-deploy",
+              "version": "2.0.110"
+            }
+          },
+          {
+            "existing": "lingxi-app/curated-2026-12-23",
+            "entry": {
+              "who": "Jerry Xie <jerryxie@microsoft.com>",
+              "criteria": "safe-to-deploy",
+              "delta": "2.0.110 -> 2.0.117",
+              "notes": "Delta: no_std migration, receiver parsing fix. No new unsafe. Assisted-by: copilot-cli:claude-opus-4.6"
+            }
+          },
+          24
+        ]
+      },
+      {
+        "name": "tempfile",
+        "version": "3.27.0",
+        "checksum": "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd",
+        "chain": [
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32
+        ]
+      },
+      {
+        "name": "time",
+        "version": "0.3.55",
+        "checksum": "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134",
+        "chain": [
+          33,
+          34,
+          35,
+          36,
+          37
+        ]
+      },
+      {
+        "name": "time-macros",
+        "version": "0.2.32",
+        "checksum": "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85",
+        "chain": [
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44
+        ]
+      },
+      {
+        "name": "tinyvec",
+        "version": "1.11.0",
+        "checksum": "3e61e67053d25a4e82c844e8424039d9745781b3fc4f32b8d55ed50f5f667ef3",
+        "chain": [
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51
+        ]
+      },
+      {
+        "name": "typed-path",
+        "version": "0.13.0",
+        "checksum": "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
+        "chain": [
+          52
+        ]
+      },
+      {
+        "name": "uuid",
+        "version": "1.26.1",
+        "checksum": "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce",
+        "chain": [
+          53,
+          54,
+          55,
+          56,
+          57,
+          58
+        ]
+      }
+    ],
+    "harness-runtime": [
+      {
+        "name": "bitflags",
+        "version": "2.13.2",
+        "checksum": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+        "chain": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      {
+        "name": "fs2",
+        "version": "0.4.3",
+        "checksum": "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213",
+        "chain": [
+          12
+        ]
+      },
+      {
+        "name": "itertools",
+        "version": "0.13.0",
+        "checksum": "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186",
+        "chain": [
+          13,
+          14
+        ]
+      },
+      {
+        "name": "libloading",
+        "version": "0.8.9",
+        "checksum": "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",
+        "chain": [
+          19,
+          20
+        ]
+      },
+      {
+        "name": "nom",
+        "version": "8.0.0",
+        "checksum": "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405",
+        "chain": [
+          {
+            "existing": "harness-runtime/google",
+            "entry": {
+              "who": "danakj@chromium.org",
+              "criteria": "safe-to-deploy",
+              "version": "7.1.3",
+              "notes": "Reviewed in https://chromium-review.googlesource.com/c/chromium/src/+/5046153\n",
+              "aggregated-from": "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+            }
+          },
+          21
+        ]
+      },
+      {
+        "name": "same-file",
+        "version": "1.0.6",
+        "checksum": "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502",
+        "chain": [
+          22
+        ]
+      },
+      {
+        "name": "serde_derive_internals",
+        "version": "0.29.1",
+        "checksum": "18d26a20a969b9e3fdf2fc2d9f21eda6c40e2de84c9408bb5d3b05d499aae711",
+        "chain": [
+          23
+        ]
+      },
+      {
+        "name": "syn",
+        "version": "3.0.3",
+        "checksum": "53e9bae58849f64dfa4f5d5ae372c8341f7305f82a3868709269343628b659a3",
+        "chain": [
+          {
+            "existing": "harness-runtime/curated-2026-12-23",
+            "entry": {
+              "who": "Felipe Balbi <febalbi@microsoft.com>",
+              "criteria": "safe-to-deploy",
+              "version": "2.0.110"
+            }
+          },
+          {
+            "existing": "harness-runtime/curated-2026-12-23",
+            "entry": {
+              "who": "Jerry Xie <jerryxie@microsoft.com>",
+              "criteria": "safe-to-deploy",
+              "delta": "2.0.110 -> 2.0.117",
+              "notes": "Delta: no_std migration, receiver parsing fix. No new unsafe. Assisted-by: copilot-cli:claude-opus-4.6"
+            }
+          },
+          24
+        ]
+      },
+      {
+        "name": "tempfile",
+        "version": "3.27.0",
+        "checksum": "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd",
+        "chain": [
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32
+        ]
+      },
+      {
+        "name": "time",
+        "version": "0.3.55",
+        "checksum": "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134",
+        "chain": [
+          33,
+          34,
+          35,
+          36,
+          37
+        ]
+      },
+      {
+        "name": "time-macros",
+        "version": "0.2.32",
+        "checksum": "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85",
+        "chain": [
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44
+        ]
+      },
+      {
+        "name": "tinyvec",
+        "version": "1.11.0",
+        "checksum": "3e61e67053d25a4e82c844e8424039d9745781b3fc4f32b8d55ed50f5f667ef3",
+        "chain": [
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51
+        ]
+      },
+      {
+        "name": "typed-path",
+        "version": "0.13.0",
+        "checksum": "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
+        "chain": [
+          52
+        ]
+      },
+      {
+        "name": "uuid",
+        "version": "1.26.1",
+        "checksum": "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce",
+        "chain": [
+          53,
+          54,
+          55,
+          56,
+          57,
+          58
+        ]
+      },
+      {
+        "name": "wait-timeout",
+        "version": "0.2.1",
+        "checksum": "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11",
+        "chain": [
+          59
+        ]
+      },
+      {
+        "name": "serde_path_to_error",
+        "version": "0.1.11",
+        "checksum": "f7f05c1d5476066defcdfacce1f52fc3cae3af1d3089727100c02ae92e5abbe0",
+        "chain": [
+          10
+        ],
+        "baseline_for": "0.1.20"
+      }
+    ]
+  }
+}
