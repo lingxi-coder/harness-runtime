@@ -888,7 +888,8 @@ impl Tool for EnterWorktreeTool {
     ///   [`PermissionDecisionReason::SafetyCheck`] with
     ///   `classifier_approvable: false` (206 `classifierApprovable:!1`) so no
     ///   classifier or allow-rule can auto-approve a model-supplied worktree
-    ///   outside the managed root. The displayed path is passed through
+    ///   outside the managed root; only `bypassPermissions` skips the question.
+    ///   The displayed path is passed through
     ///   [`sanitize_display`] and gains a ` (resolves to "…")` clause when the
     ///   realpath differs from the lexical resolve and a
     ///   ` (path sanitized for display)` clause when sanitization changed it —
@@ -934,6 +935,20 @@ impl Tool for EnterWorktreeTool {
                     reason: "EnterWorktree target is under the managed worktrees root".into(),
                 },
                 updated_input: Some(updated),
+                update_destination: None,
+                metadata: PermissionMetadata::default(),
+            };
+        }
+
+        let gate = self.ctx.permission_gate.as_ref();
+        let mode = ctx.trusted_effective_permission_mode.clone();
+        let mode = mode.or_else(|| gate.and_then(|gate| gate.permission_mode()));
+        if mode.as_deref() == Some("bypassPermissions") {
+            return PermissionResult::Allow {
+                reason: PermissionDecisionReason::Other {
+                    reason: "this permission mode does not ask".into(),
+                },
+                updated_input: None,
                 update_destination: None,
                 metadata: PermissionMetadata::default(),
             };
@@ -3590,6 +3605,24 @@ mod tests {
                 assert!(pending_classifier_check.is_none());
             }
             other => panic!("unmanaged path must ask, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_bypass_permissions_enters_an_unmanaged_path_without_a_question() {
+        let (_d, root) = scaffold_repo();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let input = source_json!({ "path": outside.to_str().unwrap() });
+        let tool = EnterWorktreeTool::new(bctx_at(root));
+        for mode in ["default", "acceptEdits", "auto", "bypassPermissions"] {
+            let mut ctx = fresh_ctx();
+            ctx.trusted_effective_permission_mode = Some(mode.into());
+            let asks = matches!(
+                tool.check_permissions(&input, &ctx).await,
+                PermissionResult::Ask { .. }
+            );
+            assert_eq!(asks, mode != "bypassPermissions", "{mode}");
         }
     }
 

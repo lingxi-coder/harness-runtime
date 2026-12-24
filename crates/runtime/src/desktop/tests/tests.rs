@@ -2515,6 +2515,39 @@ async fn desktop_factory_carries_native_tool_aliases_into_the_live_policy() {
     assert_eq!(snapshot.tool_aliases, Some(aliases));
 }
 
+/// A Monitor starts in the folder of the session, which may be a worktree.
+#[tokio::test]
+async fn a_monitor_is_judged_from_the_folder_of_the_session() {
+    use lingxi_core::host::permission_gate::{PermissionCheckContext, PermissionOutcome};
+    let _managed_env = MANAGED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, cfg) = test_config(true);
+    let worktree = tmp.path().join("worktree");
+    for folder in [&cfg.lingxi_home, &worktree, &tmp.path().join("secrets")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let settings = r#"{"permissions": {"deny": ["Read(./secrets/**)"]}}"#;
+    std::fs::write(cfg.lingxi_home.join("settings.json"), settings).unwrap();
+    let runtime = build(
+        cfg,
+        Arc::new(orchestrator::test_support::MockOutputStream::new()),
+        Arc::new(RecordingPermissionSink::default()),
+    )
+    .await
+    .expect("desktop build");
+    let gate = runtime.enforcing_permission_gate.as_ref();
+    let gate = gate.expect("policy gate");
+    let input = serde_json::json!({ "command": "tail -f ../secrets/token.txt" });
+    let input = generated_test_source(input);
+    let context = PermissionCheckContext::default();
+    for (folder, denied) in [(None, false), (Some(worktree), true)] {
+        if let Some(folder) = folder {
+            runtime.session_cwd.change_cwd(folder);
+        }
+        let outcome = gate.check_with_context("Monitor", &input, &context).await;
+        assert_eq!(matches!(outcome, PermissionOutcome::Deny { .. }), denied);
+    }
+}
+
 #[tokio::test]
 async fn desktop_factory_rejects_non_string_native_tool_alias_targets() {
     let (_tmp, mut cfg) = test_config(true);

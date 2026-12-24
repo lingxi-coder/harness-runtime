@@ -189,15 +189,20 @@ hot resume. These integration repairs are under final validation below.
   `test-harness/tests/shell_processes.rs` runs it with a real `pwsh` on Linux and
   macOS, `tools/shell/tests/powershell_windows.rs` on Windows.
 - The permission gate judges the files of a shell command from the folder in which
-  the command starts, also if an agent or a prompt has its own, and asks in
-  `acceptEdits` before one writes a protected file (`permission/tests/shell_files.rs`).
+  the command starts, also if an agent or a prompt has its own. For a `Monitor` that
+  is the folder of the session, which may be a worktree. In `acceptEdits` the gate
+  asks before a command writes a protected file (`permission/tests/shell_files.rs`).
   It is stricter than claude-code in two points: a relative deny rule such as
   `Read(./secrets/**)` also holds from the original folder, so `cd secrets` does not
   turn it off, and it holds for what `cp`, `mv` and `sed` read, so `acceptEdits` does
   not copy such a file.
 - The Agent tool accepts a `cwd` that its schema does not name. It asks about one
   outside the working directories of the session. The rules of the session's sandbox
-  hold there too; only an agent's own worktree has a sandbox of its own.
+  hold there too; only an agent's own worktree has a sandbox of its own, and what the
+  session may not read or write in the project stays denied in it.
+- `EnterWorktree` asks before it enters a path outside `.lingxi/worktrees/`, also if a
+  rule allows the tool, or a `PreToolUse` hook or the classifier approves the call;
+  only `bypassPermissions` skips the question.
 - MCP-hosted shell deadline exemption (`backgroundDeadlineDisabled`) needs a
   composition-path audit; the ordinary-session timer default is not enough.
 - A stalled output sink can delay process termination because drain awaits an

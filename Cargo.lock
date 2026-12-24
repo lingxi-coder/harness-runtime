@@ -4273,6 +4273,7 @@ dependencies = [
  "tool-skill",
  "tool-task",
  "tool-workflow",
+ "tool-worktree",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",

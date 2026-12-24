@@ -1158,18 +1158,8 @@ async fn workflow_script_path_read_deny_overrides_outer_allow_rule() {
     assert!(content.contains("prompted-and-declined"), "got: {content}");
 }
 
-/// The same Workflow Read deny must bind on the subagent invoker.  The
-/// production Workflow tool owns the nested Read check; the outer gate's
-/// Allow cannot rescue it because tool-local permission is evaluated first.
-#[tokio::test]
-async fn workflow_script_path_read_deny_overrides_subagent_allow() {
-    let inner_gate = Arc::new(ReadDenyGate);
-    let workflow = tool_workflow::WorkflowTool::new(None).with_permission_gate(inner_gate);
-    let mut registry = ToolRegistry::new();
-    registry.register_builtin(Arc::new(workflow) as Arc<dyn Tool>);
-    let invoker =
-        RegistryToolInvoker::new(Arc::new(registry)).with_gate(Arc::new(NoOpPermissionGate));
-    let ctx = SubagentInvocationContext {
+fn subagent_call() -> SubagentInvocationContext {
+    SubagentInvocationContext {
         session_interactive: None,
         prompt_policy: None,
         available_tool_names: None,
@@ -1186,7 +1176,7 @@ async fn workflow_script_path_read_deny_overrides_subagent_allow() {
         is_non_interactive_session: false,
         can_show_permission_prompts: true,
         cwd: None,
-        tool_use_id: Some("toolu_workflow_subagent".into()),
+        tool_use_id: Some("toolu_subagent".into()),
         assistant_message_id: None,
         assistant_message: None,
         same_turn_tool_uses: Vec::new(),
@@ -1202,7 +1192,21 @@ async fn workflow_script_path_read_deny_overrides_subagent_allow() {
         request_source: None,
         frozen_command_denies: Vec::new(),
         tool_hooks: None,
-    };
+    }
+}
+
+/// The same Workflow Read deny must bind on the subagent invoker.  The
+/// production Workflow tool owns the nested Read check; the outer gate's
+/// Allow cannot rescue it because tool-local permission is evaluated first.
+#[tokio::test]
+async fn workflow_script_path_read_deny_overrides_subagent_allow() {
+    let inner_gate = Arc::new(ReadDenyGate);
+    let workflow = tool_workflow::WorkflowTool::new(None).with_permission_gate(inner_gate);
+    let mut registry = ToolRegistry::new();
+    registry.register_builtin(Arc::new(workflow) as Arc<dyn Tool>);
+    let invoker =
+        RegistryToolInvoker::new(Arc::new(registry)).with_gate(Arc::new(NoOpPermissionGate));
+    let ctx = subagent_call();
     let error = invoker
         .invoke(
             "Workflow",
@@ -1214,4 +1218,73 @@ async fn workflow_script_path_read_deny_overrides_subagent_allow() {
     assert!(
         matches!(error, lingxi_core::host::tool_invoker::ToolInvokerError::Internal(ref reason) if reason.string_at("") == Some("prompted-and-declined"))
     );
+}
+
+/// A rule for the tool does not answer the question about a worktree outside the
+/// managed folder, for the main loop or for an agent. Only `bypassPermissions` skips it.
+#[tokio::test]
+async fn an_allow_rule_does_not_enter_an_unmanaged_worktree() {
+    use permission::rule::{PermissionBehavior, PermissionRule, PermissionRuleValue};
+    use permission::{PermissionMode, PermissionPolicy, PermissionRuleSource};
+    use tool_api::test_support::{ctx_for_file_tools, make_dummy_fs};
+
+    let temp = tempfile::tempdir().unwrap();
+    let (repo, outside) = (temp.path().join("repo"), temp.path().join("outside"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let input = tool_api::tool_trait::generated_builtin_result(&json!({ "path": outside }));
+    for mode in [
+        PermissionMode::Default,
+        PermissionMode::AcceptEdits,
+        PermissionMode::BypassPermissions,
+    ] {
+        let rule = PermissionRule {
+            value: PermissionRuleValue::from_rule_string("EnterWorktree"),
+            behavior: PermissionBehavior::Allow,
+            source: PermissionRuleSource::CliArg,
+        };
+        let gate: Arc<dyn PermissionGate> = Arc::new(permission::PolicyPermissionGate::new(
+            Arc::new(PermissionPolicy::from_rules(mode, [rule])),
+            Arc::new(PromptSpyGate { rule_source: None }),
+        ));
+        let bus = Arc::new(telemetry::AnalyticsBus::new());
+        let mut ctx = ctx_for_file_tools(make_dummy_fs(), bus, vec![repo.clone()]);
+        ctx.permission_gate = Some(gate.clone());
+        let mut registry = ToolRegistry::new();
+        registry.register_builtin(Arc::new(tool_worktree::EnterWorktreeTool::new(ctx)));
+        let registry = Arc::new(registry);
+
+        let orch = ConversationOrchestrator::new(
+            OrchestratorConfig::default(),
+            Arc::new(MockApiClient::new(vec![])),
+            registry.clone(),
+            noop_hook_executor(),
+            gate.clone(),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            repo.clone(),
+        );
+        let name = "EnterWorktree".to_string();
+        let uses = vec![(ToolUseId::new(), name.clone(), input.clone(), None)];
+        let (blocks, ..) = dispatch_tool_uses_tracked(&orch, &uses, None)
+            .await
+            .unwrap();
+        let ContentBlock::ToolResult { content, .. } = &blocks[0] else {
+            panic!("expected a tool_result, got {:?}", blocks[0]);
+        };
+        let main = content.string_at("").unwrap_or_default().to_owned();
+        let invoker = RegistryToolInvoker::new(registry).with_gate(gate);
+        let agent = invoker.invoke(&name, input.clone(), subagent_call()).await;
+        let agent = agent
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        for answer in [main, agent] {
+            assert_eq!(
+                answer.contains("prompted-and-declined"),
+                mode != PermissionMode::BypassPermissions,
+                "{mode:?}: {answer}"
+            );
+        }
+    }
 }

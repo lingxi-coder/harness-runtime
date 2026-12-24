@@ -3982,6 +3982,8 @@ pub async fn build_with_credential_stack(
         live_model_provider_cell = Some(enforcing.live_model_provider_handle());
         loop_classifier_cell = Some(enforcing.loop_classifier_handle());
         gate_shell_cwd_cell = Some(enforcing.shell_cwd_handle());
+        // This cell follows the folder of the session.
+        let _ = enforcing.session_cwd_handle().set(mcp_cwd.clone());
         Arc::new(enforcing)
     } else {
         // Enforcement off: the settings `additionalDirectories` tiers are not

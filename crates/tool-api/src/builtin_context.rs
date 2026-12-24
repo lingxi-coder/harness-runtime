@@ -619,25 +619,41 @@ impl BuiltinToolContext {
     /// rooted at `root` — an agent's own worktree or else the session workspace
     /// (see [`Self::agent_sandbox_root`]), never the host process's cwd or the
     /// shell's current `cd`. Relative entries such as the `.` seed resolve
-    /// against `root`; see [`sandbox::root::rooted_at`].
+    /// against `root`; see [`sandbox::root::rooted_at`]. In a worktree, what they
+    /// deny in the project and in the folder of the session stays denied.
     /// Pass the same `root` as the `cwd` of [`crate::SandboxRunner::wrap`].
     #[must_use]
     pub fn sandbox_runtime_at(
         &self,
-        root: &std::path::Path,
+        root: &Path,
         scope: sandbox::root::SandboxRootScope,
     ) -> SandboxRuntimeConfig {
-        if let Some(policy) = &self.isolated_shell {
+        self.rooted_sandbox(self.toggled_sandbox_runtime(), root, scope)
+    }
+
+    /// [`Self::sandbox_runtime_at`] for a [`Self::toggled_sandbox_runtime`] with which
+    /// the caller has already decided about the command.
+    #[must_use]
+    pub fn rooted_sandbox(
+        &self,
+        cfg: SandboxRuntimeConfig,
+        root: &Path,
+        scope: sandbox::root::SandboxRootScope,
+    ) -> SandboxRuntimeConfig {
+        let mut rooted = if self.isolated_shell.is_some() {
             // The generic Session root follows .git/commondir and grants its
             // main repository writes. A private workspace is model-writable;
             // its Git pointers must never expand host authority.
-            let mut cfg = policy.sandbox().clone();
-            sandbox::policy_convert::reconcile_deny_write_symlinks(&mut cfg);
-            return cfg;
-        }
-        let mut cfg = sandbox::root::rooted_at(&self.toggled_sandbox_runtime(), root, scope);
-        sandbox::policy_convert::reconcile_deny_write_symlinks(&mut cfg);
-        cfg
+            cfg
+        } else {
+            let mut rooted = sandbox::root::rooted_at(&cfg, root, scope);
+            for folder in [self.cwd(), self.session_cwd.project_root()] {
+                sandbox::root::deny_also_in(&mut rooted, &cfg, &folder);
+            }
+            rooted
+        };
+        sandbox::policy_convert::reconcile_deny_write_symlinks(&mut rooted);
+        rooted
     }
 
     /// Snapshot for the wrapping decision only. Reconcile filesystem paths
@@ -1071,6 +1087,31 @@ mod tests {
         assert_root(&below, &own, within(&below));
         assert_root("proj", &own, Session);
         assert_root("made", "made", Agent);
+    }
+
+    #[test]
+    fn a_worktree_does_not_lift_the_denials_of_the_project() {
+        use sandbox::root::SandboxRootScope::{Agent, Session};
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().canonicalize().unwrap();
+        let bus = Arc::new(AnalyticsBus::new());
+        let mut ctx = ctx_for_file_tools(make_dummy_fs(), bus, vec![project.clone()]);
+        ctx.sandbox_runtime.filesystem.deny_read = vec!["./.env".into()];
+        let assert_denied = |root: &PathBuf, scope, folders: &[&PathBuf]| {
+            let found = ctx.sandbox_runtime_at(root, scope).filesystem.deny_read;
+            let expected = folders
+                .iter()
+                .map(|it| it.join(".env").to_string_lossy().into());
+            assert_eq!(found, expected.collect::<Vec<String>>());
+        };
+        let worktrees = project.join(branding::DOT_DIR).join("worktrees");
+        let (own, entered) = (worktrees.join("agent"), worktrees.join("session"));
+        assert_denied(&project, Session, &[&project]);
+        assert_denied(&own, Agent, &[&own, &project]);
+        // Then the session enters a worktree too.
+        ctx.session_cwd.change_cwd(entered.clone());
+        assert_denied(&entered, Session, &[&entered, &project]);
+        assert_denied(&own, Agent, &[&own, &entered, &project]);
     }
 
     #[cfg(unix)]

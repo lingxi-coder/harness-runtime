@@ -85,6 +85,7 @@ llm-runtime = { path = "../llm-runtime", features = ["test-support"] }
 bytes.workspace = true
 jsonrpc = { path = "../jsonrpc" }
 tool-shell-mobile = { path = "../tools/shell-mobile" }
+tool-worktree = { path = "../tools/worktree" }
 # Reuse the existing tool-api test context for actual native Monitor dispatch fixtures.
 tool-api = { path = "../tool-api", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }

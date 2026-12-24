@@ -604,7 +604,7 @@ analyst 默认仍是一次严格 schema 的 side query，看不到工作区。�
 
 | 调用方 | 根目录 | 范围 |
 |---|---|---|
-| 子 agent 在自己的 worktree 里（`isolation: "worktree"`） | 该 worktree | `Agent`：只加根目录自己的设置/技能禁写；主仓库（含 `.git`）只读，沙箱内不能 `git commit` |
+| 子 agent 在自己的 worktree 里（`isolation: "worktree"`） | 该 worktree | `Agent`：只加根目录自己的设置/技能禁写；主仓库（含 `.git`）只读，沙箱内不能 `git commit`；会话对项目的禁止规则照样有效 |
 | 子 agent 带显式 `cwd`，该目录在会话工作区内 | 会话工作区 | `AgentIn(cwd)`：`cwd` 可能由模型选择，所以相对条目按会话工作区解析，会话的禁止规则照样有效；`.` 只放开该目录；该目录位于被禁止的位置时，规则与会话相同 |
 | 主循环、技能提示 shell、显式 `cwd` 在会话工作区之外的子 agent | 会话工作区（`SessionCwd`，跟随 EnterWorktree） | `Session`：若根目录是 linked worktree，按上游 `worktreeMainRepoPath` 放开主仓库，但禁写其 `.git/hooks` 与 `.git/config` |
 | 宿主 `Sandbox::prepare`（`platforms/posix`） | 命令的 `cwd` | `Agent` |
@@ -617,7 +617,9 @@ analyst 默认仍是一次严格 schema 的 side query，看不到工作区。�
   的禁写。根目录不是绝对路径时原样返回。
 - `BuiltinToolContext::agent_sandbox_root(cwd)`：按上表给出子 agent 的根目录和范围。
 - `BuiltinToolContext::sandbox_runtime_at(root, scope)`：带 `/sandbox` 开关与禁写符号链接校正的
-  定根配置。Bash、PowerShell、技能提示 shell 在包装前取用，并把同一个根目录作为
+  定根配置。权限规则（例如 `Read(./.env)`）带来的相对禁止项还会按会话当前目录和
+  项目目录各解析一次（`sandbox::root::deny_also_in`），所以命令换到 worktree 里也用不了项目里
+  被禁止的文件。Bash、PowerShell、技能提示 shell 在包装前取用，并把同一个根目录作为
   `SandboxRunner::wrap` 的 `cwd` 传入。**不再使用 shell 当前 `cd` 的目录**。
 - `sandbox-runtime`：新增 `normalize_path_for_sandbox_in(path, cwd)`；macOS 的 `ProfileParams` /
   `WrapParams` 增加 `cwd`，强制拒绝规则（`.git/hooks`、`.git/config`、危险 dotfile 及其 `**/` 形式）

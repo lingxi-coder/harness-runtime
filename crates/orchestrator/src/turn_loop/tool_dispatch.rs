@@ -817,7 +817,8 @@ pub(crate) fn rule_decision_otel_source(rule_source: Option<&str>, allow: bool) 
 /// A tool-owned ASK is part of the call's permission contract, rather than a
 /// replacement for the policy gate's result.  MCP tools expose their clamp via
 /// the `Tool` metadata and structured `PermissionDecisionReason`; workflow
-/// tools expose the nested Read check through `blocked_path`.  Keep the
+/// tools expose the nested Read check through `blocked_path`.  A `SafetyCheck`
+/// is no question that a rule for the tool may answer.  Keep the
 /// ordinary Bash sandbox ASK separate so its existing allow-rule/bypass
 /// carve-outs remain unchanged. This is Ask composition/transport state, not a
 /// blanket Mod `tool.check` hard hold; that hold uses Native's separate exact
@@ -837,6 +838,7 @@ pub(super) fn tool_permission_ask_is_protected(
         || matches!(
             reason,
             permission::PermissionDecisionReason::PermissionPromptTool { .. }
+                | permission::PermissionDecisionReason::SafetyCheck { .. }
         )
         || metadata.blocked_path.is_some()
 }
