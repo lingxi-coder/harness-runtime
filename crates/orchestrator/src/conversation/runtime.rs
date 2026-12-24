@@ -1036,13 +1036,8 @@ impl ConversationOrchestrator {
                 }
             }
         }
-        if matches!(stop_reason, "aborted_streaming" | "aborted_tools")
-            && !self.side_chat
-            && crate::scheduled_turn::current().is_none()
-            && self.cancel_reason_now()
-                == crate::prompt::mid_turn_input::CancelReason::UserInterrupt
-        {
-            self.set_user_goal_paused(true).await;
+        if matches!(stop_reason, "aborted_streaming" | "aborted_tools") {
+            self.pause_goal_for_user_cancellation().await;
         }
         self.note_turn_terminal_reason(stop_reason);
         self.output.emit_end_turn(stop_reason, cost).await;

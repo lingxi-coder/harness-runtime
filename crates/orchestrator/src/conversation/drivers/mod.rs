@@ -595,11 +595,24 @@ impl ConversationOrchestrator {
     /// Read the active turn's [`crate::prompt::mid_turn_input::CancelReason`] from
     /// the wired flag, defaulting to `UserInterrupt` when no flag is wired (so an
     /// un-wired turn always takes the user-interrupt branch — today's behavior).
-    pub(super) fn cancel_reason_now(&self) -> crate::prompt::mid_turn_input::CancelReason {
+    fn cancel_reason_now(&self) -> crate::prompt::mid_turn_input::CancelReason {
         self.cancel_reason.get().map_or(
             crate::prompt::mid_turn_input::CancelReason::UserInterrupt,
             |f| f.get(),
         )
+    }
+
+    /// Only an admitted turn can pause its session goal. A cancelled waiter
+    /// must leave the running turn alone, and an urgent command or shutdown
+    /// must not be replayed as a user pause.
+    pub(super) async fn pause_goal_for_user_cancellation(&self) {
+        if !self.side_chat
+            && crate::scheduled_turn::current().is_none()
+            && self.cancel_reason_now()
+                == crate::prompt::mid_turn_input::CancelReason::UserInterrupt
+        {
+            self.set_user_goal_paused(true).await;
+        }
     }
 
     /// Mid-turn drain step: pull any queued main-thread, non-slash input from the
@@ -4090,6 +4103,7 @@ impl ConversationOrchestrator {
         let mut state = TurnLoopState::new(self, turn_message_id, Some(cancel.clone()));
         loop {
             if cancel.is_cancelled() {
+                self.pause_goal_for_user_cancellation().await;
                 // claude-code `query.ts:1046-1050`: inject the non-tool-use
                 // interrupt message on a loop-top pre-cancel (ESC fired before
                 // we even called the model this iteration). NOW-ABORT
@@ -4138,6 +4152,7 @@ impl ConversationOrchestrator {
             )
             .await;
             if cancel.is_cancelled() {
+                self.pause_goal_for_user_cancellation().await;
                 // `execute_one_turn_with_recovery_tracked` includes both the
                 // model request and any tool dispatch it starts. The response
                 // consumer records a cancelled token observed after entering
@@ -4880,6 +4895,8 @@ impl ConversationOrchestrator {
             }
             Err(OrchestratorError::MaxTurnsReached { .. }) => Ok(TurnOutcome::MaxTurns),
             Err(OrchestratorError::VisionDelegationCancelled) if cancel.is_cancelled() => {
+                // Vision preparation exits before the streaming terminal event.
+                self.pause_goal_for_user_cancellation().await;
                 Ok(TurnOutcome::Cancelled)
             }
             Err(e) => {

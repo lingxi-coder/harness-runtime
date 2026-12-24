@@ -3161,7 +3161,11 @@ fn goal_state_from_message(message: &JsonlMessage) -> Option<Option<ActiveGoalSt
         .extra
         .subprojection("/compactMetadata/activeGoal")
         .ok()?;
-    serde_json::from_str::<Option<ActiveGoalState>>(&goal_state.to_json_string().ok()?)
+    // Compact metadata has a protocol-owned shape. Decoding it as engine
+    // state silently drops paused_by_user and ignores SDK field aliases.
+    let json = goal_state.to_json_string().ok()?;
+    serde_json::from_str::<Option<lingxi_core::types::CompactActiveGoalState>>(&json)
+        .map(|goal| goal.map(compaction::compact_active_goal_into_engine))
         .ok()
         .map(restored)
 }

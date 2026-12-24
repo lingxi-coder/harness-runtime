@@ -480,6 +480,13 @@ async fn a_cancelled_model_response_does_not_dispatch_stop_goal_analytics() {
             .any(|event| event.name == "tengu_goal_evaluated"),
         "a model-step cancellation must not emit analytics for an unrun Stop dispatch"
     );
+    let session = cancelable.session.lock().await;
+    let goal = session.active_goal.as_ref().unwrap();
+    assert_eq!(
+        goal.paused_reason,
+        Some(lingxi_core::session::GoalPause::User)
+    );
+    assert_eq!(goal.iterations, 0);
 }
 
 #[tokio::test]

@@ -1157,7 +1157,7 @@ async fn streaming_settlement_failure_keeps_the_answer_and_stops_the_next_call()
 
 /// A provider whose vision delegation never answers, so the cancel branch of
 /// `vision_model_call`'s `select!` is the one that resolves.
-struct BlockingVisionApi;
+struct BlockingVisionApi(Arc<Notify>);
 
 #[async_trait::async_trait]
 impl OrchestratorApiClient for BlockingVisionApi {
@@ -1202,19 +1202,23 @@ impl OrchestratorApiClient for BlockingVisionApi {
         &self,
         _packet: VisionPacket,
     ) -> Result<VisionDelegationResult, LlmError> {
+        self.0.notify_one();
         std::future::pending().await
     }
 }
 
 #[tokio::test]
 async fn a_cancelled_vision_delegation_surfaces_as_cancelled_not_an_error() {
+    use lingxi_core::host::OrchestratorHandle;
+
+    let started = Arc::new(Notify::new());
     let image = ImageSource::Url {
         url: "https://example.com/vision-cancel.png".into(),
     };
     let orchestrator = ConversationOrchestrator::into_shared(
         ConversationOrchestrator::new_with_streaming(
             OrchestratorConfig::default(),
-            Arc::new(BlockingVisionApi),
+            Arc::new(BlockingVisionApi(started.clone())),
             Arc::new(MockStreamingApiClient::empty()),
             Arc::new(ToolRegistry::new()),
             noop_hook_executor(),
@@ -1225,6 +1229,9 @@ async fn a_cancelled_vision_delegation_surfaces_as_cancelled_not_an_error() {
         )
         .with_vision_delegation(true),
     );
+    orchestrator
+        .set_active_goal(&"inspect this image".into())
+        .await;
 
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
@@ -1242,9 +1249,11 @@ async fn a_cancelled_vision_delegation_surfaces_as_cancelled_not_an_error() {
         }
     });
 
-    // Yield until the delegation is parked, then cancel. The turn must come back
-    // on its own — not be aborted — so the outcome can be read.
-    tokio::task::yield_now().await;
+    // Cancellation before admission would return the same outcome without
+    // ever entering delegation or pausing the goal.
+    tokio::time::timeout(WAIT_BOUND, started.notified())
+        .await
+        .expect("vision delegation must be in flight");
     cancel.cancel();
 
     let outcome = tokio::time::timeout(WAIT_BOUND, task)
@@ -1261,4 +1270,5 @@ async fn a_cancelled_vision_delegation_surfaces_as_cancelled_not_an_error() {
          surfaces a raw error to the caller; losing its `if cancel.is_cancelled()` guard makes \
          every vision failure look like a user interrupt."
     );
+    assert!(orchestrator.get_active_goal().await.unwrap().paused_by_user);
 }

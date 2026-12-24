@@ -505,6 +505,49 @@ fn resume_does_not_reenter_a_plan_segment_after_a_successful_exit() {
 }
 
 #[test]
+fn compact_boundary_alone_preserves_only_a_user_pause_on_cold_resume() {
+    use lingxi_core::session::GoalPause;
+    use lingxi_core::types::CompactBoundaryMetadata;
+
+    let sid = Uuid::new_v4();
+    for pause in [
+        Some(GoalPause::User),
+        Some(GoalPause::Model("ask".into())),
+        None,
+    ] {
+        let goal = ActiveGoalState {
+            paused_reason: pause.clone(),
+            condition: "ship it".into(),
+            set_at: std::time::SystemTime::UNIX_EPOCH,
+            last_reason: Some("needs testing".into()),
+            iterations: 2,
+            tokens_at_start: 33,
+            origin: GoalOrigin::ProposalApproved,
+        };
+        let metadata = CompactBoundaryMetadata {
+            active_goal: Some(compaction::compact_active_goal_from_engine(&goal)),
+            ..Default::default()
+        };
+        let boundary = serde_json::from_value(json!({
+            "type":"system", "subtype":"compact_boundary", "uuid":Uuid::new_v4(),
+            "sessionId":sid, "parentUuid":null, "message":{}, "compactMetadata": metadata,
+            "timestamp":"2026-07-19T00:00:00.000Z", "cwd":"/tmp", "version":"0.12.0",
+            "isSidechain":false
+        }))
+        .unwrap();
+        let restored = state_from_messages(sid, &[boundary]).active_goal.unwrap();
+        assert_eq!(
+            restored,
+            ActiveGoalState {
+                paused_reason: pause.filter(|p| *p == GoalPause::User),
+                origin: GoalOrigin::Restored,
+                ..goal
+            }
+        );
+    }
+}
+
+#[test]
 fn resume_recovers_active_goal_from_compact_metadata_and_later_updates() {
     let sid = Uuid::new_v4();
     let line = |value: serde_json::Value| serde_json::from_value(value).unwrap();
