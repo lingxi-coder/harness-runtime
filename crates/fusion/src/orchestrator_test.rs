@@ -1248,16 +1248,21 @@ impl FakeSpawner {
             peak: AtomicUsize::new(0),
         })
     }
-    // Both abort tests require allocated siblings. An equal sleep duration
+    // The abort tests require allocated siblings. An equal sleep duration
     // cannot guarantee their observers run before the failing panel returns.
+    fn with_allocated_siblings(map: HashMap<String, FakePanel>) -> Arc<Self> {
+        let panels = map.len();
+        let mut spawner = Self::new(map);
+        Arc::get_mut(&mut spawner).unwrap().allocation_barrier =
+            Some(tokio::sync::Barrier::new(panels));
+        spawner
+    }
     fn failing_with_allocated_siblings() -> Arc<Self> {
-        let mut spawner = Self::new(HashMap::from([
+        Self::with_allocated_siblings(HashMap::from([
             ("claude-sonnet-5".into(), FakePanel::Fail),
             ("gpt-5.6-terra".into(), FakePanel::Hang),
             ("deepseek-v4-pro".into(), FakePanel::Hang),
-        ]));
-        Arc::get_mut(&mut spawner).unwrap().allocation_barrier = Some(tokio::sync::Barrier::new(3));
-        spawner
+        ]))
     }
 
     fn live(&self) -> usize {
@@ -1330,9 +1335,9 @@ impl FakeSpawner {
             Some(FakePanel::SpawnErr) | Some(FakePanel::SlowSpawnErr)
         ) {
             Self::emit_allocated(&observer, &request).await;
-            if let Some(barrier) = &self.allocation_barrier {
-                barrier.wait().await;
-            }
+        }
+        if let Some(barrier) = &self.allocation_barrier {
+            barrier.wait().await;
         }
         match script {
             Some(FakePanel::SlowSpawnErr) => {
@@ -6313,25 +6318,17 @@ async fn provider_requests_reflects_assistant_message_count_not_a_hardcoded_one(
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pool_full_spawn_error_aborts_the_still_running_sibling() {
-    // PoolFull's error detail uses the shared output guard before the panel
-    // completion reaches the abort bar. Initialize its regex table before
-    // timing cancellation so cold sanitizer startup is not charged to it.
-    let warmup = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(
-        &serde_json::to_string(&report("WARMUP")).unwrap(),
-    )
-    .unwrap();
-    crate::panel::parse_and_sanitize(&warmup).expect("initialize the panel output guard");
     let mut config = test_config();
     config.min_successful_panels = 2;
     config.panel_total_timeout_ms = 5_000;
-    let map = HashMap::from([
+    let spawner = FakeSpawner::with_allocated_siblings(HashMap::from([
         ("claude-sonnet-5".into(), FakePanel::SpawnErr),
         ("gpt-5.6-terra".into(), FakePanel::Hang),
-    ]);
-    let spawner = FakeSpawner::new(map);
-    let wall_started = std::time::Instant::now();
+    ]));
+    // Measure the same clock as the panel deadline, excluding host scheduling delays.
+    let started = tokio::time::Instant::now();
     let panels = crate::panel::run_panels(
         spawner.clone(),
         &inherit(),
@@ -6361,10 +6358,10 @@ async fn a_pool_full_spawn_error_aborts_the_still_running_sibling() {
     // after the PoolFull failure and cancelled the sibling early rather than
     // waiting for the per-panel total-timeout wrapper to fire on its own.
     assert!(
-        wall_started.elapsed() < std::time::Duration::from_millis(1_000),
+        started.elapsed() < std::time::Duration::from_millis(1_000),
         "run_panels took {:?}, which means the sibling ran to its full \
          5s panel_total_timeout_ms instead of being aborted early",
-        wall_started.elapsed()
+        started.elapsed()
     );
     for _ in 0..200 {
         if spawner.live() == 0 {

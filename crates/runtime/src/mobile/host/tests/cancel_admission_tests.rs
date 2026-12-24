@@ -33,6 +33,22 @@ fn assert_no_admission(result: Result<(), ClientError>) {
     assert!(matches!(result, Err(ClientError::Rejected { message }) if message == NO_ADMISSION));
 }
 
+/// A task of its own delivers the terminal event after the checkpoint is
+/// written, so the event can arrive after the command has returned.
+async fn cancelled_state_delivered(listener: &FakeListener, id: u64) {
+    tokio::time::timeout(WAIT, async {
+        while !listener.received.lock().await.iter().any(|event| {
+            matches!(event,
+            Ev::TurnRecoveryState { snapshot } if snapshot.turn_id == id
+                && snapshot.state == TurnRecoveryStateDto::Cancelled)
+        }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cancelled terminal state reaches the listener");
+}
+
 #[test]
 fn cancel_admission_late_worker_normal_bash_and_queued() {
     for (id, mode, busy) in [
@@ -125,6 +141,7 @@ fn cancel_admission_reserved_prompt_has_real_cancelled_terminal() {
             checkpoint.prompt.string_at(""),
             Some("echo cancellation-fixture")
         );
+        cancelled_state_delivered(&listener, id).await;
         assert!(listener
             .received
             .lock()
@@ -256,6 +273,7 @@ fn cancel_admission_claimed_bash_never_starts_after_cancellation() {
         assert!(!sentinel.exists(), "cancelled Bash must not execute");
         let checkpoint = handle.durable_turns.load(&session, id).unwrap();
         assert_eq!(checkpoint.state, Some(TurnRecoveryStateDto::Cancelled));
+        cancelled_state_delivered(&listener, id).await;
         let events = listener.received.lock().await;
         let terminal = events
             .iter()
@@ -299,19 +317,7 @@ fn cancel_admission_bash_already_queued_gets_terminal_not_no_admission() {
             .unwrap();
         let checkpoint = handle.durable_turns.load(&session, id).unwrap();
         assert_eq!(checkpoint.state, Some(TurnRecoveryStateDto::Cancelled));
-        // The durable checkpoint is written before the listener's copy of the
-        // terminal event is delivered; wait for delivery instead of racing it.
-        tokio::time::timeout(WAIT, async {
-            while !listener.received.lock().await.iter().any(|event| {
-                matches!(event,
-            Ev::TurnRecoveryState { snapshot } if snapshot.turn_id == id
-                && snapshot.state == TurnRecoveryStateDto::Cancelled)
-            }) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the cancelled terminal state reaches the listener");
+        cancelled_state_delivered(&listener, id).await;
         assert!(!listener.received.lock().await.iter().any(|event|
             matches!(event, Ev::TurnStarted { turn_id: Some(started), .. } if *started == id)));
     });
@@ -548,14 +554,7 @@ fn cancel_admission_normal_slash_late_and_reserved() {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(listener
-            .received
-            .lock()
-            .await
-            .iter()
-            .any(|event| matches!(event,
-            Ev::TurnRecoveryState { snapshot } if snapshot.turn_id == reserved_id
-                && snapshot.state == TurnRecoveryStateDto::Cancelled)));
+        cancelled_state_delivered(&listener, reserved_id).await;
     });
 }
 
@@ -601,6 +600,7 @@ fn cancel_admission_initial_slash_admit_and_claim_settle_before_dispatch() {
                 handle.durable_turns.load(&session, id).unwrap().state,
                 Some(TurnRecoveryStateDto::Cancelled)
             );
+            cancelled_state_delivered(&listener, id).await;
             let events = listener.received.lock().await;
             assert!(events.iter().any(|event| matches!(event,
                 Ev::TurnRecoveryState { snapshot } if snapshot.session_id == session
@@ -673,10 +673,8 @@ fn cancel_admission_skill_slash_cancel_before_running_publication_skips_model() 
             handle.durable_turns.load(&session, id).unwrap().state,
             Some(TurnRecoveryStateDto::Cancelled)
         );
+        cancelled_state_delivered(&listener, id).await;
         let events = listener.received.lock().await;
-        assert!(events.iter().any(|event| matches!(event,
-            Ev::TurnRecoveryState { snapshot } if snapshot.turn_id == id
-                && snapshot.state == TurnRecoveryStateDto::Cancelled)));
         assert!(!events.iter().any(|event| matches!(event,
             Ev::TurnStarted { turn_id: Some(started), .. } if *started == id)));
     });
@@ -1013,14 +1011,7 @@ fn cancel_admission_explicit_stop_wins_over_quiescing_pause() {
             handle.durable_turns.load(&session, id).unwrap().state,
             Some(TurnRecoveryStateDto::Cancelled)
         );
-        assert!(listener
-            .received
-            .lock()
-            .await
-            .iter()
-            .any(|event| matches!(event,
-            Ev::TurnRecoveryState { snapshot } if snapshot.turn_id == id
-                && snapshot.state == TurnRecoveryStateDto::Cancelled)));
+        cancelled_state_delivered(&listener, id).await;
     });
 }
 
