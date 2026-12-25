@@ -83,6 +83,32 @@ impl ApiService {
         Ok(allows_account_switch(request))
     }
 
+    /// Wait until a rate-limited account is selectable again. Returns `false`,
+    /// without waiting, when the call must surface the error instead.
+    pub(super) async fn wait_for_rate_limited_account(
+        &self,
+        request: &LlmRequest,
+        coordinator: &mut crate::accounts::AttemptCoordinator,
+        scope: &ModelCallRetryScope,
+        error: &LlmError,
+        state: &mut crate::model::retry::RetryState,
+        ctl: &crate::model::retry::RetryControl,
+    ) -> bool {
+        // Side queries are short and have their own fallback.
+        if request.execution.side_query_max_retries.is_some() {
+            return false;
+        }
+        scope.record_account_cooldown(coordinator.last_failed_cooldown());
+        let Some(retry) = scope.take_rate_limit_retry(error) else {
+            return false;
+        };
+        coordinator.readmit_last_failed();
+        state.attempt = state.attempt.saturating_add(1);
+        self.report_and_sleep_retry(error, retry.delay, state, ctl)
+            .await;
+        true
+    }
+
     pub fn set_account_routing_reporter(
         &self,
         reporter: Arc<dyn crate::accounts::AccountRoutingReporter>,

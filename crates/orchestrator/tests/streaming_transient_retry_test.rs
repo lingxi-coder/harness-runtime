@@ -186,3 +186,104 @@ async fn thinking_only_non_transient_error_does_not_stream_retry() {
         calls.len()
     );
 }
+
+fn rate_limited(retry_after: Option<u64>) -> LlmError {
+    LlmError::ProviderErrorText {
+        source: Box::new(LlmError::RateLimited {
+            retry_after: retry_after.map(std::time::Duration::from_secs),
+            scope: None,
+        }),
+        text: "500 Rate limit reached for gpt-test on tokens per min (TPM)".into(),
+        native_anthropic_facts: None,
+    }
+}
+
+fn limited_after_thinking(retry_after: Option<u64>) -> Vec<Result<HistoryEvent, LlmError>> {
+    vec![
+        Ok(message_start("m1", "gpt-test")),
+        Ok(content_block_start_thinking(0)),
+        Ok(thinking_delta(0, "pondering")),
+        Err(rate_limited(retry_after)),
+    ]
+}
+
+/// A rate limit reported inside the stream waits for the provider's hint, then
+/// continues the same turn.
+#[tokio::test(start_paused = true)]
+async fn in_stream_rate_limit_waits_and_continues_the_turn() {
+    let api = Arc::new(MockStreamingApiClient::with_fallible_turns(vec![
+        limited_after_thinking(Some(9)),
+        vec![Ok(message_start("m1", "gpt-test")), Err(rate_limited(None))],
+        end_turn(0),
+    ]));
+    let output = Arc::new(MockOutputStream::new());
+    let started = tokio::time::Instant::now();
+    let outcome = orch(api.clone(), output.clone())
+        .run_turn_streaming("hi")
+        .await
+        .expect("the turn survives a burst limit");
+    assert!(matches!(outcome, ConversationOutcome::EndTurn { .. }));
+    assert!(started.elapsed().as_secs() >= 9);
+    assert_eq!(api.captured_calls().await.len(), 3);
+    assert!(output
+        .text_events()
+        .await
+        .iter()
+        .any(|text| text.contains("recovered answer")));
+}
+
+/// Waiting is bounded, and the final error carries the provider's explanation.
+#[tokio::test(start_paused = true)]
+async fn persistent_in_stream_rate_limit_ends_with_the_provider_message() {
+    let api = Arc::new(MockStreamingApiClient::with_fallible_turns(
+        (0..8).map(|_| limited_after_thinking(None)).collect(),
+    ));
+    let error = orch(api.clone(), Arc::new(MockOutputStream::new()))
+        .run_turn_streaming("hi")
+        .await
+        .expect_err("the limit never clears");
+    assert_eq!(
+        api.captured_calls().await.len(),
+        6,
+        "one try and five waits"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Rate limited: Rate limit reached for gpt-test on tokens per min (TPM)"
+    );
+}
+
+/// Neither a started tool nor a spent usage allowance is retried.
+#[tokio::test(start_paused = true)]
+async fn started_tool_and_spent_allowance_are_not_retried() {
+    let tool = vec![
+        Ok(message_start("m1", "gpt-test")),
+        Ok(content_block_start_tool_use(
+            0,
+            ToolUseId::from("tu_1"),
+            "Bash",
+        )),
+        Err(rate_limited(Some(1))),
+    ];
+    let allowance = vec![
+        Ok(message_start("m1", "gpt-test")),
+        Err(LlmError::ProviderErrorText {
+            source: Box::new(LlmError::RateLimited {
+                retry_after: None,
+                scope: None,
+            }),
+            text: "The usage limit has been reached".into(),
+            native_anthropic_facts: None,
+        }),
+    ];
+    for failing in [tool, allowance] {
+        let api = Arc::new(MockStreamingApiClient::with_fallible_turns(vec![
+            failing,
+            end_turn(0),
+        ]));
+        let _ = orch(api.clone(), Arc::new(MockOutputStream::new()))
+            .run_turn_streaming("hi")
+            .await;
+        assert_eq!(api.captured_calls().await.len(), 1);
+    }
+}

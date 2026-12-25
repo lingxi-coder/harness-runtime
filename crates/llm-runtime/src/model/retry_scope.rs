@@ -20,6 +20,10 @@ struct State {
     private_output: bool,
     account_replay_error: Option<crate::LlmError>,
     account_failed: std::collections::HashSet<String>,
+    last_account_failed: Option<String>,
+    account_cooldown: Option<std::time::Duration>,
+    rate_limit_retries: u32,
+    rate_limit_terminal: bool,
     account_renewed: std::collections::HashSet<String>,
     account_budget: Option<crate::ApiAttemptsLeft>,
     account_deadline: Option<tokio::time::Instant>,
@@ -48,6 +52,27 @@ struct State {
 /// next tool/model turn or an independent side query.
 #[derive(Clone, Debug, Default)]
 pub struct ModelCallRetryScope(Arc<Mutex<State>>);
+
+/// Codex's `stream_max_retries`: how often one model call waits out a rate limit.
+pub const RATE_LIMIT_MAX_RETRIES: u32 = 5;
+
+/// The longest single rate-limit wait. A limit that clears later than this is
+/// not burst throttling, so the turn ends and shows the provider's message.
+pub const RATE_LIMIT_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Slack past the named reset, so the retry does not land on the boundary.
+const RATE_LIMIT_WAIT_MARGIN: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// One granted wait for a rate limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitRetry {
+    /// How long to wait before sending the request again.
+    pub delay: std::time::Duration,
+    /// 1-based ordinal of this wait.
+    pub attempt: u32,
+    /// The most waits this call may take.
+    pub max_retries: u32,
+}
 
 fn http_model_fallback_reason(
     status: u16,
@@ -153,12 +178,87 @@ impl ModelCallRetryScope {
     }
     pub(crate) fn mark_account_failed(&self, key: Option<String>) {
         if let Some(key) = key {
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .account_failed
-                .insert(key);
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.account_failed.insert(key.clone());
+            state.last_account_failed = Some(key);
         }
+    }
+
+    /// How long the account that just failed stays out of selection.
+    pub(crate) fn record_account_cooldown(&self, cooldown: Option<std::time::Duration>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .account_cooldown = cooldown;
+    }
+
+    /// Whether this route's rate limits are known not to clear by waiting.
+    pub(crate) fn set_rate_limit_terminal(&self, terminal: bool) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rate_limit_terminal = terminal;
+    }
+
+    /// Grant one wait for a rate limit, or `None` when the call must end.
+    ///
+    /// The wait covers the provider's hint and the pool cooldown recorded for
+    /// the failed account, and the grant re-admits that account. Without both,
+    /// a reopened call finds its only account excluded and fails at once. A
+    /// rate limit is an explicit rejection, so replaying it is safe as long as
+    /// the caller has not surfaced text or started a tool.
+    pub fn take_rate_limit_retry(&self, error: &crate::LlmError) -> Option<RateLimitRetry> {
+        let crate::LlmError::RateLimited { retry_after, .. } = error.classification_source() else {
+            return None;
+        };
+        // A spent subscription allowance is also a 429, but resets in hours.
+        let usage_limit = error
+            .provider_message()
+            .is_some_and(|text| text.to_ascii_lowercase().contains("usage limit"));
+        if usage_limit || !error.allows_automatic_replay() {
+            return None;
+        }
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let max = state
+            .max_retries
+            .unwrap_or_else(super::retry::max_retries_from_env);
+        if state.rate_limit_terminal
+            || state.route_replay_forbidden
+            || state.retries >= max
+            || state.rate_limit_retries >= RATE_LIMIT_MAX_RETRIES
+        {
+            return None;
+        }
+        let floor = retry_after
+            .unwrap_or_default()
+            .max(state.account_cooldown.unwrap_or_default());
+        if floor > RATE_LIMIT_MAX_WAIT {
+            return None;
+        }
+        let backoff = super::retry::jittered_delay(super::retry::scaled_base_delay_ms(
+            state.rate_limit_retries,
+            None,
+        ));
+        let delay = backoff.max(floor + RATE_LIMIT_WAIT_MARGIN);
+        if state
+            .account_deadline
+            .is_some_and(|deadline| tokio::time::Instant::now() + delay >= deadline)
+        {
+            return None;
+        }
+        state.retries += 1;
+        state.rate_limit_retries += 1;
+        state.account_cooldown = None;
+        state.account_replay_error = None;
+        state.account_output_committed = false;
+        if let Some(key) = state.last_account_failed.take() {
+            state.account_failed.remove(&key);
+        }
+        Some(RateLimitRetry {
+            delay,
+            attempt: state.rate_limit_retries,
+            max_retries: RATE_LIMIT_MAX_RETRIES.min(max),
+        })
     }
     pub(crate) fn account_api_budget(&self) -> crate::ApiAttemptsLeft {
         self.0

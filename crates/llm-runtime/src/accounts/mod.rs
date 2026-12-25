@@ -873,6 +873,18 @@ impl AttemptCoordinator {
                 identity_generation: a.identity_generation,
             })
     }
+    /// How long the account that just failed stays in cooldown.
+    pub(crate) fn last_failed_cooldown(&self) -> Option<std::time::Duration> {
+        self.unavailable.last()?.recovery_at_ms.map(|until| {
+            std::time::Duration::from_millis(until.saturating_sub(self.pool.clock.now_ms()))
+        })
+    }
+    /// Let the account that just failed be selected again by this coordinator.
+    pub(crate) fn readmit_last_failed(&mut self) {
+        if let Some(failed) = self.unavailable.pop() {
+            self.visited.remove(&failed.account_id);
+        }
+    }
     pub fn last_failed_account_key(&self) -> Option<String> {
         self.last_failed.clone()
     }

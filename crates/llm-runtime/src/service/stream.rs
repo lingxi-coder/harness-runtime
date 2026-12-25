@@ -16,7 +16,8 @@ use crate::service::request::{
 use crate::service::request_telemetry::RequestTelemetry;
 use crate::service::retry::{
     allows_account_switch, allows_continuation_recovery, allows_route_replay,
-    bind_rate_limit_retry_policy, guard_max_tokens_adjustment, reasoning_budget,
+    bind_rate_limit_retry_policy, guard_max_tokens_adjustment, is_free_tier_model,
+    reasoning_budget,
 };
 use crate::service::usage::{frozen_stream_quote, prepared_output_budget_observation};
 use crate::service::{ApiService, ACCOUNT_CALL_CLIENT};
@@ -560,6 +561,12 @@ impl ApiService {
                 }
             };
             bind_rate_limit_retry_policy(&mut state, sub, &prepared);
+            // A ChatGPT plan may still wait out a burst reported inside the
+            // stream, as Codex does; only its connect-phase 429 is terminal.
+            retry_scope.set_rate_limit_terminal(
+                is_free_tier_model(&prepared.route.resolved_route.request_model)
+                    || (state.is_subscriber && !state.is_enterprise),
+            );
             connections.capture(
                 &prepared.route.resolved_route,
                 account_coordinator.is_none(),
@@ -1236,6 +1243,24 @@ impl ApiService {
                                 if allows_account_switch(&req) {
                                     continue;
                                 }
+                                // History bound to this account cannot move to
+                                // another one, so wait for this one to recover.
+                                if allow_replay
+                                    && !declined
+                                    && !state.rate_limit_terminal
+                                    && self
+                                        .wait_for_rate_limited_account(
+                                            &req,
+                                            coordinator,
+                                            &retry_scope,
+                                            &effective_err,
+                                            &mut state,
+                                            &ctl,
+                                        )
+                                        .await
+                                {
+                                    continue;
+                                }
                                 return Err(effective_err
                                     .with_response_diagnostics(response_id, rate_limit_message));
                             }
@@ -1561,6 +1586,20 @@ impl ApiService {
                                         .mark_account_failed(coordinator.last_failed_account_key());
                                     attempt.finish().await?;
                                     if allows_account_switch(&req) {
+                                        continue;
+                                    }
+                                    if allow_replay
+                                        && self
+                                            .wait_for_rate_limited_account(
+                                                &req,
+                                                coordinator,
+                                                &retry_scope,
+                                                first_err,
+                                                &mut state,
+                                                &ctl,
+                                            )
+                                            .await
+                                    {
                                         continue;
                                     }
                                     return Err(first_err.clone().with_response_diagnostics(

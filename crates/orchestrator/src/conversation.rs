@@ -807,6 +807,22 @@ fn enrich_rate_limited_error(
     }
 }
 
+/// The provider's own explanation of a rate limit, without the status prefix
+/// the decoders add. `Display` would only say "rate limited".
+fn provider_rate_limit_message(error: &LlmError) -> Option<String> {
+    error.provider_message().filter(|text| !text.is_empty())?;
+    let text = llm_runtime::error_display_text(error);
+    let detail = match text.split_once(' ') {
+        Some((status, detail))
+            if status.len() == 3 && status.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            detail
+        }
+        _ => text.as_str(),
+    };
+    Some(format!("Rate limited: {detail}"))
+}
+
 /// Streaming-API surface used by the orchestrator's streaming turn loop.
 ///
 /// Mirrors [`OrchestratorApiClient`] but returns a typed

@@ -289,6 +289,37 @@ impl LlmError {
     }
 }
 
+/// The wait a rate-limit message names, such as `Please try again in 1m2.5s`.
+/// OpenAI often reports it only in this text.
+fn retry_hint(message: &str) -> Option<std::time::Duration> {
+    let (_, mut rest) = message.split_once("try again in ")?;
+    let mut total = 0.0;
+    let mut found = false;
+    while let Some(end) = rest.find(|c: char| !c.is_ascii_digit() && c != '.') {
+        let Ok(value) = rest[..end].parse::<f64>() else {
+            break;
+        };
+        let unit = &rest[end..];
+        let (scale, len) = if unit.starts_with("ms") {
+            (0.001, 2)
+        } else if unit.starts_with('h') {
+            (3600.0, 1)
+        } else if unit.starts_with('m') {
+            (60.0, 1)
+        } else if unit.starts_with('s') {
+            (1.0, 1)
+        } else {
+            break;
+        };
+        total += value * scale;
+        found = true;
+        rest = &unit[len..];
+    }
+    found
+        .then(|| std::time::Duration::try_from_secs_f64(total).ok())
+        .flatten()
+}
+
 /// Translate SDK failures into the host execution error contract.
 pub(crate) fn error(error: wire::LlmError) -> LlmError {
     use wire::LlmError as E;
@@ -342,6 +373,24 @@ pub(crate) fn error(error: wire::LlmError) -> LlmError {
                 };
             }
             let body = *body;
+            if classification == K::RateLimited {
+                let text = body
+                    .pointer("/error/message")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|text| !text.is_empty());
+                let limited = LlmError::RateLimited {
+                    retry_after: retry_after.or_else(|| retry_hint(text?)),
+                    scope: None,
+                };
+                return match text {
+                    Some(text) => LlmError::ProviderErrorText {
+                        source: Box::new(limited),
+                        text: text.into(),
+                        native_anthropic_facts: None,
+                    },
+                    None => limited,
+                };
+            }
             let message = format!(
                 "{status} {}",
                 json!({"error":body.get("error").cloned().unwrap_or_else(|| json!({"message":body.to_string()})),
@@ -379,8 +428,11 @@ pub(crate) fn error(error: wire::LlmError) -> LlmError {
         E::Authentication { message } => LlmError::Authentication { message },
         E::PermissionDenied { message } => LlmError::PermissionDenied { message },
         E::InvalidRequest { message } => LlmError::InvalidRequest { message },
-        E::RateLimited { retry_after, .. } => LlmError::RateLimited {
+        E::RateLimited {
             retry_after,
+            message,
+        } => LlmError::RateLimited {
+            retry_after: retry_after.or_else(|| retry_hint(&message)),
             scope: None,
         },
         E::QuotaExceeded { .. } => LlmError::QuotaExceeded,
@@ -643,6 +695,31 @@ mod upgrade_tests {
             }))
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn rate_limit_keeps_the_provider_text_and_the_wait_it_names() {
+        for (text, millis) in [
+            ("Limit reached. Please try again in 28ms. More", Some(28)),
+            ("Please try again in 1.5s.", Some(1_500)),
+            ("Please try again in 1m2s.", Some(62_000)),
+            ("Please try again in 1h0m0s.", Some(3_600_000)),
+            ("Please try again in a while.", None),
+            ("Slow down.", None),
+        ] {
+            let error = super::error(wire::LlmError::ProviderResponse {
+                status: 200,
+                request_id: None,
+                body: Box::new(json!({"error":{"code":"rate_limit_exceeded","message":text}})),
+                classification: wire::LlmErrorKind::RateLimited,
+                retry_after: None,
+            });
+            assert_eq!(error.provider_message(), Some(text));
+            let LlmError::RateLimited { retry_after, .. } = error.classification_source() else {
+                panic!("{error:?}");
+            };
+            assert_eq!(retry_after.map(|wait| wait.as_millis()), millis, "{text}");
+        }
     }
 
     #[test]

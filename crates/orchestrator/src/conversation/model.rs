@@ -3277,9 +3277,10 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
 
     pub(super) fn enrich_api_error(&self, err: OrchestratorError) -> OrchestratorError {
         let message = match &err {
-            OrchestratorError::ApiCall(error) | OrchestratorError::Streaming(error) => {
-                self.api.rate_limit_error_message(error)
-            }
+            OrchestratorError::ApiCall(error) | OrchestratorError::Streaming(error) => self
+                .api
+                .rate_limit_error_message(error)
+                .or_else(|| provider_rate_limit_message(error)),
             _ => None,
         };
         enrich_rate_limited_error(err, message)

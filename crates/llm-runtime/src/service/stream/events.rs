@@ -575,6 +575,9 @@ pub(super) async fn next(
                         if recorded {
                             state
                                 .account_retry_scope
+                                .record_account_cooldown(coordinator.last_failed_cooldown());
+                            state
+                                .account_retry_scope
                                 .mark_account_failed(coordinator.last_failed_account_key());
                         } else {
                             coordinator.release().await;

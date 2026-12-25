@@ -2070,3 +2070,178 @@ async fn late_stream_error_records_health_and_never_replays_after_output() {
         "late structured failure must cool A down"
     );
 }
+
+/// Pool time that follows tokio's paused clock, so waiting ends a cooldown.
+#[derive(Debug)]
+struct TokioClock(tokio::time::Instant);
+impl llm_runtime::accounts::AccountClock for TokioClock {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_millis()).unwrap()
+    }
+}
+
+/// Rate-limits the first `limited` streams, at connect or inside the stream.
+struct RateLimitedStreams {
+    urls: Mutex<Vec<String>>,
+    limited: usize,
+    at_connect: bool,
+    retry_after: Option<u64>,
+}
+impl llm_runtime::test_support::FixtureTransport for RateLimitedStreams {
+    fn execute<'a>(
+        &'a self,
+        _: &'a ProviderRequest,
+    ) -> BoxFuture<'a, Result<ProviderResponse, LlmError>> {
+        unreachable!("these cases only stream")
+    }
+    fn open_stream<'a>(
+        &'a self,
+        request: &'a ProviderRequest,
+    ) -> BoxFuture<'a, Result<StreamingResponse, LlmError>> {
+        let limited = {
+            let mut urls = self.urls.lock().unwrap();
+            urls.push(request.url.clone());
+            urls.len() <= self.limited
+        };
+        Box::pin(async move {
+            let start = serde_json::json!({"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","model":"shared-model","content":[],"usage":{"input_tokens":1,"output_tokens":0}}});
+            let thinking = serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}});
+            let error = serde_json::json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}});
+            let mut headers = BTreeMap::new();
+            if let Some(seconds) = self.retry_after.filter(|_| limited) {
+                headers.insert("retry-after".to_string(), seconds.to_string());
+            }
+            let frames = match (limited, self.at_connect) {
+                (true, true) => vec![error],
+                (true, false) => vec![
+                    start,
+                    thinking,
+                    serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}),
+                    error,
+                ],
+                (false, _) => vec![
+                    start,
+                    serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"recovered"}}),
+                    serde_json::json!({"type":"content_block_stop","index":0}),
+                    serde_json::json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+                    serde_json::json!({"type":"message_stop"}),
+                ],
+            };
+            Ok(StreamingResponse {
+                status: if limited && self.at_connect { 429 } else { 200 },
+                headers,
+                frames: Box::new(TailFrames(frames.into())),
+            })
+        })
+    }
+}
+llm_runtime::impl_fixture_transport!(RateLimitedStreams);
+
+fn rate_limited_streams(
+    limited: usize,
+    at_connect: bool,
+    retry_after: Option<u64>,
+) -> (Arc<RateLimitedStreams>, ApiService) {
+    let transport = Arc::new(RateLimitedStreams {
+        urls: Mutex::default(),
+        limited,
+        at_connect,
+        retry_after,
+    });
+    let service = ApiService::new(
+        Arc::new(rate_limit_runtime()),
+        transport.clone(),
+        SubscriberState::default(),
+        UserAgentEnv::default(),
+        "test",
+        None,
+        None,
+    );
+    (transport, service)
+}
+fn rate_limit_runtime() -> ModelRuntime {
+    let (runtime, pool) = account_runtime(Arc::default(), None);
+    let pool = llm_runtime::accounts::AccountPool::new(
+        pool.snapshot().accounts,
+        Arc::new(llm_runtime::accounts::MemoryAccountPoolStore::default()),
+    )
+    .with_clock(Arc::new(TokioClock(tokio::time::Instant::now())));
+    runtime.with_account_pool(Arc::new(pool))
+}
+/// Signed reasoning binds this history to the account that produced it.
+fn account_bound_request() -> llm_runtime::LlmRequest {
+    use lingxi_llm_client::protocol as wire;
+    let mut request = llm_runtime::LlmRequest::new("shared-model").with_user_text("hi");
+    let mut assistant = request.input.messages[0].clone();
+    assistant.role = wire::MessageRole::Assistant;
+    assistant.content = vec![wire::ContentBlock::Thinking {
+        text: "plan".into(),
+        signature: Some("sig".into()),
+    }];
+    request.input.messages.push(assistant);
+    request = request.with_user_text("continue");
+    request.input.max_tokens = Some(4096);
+    request
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connect_rate_limit_waits_for_the_account_its_history_is_bound_to() {
+    for (retry_after, at_least) in [(Some(7), 7), (None, 30)] {
+        let (transport, service) = rate_limited_streams(1, true, retry_after);
+        let started = tokio::time::Instant::now();
+        service
+            .stream_request(account_bound_request())
+            .await
+            .map(drop)
+            .expect("the same account recovers within the wait");
+        let waited = started.elapsed().as_secs();
+        assert!((at_least..at_least + 5).contains(&waited), "{waited}");
+        let urls = transport.urls.lock().unwrap();
+        assert_eq!(urls.len(), 2);
+        assert!(urls.iter().all(|url| url.starts_with(INTL)), "{urls:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rate_limit_that_outlasts_the_longest_wait_ends_at_once() {
+    let (transport, service) = rate_limited_streams(1, true, Some(3_600));
+    let started = tokio::time::Instant::now();
+    let error = service
+        .stream_request(account_bound_request())
+        .await
+        .err()
+        .expect("an hour is not a burst");
+    assert!(matches!(
+        error.classification_source(),
+        LlmError::RateLimited { .. }
+    ));
+    assert_eq!(started.elapsed().as_secs(), 0);
+    assert_eq!(transport.urls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_in_stream_rate_limit_can_reopen_on_the_same_account_after_the_wait() {
+    use futures::StreamExt;
+    let (transport, service) = rate_limited_streams(1, false, None);
+    let scope = llm_runtime::model::retry_scope::ModelCallRetryScope::default();
+    let open = || scope.run(service.stream_request(account_bound_request()));
+    let events: Vec<_> = open().await.unwrap().collect().await;
+    let error = events
+        .into_iter()
+        .find_map(Result::err)
+        .expect("limited inside the stream");
+    // Thinking frames were delivered, so an unapproved reopen stays refused.
+    assert!(open().await.is_err());
+    assert_eq!(transport.urls.lock().unwrap().len(), 1);
+
+    let retry = scope.take_rate_limit_retry(&error).expect("one wait");
+    assert_eq!((retry.attempt, retry.max_retries), (1, 5));
+    assert!(retry.delay.as_secs() >= 30, "{retry:?} covers the cooldown");
+    tokio::time::sleep(retry.delay).await;
+    let events: Vec<_> = open().await.unwrap().collect().await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    let urls = transport.urls.lock().unwrap();
+    assert_eq!(urls.len(), 2);
+    assert!(urls.iter().all(|url| url.starts_with(INTL)), "{urls:?}");
+}

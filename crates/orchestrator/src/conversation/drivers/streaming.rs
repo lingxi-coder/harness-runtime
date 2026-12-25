@@ -2754,6 +2754,7 @@ impl StreamingTurnDriver<'_> {
                 let mut stream_retry;
                 let mut stream_failed_long;
                 let mut websocket_lost;
+                let mut rate_limit_retry;
                 let pump_outcome: Result<
                     (
                         crate::streaming_loop::PumpedTurn,
@@ -2892,11 +2893,29 @@ impl StreamingTurnDriver<'_> {
                                 && !failure.real_content_started
                                 && failure.partial.stop_reason.is_none()
                     );
+                    // A rate limit reported inside the stream is a rejection:
+                    // wait it out unless text or a tool has already started.
+                    rate_limit_retry = match &observed_pump {
+                        Err(failure)
+                            if stream_decision.is_none()
+                                && !failure.real_content_started
+                                && failure.partial.stop_reason.is_none() =>
+                        {
+                            match &failure.error {
+                                OrchestratorError::Streaming(error) => retry_scope
+                                    .take_rate_limit_retry(error)
+                                    .map(|retry| (retry, llm_runtime::error_display_text(error))),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
                     match observed_pump {
                         Ok(p) => break Ok(p),
                         Err(mut f)
                             if stream_decision
                                 == Some(llm_runtime::model::stream_recovery::Decision::Retry)
+                                || rate_limit_retry.is_some()
                                 || (stream_decision.is_none()
                                     && crate::streaming_loop::is_transient_mid_stream(
                                         &f.error,
@@ -2929,6 +2948,9 @@ impl StreamingTurnDriver<'_> {
                             mid_stream_retries += 1;
                             // Exponential backoff + jitter (binary `sle`).
                             let delay = match stream_retry {
+                                _ if rate_limit_retry.is_some() => rate_limit_retry
+                                    .as_ref()
+                                    .map_or(std::time::Duration::ZERO, |(retry, _)| retry.delay),
                                 // Codex's ladder for a closed WebSocket: 200ms, doubling.
                                 _ if websocket_lost => llm_runtime::model::retry::jittered_delay(
                                     llm_runtime::model::retry::scaled_base_delay_ms(
@@ -2958,6 +2980,16 @@ impl StreamingTurnDriver<'_> {
                                     llm_runtime::model::retry::jittered_delay(base)
                                 }
                             };
+                            if let Some((retry, message)) = &rate_limit_retry {
+                                orch.output
+                                    .emit_api_retry(
+                                        message,
+                                        retry.attempt,
+                                        retry.max_retries,
+                                        u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                                    )
+                                    .await;
+                            }
                             let backoff = tokio::time::sleep(delay);
                             if let Some(cancel) = user_cancel {
                                 tokio::select! {
