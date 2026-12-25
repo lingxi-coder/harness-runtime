@@ -192,6 +192,9 @@ impl schemars::JsonSchema for AutoCompactWindow {
 pub struct AutoCompactSettingsLayer {
     pub source: Source,
     pub enabled: Option<bool>,
+    /// `idleCompaction` of this tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<bool>,
     pub window: Option<AutoCompactWindow>,
     pub model_windows: Vec<(String, AutoCompactWindow)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +234,9 @@ impl AutoCompactSettingsLayer {
             enabled: projection
                 .at_pointer("/autoCompactEnabled")
                 .and_then(|v| v.as_bool()),
+            idle: projection
+                .at_pointer("/idleCompaction")
+                .and_then(|v| v.as_bool()),
             window: projection
                 .subprojection("/autoCompactWindow")
                 .ok()
@@ -258,6 +264,12 @@ impl AutoCompactSettings {
             .rev()
             .find_map(|layer| layer.enabled)
             .unwrap_or(true)
+    }
+
+    /// The explicit `idleCompaction` choice; `None` keeps each provider's default.
+    #[must_use]
+    pub fn idle_compaction(&self) -> Option<bool> {
+        self.layers.iter().rev().find_map(|layer| layer.idle)
     }
 
     /// Provider-scoped settings are owned by the user or managed policy.
@@ -320,6 +332,7 @@ impl AutoCompactSettings {
                 AutoCompactSettingsLayer {
                     source: Source::User,
                     enabled: None,
+                    idle: None,
                     window: None,
                     model_windows: Vec::new(),
                     token_limits: None,

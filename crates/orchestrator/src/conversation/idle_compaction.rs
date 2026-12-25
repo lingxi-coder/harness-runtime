@@ -5,6 +5,7 @@
 //! cache-expiry timestamp, and invokes the existing automatic compaction path.
 
 use crate::ConversationOrchestrator;
+use cost::prompt_cache_ledger::{CacheSummary, CacheTtl};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use lingxi_core::types::SessionId;
 use llm_runtime::prompt_cache::RequestSnapshot;
@@ -18,6 +19,8 @@ const ONE_HOUR_MS: u64 = 60 * 60 * 1_000;
 const IDLE_FIRE_FRACTION_NUMERATOR: u64 = 9;
 const IDLE_FIRE_FRACTION_DENOMINATOR: u64 = 10;
 const MIN_CONTEXT_TOKENS: u64 = 200_000;
+/// Below this a rewrite is too cheap to justify losing detail.
+const MIN_OPT_IN_CONTEXT_TOKENS: u64 = 50_000;
 const MAX_LATE_MS: u64 = 60_000;
 
 #[derive(Clone)]
@@ -139,7 +142,7 @@ impl Drop for IdleCompactionState {
     }
 }
 
-fn request_context_tokens(summary: &cost::prompt_cache_ledger::CacheSummary) -> Option<u64> {
+fn request_context_tokens(summary: &CacheSummary) -> Option<u64> {
     let facts = &summary.last_request.as_ref()?.facts;
     Some(
         facts
@@ -149,21 +152,53 @@ fn request_context_tokens(summary: &cost::prompt_cache_ledger::CacheSummary) -> 
     )
 }
 
-fn eligible_cache(summary: &cost::prompt_cache_ledger::CacheSummary, responses: bool) -> bool {
+/// The smallest context worth compacting while idle, or `None` when this cache
+/// must be left alone. `choice` is the `idleCompaction` setting.
+///
+/// OpenAI API keys are opt-in: measured savings are small. Their models may
+/// auto-compact below 200K, so the floor follows half of that limit. A cache
+/// with no stated lifetime is never compacted on a guess.
+fn min_context_tokens(
+    ttl: CacheTtl,
+    choice: Option<bool>,
+    auto_compact_limit: Option<u64>,
+) -> Option<u64> {
+    if choice == Some(false) {
+        return None;
+    }
+    match ttl {
+        CacheTtl::FiveMinutes | CacheTtl::OneHour => Some(MIN_CONTEXT_TOKENS),
+        CacheTtl::ThirtyMinutes => (choice == Some(true)).then(|| {
+            auto_compact_limit.map_or(MIN_CONTEXT_TOKENS, |limit| {
+                (limit / 2).clamp(MIN_OPT_IN_CONTEXT_TOKENS, MIN_CONTEXT_TOKENS)
+            })
+        }),
+        CacheTtl::Unknown => None,
+    }
+}
+
+/// The user came back after the cache expired and no idle summary ran, for
+/// example because the computer slept.
+fn missed_expiry(summary: &CacheSummary, now_ms: u64, min_tokens: u64) -> bool {
+    summary.expires_at.is_some_and(|at| now_ms >= at)
+        && request_context_tokens(summary).unwrap_or(0) >= min_tokens
+}
+
+fn eligible_cache(summary: &CacheSummary, responses: bool, min_tokens: u64) -> bool {
     summary.warm
-        && request_context_tokens(summary).unwrap_or(0) >= MIN_CONTEXT_TOKENS
+        && request_context_tokens(summary).unwrap_or(0) >= min_tokens
         && summary.last_request.as_ref().is_some_and(|entry| {
             entry.facts.cache_read_tokens > 0
                 || (!responses && entry.facts.cache_creation_tokens > 0)
         })
 }
 
-fn fire_at_ms(summary: &cost::prompt_cache_ledger::CacheSummary) -> Option<u64> {
+fn fire_at_ms(summary: &CacheSummary) -> Option<u64> {
     let request = summary.last_request.as_ref()?;
     let activity_at = summary.last_activity_at?;
     let expires_at = summary.expires_at?;
     let ttl_window = expires_at.checked_sub(activity_at)?;
-    if ttl_window != request.facts.ttl.window_ms() {
+    if Some(ttl_window) != request.facts.ttl.window_ms() {
         return None;
     }
     Some(activity_at.saturating_add(
@@ -204,8 +239,8 @@ impl ConversationOrchestrator {
         if !self.idle_compaction_enabled || self.side_chat {
             return;
         }
-        // Responses uses the wire TTL when present, otherwise the short ledger
-        // window is a heuristic. Require a real cache hit on this dispatch.
+        // Responses counts only a lifetime we asked for on the wire. Require a
+        // real cache hit on this dispatch.
         let dispatch_ms = match (&request, responses_dispatch_ms) {
             (Some(snapshot), None) if snapshot.request_anchor_at_ms.is_some() => snapshot.at_ms,
             (None, Some(at)) => at,
@@ -227,7 +262,9 @@ impl ConversationOrchestrator {
         };
         if latest != request
             || summary.last_request.as_ref().map(|entry| entry.facts.at_ms) != Some(dispatch_ms)
-            || !eligible_cache(&summary, request.is_none())
+            || !self
+                .idle_min_context_tokens(&summary, &model, model_profile.as_deref())
+                .is_some_and(|min| eligible_cache(&summary, request.is_none(), min))
         {
             return;
         }
@@ -300,7 +337,9 @@ impl ConversationOrchestrator {
             || idle_timer_is_late(now_ms, ticket.fire_at_ms)
             || summary.last_request.as_ref().map(|entry| entry.facts.at_ms)
                 != Some(ticket.dispatch_ms)
-            || !eligible_cache(&summary, ticket.request.is_none())
+            || !self
+                .idle_min_context_tokens(&summary, &model, model_profile.as_deref())
+                .is_some_and(|min| eligible_cache(&summary, ticket.request.is_none(), min))
             || !rate_limit_status_allows_idle_compaction(self.api.last_rate_limit_full())
         {
             return;
@@ -310,6 +349,86 @@ impl ConversationOrchestrator {
             return;
         }
         self.maybe_compact_for_idle(&cancel).await;
+    }
+
+    fn idle_min_context_tokens(
+        &self,
+        summary: &CacheSummary,
+        model: &str,
+        profile: Option<&str>,
+    ) -> Option<u64> {
+        let ttl = summary.last_request.as_ref()?.facts.ttl;
+        let choice = self.idle_compaction_choice();
+        let limit = (ttl == CacheTtl::ThirtyMinutes && choice == Some(true))
+            .then(|| {
+                let (enabled, window) = self.auto_compact_settings_for(model, profile);
+                self.resolve_compact_token_limit(model, profile, window, enabled)
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
+        min_context_tokens(ttl, choice, limit)
+    }
+
+    fn idle_compaction_choice(&self) -> Option<bool> {
+        self.model_runtime
+            .native_model_settings
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .auto_compact
+            .idle_compaction()
+    }
+
+    /// Before the first request after a missed expiry, clear old tool results.
+    /// The whole prefix is written again anyway, so this only makes it smaller.
+    /// It calls no model; cleared results stay readable on disk.
+    pub(crate) async fn clear_tool_results_after_missed_idle(&self) {
+        if !self.idle_compaction_enabled
+            || self.side_chat
+            || self.idle_compaction_choice() != Some(true)
+        {
+            return;
+        }
+        let (session_id, model, profile, history) = {
+            let session = self.session.lock().await;
+            (
+                session.session_id,
+                session.model.clone(),
+                session.model_profile.clone(),
+                session.model_context_history(),
+            )
+        };
+        let now_ms = epoch_ms();
+        let Some((_, summary)) = self
+            .current_prompt_cache_ledger()
+            .await
+            .idle_request_summary(session_id, now_ms)
+        else {
+            return;
+        };
+        if summary
+            .last_request
+            .as_ref()
+            .is_none_or(|entry| entry.facts.ttl != CacheTtl::ThirtyMinutes)
+            || !self
+                .idle_min_context_tokens(&summary, &model, profile.as_deref())
+                .is_some_and(|min| missed_expiry(&summary, now_ms, min))
+        {
+            return;
+        }
+        let persisted = crate::turn_loop::persist_keep_recent_clears(self, &history).await;
+        let edits = compaction::context_hint::apply_hint_edits_with_persisted(history, &persisted);
+        if !edits.mc_applied {
+            return;
+        }
+        tracing::info!(
+            tokens_saved = edits.mc_tokens_saved,
+            "cleared old tool results after the prompt cache expired"
+        );
+        self.session
+            .lock()
+            .await
+            .replace_model_context_history(edits.messages);
     }
 }
 
@@ -446,6 +565,131 @@ mod tests {
     }
 
     #[test]
+    fn openai_key_is_opt_in_and_follows_its_auto_compact_limit() {
+        let half_hour = CacheTtl::ThirtyMinutes;
+        assert_eq!(min_context_tokens(half_hour, None, Some(178_000)), None);
+        assert_eq!(
+            min_context_tokens(half_hour, Some(true), Some(178_000)),
+            Some(89_000)
+        );
+        assert_eq!(
+            min_context_tokens(half_hour, Some(true), Some(60_000)),
+            Some(50_000)
+        );
+        for limit in [Some(900_000), None] {
+            assert_eq!(
+                min_context_tokens(half_hour, Some(true), limit),
+                Some(200_000)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_lifetime_never_compacts_and_claude_keeps_its_default() {
+        for choice in [None, Some(true), Some(false)] {
+            assert_eq!(
+                min_context_tokens(CacheTtl::Unknown, choice, Some(178_000)),
+                None
+            );
+        }
+        for ttl in [CacheTtl::FiveMinutes, CacheTtl::OneHour] {
+            assert_eq!(min_context_tokens(ttl, None, None), Some(200_000));
+            assert_eq!(min_context_tokens(ttl, Some(false), None), None);
+        }
+    }
+
+    fn set_choice(orchestrator: &ConversationOrchestrator, settings: &str) {
+        orchestrator
+            .model_runtime
+            .native_model_settings
+            .write()
+            .unwrap()
+            .auto_compact
+            .layers = vec![
+            lingxi_core::host::auto_compact::AutoCompactSettingsLayer::from_projection(
+                lingxi_core::settings::tracer::Source::User,
+                &lingxi_core::types::utf16_json::Utf16JsonProjection::parse(settings).unwrap(),
+            ),
+        ];
+    }
+
+    fn big_tool_history() -> Vec<lingxi_core::types::ConversationMessage> {
+        let mut history = Vec::new();
+        for index in 0..12 {
+            history.extend(
+                serde_json::from_value::<Vec<lingxi_core::types::ConversationMessage>>(
+                    serde_json::json!([
+                        {"role":"assistant","id":uuid::Uuid::new_v4(),"content":[
+                            {"type":"tool_use","id":format!("toolu_{index}"),"name":"Read","input":{}}]},
+                        {"role":"user","id":uuid::Uuid::new_v4(),"content":[
+                            {"type":"tool_result","tool_use_id":format!("toolu_{index}"),
+                             "content":"x".repeat(40_000)}]}
+                    ]),
+                )
+                .expect("synthetic tool history"),
+            );
+        }
+        history
+    }
+
+    async fn history_after_pause(choice: &str, ttl: CacheTtl, idle_ms: u64) -> (usize, usize) {
+        let orchestrator = ConversationOrchestrator::new(
+            crate::OrchestratorConfig::default(),
+            Arc::new(crate::test_support::MockApiClient::new(Vec::new())),
+            Arc::new(tool_api::registry::ToolRegistry::new()),
+            crate::test_support::noop_hook_executor(),
+            Arc::new(crate::test_support::NoOpPermissionGate),
+            Arc::new(crate::test_support::MockOutputStream::new()),
+            Arc::new(crate::test_support::StaticMemoryProvider::empty()),
+            std::env::temp_dir(),
+        )
+        .with_idle_compaction_enabled(true);
+        set_choice(&orchestrator, choice);
+        orchestrator.session.lock().await.history = big_tool_history();
+        orchestrator
+            .current_prompt_cache_ledger()
+            .await
+            .ledger
+            .record(RequestFacts {
+                at_ms: epoch_ms() - idle_ms,
+                input_tokens: 0,
+                cache_read_tokens: 240_000,
+                cache_creation_tokens: 10,
+                ttl,
+            });
+        orchestrator.clear_tool_results_after_missed_idle().await;
+        let history = orchestrator.session.lock().await.history.clone();
+        let cleared = history
+            .iter()
+            .filter(|message| {
+                serde_json::to_string(message)
+                    .unwrap()
+                    .contains(compaction::microcompact::TIME_BASED_MC_CLEARED_MESSAGE)
+            })
+            .count();
+        (history.len(), cleared)
+    }
+
+    #[tokio::test]
+    async fn missed_expiry_clears_old_tool_results_and_keeps_the_recent_ones() {
+        let on = r#"{"idleCompaction":true}"#;
+        let (messages, cleared) =
+            history_after_pause(on, CacheTtl::ThirtyMinutes, 31 * 60_000).await;
+        assert_eq!(messages, 24);
+        assert_eq!(
+            cleared,
+            12 - compaction::context_hint::CONTEXT_HINT_KEEP_RECENT
+        );
+        for (choice, ttl, idle_ms) in [
+            (on, CacheTtl::ThirtyMinutes, 20 * 60_000),
+            (on, CacheTtl::Unknown, 600 * 60_000),
+            ("{}", CacheTtl::ThirtyMinutes, 31 * 60_000),
+        ] {
+            assert_eq!(history_after_pause(choice, ttl, idle_ms).await.1, 0);
+        }
+    }
+
+    #[test]
     fn responses_explicit_half_hour_window_fires_at_27_minutes() {
         let mut ledger = PromptCacheLedger::new();
         ledger.record(RequestFacts {
@@ -457,7 +701,7 @@ mod tests {
         });
         let summary = ledger.summary(10_000);
         assert_eq!(fire_at_ms(&summary), Some(10_000 + 27 * 60_000));
-        assert!(eligible_cache(&summary, true));
+        assert!(eligible_cache(&summary, true, MIN_CONTEXT_TOKENS));
     }
 
     #[test]
@@ -473,8 +717,12 @@ mod tests {
         let mut summary = ledger.summary(10_000);
         assert_eq!(fire_at_ms(&summary), Some(280_000));
         assert_eq!(request_context_tokens(&summary), Some(200_600));
-        assert!(eligible_cache(&summary, true));
-        assert!(!eligible_cache(&ledger.summary(310_001), true));
+        assert!(eligible_cache(&summary, true, MIN_CONTEXT_TOKENS));
+        assert!(!eligible_cache(
+            &ledger.summary(310_001),
+            true,
+            MIN_CONTEXT_TOKENS
+        ));
         summary.expires_at = Some(310_001);
         assert_eq!(fire_at_ms(&summary), None);
     }
@@ -493,8 +741,8 @@ mod tests {
         assert_eq!(fire_at_ms(&summary), Some(10_000 + 3_600_000 * 9 / 10));
         assert!(summary.warm);
         assert_eq!(request_context_tokens(&summary), Some(200_002));
-        assert!(!eligible_cache(&summary, true));
-        assert!(eligible_cache(&summary, false));
+        assert!(!eligible_cache(&summary, true, MIN_CONTEXT_TOKENS));
+        assert!(eligible_cache(&summary, false, MIN_CONTEXT_TOKENS));
     }
 
     #[test]
@@ -743,6 +991,113 @@ mod tests {
             _ => None,
         });
         assert_eq!(trigger, Some(lingxi_core::types::CompactTrigger::Auto));
+    }
+
+    /// The timer fires at minute 27 of an OpenAI API-key pause. Returns whether
+    /// the history was compacted and which notices were shown.
+    async fn fire_openai_idle_timer(choice: &str, ttl: CacheTtl) -> (bool, Vec<String>) {
+        let slot = Arc::new(sidequery::CacheSafeParamsSlot::new());
+        let runner = Arc::new(sidequery::ForkedAgentRunner::new().with_side_query_client(
+            Arc::new(RecordingSummaryClient::default()),
+            "test-compact-model".into(),
+        ));
+        let compactor = Arc::new(compaction::CompactionOrchestrator::with_autocompactor(
+            compaction::Autocompactor::with_forked_runner(runner, slot.clone()),
+            1_000_000,
+        ));
+        let output = Arc::new(crate::test_support::MockOutputStream::new());
+        let orchestrator = ConversationOrchestrator::new(
+            crate::OrchestratorConfig::default(),
+            Arc::new(crate::test_support::MockApiClient::new(Vec::new())),
+            Arc::new(tool_api::registry::ToolRegistry::new()),
+            crate::test_support::noop_hook_executor(),
+            Arc::new(crate::test_support::NoOpPermissionGate),
+            output.clone(),
+            Arc::new(crate::test_support::StaticMemoryProvider::empty()),
+            std::env::temp_dir(),
+        )
+        .with_compaction(compactor)
+        .with_cache_safe_slot(slot)
+        .with_idle_compaction_enabled(true);
+        set_choice(&orchestrator, choice);
+        let original = vec![
+            lingxi_core::types::ConversationMessage::user(
+                lingxi_core::types::MessageId::new(),
+                "Keep the repository decision.".into(),
+            ),
+            assistant_message("Kept."),
+        ];
+        let (session_id, model, model_profile) = {
+            let mut session = orchestrator.session.lock().await;
+            session.history = original.clone();
+            (
+                session.session_id,
+                session.model.clone(),
+                session.model_profile.clone(),
+            )
+        };
+        orchestrator
+            .seed_compact_cache_safe_params(None)
+            .await
+            .expect("seed the main-request cache-safe snapshot");
+        let window = 27 * 60_000;
+        let dispatch_ms = epoch_ms() - window - 1_000;
+        orchestrator
+            .current_prompt_cache_ledger()
+            .await
+            .ledger
+            .record(RequestFacts {
+                at_ms: dispatch_ms,
+                input_tokens: 0,
+                cache_read_tokens: 210_000,
+                cache_creation_tokens: 10,
+                ttl,
+            });
+        orchestrator
+            .run_idle_compaction_if_current(
+                IdleCompactionTicket {
+                    session_id,
+                    model,
+                    model_profile,
+                    request: None,
+                    dispatch_ms,
+                    fire_at_ms: dispatch_ms + window,
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        let compacted = orchestrator.session.lock().await.history != original;
+        let notices = output
+            .snapshot()
+            .await
+            .iter()
+            .filter_map(|event| match event {
+                lingxi_core::host::OutputEvent::SystemNotice { body, .. } => {
+                    body.string_at("").map(str::to_owned)
+                }
+                _ => None,
+            })
+            .collect();
+        (compacted, notices)
+    }
+
+    #[tokio::test]
+    async fn opted_in_openai_pause_compacts_and_tells_the_user() {
+        let (compacted, notices) =
+            fire_openai_idle_timer(r#"{"idleCompaction":true}"#, CacheTtl::ThirtyMinutes).await;
+        assert!(compacted);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("Compacted while idle"));
+        for (choice, ttl) in [
+            ("{}", CacheTtl::ThirtyMinutes),
+            (r#"{"idleCompaction":false}"#, CacheTtl::ThirtyMinutes),
+            (r#"{"idleCompaction":true}"#, CacheTtl::Unknown),
+        ] {
+            assert_eq!(
+                fire_openai_idle_timer(choice, ttl).await,
+                (false, Vec::new())
+            );
+        }
     }
 
     #[tokio::test]

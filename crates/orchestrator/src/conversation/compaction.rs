@@ -922,6 +922,10 @@ fn native_synthetic_assistant_text(message: &ConversationMessage) -> bool {
     })
 }
 
+/// Shown in the conversation, because nobody watched the idle summary run.
+const IDLE_COMPACTION_NOTICE: &str =
+    "Compacted while idle, before the prompt cache expired. The full transcript is kept.";
+
 impl ConversationOrchestrator {
     /// Use Native's bounded validation path so an untagged model reply never
     /// replaces committed history. The shared budget also bounds PTL retries.
@@ -4177,7 +4181,7 @@ impl ConversationOrchestrator {
     }
 
     pub(crate) async fn maybe_compact_before_call(&self, side_cancel: Option<&CancellationToken>) {
-        self.maybe_compact_before_call_with_options(side_cancel, None, false, None)
+        self.run_auto_compact_operation(side_cancel, None, false, None, None)
             .await;
     }
 
@@ -4188,13 +4192,20 @@ impl ConversationOrchestrator {
         if !self.idle_compaction_enabled || self.side_chat || cancel.is_cancelled() {
             return;
         }
-        self.maybe_compact_before_call_with_options(
-            None,
-            Some(cancel),
-            true,
-            Some(llm_runtime::ApiAttemptsLeft::new(1)),
-        )
-        .await;
+        let outcome = self
+            .run_auto_compact_operation(
+                None,
+                Some(cancel),
+                true,
+                Some(llm_runtime::ApiAttemptsLeft::new(1)),
+                None,
+            )
+            .await;
+        if matches!(outcome, AutomaticCompactOutcome::Compacted) {
+            self.output
+                .emit_system_notice(&IDLE_COMPACTION_NOTICE.into(), false)
+                .await;
+        }
     }
 
     fn larger_compact_model_for_history(
@@ -4282,23 +4293,6 @@ impl ConversationOrchestrator {
             candidate.to_owned(),
             Some(current_profile.to_owned()),
         ))
-    }
-
-    async fn maybe_compact_before_call_with_options(
-        &self,
-        side_cancel: Option<&CancellationToken>,
-        idle_cancel: Option<&CancellationToken>,
-        force_idle: bool,
-        api_attempts_left: Option<llm_runtime::ApiAttemptsLeft>,
-    ) {
-        self.run_auto_compact_operation(
-            side_cancel,
-            idle_cancel,
-            force_idle,
-            api_attempts_left,
-            None,
-        )
-        .await;
     }
 
     fn run_auto_compact_operation<'a>(

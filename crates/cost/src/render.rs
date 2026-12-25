@@ -414,22 +414,26 @@ pub fn prompt_cache_line(
         now_ms.saturating_sub(summary.last_activity_at.unwrap_or(last.facts.at_ms)),
     );
     if summary.caching_observed {
-        parts.push(if summary.warm {
-            format!(
-                "warm ({} TTL, last activity {idle} ago)",
-                last.facts.ttl.as_str()
-            )
-        } else {
-            let tail = match recache_if_cold {
-                None => "next turn re-caches the compacted prompt".to_string(),
-                Some(tokens) => format!(
-                    "next turn re-caches ~{} tokens",
-                    format_cache_token_count(i64::try_from(tokens).unwrap_or(i64::MAX))
-                ),
-            };
-            // U+2014 em dash, as upstream.
-            format!("cold \u{2014} idle {idle}, {tail}")
-        });
+        parts.push(
+            if last.facts.ttl == crate::prompt_cache_ledger::CacheTtl::Unknown {
+                format!("lifetime not stated by the provider, last activity {idle} ago")
+            } else if summary.warm {
+                format!(
+                    "warm ({} TTL, last activity {idle} ago)",
+                    last.facts.ttl.as_str()
+                )
+            } else {
+                let tail = match recache_if_cold {
+                    None => "next turn re-caches the compacted prompt".to_string(),
+                    Some(tokens) => format!(
+                        "next turn re-caches ~{} tokens",
+                        format_cache_token_count(i64::try_from(tokens).unwrap_or(i64::MAX))
+                    ),
+                };
+                // U+2014 em dash, as upstream.
+                format!("cold \u{2014} idle {idle}, {tail}")
+            },
+        );
     } else {
         parts.push("no prompt caching reported by the API".to_string());
     }

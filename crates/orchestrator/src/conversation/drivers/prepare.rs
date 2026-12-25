@@ -172,6 +172,7 @@ impl ConversationOrchestrator {
                     } else {
                         None
                     };
+                    self.clear_tool_results_after_missed_idle().await;
                     self.maybe_compact_before_call(cancel).await;
                     if previous.is_none() {
                         // Commit the peer inbox once, before capturing the outgoing history.

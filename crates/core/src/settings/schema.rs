@@ -945,6 +945,11 @@ pub struct SettingsJson {
     /// Automatically summarize when the active model approaches its context limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_enabled: Option<bool>,
+    /// Summarize an idle conversation shortly before its prompt cache expires.
+    /// `false` turns this off. `true` also covers OpenAI API keys, which are
+    /// left alone by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_compaction: Option<bool>,
     /// Default auto-compaction window, overridable for individual models.
     #[serde(
         default,

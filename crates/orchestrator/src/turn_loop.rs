@@ -158,6 +158,7 @@ use tool_results::apply_tool_result_persistence_with_process_output;
 use tool_results::bash_image_tool_result_blocks;
 #[cfg(test)]
 use tool_results::image_tool_result_blocks;
+pub(crate) use tool_results::persist_keep_recent_clears;
 #[cfg(test)]
 use tool_results::process_output_file_from_source;
 #[cfg(test)]

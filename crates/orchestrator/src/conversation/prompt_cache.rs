@@ -23,6 +23,14 @@ impl PromptCacheDiagnostics {
             .last_request
             .as_ref()
             .map_or(fallback_ttl, |entry| entry.facts.ttl);
+        if ttl == CacheTtl::Unknown {
+            // Hooks accept a stated lifetime only; keep the caller's estimate.
+            let recent = summary
+                .last_activity_at
+                .zip(fallback_ttl.window_ms())
+                .is_some_and(|(at, window)| now_ms.saturating_sub(at) < window);
+            return (summary.caching_observed && recent, fallback_ttl);
+        }
         (summary.warm, ttl)
     }
 
@@ -152,8 +160,13 @@ impl ConversationOrchestrator {
             |request| request.at_ms,
         );
         let counts = usage.counts();
-        let ttl = if responses.is_some_and(|dispatch| dispatch.requested_30m) {
-            CacheTtl::ThirtyMinutes
+        let ttl = if let Some(dispatch) = responses {
+            // Responses reports no lifetime: only the one we asked for is known.
+            if dispatch.requested_30m {
+                CacheTtl::ThirtyMinutes
+            } else {
+                CacheTtl::Unknown
+            }
         } else if counts.cache_write_1h_tokens > 0 {
             CacheTtl::OneHour
         } else if usage
@@ -195,14 +208,12 @@ impl ConversationOrchestrator {
                     .last_request
                     .as_ref()
                     .map_or(ttl, |entry| entry.facts.ttl);
-                attribution.causes.push(if expired {
-                    match prior_ttl {
-                        CacheTtl::FiveMinutes => MissCause::TtlExpired5m,
-                        CacheTtl::ThirtyMinutes => MissCause::TtlExpired30m,
-                        CacheTtl::OneHour => MissCause::TtlExpired1h,
-                    }
-                } else {
-                    MissCause::LikelySeverSide
+                attribution.causes.push(match (prior_ttl, expired) {
+                    (CacheTtl::Unknown, _) => MissCause::Unknown,
+                    (_, false) => MissCause::LikelySeverSide,
+                    (CacheTtl::FiveMinutes, true) => MissCause::TtlExpired5m,
+                    (CacheTtl::ThirtyMinutes, true) => MissCause::TtlExpired30m,
+                    (CacheTtl::OneHour, true) => MissCause::TtlExpired1h,
                 });
             }
             ledger.attribute(attribution);
@@ -261,6 +272,40 @@ mod tests {
             extra_body: [0; 32],
             defer_loading: false,
             messages: vec![[0; 32]],
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_without_a_requested_lifetime_is_recorded_as_unknown() {
+        for (requested_30m, expected) in
+            [(true, CacheTtl::ThirtyMinutes), (false, CacheTtl::Unknown)]
+        {
+            let orchestrator = ConversationOrchestrator::new(
+                crate::OrchestratorConfig::default(),
+                std::sync::Arc::new(crate::test_support::MockApiClient::new(Vec::new())),
+                std::sync::Arc::new(tool_api::registry::ToolRegistry::new()),
+                crate::test_support::noop_hook_executor(),
+                std::sync::Arc::new(crate::test_support::NoOpPermissionGate),
+                std::sync::Arc::new(crate::test_support::MockOutputStream::new()),
+                std::sync::Arc::new(crate::test_support::StaticMemoryProvider::empty()),
+                std::env::temp_dir(),
+            );
+            orchestrator
+                .record_cache_observation(
+                    &llm_runtime::ExecutionUsage::default(),
+                    None,
+                    Some(llm_runtime::prompt_cache::ResponsesDispatch {
+                        at_ms: 1_000,
+                        requested_30m,
+                    }),
+                )
+                .await;
+            let summary = orchestrator
+                .current_prompt_cache_ledger()
+                .await
+                .ledger
+                .summary(1_000);
+            assert_eq!(summary.last_request.unwrap().facts.ttl, expected);
         }
     }
 

@@ -44,16 +44,20 @@ pub enum CacheTtl {
     ThirtyMinutes,
     /// `"1h"`.
     OneHour,
+    /// The provider does not state how long this cache lives (for example
+    /// ChatGPT sign-in). Never guess an expiry from it.
+    Unknown,
 }
 
 impl CacheTtl {
-    /// `Dyn[ttl]` — the warm window in milliseconds.
+    /// `Dyn[ttl]` — the warm window in milliseconds; `None` when unknown.
     #[must_use]
-    pub fn window_ms(self) -> u64 {
+    pub fn window_ms(self) -> Option<u64> {
         match self {
-            Self::FiveMinutes => TTL_5M_MS,
-            Self::ThirtyMinutes => 1_800_000,
-            Self::OneHour => TTL_1H_MS,
+            Self::FiveMinutes => Some(TTL_5M_MS),
+            Self::ThirtyMinutes => Some(1_800_000),
+            Self::OneHour => Some(TTL_1H_MS),
+            Self::Unknown => None,
         }
     }
 
@@ -64,6 +68,7 @@ impl CacheTtl {
             Self::FiveMinutes => "5m",
             Self::ThirtyMinutes => "30m",
             Self::OneHour => "1h",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -255,9 +260,9 @@ pub struct CacheSummary {
     /// Epoch ms of the last request or [`PromptCacheLedger::touch`].
     pub last_activity_at: Option<u64>,
     /// Epoch ms the prefix goes cold; `None` when the last response reported
-    /// no cache tokens.
+    /// no cache tokens or the provider states no lifetime.
     pub expires_at: Option<u64>,
-    /// The prefix is still inside its TTL right now.
+    /// The prefix is still inside its known TTL right now.
     pub warm: bool,
 }
 
@@ -327,7 +332,11 @@ impl PromptCacheLedger {
         let drop_within_ttl = match (drop_expected_at, previous.as_ref()) {
             (Some(_), Some(prev)) => {
                 let last_activity = prev.facts.at_ms.max(self.touched_at.unwrap_or(0));
-                facts.at_ms.saturating_sub(last_activity) < prev.facts.ttl.window_ms()
+                // Without a known window the announcement is the only evidence.
+                prev.facts
+                    .ttl
+                    .window_ms()
+                    .is_none_or(|window| facts.at_ms.saturating_sub(last_activity) < window)
             }
             _ => false,
         };
@@ -371,11 +380,17 @@ impl PromptCacheLedger {
         // TTL: the prefix it read is still living under the TTL that created
         // it, and reporting this request's requested TTL would say the block
         // expires at a time it does not.
-        let ttl = if facts.cache_creation_tokens == 0 {
-            previous.as_ref().map_or(facts.ttl, |p| p.facts.ttl)
-        } else {
-            facts.ttl
-        };
+        // An unknown lifetime is never inherited and never replaced: it marks
+        // another account, whose cache the earlier TTL says nothing about.
+        let ttl = previous
+            .as_ref()
+            .map(|p| p.facts.ttl)
+            .filter(|prior| {
+                facts.cache_creation_tokens == 0
+                    && facts.ttl != CacheTtl::Unknown
+                    && *prior != CacheTtl::Unknown
+            })
+            .unwrap_or(facts.ttl);
 
         let entry = LedgerEntry {
             facts: RequestFacts { ttl, ..facts },
@@ -446,9 +461,12 @@ impl PromptCacheLedger {
             caching_observed,
             expires_at: last_activity
                 .filter(|_| last_wrote_or_read)
-                .map(|a| a + window),
+                .zip(window)
+                .map(|(a, window)| a + window),
             warm: last_wrote_or_read
-                && last_activity.is_some_and(|a| now_ms.saturating_sub(a) < window),
+                && last_activity
+                    .zip(window)
+                    .is_some_and(|(a, window)| now_ms.saturating_sub(a) < window),
             last_activity_at: last_activity.filter(|_| last.is_some()),
             last_request: last,
         }
@@ -615,6 +633,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_lifetime_reports_no_expiry_and_is_not_inherited() {
+        let facts = |at_ms, ttl| RequestFacts {
+            at_ms,
+            input_tokens: 0,
+            cache_read_tokens: 90_000,
+            cache_creation_tokens: 0,
+            ttl,
+        };
+        let mut l = PromptCacheLedger::new();
+        l.record(facts(1_000, CacheTtl::ThirtyMinutes));
+        // The conversation moved to ChatGPT sign-in, which reports no writes.
+        let e = l.record(facts(2_000, CacheTtl::Unknown));
+        assert_eq!(e.facts.ttl, CacheTtl::Unknown);
+        let s = l.summary(3_000);
+        assert_eq!((s.expires_at, s.warm), (None, false));
+        let e = l.record(facts(4_000, CacheTtl::ThirtyMinutes));
+        assert_eq!(e.facts.ttl, CacheTtl::ThirtyMinutes);
+    }
+
+    #[test]
     fn a_request_that_writes_nothing_inherits_the_previous_ttl() {
         // Reporting this request's REQUESTED ttl would say the block expires at
         // a time it does not: the prefix still lives under the TTL that wrote it.
@@ -703,6 +741,6 @@ mod tests {
             "prompt unchanged \u{2014} likely server-side"
         );
         assert_eq!(CacheTtl::FiveMinutes.as_str(), "5m");
-        assert_eq!(CacheTtl::OneHour.window_ms(), 3_600_000);
+        assert_eq!(CacheTtl::OneHour.window_ms(), Some(3_600_000));
     }
 }

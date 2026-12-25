@@ -155,6 +155,7 @@ pub fn merge(
         auto_memory_directory: next.auto_memory_directory.or(prev.auto_memory_directory),
         auto_dream_enabled: next.auto_dream_enabled.or(prev.auto_dream_enabled),
         auto_compact_enabled: next.auto_compact_enabled.or(prev.auto_compact_enabled),
+        idle_compaction: next.idle_compaction.or(prev.idle_compaction),
         auto_compact_window: next.auto_compact_window.or(prev.auto_compact_window),
         compact_token_limits: next.compact_token_limits.or(prev.compact_token_limits),
         effort_level: next.effort_level.or(prev.effort_level),

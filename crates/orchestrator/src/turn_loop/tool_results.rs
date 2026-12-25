@@ -265,7 +265,7 @@ pub(super) async fn apply_tool_result_persistence_with_process_output(
 /// map, and the clear then substitutes the bare placeholder — upstream's
 /// `persist(...) ?? Z2e`. An absent `config_home` (tests, minimal embedders)
 /// skips the whole step, which is the pre-CMP-2 behaviour exactly.
-pub(super) async fn persist_keep_recent_clears(
+pub(crate) async fn persist_keep_recent_clears(
     orch: &ConversationOrchestrator,
     messages: &[ConversationMessage],
 ) -> std::collections::HashMap<ToolUseId, String> {
