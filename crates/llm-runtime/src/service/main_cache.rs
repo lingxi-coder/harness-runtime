@@ -161,6 +161,28 @@ fn reminder_text(block: &ContentBlock) -> Option<&str> {
         .map(str::trim)
 }
 
+fn move_seam_newline(from: &mut ContentBlock, to: &mut ContentBlock) {
+    let ContentBlock::Text { text: from, .. } = from else {
+        return;
+    };
+    if !from.ends_with('\n') {
+        return;
+    }
+    match to {
+        ContentBlock::Text { text, .. } => text.push('\n'),
+        ContentBlock::TextJsUtf16 {
+            text,
+            utf16_code_units,
+            ..
+        } => {
+            text.push('\n');
+            utf16_code_units.push(u16::from(b'\n'));
+        }
+        _ => return,
+    }
+    from.pop();
+}
+
 // Typed attachments are appended by join_typed_attachment_content without a
 // seam newline. Never trim or move a character from the user's preceding text.
 // Work only on the latest turn: older history never moves or gets reindexed.
@@ -216,6 +238,11 @@ fn separate_current_reminder(request: &crate::LlmRequest, input: &mut ChatReques
             .iter()
             .all(|b| matches!(b, ContentBlock::Text { .. }))
         {
+            // The user text's seam newline sits on the text before it. Without
+            // the reminder that is the preceding block, so return it there.
+            if let [.., before, reminder] = &mut m.content[..=i] {
+                move_seam_newline(reminder, before);
+            }
             m.content[i..=end].rotate_left(1);
             split -= 1;
         }
@@ -440,6 +467,84 @@ mod tests {
             "explicit"
         );
         assert_eq!(typed["input"][2]["content"][0]["text"], reminder);
+    }
+
+    struct NeverTransport;
+    impl crate::test_support::FixtureTransport for NeverTransport {
+        fn execute<'a>(
+            &'a self,
+            _: &'a crate::ProviderRequest,
+        ) -> crate::BoxFuture<'a, Result<crate::ProviderResponse, crate::LlmError>> {
+            Box::pin(async { panic!("request assembly never calls a provider") })
+        }
+        fn open_stream<'a>(
+            &'a self,
+            _: &'a crate::ProviderRequest,
+        ) -> crate::BoxFuture<'a, Result<crate::StreamingResponse, crate::LlmError>> {
+            Box::pin(async { panic!("request assembly never calls a provider") })
+        }
+    }
+    llm_runtime::impl_fixture_transport!(NeverTransport);
+
+    /// The request builder ends the last attachment before the user's text with
+    /// a newline. A one-turn reminder must not take that newline with it.
+    #[tokio::test]
+    async fn one_turn_reminder_leaves_earlier_attachments_unchanged() {
+        use lingxi_core::types::{ConversationMessage as Row, MessageId};
+        let rt = Arc::new(runtime(MODEL, "https://api.openai.com/v1"));
+        let service = crate::service::ApiService::new(
+            rt.clone(),
+            Arc::new(NeverTransport),
+            crate::SubscriberState::default(),
+            crate::model::user_agent::UserAgentEnv::default(),
+            "test",
+            None,
+            None,
+        );
+        let row = |text: &str| Row::user_meta(MessageId::new(), text.into());
+        let environment = row("<system-reminder>\nenvironment\n</system-reminder>");
+        let model = row("<system-reminder>\nmodel\n</system-reminder>");
+        let reminder = row(
+            "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>",
+        );
+        let user = Row::user(MessageId::new(), "question".into());
+        let typed = [&environment, &model, &reminder]
+            .map(Row::id)
+            .into_iter()
+            .collect();
+        let build = |rows: Vec<Row>| {
+            let mut request = service
+                .build_main_request(
+                    "alias",
+                    Some("main-cache"),
+                    None,
+                    rows,
+                    Vec::new(),
+                    false,
+                    Some(128),
+                    false,
+                    crate::PromptCacheQuerySource::Named("repl_main_thread"),
+                    None,
+                    &[],
+                    &typed,
+                    &Default::default(),
+                )
+                .unwrap();
+            request.execution.query_source = Some("repl_main_thread".into());
+            request
+        };
+        for attachments in [
+            vec![],
+            vec![environment.clone()],
+            vec![environment.clone(), model.clone()],
+        ] {
+            let with = [attachments.clone(), vec![reminder.clone(), user.clone()]].concat();
+            let without = [attachments, vec![user.clone()]].concat();
+            let first = body(&rt, &build(with)).await;
+            let next = body(&rt, &build(without)).await;
+            assert_eq!(first["input"].as_array().unwrap().len(), 2);
+            assert_eq!(first["input"][0], next["input"][0]);
+        }
     }
 
     #[test]
