@@ -382,6 +382,12 @@ pub(crate) async fn prepare(
             mode,
         );
     }
+    let chatgpt_session = matches!(mode, sdk::RequestMode::Complete | sdk::RequestMode::Stream)
+        .then(|| crate::service::ChatGptSession::of(request, profile.protocol, body_auth_strategy))
+        .flatten();
+    if let Some(session) = &chatgpt_session {
+        session.project_body(&mut input);
+    }
     let native_anthropic_endpoint_admission = request
         .execution
         .native_anthropic_base_url_fingerprint
@@ -477,6 +483,9 @@ pub(crate) async fn prepare(
     );
     host.method.clone_from(&http.method);
     host.headers = http.headers.iter().cloned().collect();
+    if let Some(session) = &chatgpt_session {
+        host.headers.extend(session.headers());
+    }
     host.json_encoding =
         lingxi_llm_client::exact_json::JsonEncoding::for_protocol(profile.protocol);
     host.json_string_overrides = draft.message_json_string_overrides().clone();

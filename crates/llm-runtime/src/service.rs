@@ -23,6 +23,8 @@ mod accounts;
 mod anthropic;
 mod attempt;
 mod capabilities;
+mod chatgpt_session;
+pub(crate) use chatgpt_session::ChatGptSession;
 mod complete;
 mod configuration;
 mod conversation;
