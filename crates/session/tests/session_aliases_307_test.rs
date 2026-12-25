@@ -18,7 +18,11 @@ fn local_path(home: &Path, value: &str) -> PathBuf {
 }
 
 fn local_content(home: &Path, value: &str) -> String {
-    value.replace("/oracle/.claude", &home.to_string_lossy())
+    // The empty name at the end gives a separator of this platform.
+    let projects = home.join("projects").join("");
+    value
+        .replace("/oracle/.claude/projects/", &projects.to_string_lossy())
+        .replace("/oracle/.claude", &home.to_string_lossy())
 }
 
 #[tokio::test]

@@ -106,7 +106,7 @@ impl SubagentToolHooks {
             transcript_path: session_transcript_path(&ctx.transcript_subdir).unwrap_or_default(),
             agent_transcript_path: Some(
                 ctx.transcript_subdir
-                    .join(format!("agent-{}.jsonl", ctx.agent_id)),
+                    .join(ctx.agent_id.transcript_file_name()),
             ),
             defer_run_records: true,
             skip_agent_hooks: ctx.agent_spawn_provenance.spawned_by_agent_hook,

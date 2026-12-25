@@ -1,7 +1,9 @@
 //! Current directory links, explicit scopes, and unambiguous UUID lookup.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
-use platform_posix::fs::PosixFileSystem;
 use session::jsonl::{
     describe_session_source, find_session_exact_with_diagnostics,
     find_session_in_scope_with_diagnostics, list_recent_sessions, list_recent_sessions_in_scope,
@@ -35,7 +37,7 @@ fn write_session(home: &Path, cwd: &Path, id: Uuid, seconds: u8) -> PathBuf {
 }
 
 fn fs(root: &Path) -> Arc<dyn FileSystem> {
-    Arc::new(PosixFileSystem::new(root.to_path_buf()))
+    Arc::new(NativeFileSystem::new(root.to_path_buf()))
 }
 
 fn append_relocated(path: &Path, id: Uuid, cwd: &Path) {

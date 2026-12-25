@@ -56,12 +56,12 @@ pub async fn read_recover(fs: &dyn FileSystem, path: &str) -> Result<RecoveryRes
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_posix::fs::PosixFileSystem;
+    use crate::test_fs::NativeFileSystem;
 
     #[tokio::test]
     async fn torn_tail_preserves_complete_crlf_records_on_disk() {
         let temp = tempfile::tempdir().unwrap();
-        let fs = PosixFileSystem::new(temp.path().to_owned());
+        let fs = NativeFileSystem::new(temp.path().to_owned());
         let path = temp.path().join("transcript.jsonl");
         let record = r#"{"type":"CompactBoundary","summary":"恢复"}"#;
         let prefix = format!("{record}\r\n").repeat(3);
@@ -78,7 +78,7 @@ mod tests {
     #[tokio::test]
     async fn valid_unterminated_final_record_reports_actual_file_length() {
         let temp = tempfile::tempdir().unwrap();
-        let fs = PosixFileSystem::new(temp.path().to_owned());
+        let fs = NativeFileSystem::new(temp.path().to_owned());
         let path = temp.path().join("transcript.jsonl");
         let record = r#"{"type":"CompactBoundary","summary":"final"}"#;
         std::fs::write(&path, record).unwrap();

@@ -430,6 +430,40 @@ jobs:
           RUST_MIN_STACK: "16777216"
         run: cargo test --locked -p tool-shell --test powershell_windows
 
+  windows-session-store:
+    # Windows has its own implementation of the rooted file operations. Sessions,
+    # journals and Local App chats are stored through them.
+    name: Session store (windows-2022)
+    runs-on: windows-2022
+    env:
+      # Debug async state machines exceed libtest's 2 MiB default thread stack.
+      RUST_MIN_STACK: "16777216"
+    steps:
+      - name: Enable long Git paths on Windows
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/llm-client
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Ensure Windows crypto assembler is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: Test the rooted file operations
+        run: cargo test --locked --no-fail-fast -p rooted-fs
+      - name: Test the file system of Windows
+        if: success() || failure()
+        run: cargo test --locked -p platform-windows --lib fs::tests
+      - name: Test the session store and the Local App store
+        if: success() || failure()
+        run: cargo test --locked --no-fail-fast -p session -p local-app
+      - name: Start the desktop runtime in an empty home
+        if: success() || failure()
+        run: cargo test --locked -p harness-runtime --no-default-features --features desktop --test sandbox_startup_test
+
   harness-ios:
     name: Harness iOS (${{ matrix.target }})
     runs-on: macos-15

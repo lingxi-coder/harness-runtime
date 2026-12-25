@@ -174,9 +174,15 @@ async fn fail_if_unavailable_with_missing_deps_rejects_build() {
     // via `expect_err`.
     match run_build(cfg).await {
         Err(BuildError::SandboxUnavailable(reason)) => {
+            // Windows has no sandbox at all, so its list is not looked at.
+            let expected = if cfg!(windows) {
+                "windows is not supported"
+            } else {
+                "is not in sandbox.enabledPlatforms"
+            };
             assert!(
-                reason.contains("is not in sandbox.enabledPlatforms"),
-                "reason must name the enabledPlatforms rejection, got: {reason}"
+                reason.contains(expected),
+                "reason must contain {expected:?}, got: {reason}"
             );
         }
         Err(other) => panic!("expected BuildError::SandboxUnavailable, got {other:?}"),

@@ -572,8 +572,7 @@ impl JsonlWriter {
             if target_bytes != bytes {
                 return Err(unavailable("recovery generation changed before sealing"));
             }
-            target_file
-                .sync_all()
+            rooted_fs::sync_opened(&target_file)
                 .map_err(|error| unavailable(&error.to_string()))?;
             // `target_bytes == bytes` already proved the sealed file matches
             // this buffer, so identity bootstrap must not read it again.
@@ -587,8 +586,7 @@ impl JsonlWriter {
                 Some(source.as_str()),
             )?;
             rooted_fs::sync_parent_pinned(&chat_root, relative, Some(&root_identity))?;
-            std::fs::File::open(&chat_root)
-                .and_then(|directory| directory.sync_all())
+            rooted_fs::sync_directory(&chat_root)
                 .map_err(|error| unavailable(&error.to_string()))?;
             if rooted_fs::root_identity(&chat_root)? != root_identity {
                 return Err(unavailable("Chat changed while staging recovery"));
@@ -811,7 +809,7 @@ mod tests {
             .join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
-        let fs = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         (root, path, fs)

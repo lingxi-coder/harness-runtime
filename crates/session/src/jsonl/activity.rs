@@ -484,7 +484,7 @@ impl Store {
                 let mut hash = Sha256::new();
                 std::io::copy(&mut (&mut file).take(p.length), &mut hash).map_err(error)?;
                 if format!("{:x}", hash.finalize()) == p.digest {
-                    file.sync_all().map_err(error)?;
+                    fs::sync_opened(&file).map_err(error)?;
                     fs::sync_parent_pinned(&self.home, &p.transcript, Some(&self.pin))?;
                     self.commit_intent(s, &p)?;
                 }
@@ -1043,9 +1043,7 @@ mod tests {
         let f = Fixture::new();
         let old = f.row(Uuid::new_v4(), "before", "end_turn");
         f.append_bytes(format!("{old}\n").as_bytes());
-        let fs = Arc::new(platform_posix::fs::PosixFileSystem::new(
-            f.home.path().into(),
-        ));
+        let fs = Arc::new(crate::test_fs::NativeFileSystem::new(f.home.path().into()));
         let state = f.home.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let writer = JsonlWriter::new(f.path.clone(), fs)

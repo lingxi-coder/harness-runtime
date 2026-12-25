@@ -1562,6 +1562,9 @@ fn native_remix_keeps_source_affinity_and_replays_without_the_source() {
         Some("market-app")
     );
     let mut binding = authoring(source);
+    binding.project_ref = Some(ProjectRef::DesktopPath {
+        path: source.into(),
+    });
     binding.app_id = Some(result.record.app_id.clone());
     lib.register_native_authoring(binding.clone(), &source_id, &request_id, false, |value| {
         native_source_identity(&value.source_directory)
@@ -1870,9 +1873,10 @@ fn windows_source_proof_keys_normalize_verbatim_drive_and_unc_paths() {
 #[test]
 fn windows_generic_ingress_rejects_canonical_aliases_of_a_registered_source() {
     let (_dir, lib, mut request) = setup();
-    let source = Path::new(&request.source_path);
-    let original = source.to_str().unwrap();
-    assert!(!original.starts_with(r"\\?\"));
+    let canonical = fs::canonicalize(&request.source_path).unwrap();
+    // Not the path of the request: the folder of temporary files can have a
+    // short name in it, like `RUNNER~1`.
+    let original = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
     let request_id = uuid::Uuid::new_v4().to_string();
     lib.create_native_authoring_source(
         &request_id,
@@ -1883,8 +1887,6 @@ fn windows_generic_ingress_rejects_canonical_aliases_of_a_registered_source() {
         native_source_identity,
     )
     .unwrap();
-    let canonical = fs::canonicalize(source).unwrap();
-    assert!(canonical.to_str().unwrap().starts_with(r"\\?\"));
     request.source_path = canonical.to_string_lossy().into_owned();
     assert!(lib.publish(request.clone()).is_err());
     assert!(lib

@@ -1,11 +1,13 @@
 //! Byte replay of bounded native 2.1.321 fork helpers. The fixed owner header is
 //! LingXi's deliberate extension; the remaining native rows must match exactly.
 
+mod support;
+
 use std::sync::Arc;
 
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use platform_posix::PosixFileSystem;
 use serde_json::{json, Value};
 use session::branch::{render_branch_from_captured, CapturedBranch};
 use session::jsonl::{route_lines, session_path};
@@ -90,7 +92,7 @@ async fn fork_rows_match_native_321_bytes() {
                     })
             })
             .collect();
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         let rendered = render_branch_from_captured(
             CapturedBranch {
                 lingxi_home: home.path(),
@@ -130,6 +132,8 @@ async fn automatic_fork_name_checks_real_linked_worktree_catalogs() {
     use std::process::Command;
     let temp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(temp.path()).unwrap();
+    // Windows canonicalizes to `\\?\C:\…`, where git does not work.
+    let root = std::path::PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
     let repository = root.join("repository");
     let sibling = root.join("sibling");
     let home = root.join("home");
@@ -196,7 +200,7 @@ async fn automatic_fork_name_checks_real_linked_worktree_catalogs() {
         "version":"2.1.321", "message":{"role":"user", "content":"worktree collision"}});
     let content = format!("{}\n{row}\n", fixed_header(source));
     let selected = route_lines(&content).messages_in_order;
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(repository.clone()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(repository.clone()));
     let fork = render_branch_from_captured(
         CapturedBranch {
             lingxi_home: &home,

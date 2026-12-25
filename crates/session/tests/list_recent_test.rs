@@ -1,7 +1,9 @@
 //! T4 tests — populate a tempdir, assert `list_recent_sessions` returns sorted desc.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
-use platform_posix::fs::PosixFileSystem;
 use session::jsonl::{list_recent_sessions, project_dir_name, LoaderError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -46,7 +48,7 @@ async fn setup_project(file_count: usize) -> (TempDir, std::path::PathBuf, Strin
 }
 
 fn make_fs(root: &std::path::Path) -> Arc<dyn FileSystem> {
-    Arc::new(PosixFileSystem::new(root.to_path_buf()))
+    Arc::new(NativeFileSystem::new(root.to_path_buf()))
 }
 
 #[tokio::test]

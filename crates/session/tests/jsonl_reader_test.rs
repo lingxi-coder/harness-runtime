@@ -1,8 +1,10 @@
 //! `JsonlReader` full + lite parity.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
-use platform_posix::fs::PosixFileSystem;
 use serde_json::json;
 use session::jsonl::reader::{route_lines, JsonlReader, SessionMetadata};
 use session::jsonl::schema::JsonlMessage;
@@ -47,7 +49,7 @@ fn user_msg(n: u8) -> JsonlMessage {
 async fn read_all_round_trips_writer_output() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("session.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs.clone());
 
     for n in 0..3 {
@@ -68,7 +70,7 @@ async fn read_lite_extracts_workspace_after_fixed_mode_header() {
     let path = dir
         .path()
         .join("11111111-2222-3333-4444-555555555555.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs.clone());
 
     writer
@@ -112,7 +114,7 @@ async fn read_lite_handles_escaped_chars_in_first_line() {
     let path = dir
         .path()
         .join("11111111-2222-3333-4444-555555555555.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs.clone());
 
     writer
@@ -140,7 +142,7 @@ async fn read_lite_reads_fields_when_first_message_exceeds_prefix() {
     let dir = tempdir().unwrap();
     let id = "11111111-2222-3333-4444-555555555555";
     let path = dir.path().join(format!("{id}.jsonl"));
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs.clone());
     writer
         .initialize_fixed_session_mode(id, session::jsonl::SessionMode::Code, 0)
@@ -449,7 +451,7 @@ async fn read_all_is_tolerant_of_metadata_and_malformed_lines() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("mixed.jsonl");
     std::fs::write(&path, MIXED).expect("seed");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
 
     let reader = JsonlReader::new(path, fs);
     let msgs = reader

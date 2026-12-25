@@ -30,7 +30,9 @@
 use crate::jsonl::aliases::{
     normalized_directory_path, read_session_aliases, read_session_cwd_aliases,
 };
-use crate::jsonl::path::{project_dir_name, sanitized_cwd, MAX_SANITIZED_LENGTH};
+use crate::jsonl::path::{
+    project_dir_name, real_path, sanitized_cwd, short_form, MAX_SANITIZED_LENGTH,
+};
 use crate::jsonl::re_append::find_last_typed_field;
 use crate::jsonl::reader::{
     extract_json_string_field, lines_naming_types, route_line_seq, route_lines,
@@ -533,6 +535,7 @@ fn guarded_directory_route(path: &str) -> bool {
 }
 
 fn foreign_colliding_directory(recorded: &str, target: &str) -> bool {
+    let (recorded, target) = (short_form(recorded), short_form(target));
     if !colliding_directory_spellings(recorded, target)
         || guarded_directory_namespace(recorded, true)
         || guarded_directory_namespace(target, true)
@@ -541,7 +544,7 @@ fn foreign_colliding_directory(recorded: &str, target: &str) -> bool {
     {
         return false;
     }
-    let Ok(recorded) = std::fs::canonicalize(recorded) else {
+    let Ok(recorded) = real_path(Path::new(recorded)) else {
         return false;
     };
     colliding_directory_spellings(
@@ -655,7 +658,10 @@ fn scoped_cwd_from_source(source: &str) -> Option<String> {
 }
 
 fn normalized_identity_path(path: &str) -> String {
-    path.nfc().collect::<String>().replace('\\', "/")
+    short_form(path)
+        .nfc()
+        .collect::<String>()
+        .replace('\\', "/")
 }
 
 fn ambiguous_project_path(path: &str) -> bool {
@@ -5801,7 +5807,7 @@ mod tests {
     //! posix `FileSystem`, mirroring `session/tests/list_recent_test.rs`.
 
     use super::*;
-    use platform_posix::fs::PosixFileSystem;
+    use crate::test_fs::NativeFileSystem;
     use serde_json::json;
     use std::time::Duration;
     use tempfile::TempDir;
@@ -6147,7 +6153,7 @@ mod tests {
                 .map(|row| serde_json::to_string(row).unwrap() + "\n")
                 .collect::<String>();
         std::fs::write(&path, content).unwrap();
-        let fs = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+        let fs = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
         let error = read_routed_session(path, session_id, fs).await.unwrap_err();
         assert!(
             matches!(error, LoaderError::Io { source, .. } if source.kind() == std::io::ErrorKind::InvalidData)
@@ -6184,7 +6190,7 @@ mod tests {
                     .map(|row| serde_json::to_string(row).unwrap() + "\n")
                     .collect::<String>();
             std::fs::write(&path, content).unwrap();
-            let fs = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+            let fs = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
             let loaded = read_routed_session(path, owner.clone(), fs).await.unwrap();
             let chain = build_conversation_chain(&loaded, &owner).0;
             assert_eq!(
@@ -6266,8 +6272,9 @@ mod tests {
         let header = format!(
             r#"{{"type":"fixed-session-mode","sessionId":"{id}","session\u004dode":"code","instructionEpoch":0}}"#
         );
+        let cwd = json!(cwd);
         let user = format!(
-            r#"{{"type":"user","uuid":"{id}","parentUuid":null,"sessionId":"{id}","cwd":"{cwd}","message":{{"role":"user","content":"\ud800"}}}}"#
+            r#"{{"type":"user","uuid":"{id}","parentUuid":null,"sessionId":"{id}","cwd":{cwd},"message":{{"role":"user","content":"\ud800"}}}}"#
         );
         std::fs::write(&path, format!("{header}\n{user}\n")).unwrap();
         let (_, _, loaded) = load_routed_session_from_path_with_source(&path, id, fs)
@@ -6716,7 +6723,7 @@ mod tests {
     }
 
     fn make_fs(root: &Path) -> Arc<dyn FileSystem> {
-        Arc::new(PosixFileSystem::new(root.to_path_buf()))
+        Arc::new(NativeFileSystem::new(root.to_path_buf()))
     }
 
     /// Build `<lingxi_home>/projects/<sanitize(cwd)>/` and return
@@ -7076,7 +7083,7 @@ mod tests {
     #[test]
     fn native_collision_probe_requires_a_real_recorded_directory() {
         let temp = TempDir::new().unwrap();
-        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let base = real_path(temp.path()).unwrap();
         let a = base.join("same_path");
         let b = base.join("same-path");
         let a = a.to_string_lossy();
@@ -7092,6 +7099,12 @@ mod tests {
         );
         std::fs::create_dir(b.as_ref()).unwrap();
         assert!(foreign_colliding_directory(&a, &b));
+        #[cfg(windows)]
+        {
+            let long = format!(r"\\?\{a}");
+            assert!(foreign_colliding_directory(&long, &b));
+            assert!(!foreign_colliding_directory(&long, &a));
+        }
         assert!(belongs_to_worktree("/repo/child", &["/REPO".into()]));
         assert!(!belongs_to_worktree("/repository", &["/repo".into()]));
         for guarded in [
@@ -7128,7 +7141,7 @@ mod tests {
     async fn current_recovers_colliding_storage_by_each_buckets_newest_strict_cwd() {
         let temp = TempDir::new().unwrap();
         let home = temp.path().join("home");
-        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let base = real_path(temp.path()).unwrap();
         let cwd = base.join("project+name").to_string_lossy().into_owned();
         let other = base.join("project-name").to_string_lossy().into_owned();
         std::fs::create_dir(&cwd).unwrap();

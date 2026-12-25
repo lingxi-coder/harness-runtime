@@ -1,9 +1,11 @@
 //! `JsonlWriter` raw-byte assertion — three appends produce three lines, one
 //! `\n` per line, no extra whitespace.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use platform_posix::fs::PosixFileSystem;
 use serde_json::json;
 use session::jsonl::schema::JsonlMessage;
 use session::jsonl::writer::JsonlWriter;
@@ -51,7 +53,7 @@ async fn three_appends_produce_three_lines_one_lf_each() {
         .join("nested")
         .join("subdir")
         .join("11111111-2222-3333-4444-555555555555.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs.clone());
 
     writer
@@ -106,7 +108,7 @@ async fn three_appends_produce_three_lines_one_lf_each() {
 async fn attachment_append_keeps_deep_raw_json_and_exact_surrogates() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("attachments.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs);
     let depth = 384usize;
     let deep = format!("{}\"\\ud800\"{}", "[".repeat(depth), "]".repeat(depth));
@@ -245,7 +247,7 @@ async fn fidelity_fields_round_trip_write_then_tolerant_read() {
     let path = dir
         .path()
         .join("11111111-2222-3333-4444-555555555555.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs.clone());
 
     // USER line: gitBranch + entrypoint + slug + promptId set.

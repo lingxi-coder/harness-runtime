@@ -1,7 +1,9 @@
 //! Current native source replay contracts (Claude Code 2.1.321).
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
-use platform_posix::fs::PosixFileSystem;
 use serde_json::Value;
 use session::jsonl::{
     loader::list_recent_sessions_in_scope_with_worktrees, project_dir_name, read_session_aliases,
@@ -43,7 +45,10 @@ fn local_path(home: &Path, value: &str) -> PathBuf {
 }
 
 fn local_content(home: &Path, value: &str) -> String {
+    // The empty name at the end gives a separator of this platform.
+    let projects = home.join("projects").join("");
     product_namespace(value)
+        .replace("/oracle/.claude/projects/", &projects.to_string_lossy())
         .replace("/oracle/.claude", &home.to_string_lossy())
         .replace(
             "/unread-other-worktree-alias",
@@ -298,6 +303,12 @@ async fn native_321_catalog_keeps_alias_dedup_limits_and_repository_union() {
         {
             continue;
         }
+        // One case has a folder with a carriage return in its name.
+        if cfg!(windows)
+            && case["name"] == "current_alias_bytes_are_passed_as_storage_path_without_trimming"
+        {
+            continue;
+        }
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
         let cwd = product_namespace(input["current_dir"].as_str().unwrap());
@@ -406,7 +417,7 @@ async fn native_321_catalog_keeps_alias_dedup_limits_and_repository_union() {
         } else {
             None
         };
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_path_buf()));
         let actual = list_recent_sessions_in_scope_with_worktrees(
             &home,
             &cwd,

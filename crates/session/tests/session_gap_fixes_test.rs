@@ -9,8 +9,10 @@
 //!    (`tags`, `agent_names`, `agent_settings`, `modes`, `permission_modes`,
 //!    `worktree_states`, `last_prompt_leaf_uuid`/`last_prompt_explicit`)
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
-use platform_posix::fs::PosixFileSystem;
 use session::jsonl::loader::{find_tip, list_recent_sessions};
 use session::jsonl::project_dir_name;
 use session::jsonl::reader::{route_lines, LoadedTranscript};
@@ -23,7 +25,7 @@ use uuid::Uuid;
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 fn make_fs(root: &std::path::Path) -> Arc<dyn FileSystem> {
-    Arc::new(PosixFileSystem::new(root.to_path_buf()))
+    Arc::new(NativeFileSystem::new(root.to_path_buf()))
 }
 
 /// Set up `<lingxi_home>/projects/<sanitize(cwd)>/` and return

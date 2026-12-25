@@ -1434,12 +1434,11 @@ impl AgentStore {
                 }
                 return Err(std::io::Error::other("injected failure after ledger rename").into());
             }
-            fs::File::open(
+            rooted_fs::sync_directory(
                 self.path
                     .parent()
                     .ok_or_else(|| invalid("Agent storage unavailable"))?,
-            )?
-            .sync_all()?;
+            )?;
             Ok(())
         })();
         if write.is_err() {
@@ -2419,7 +2418,7 @@ impl AgentStore {
             // The directory entry only needs a durability sync when this write
             // creates the file. Later appends reuse that name.
             if file_len == 0 {
-                fs::File::open(&self.events_root)?.sync_all()?;
+                rooted_fs::sync_directory(&self.events_root)?;
             }
             Ok(())
         })();

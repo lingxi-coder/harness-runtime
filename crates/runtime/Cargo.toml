@@ -303,7 +303,6 @@ platform-ios = { path = "../platforms/ios", optional = true }
 platform-android = { path = "../platforms/android", optional = true }
 
 [dev-dependencies]
-mobile-linux-android.workspace = true
 zip = { version = "9.1.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Native replay fixtures verify their bytes in desktop-only test builds too.
 sha2 = "0.10"
@@ -323,6 +322,10 @@ tempfile = { version = "3", features = [] }
 test-harness = { path = "../test-harness" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 tool-api = { path = "../tool-api", features = ["test-support"] }
+
+# The Android runtime is Unix code. Only the mobile tests use it.
+[target."cfg(unix)".dev-dependencies]
+mobile-linux-android.workspace = true
 
 [[test]]
 name = "visualization_host"

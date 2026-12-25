@@ -2,6 +2,8 @@
 //! Only the workspace and configuration paths have been replaced. See the
 //! session parity report for the executable digest and capture procedure.
 
+mod support;
+
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use session::jsonl::exact_json::native_message_bytes;
 use session::JsonlMessage;
@@ -45,13 +47,13 @@ fn restored_and_fresh_envelopes_match_348_row_bytes() {
 
 #[tokio::test]
 async fn nested_sdk_fork_rebinds_prompt_and_preserves_original_request_owner() {
-    use platform_posix::fs::PosixFileSystem;
+    use crate::support::NativeFileSystem;
     use session::branch::{create_sdk_fork_from_captured, CapturedBranch};
     use std::sync::Arc;
     use uuid::Uuid;
 
     let home = tempfile::tempdir().unwrap();
-    let fs = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+    let fs = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
     let original = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
     let mut source = original;
     let mut contents = format!(

@@ -966,7 +966,7 @@ mod tests {
     #[tokio::test]
     async fn native_exact_gc_rewrite_retains_validated_stage_chain_for_cold_resume() {
         use crate::jsonl::{loader::build_conversation_chain, reader::JsonlReader};
-        use platform_posix::fs::PosixFileSystem;
+        use crate::test_fs::NativeFileSystem;
         use serde_json::json;
         use std::sync::Arc;
         use uuid::Uuid;
@@ -1086,7 +1086,7 @@ mod tests {
         }));
         let loaded = JsonlReader::new(
             path.clone(),
-            Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
+            Arc::new(NativeFileSystem::new(dir.path().to_path_buf())),
         )
         .read_routed()
         .await

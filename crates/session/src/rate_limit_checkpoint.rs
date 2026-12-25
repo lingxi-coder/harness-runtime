@@ -89,6 +89,7 @@
 //!   `telemetry` dependency. Both spellings live in [`CheckpointSkipReason`] /
 //!   [`CheckpointTrigger`] so wiring an emitter later needs no new vocabulary.
 
+use crate::jsonl::path::real_path;
 use lingxi_core::session::{TodoItem, TodoState};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use once_cell::sync::Lazy;
@@ -1036,10 +1037,10 @@ fn run_checkpoint(request: &CheckpointRequest<'_>) -> CheckpointResult {
 
     // `Qsl(home, root)` — a repository rooted AT or ABOVE the home directory
     // would snapshot the user's whole home into a commit.
-    let Ok(root) = root.canonicalize() else {
+    let Ok(root) = real_path(&root) else {
         return skipped(Skip::GitRootUncontained);
     };
-    let Some(home) = home_dir().and_then(|h| h.canonicalize().ok()) else {
+    let Some(home) = home_dir().and_then(|h| real_path(&h).ok()) else {
         return skipped(Skip::GitRootUncontained);
     };
     if is_contained(&home, &root) {
@@ -1057,7 +1058,7 @@ fn run_checkpoint(request: &CheckpointRequest<'_>) -> CheckpointResult {
     .filter(|p| !p.as_os_str().is_empty()) else {
         return skipped(Skip::NotGit);
     };
-    let Ok(git_dir) = git_dir.canonicalize() else {
+    let Ok(git_dir) = real_path(&git_dir) else {
         return skipped(Skip::GitDirUncontained);
     };
     if !is_contained(&git_dir, &root) {
@@ -1212,7 +1213,7 @@ fn build_checkpoint_commit(
         }
         // A symlink whose target escapes the work tree must not be followed
         // into the commit.
-        let Ok(real) = absolute.canonicalize() else {
+        let Ok(real) = real_path(&absolute) else {
             continue;
         };
         if !is_contained(&real, root) {

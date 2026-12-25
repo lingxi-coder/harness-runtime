@@ -14,9 +14,11 @@
 //! wiring below that floor would prove nothing — the driver would return
 //! `Skipped` whether or not it was reached).
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use platform_posix::fs::PosixFileSystem;
 use serde_json::{json, Map};
 use session::jsonl::schema::JsonlMessage;
 use session::jsonl::writer::JsonlWriter;
@@ -88,7 +90,7 @@ fn boundary_line() -> JsonlMessage {
 
 fn new_writer(dir: &TempDir) -> (std::path::PathBuf, JsonlWriter) {
     let path = dir.path().join(format!("{SESSION_ID}.jsonl"));
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     (path.clone(), JsonlWriter::new(path, fs))
 }
 

@@ -245,6 +245,8 @@ struct JournalFileFingerprint {
     #[cfg(unix)]
     changed_nanoseconds: i64,
     #[cfg(windows)]
+    identity: RootIdentity,
+    #[cfg(windows)]
     creation_ticks: u64,
     #[cfg(windows)]
     last_write_ticks: u64,
@@ -384,6 +386,8 @@ impl JournalFileFingerprint {
                 metadata.ctime_nsec()
             },
             #[cfg(windows)]
+            identity: lingxi_core::host::rooted_fs::opened_file_identity(file)?,
+            #[cfg(windows)]
             creation_ticks: {
                 use std::os::windows::fs::MetadataExt;
                 metadata.creation_time()
@@ -408,7 +412,9 @@ impl JournalFileFingerprint {
         }
         #[cfg(windows)]
         {
-            return self.creation_ticks == other.creation_ticks
+            // A file that replaces another one soon gets its creation time.
+            return self.identity == other.identity
+                && self.creation_ticks == other.creation_ticks
                 && self.attributes == other.attributes;
         }
         #[cfg(not(any(unix, windows)))]

@@ -105,7 +105,7 @@ impl TeamDataRef {
             Ok(mut file) => {
                 file.write_all(&bytes)?;
                 file.sync_all()?;
-                std::fs::File::open(root)?.sync_all()?;
+                lingxi_core::host::rooted_fs::sync_directory(root)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),

@@ -98,7 +98,7 @@ pub fn last_agent_color(transcript: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_posix::fs::PosixFileSystem;
+    use crate::test_fs::NativeFileSystem;
     use tempfile::tempdir;
 
     #[test]
@@ -145,7 +145,7 @@ mod tests {
             .join("projects")
             .join("proj")
             .join("11111111-2222-3333-4444-555555555555.jsonl");
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
 
         save_agent_color(&fs, &path, "11111111-2222-3333-4444-555555555555", "cyan")
             .await

@@ -5701,8 +5701,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let path = dir.join("11111111-2222-3333-4444-555555555555.jsonl");
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
         (dir, path.clone(), JsonlWriter::new(path, fs))
     }
 
@@ -5714,7 +5713,7 @@ mod tests {
             let root = std::fs::canonicalize(fixture.path()).unwrap();
             let path = root.join(format!("projects/bucket/{sid}.jsonl"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let fs = Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+            let fs = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
             let writer = JsonlWriter::new(path.clone(), fs);
             if durable {
                 let state = root.join("state");
@@ -5797,8 +5796,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
         let saved = path.with_extension("saved");
         std::fs::rename(&path, &saved).unwrap();
@@ -5890,8 +5888,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
         writer
             .bootstrap_prepared_session_message_identity_snapshot_with_source_authority(
@@ -5937,8 +5934,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
         writer
             .bootstrap_prepared_session_message_identity_snapshot_with_source_authority(
@@ -6005,7 +6001,7 @@ mod tests {
                 std::fs::create_dir(&state).unwrap();
                 let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
                 let fs: Arc<dyn FileSystem> =
-                    Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+                    Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
                 let writer =
                     Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
                 writer
@@ -6113,8 +6109,7 @@ mod tests {
         let state = home.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(home.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(home.clone()));
         let writer =
             Arc::new(JsonlWriter::new(path.clone(), fs.clone()).with_durable_lock(durable.clone()));
         writer
@@ -6239,8 +6234,7 @@ mod tests {
         let state_dir = root.join("state");
         std::fs::create_dir(&state_dir).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state_dir).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer =
             Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
         writer
@@ -6562,7 +6556,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(root));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
         assert!(writer
             .bootstrap_prepared_session_message_identity_snapshot_with_source_authority(
@@ -6598,7 +6592,7 @@ mod tests {
             std::fs::create_dir(&state).unwrap();
             let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
             let fs: Arc<dyn FileSystem> =
-                Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+                Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
             let writer =
                 Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
             writer
@@ -6682,8 +6676,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer =
             Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
         writer
@@ -6764,7 +6757,7 @@ mod tests {
             std::fs::create_dir(&state).unwrap();
             let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
             let fs: Arc<dyn FileSystem> =
-                Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+                Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
             let writer =
                 Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
             writer
@@ -6871,8 +6864,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer =
             Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
         writer
@@ -6946,8 +6938,7 @@ mod tests {
         let state_dir = root.join("state");
         std::fs::create_dir(&state_dir).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state_dir).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
         writer
             .bootstrap_prepared_session_message_identity_snapshot_with_source_authority(
@@ -7012,8 +7003,7 @@ mod tests {
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer =
             Arc::new(JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone()));
         writer
@@ -7080,7 +7070,7 @@ mod tests {
         let state = root.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let authority = Arc::new(DurableTranscriptWriter::open(state).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer =
@@ -7639,7 +7629,7 @@ mod tests {
         std::fs::create_dir(&state).unwrap();
         let writer = JsonlWriter::new(
             path.clone(),
-            Arc::new(platform_posix::fs::PosixFileSystem::new(
+            Arc::new(crate::test_fs::NativeFileSystem::new(
                 fixture.path().to_path_buf(),
             )),
         );
@@ -8097,7 +8087,7 @@ mod tests {
             drop(first_writer);
 
             let fs: Arc<dyn FileSystem> =
-                Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+                Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
             let restarted = JsonlWriter::new(path.clone(), fs).with_durable_lock(Arc::new(
                 DurableTranscriptWriter::open(&state_root).unwrap(),
             ));
@@ -8174,8 +8164,7 @@ mod tests {
             .unwrap());
         drop(writer);
 
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
         let restarted = JsonlWriter::new(path.clone(), fs);
         let after_delete = restarted
             .read_session_message_identity_snapshot(&path)
@@ -8371,7 +8360,7 @@ mod tests {
             let session_id =
                 SessionId::parse_prefixed("11111111-2222-4333-8444-555555555555").unwrap();
             let path = dir.path().join(format!("{}.jsonl", session_id.as_uuid()));
-            let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+            let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                 dir.path().to_path_buf(),
             ));
             let mut writer = JsonlWriter::new(path.clone(), fs);
@@ -8486,7 +8475,7 @@ mod tests {
         let session_b = SessionId::parse_prefixed("22222222-3333-4444-8555-666666666666").unwrap();
         let path_a = dir.path().join(format!("{}.jsonl", session_a.as_uuid()));
         let path_b = dir.path().join(format!("{}.jsonl", session_b.as_uuid()));
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             dir.path().to_path_buf(),
         ));
         let durable = Arc::new(DurableTranscriptWriter::open(&state_root).unwrap());
@@ -8937,8 +8926,7 @@ mod tests {
         std::fs::create_dir_all(&state_root).expect("create state root");
         let durable =
             Arc::new(DurableTranscriptWriter::open(&state_root).expect("open durable transaction"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
         let session_id =
             SessionId::parse_prefixed("11111111-2222-3333-4444-555555555555").expect("session id");
@@ -9003,7 +8991,7 @@ mod tests {
 
         drop(writer);
         let cold_fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+            Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
         let cold = JsonlWriter::new(path.clone(), cold_fs).with_durable_lock(Arc::new(
             DurableTranscriptWriter::open(&state_root).expect("reopen durable transaction"),
         ));
@@ -9032,8 +9020,7 @@ mod tests {
         std::fs::create_dir_all(&state_b).unwrap();
         let durable_a = Arc::new(DurableTranscriptWriter::open(&state_a).unwrap());
         let durable_b = Arc::new(DurableTranscriptWriter::open(&state_b).unwrap());
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
         let writer = JsonlWriter::new(path_a.clone(), fs).with_durable_lock(durable_a);
         let session_a = SessionId::parse_prefixed("11111111-2222-3333-4444-555555555555").unwrap();
         let session_b = SessionId::parse_prefixed("22222222-3333-4444-8555-666666666666").unwrap();
@@ -9147,8 +9134,7 @@ mod tests {
         let removed = "{\"type\":\"assistant\",\"uuid\":\"removed\",\"parentUuid\":\"root\"}\n";
         let child = "{\"type\":\"assistant\",\"uuid\":\"child\",\"parentUuid\":\"removed\"}\n";
         std::fs::write(&path, format!("{root}{removed}{child}")).unwrap();
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(dir.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(dir.clone()));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(Arc::new(
             DurableTranscriptWriter::open(&session_state).unwrap(),
         ));
@@ -9196,7 +9182,7 @@ mod tests {
             let session_id =
                 SessionId::parse_prefixed("11111111-2222-4333-8444-555555555555").unwrap();
             let path = dir.path().join(format!("{}.jsonl", session_id.as_uuid()));
-            let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+            let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                 dir.path().to_path_buf(),
             ));
             let mut writer = JsonlWriter::new(path.clone(), fs);
@@ -9487,7 +9473,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let id = SessionId::new();
         let path = root.path().join(format!("{}.jsonl", id.as_uuid()));
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = JsonlWriter::new(path.clone(), fs);
@@ -9684,7 +9670,7 @@ mod tests {
         let stale = writer1
             .capture_pending_transient_reminder_target(id)
             .unwrap();
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let lock = Arc::new(DurableTranscriptWriter::open(root.path().join("authority")).unwrap());
@@ -9782,7 +9768,7 @@ mod tests {
                 json!({"type":"relocated","sessionId":sid,"relocatedCwd":"/selected-root"}),
             );
             std::fs::write(&path, &content).unwrap();
-            let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+            let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                 root.path().to_path_buf(),
             ));
             let mut writer = JsonlWriter::new(path.clone(), fs);
@@ -9865,7 +9851,7 @@ mod tests {
                 let sid = id.as_uuid().to_string();
                 let old = root.path().join("A").join(format!("{sid}.jsonl"));
                 let new = root.path().join("B").join(format!("{sid}.jsonl"));
-                let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+                let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                     root.path().to_path_buf(),
                 ));
                 let mut writer = JsonlWriter::new(old.clone(), fs);
@@ -10273,8 +10259,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let first = tmp.join("11111111-2222-3333-4444-555555555555.jsonl");
         let second = tmp.join("66666666-7777-4888-8999-aaaaaaaaaaaa.jsonl");
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(first.clone(), fs);
 
         writer
@@ -10316,8 +10301,7 @@ mod tests {
             old_path, new_path,
             "special cwd should select a new project dir"
         );
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
 
         writer
@@ -10388,8 +10372,7 @@ mod tests {
         let old_path = crate::jsonl::path::session_path(&home, old_cwd, session_id);
         let new_path = crate::jsonl::path::session_path(&home, new_cwd, session_id);
         assert_eq!(old_path, new_path, "both cwd values sanitize identically");
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
         writer
             .append_payload_for_test(&format!(
@@ -10431,8 +10414,7 @@ mod tests {
         let new_path = tmp.join("new.jsonl");
         std::fs::create_dir_all(&old_path).expect("directory source");
         std::fs::write(&new_path, "stale destination\n").expect("occupied destination");
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
 
         let error = writer
@@ -10492,8 +10474,7 @@ mod tests {
         std::fs::write(&real_source, "real transcript\n").expect("real source");
         symlink(&real_source, &old_path).expect("symlink source");
         std::fs::write(&new_path, "stale destination\n").expect("occupied destination");
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
 
         let error = writer
@@ -10548,8 +10529,7 @@ mod tests {
         let old_path = crate::jsonl::path::session_path(&home, "/tmp/safe-old", session_id);
         let new_path = crate::jsonl::path::session_path(&home, "/tmp/unsafe-new", session_id);
         assert_ne!(old_path, new_path);
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
         writer
             .append_payload_for_test("{\"type\":\"user\",\"body\":\"original\"}\n")
@@ -10606,8 +10586,7 @@ mod tests {
         let old_path = crate::jsonl::path::session_path(&home, "/tmp/missing-old", session_id);
         let new_path = crate::jsonl::path::session_path(&home, "/tmp/missing-new", session_id);
         assert_ne!(old_path, new_path);
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
 
         writer
@@ -10638,8 +10617,7 @@ mod tests {
         let old_path = crate::jsonl::path::session_path(&home, "/tmp/missing-old", session_id);
         let new_path = crate::jsonl::path::session_path(&home, "/tmp/missing-new", session_id);
         assert_ne!(old_path, new_path);
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
         let new_parent = new_path.parent().expect("new project parent");
         std::fs::create_dir_all(new_parent).expect("new project");
@@ -10679,8 +10657,7 @@ mod tests {
         let session_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
         let old_path = crate::jsonl::path::session_path(&home, "/tmp/marker-old", session_id);
         let new_path = crate::jsonl::path::session_path(&home, "/tmp/marker-new", session_id);
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(old_path.clone(), fs);
         writer
             .append_payload_for_test("{\"type\":\"user\"}\n")
@@ -10722,8 +10699,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "11111111-2222-3333-4444-555555555555";
         let session_path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(session_path.clone(), fs);
 
         writer
@@ -10751,8 +10727,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "11111111-2222-3333-4444-555555555555";
         let path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(path.clone(), fs);
         let units = "title ".encode_utf16().chain([0xd800]).collect::<Vec<_>>();
         let title = Utf16JsonProjection::root_string("title �".into(), units.clone()).unwrap();
@@ -10795,8 +10770,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "11111111-2222-3333-4444-555555555555";
         let session_path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(session_path.clone(), fs);
 
         writer
@@ -10825,8 +10799,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "11111111-2222-3333-4444-555555555555";
         let session_path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(session_path.clone(), fs);
 
         writer
@@ -10958,7 +10931,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let id = SessionId::new().as_uuid().to_string();
         let path = root.path().join(format!("{id}.jsonl"));
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = JsonlWriter::new(path.clone(), fs.clone());
@@ -11023,8 +10996,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "22222222-3333-4444-5555-666666666666";
         let session_path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(session_path.clone(), fs);
 
         writer
@@ -11062,8 +11034,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "22222222-3333-4444-5555-777777777777";
         let path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(path.clone(), fs.clone());
         let definition = serde_json::json!({
             "agent_type": "reviewer",
@@ -11099,7 +11070,7 @@ mod tests {
         );
         let path_b =
             crate::jsonl::session_path(root.path(), "/workspace/b", &id_b.as_uuid().to_string());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = JsonlWriter::new(path_a.clone(), fs);
@@ -11203,7 +11174,7 @@ mod tests {
         std::fs::create_dir(&authority_b).unwrap();
         let lock_a = Arc::new(DurableTranscriptWriter::open(&authority_a).unwrap());
         let lock_b = Arc::new(DurableTranscriptWriter::open(&authority_b).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer =
@@ -11266,7 +11237,7 @@ mod tests {
         std::fs::create_dir(&authority_b).unwrap();
         let lock_a = Arc::new(DurableTranscriptWriter::open(&authority_a).unwrap());
         let lock_b = Arc::new(DurableTranscriptWriter::open(&authority_b).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = JsonlWriter::new(path_a.clone(), fs).with_durable_lock(lock_a.clone());
@@ -11339,7 +11310,7 @@ mod tests {
         std::fs::create_dir(&authority_b).unwrap();
         let lock_a = Arc::new(DurableTranscriptWriter::open(&authority_a).unwrap());
         let lock_b = Arc::new(DurableTranscriptWriter::open(&authority_b).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = JsonlWriter::new(path_a.clone(), fs).with_durable_lock(lock_a.clone());
@@ -11402,7 +11373,7 @@ mod tests {
         let authority = root.path().join("authority");
         std::fs::create_dir(&authority).unwrap();
         let lock = Arc::new(DurableTranscriptWriter::open(&authority).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = Arc::new(JsonlWriter::new(path_a.clone(), fs).with_durable_lock(lock.clone()));
@@ -11443,7 +11414,7 @@ mod tests {
         let authority = root.path().join("authority");
         std::fs::create_dir(&authority).unwrap();
         let lock = Arc::new(DurableTranscriptWriter::open(&authority).unwrap());
-        let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
             root.path().to_path_buf(),
         ));
         let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(lock.clone());
@@ -11477,8 +11448,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let session_id = "33333333-4444-5555-6666-777777777777";
         let session_path = tmp.join(format!("{session_id}.jsonl"));
-        let fs: Arc<dyn FileSystem> =
-            Arc::new(platform_posix::fs::PosixFileSystem::new(tmp.clone()));
+        let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(tmp.clone()));
         let writer = JsonlWriter::new(session_path.clone(), fs);
 
         let payload = serde_json::json!({

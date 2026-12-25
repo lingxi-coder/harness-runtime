@@ -805,7 +805,8 @@ async fn run(
 /// parent reads; exiting here (no drain, no destructors) leaves the transcript
 /// exactly as the checkpoint will be inspected.
 fn pause(result: TeamProcessResult, transcript: &std::path::Path) -> ! {
-    let _ = std::fs::File::open(transcript).and_then(|file| file.sync_all());
+    let _ = std::fs::File::open(transcript)
+        .and_then(|file| lingxi_core::host::rooted_fs::sync_opened(&file));
     let sent = protocol::encode(&protocol::WorkerFrame::Result { result })
         .ok()
         .and_then(|frame| {

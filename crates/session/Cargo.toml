@@ -41,5 +41,8 @@ filetime = "0.2"
 anyhow = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+platform-windows = { path = "../platforms/windows" }
+
 [lints]
 workspace = true

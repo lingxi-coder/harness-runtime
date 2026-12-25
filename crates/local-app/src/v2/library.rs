@@ -644,7 +644,7 @@ impl AppLibrary {
             .open(path)?;
         match FileExt::try_lock_exclusive(&file) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
                 return Err(AppError::Busy(
                     "another host owns this local app runtime".into(),
                 ));

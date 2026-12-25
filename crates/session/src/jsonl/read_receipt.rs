@@ -804,7 +804,7 @@ mod tests {
         let path = root.join(format!("{SID}.jsonl"));
         let state = root.join("state");
         std::fs::create_dir(&state).unwrap();
-        let fs = Arc::new(platform_posix::fs::PosixFileSystem::new(root.clone()));
+        let fs = Arc::new(crate::test_fs::NativeFileSystem::new(root.clone()));
         let writer = JsonlWriter::new(path.clone(), fs);
         let durable = Arc::new(DurableTranscriptWriter::open(state).unwrap());
         let session = SessionId::parse_prefixed(SID).unwrap();

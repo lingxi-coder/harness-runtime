@@ -123,7 +123,9 @@ struct ParkedAgentPayload {
 }
 
 fn payload_file_name(agent_id: lingxi_core::types::AgentId, digest: &str) -> String {
-    format!("agent-{agent_id}.handback-{digest}.json")
+    let id = agent_id.to_string();
+    let agent = lingxi_core::types::agent_id_in_file_name(&id);
+    format!("agent-{agent}.handback-{digest}.json")
 }
 
 fn directory_session(directory: &Path) -> Option<lingxi_core::types::SessionId> {
@@ -178,7 +180,8 @@ async fn stored_row_at(path: &Path) -> Option<StoredParkedAgentRow> {
 /// its transcript and scoping sidecars.
 #[must_use]
 pub fn row_path(subagents_dir: &Path, agent_id: &str) -> PathBuf {
-    subagents_dir.join(format!("agent-{agent_id}.task.json"))
+    let agent = lingxi_core::types::agent_id_in_file_name(agent_id);
+    subagents_dir.join(format!("agent-{agent}.task.json"))
 }
 
 /// Write (or overwrite) the row for a parked agent.

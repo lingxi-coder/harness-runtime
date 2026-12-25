@@ -196,7 +196,10 @@ impl FileSystem for WindowsFileSystem {
             .map_err(|e| FsError::Io(e.to_string()))?;
         f.write_all(content.as_bytes())
             .await
-            .map_err(|e| FsError::Io(e.to_string()))
+            .map_err(|e| FsError::Io(e.to_string()))?;
+        // `write_all` only hands the bytes to another thread. Without this, the
+        // next reader can miss them, and nobody learns that the write failed.
+        f.flush().await.map_err(|e| FsError::Io(e.to_string()))
     }
 
     async fn create_new_file_rooted_no_follow(
@@ -634,8 +637,9 @@ impl FileSystem for WindowsFileSystem {
     async fn fsync(&self, path: &str) -> Result<(), FsError> {
         let path = path.to_owned();
         match tokio::task::spawn_blocking(move || {
+            // Windows flushes only through a handle with write access.
             let f = std::fs::OpenOptions::new()
-                .read(true)
+                .write(true)
                 .open(path)
                 .map_err(|e| FsError::Io(e.to_string()))?;
             f.sync_all().map_err(|e| FsError::Io(e.to_string()))
@@ -695,6 +699,21 @@ impl FlockGuard for WindowsFlockGuard {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[tokio::test]
+    async fn appended_text_can_be_read_at_once() {
+        use lingxi_core::host::FileSystem;
+        let directory = tempfile::tempdir().unwrap();
+        let fs = super::WindowsFileSystem::new(directory.path().to_owned());
+        let path = directory.path().join("transcript.jsonl");
+        let mut expected = String::new();
+        for line in 0..200 {
+            let line = format!("{line}\n");
+            fs.append_file(path.to_str().unwrap(), &line).await.unwrap();
+            expected.push_str(&line);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn rooted_lock_contention_yields_to_the_holder_release_timer() {
         use lingxi_core::host::FileSystem;

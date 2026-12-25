@@ -1267,7 +1267,7 @@ mod tests {
             .next()
             .unwrap()
     }
-    use platform_posix::PosixFileSystem;
+    use crate::test_fs::NativeFileSystem;
 
     /// A unique scratch dir under the OS temp root (session has no `tempfile`
     /// dev-dep; the writer tests use the same pattern).
@@ -1315,7 +1315,7 @@ mod tests {
         let loaded = route_lines(&content);
         let target = session_path(home.path(), "/target", &dst.to_string());
         let saved = target.with_extension("published");
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         let result = create_branch_from_captured_with_hook(
             CapturedBranch {
                 lingxi_home: home.path(),
@@ -1442,7 +1442,7 @@ mod tests {
         tokio::fs::write(&source, "later source contents\n")
             .await
             .unwrap();
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         let options = CapturedBranch {
             lingxi_home: home.path(),
             source_cwd,
@@ -1545,7 +1545,7 @@ mod tests {
         );
         let captured = format!("{}\n{source}\n", fixed_header(&src.to_string(), "code", 0));
         let routed = route_lines(&captured);
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         let target = session_path(home.path(), cwd, &dst.to_string());
         tokio::fs::create_dir_all(target.parent().unwrap())
             .await
@@ -1635,7 +1635,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         assert!(matches!(
             create_branch_with_mode(
                 home.path(),
@@ -1697,7 +1697,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         let store = visualization::VisualizationStore::new(fs.clone(), home.path().to_path_buf());
         let reference = store
             .publish(
@@ -1749,7 +1749,7 @@ mod tests {
             .unwrap();
         let body = format!("{}\n{fixture}{{\"type\":\"content-replacement\",\"sessionId\":\"{src}\",\"replacements\":[{{\"text\":\"\\ud83d\"}}]}}\n{{\"type\":\"content-replacement\",\"sessionId\":\"{src}\",\"replacements\":[{{\"text\":\"\\ude00\"}}]}}\n", fixed_header(&src.to_string(), "code", 0));
         tokio::fs::write(&source, &body).await.unwrap();
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(home.path().to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_path_buf()));
         let fork = create_branch(home.path(), cwd, src, Some("Exact peer history"), fs)
             .await
             .unwrap();
@@ -1828,7 +1828,8 @@ mod tests {
         let body = format!("{}\n{body}", fixed_header(&src_sid, "code", 0));
         tokio::fs::write(&path, body.clone()).await.unwrap();
 
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(std::path::PathBuf::from(cwd)));
+        let fs: Arc<dyn FileSystem> =
+            Arc::new(NativeFileSystem::new(std::path::PathBuf::from(cwd)));
         let result = create_branch(&home, cwd, src, None, fs)
             .await
             .expect("branch");
@@ -1927,7 +1928,8 @@ mod tests {
         let body = format!("{}\n{body}", fixed_header(&src_sid, "code", 0));
         tokio::fs::write(&path, body.clone()).await.unwrap();
 
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(std::path::PathBuf::from(cwd)));
+        let fs: Arc<dyn FileSystem> =
+            Arc::new(NativeFileSystem::new(std::path::PathBuf::from(cwd)));
         let result = create_branch(&home, cwd, src, None, fs)
             .await
             .expect("branch");
@@ -1992,7 +1994,7 @@ mod tests {
     async fn missing_source_is_no_conversation() {
         let home = scratch("missing");
         let fs: Arc<dyn FileSystem> =
-            Arc::new(PosixFileSystem::new(std::path::PathBuf::from("/tmp/proj")));
+            Arc::new(NativeFileSystem::new(std::path::PathBuf::from("/tmp/proj")));
         let err = create_branch(&home, "/tmp/proj", Uuid::new_v4(), None, fs)
             .await
             .unwrap_err();
@@ -2033,7 +2035,7 @@ mod tests {
         tokio::fs::write(&path, body.clone()).await.unwrap();
 
         let fs: Arc<dyn FileSystem> =
-            Arc::new(PosixFileSystem::new(std::path::PathBuf::from(source_cwd)));
+            Arc::new(NativeFileSystem::new(std::path::PathBuf::from(source_cwd)));
         let result = create_branch_to_cwd(&home, source_cwd, target_cwd, src, Some("习惯"), fs)
             .await
             .expect("cross-cwd branch");

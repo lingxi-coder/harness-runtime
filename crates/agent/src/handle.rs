@@ -1377,7 +1377,7 @@ impl StreamingSubagentSpawner for PoolSubagentSpawner {
         }
         Some(
             self.resolved_transcript_subdir()?
-                .join(format!("agent-{agent_id}.jsonl")),
+                .join(agent_id.transcript_file_name()),
         )
     }
 
@@ -1716,10 +1716,10 @@ impl SubagentSpawner for PoolSubagentSpawner {
             initial_message_index,
             origin_session_id: ctx.origin_session_id,
         };
-        let transcript_path = ctx.transcript_fs.as_ref().map(|_| {
-            ctx.transcript_subdir
-                .join(format!("agent-{agent_id}.jsonl"))
-        });
+        let transcript_path = ctx
+            .transcript_fs
+            .as_ref()
+            .map(|_| ctx.transcript_subdir.join(agent_id.transcript_file_name()));
         let origin_session_id = ctx.origin_session_id;
         let allocation_receipt = (!observers.is_empty() || transcript_path.is_some()).then(|| {
             let allocated_transcript_paths = self.allocated_transcript_paths.clone();
@@ -2462,10 +2462,10 @@ impl PoolSubagentSpawner {
             initial_message_index,
             origin_session_id: ctx.origin_session_id,
         };
-        let transcript_path = ctx.transcript_fs.as_ref().map(|_| {
-            ctx.transcript_subdir
-                .join(format!("agent-{agent_id}.jsonl"))
-        });
+        let transcript_path = ctx
+            .transcript_fs
+            .as_ref()
+            .map(|_| ctx.transcript_subdir.join(agent_id.transcript_file_name()));
         let origin_session_id = ctx.origin_session_id;
         let safety_observer = ctx
             .budget

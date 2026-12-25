@@ -288,7 +288,8 @@ pub struct ForkedSkillPaths {
 /// beside main-session transcripts.
 #[must_use]
 pub fn agent_transcript_path(subagents_dir: &Path, agent_id: &str) -> PathBuf {
-    subagents_dir.join(format!("agent-{agent_id}.jsonl"))
+    let agent = lingxi_core::types::agent_id_in_file_name(agent_id);
+    subagents_dir.join(format!("agent-{agent}.jsonl"))
 }
 
 /// Derive both sidecar paths from a session JSONL path.

@@ -649,7 +649,7 @@ fn save_result(root: &Path, task_id: &str, value: &Value) -> Result<(), Error> {
     };
     file.write_all(&bytes)?;
     file.sync_all()?;
-    std::fs::File::open(&directory)?.sync_all()?;
+    lingxi_core::host::rooted_fs::sync_directory(&directory)?;
     Ok(())
 }
 pub fn host_main() -> i32 {

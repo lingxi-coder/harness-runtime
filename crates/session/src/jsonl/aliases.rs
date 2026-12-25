@@ -4,7 +4,7 @@
 //! appending A's complete project-directory path to B's `.session-aliases`.
 //! Links are directional and are never followed recursively.
 
-use super::path::project_dir_name;
+use super::path::{project_dir_name, real_path};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -167,7 +167,9 @@ pub async fn record_session_cwd_alias(
                 .write_all(entry.as_bytes())
                 .and_then(|()| file.sync_all())
             {
-                return match file.set_len(previous_len).and_then(|()| file.sync_all()) {
+                return match rooted_fs::truncate_opened(&file, previous_len)
+                    .and_then(|()| file.sync_all())
+                {
                     Ok(()) => Err(error),
                     Err(rollback) => Err(io::Error::other(format!(
                         "{error}; alias rollback failed: {rollback}"
@@ -211,7 +213,7 @@ pub async fn read_session_aliases(project_dir: &Path) -> Vec<PathBuf> {
 
 /// Native resume's wS normalizes both resolved and retained paths to NFC.
 pub(crate) fn normalized_directory_path(path: &Path) -> PathBuf {
-    let resolved = match std::fs::canonicalize(path) {
+    let resolved = match real_path(path) {
         Ok(resolved) => resolved,
         Err(error) => {
             if error.kind() != io::ErrorKind::NotFound {
@@ -226,7 +228,7 @@ pub(crate) fn normalized_directory_path(path: &Path) -> PathBuf {
 /// Native OPr applies NFC inside the successful realpath branch. A failed
 /// lookup retains the original path bytes, including decomposed characters.
 fn alias_target_directory(path: &Path) -> PathBuf {
-    match std::fs::canonicalize(path) {
+    match real_path(path) {
         Ok(resolved) => PathBuf::from(resolved.to_string_lossy().nfc().collect::<String>()),
         Err(error) => {
             if error.kind() != io::ErrorKind::NotFound {
@@ -291,4 +293,23 @@ pub async fn record_session_alias(
     // appendFile, so wait for completion before readers or a duplicate check.
     file.flush().await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_link_from_a_real_folder_is_stored_under_the_name_of_that_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let source = home.join("projects").join("source");
+        let added = real_path(temp.path()).unwrap().join("added");
+        std::fs::create_dir(&added).unwrap();
+        assert!(record_session_alias(&home, &source, &added).await.unwrap());
+        assert!(!record_session_alias(&home, &source, &added).await.unwrap());
+        let name = project_dir_name(added.to_str().unwrap());
+        let links = read_session_aliases(&home.join("projects").join(name)).await;
+        assert_eq!(links, [source]);
+    }
 }

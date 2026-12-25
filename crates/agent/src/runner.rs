@@ -2335,9 +2335,7 @@ async fn run_subagent_inner(
         // from the composition root via `with_hook_context`), so this is the true
         // `getAgentTranscriptPath` location — not the former `/tmp` placeholder.
         // Tests / minimal builds that wire no subagents dir keep the `/tmp` default.
-        let agent_transcript_path = ctx
-            .transcript_subdir
-            .join(format!("agent-{agent_id}.jsonl"));
+        let agent_transcript_path = ctx.transcript_subdir.join(agent_id.transcript_file_name());
         (
             he.clone(),
             *agent_id,
@@ -3656,7 +3654,7 @@ fn publish_prompt_hook_transcript(
             hooks::AgentStopMetadata {
                 agent_transcript_path: ctx
                     .transcript_subdir
-                    .join(format!("agent-{}.jsonl", ctx.agent_id)),
+                    .join(ctx.agent_id.transcript_file_name()),
                 cwd: ctx.cwd.clone().unwrap_or_else(|| ctx.hook_cwd.clone()),
                 last_assistant_message: history
                     .iter()
@@ -4270,9 +4268,7 @@ async fn run_subagent_loop(
     // This keeps accepted edits in model history and JSONL without adding
     // persistence calls at every history.push site.
     let transcript_mod_cwd = ctx.cwd.clone().unwrap_or_else(|| ctx.hook_cwd.clone());
-    let transcript_path = ctx
-        .transcript_subdir
-        .join(format!("agent-{agent_id}.jsonl"));
+    let transcript_path = ctx.transcript_subdir.join(agent_id.transcript_file_name());
     let transcript = match ctx.transcript_fs.clone() {
         Some(fs) => Some(crate::transcript::AgentTranscriptWriter::new(
             transcript_path.clone(),

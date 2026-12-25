@@ -247,10 +247,8 @@ fn sync_publication_tree(root: &Path) -> Result<(), ToolError> {
             if kind.is_dir() {
                 directories.push(path);
             } else if kind.is_file() {
-                fs::open_read_file_pinned(root, &path, Some(&pin))
-                    .map_err(io)?
-                    .sync_all()
-                    .map_err(io)?;
+                let file = fs::open_read_file_pinned(root, &path, Some(&pin)).map_err(io)?;
+                fs::sync_opened(&file).map_err(io)?;
                 fs::sync_parent_pinned(root, &path, Some(&pin)).map_err(io)?;
             } else {
                 return Err(invalid("Local App staging contains a link or special file"));

@@ -27,8 +27,8 @@ pub use capabilities::{FileSystemCapabilities, PlatformCapabilities};
 pub use effect_result::{EffectError, EffectErrorKind, EffectResult};
 pub use effects::Effect;
 pub use ids::{
-    AgentId, HookId, McpConnectionId, MessageId, PluginId, PrefetchId, RequestId, SessionId,
-    SnapshotId, ToolUseId,
+    agent_id_in_file_name, AgentId, HookId, McpConnectionId, MessageId, PluginId, PrefetchId,
+    RequestId, SessionId, SnapshotId, ToolUseId,
 };
 pub use mcp_name::normalize_name_for_mcp;
 pub use message_size::text_byte_size;

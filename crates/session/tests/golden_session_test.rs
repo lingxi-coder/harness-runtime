@@ -2,9 +2,11 @@
 //! The writer's output, given the same `JsonlMessage` sequence, MUST be
 //! byte-for-byte identical to the on-disk fixture after token substitution.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use platform_posix::fs::PosixFileSystem;
 use serde_json::{json, Map, Value};
 use session::jsonl::reader::JsonlReader;
 use session::jsonl::schema::JsonlMessage;
@@ -52,7 +54,7 @@ async fn writer_output_equals_single_turn_fixture() {
 
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("out.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs);
 
     let user = JsonlMessage {
@@ -137,7 +139,7 @@ async fn reader_round_trips_single_turn_fixture() {
     let path = dir.path().join("in.jsonl");
     std::fs::write(&path, &expected_content).expect("seed");
 
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let reader = JsonlReader::new(path.clone(), fs);
     let msgs = reader.read_all().await.expect("read_all");
 
@@ -160,7 +162,7 @@ async fn writer_output_equals_multi_turn_fixture() {
 
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("multi.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs);
 
     let messages: Vec<JsonlMessage> = vec![
@@ -329,7 +331,7 @@ async fn reader_round_trips_multi_turn_fixture() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("multi.jsonl");
     std::fs::write(&path, &content).expect("seed");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let reader = JsonlReader::new(path, fs);
     let msgs = reader.read_all().await.expect("read_all");
     assert_eq!(msgs.len(), 5);
@@ -347,7 +349,7 @@ async fn writer_output_equals_compacted_fixture() {
 
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("compact.jsonl");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs);
 
     // The boundary line carries claude's FLATTENED system envelope as OUTER
@@ -507,7 +509,7 @@ async fn reader_round_trips_compacted_fixture() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("compact.jsonl");
     std::fs::write(&path, &content).expect("seed");
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let reader = JsonlReader::new(path, fs);
     let msgs = reader.read_all().await.expect("read_all");
     assert_eq!(msgs.len(), 4);

@@ -13,9 +13,11 @@
 //! The strict error variants are RETAINED on `LoaderError` (other code matches
 //! their `Display`) but are no longer produced from this path.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use platform_posix::fs::PosixFileSystem;
 use serde_json::{json, Value};
 use session::jsonl::{load_session, project_dir_name, LoaderError};
 use std::sync::Arc;
@@ -49,7 +51,7 @@ async fn setup_cwd() -> (
     let lingxi_home = temp.path().join("home");
     let subdir = lingxi_home.join("projects").join(project_dir_name(&cwd));
     tokio::fs::create_dir_all(&subdir).await.unwrap();
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_path_buf()));
     (temp, lingxi_home, cwd, subdir, fs)
 }
 

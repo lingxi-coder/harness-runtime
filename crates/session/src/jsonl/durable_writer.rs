@@ -11,7 +11,8 @@ use crate::jsonl::journal::{SESSION_STATE_DIR_MODE, SESSION_STATE_FILE_MODE};
 use crate::jsonl::message_identity::{self, IdentityLogStore};
 use lingxi_core::host::rooted_fs::{
     atomic_write_stream_pinned_checked, lock_exclusive_pinned, open_append_file_pinned,
-    open_read_file_pinned, root_identity, sync_parent_pinned, AtomicWriteOptions, RootIdentity,
+    open_read_file_pinned, root_identity, sync_parent_pinned, truncate_opened, AtomicWriteOptions,
+    RootIdentity,
 };
 use lingxi_core::host::FsError;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
@@ -522,7 +523,7 @@ impl DurableTranscriptWriter {
         previous_len: u64,
         error: String,
     ) -> TranscriptWriterError {
-        let rollback = file.set_len(previous_len).and_then(|()| {
+        let rollback = truncate_opened(file, previous_len).and_then(|()| {
             #[cfg(test)]
             self.syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             file.sync_all()
@@ -575,7 +576,7 @@ impl DurableTranscriptWriter {
             file.write_all(line)
         };
         if let Err(error) = result {
-            file.set_len(before)
+            truncate_opened(file, before)
                 .and_then(|()| file.sync_all())
                 .map_err(|rollback| {
                     FsError::Io(format!(
@@ -2400,7 +2401,7 @@ mod tests {
             let id = SessionId::new();
             let path = root.path().join(format!("{}.jsonl", id.as_uuid()));
             let durable = Arc::new(DurableTranscriptWriter::open(root.path()).unwrap());
-            let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+            let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                 root.path().to_path_buf(),
             ));
             let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
@@ -2456,7 +2457,7 @@ mod tests {
             );
             std::fs::write(&path, &header).unwrap();
             let durable = Arc::new(DurableTranscriptWriter::open(root.path()).unwrap());
-            let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+            let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                 root.path().to_path_buf(),
             ));
             let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
@@ -2505,7 +2506,7 @@ mod tests {
             std::fs::write(&path, b"{\"type\":\"fixture\"}\n").unwrap();
             let before = std::fs::read(&path).unwrap();
             let durable = Arc::new(DurableTranscriptWriter::open(root.path()).unwrap());
-            let fs: Arc<dyn FileSystem> = Arc::new(platform_posix::fs::PosixFileSystem::new(
+            let fs: Arc<dyn FileSystem> = Arc::new(crate::test_fs::NativeFileSystem::new(
                 root.path().to_path_buf(),
             ));
             let writer = JsonlWriter::new(path.clone(), fs).with_durable_lock(durable.clone());
@@ -2544,7 +2545,7 @@ mod tests {
     #[tokio::test]
     async fn exact_boundary_write_or_sync_failure_keeps_uncommitted_stage_out_of_cold_chain() {
         use crate::jsonl::{loader::build_conversation_chain, reader::JsonlReader};
-        use platform_posix::fs::PosixFileSystem;
+        use crate::test_fs::NativeFileSystem;
         use std::sync::Arc;
         use uuid::Uuid;
 
@@ -2601,7 +2602,7 @@ mod tests {
             let read = || {
                 JsonlReader::new(
                     dir.path().join(path),
-                    Arc::new(PosixFileSystem::new(dir.path().to_path_buf())),
+                    Arc::new(NativeFileSystem::new(dir.path().to_path_buf())),
                 )
             };
             let staged_only = read().read_routed().await.unwrap();

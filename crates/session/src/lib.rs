@@ -37,6 +37,14 @@ pub mod resumer;
 pub mod rewind;
 pub mod rollout;
 pub mod storage;
+/// The file system of the computer that runs the tests.
+#[cfg(test)]
+mod test_fs {
+    #[cfg(unix)]
+    pub(crate) use platform_posix::PosixFileSystem as NativeFileSystem;
+    #[cfg(windows)]
+    pub(crate) use platform_windows::WindowsFileSystem as NativeFileSystem;
+}
 pub mod transcript;
 
 // Pre-existing surface — preserved bit-for-bit so M1-M4 downstream compiles.

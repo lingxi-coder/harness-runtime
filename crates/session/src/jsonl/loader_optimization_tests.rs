@@ -1,5 +1,5 @@
 use super::*;
-use platform_posix::fs::PosixFileSystem;
+use crate::test_fs::NativeFileSystem;
 use serde_json::json;
 
 fn row(id: &str, millis: i64, sidechain: bool) -> JsonlMessage {
@@ -283,7 +283,7 @@ async fn successful_uuid_lookup_only_opens_the_matching_transcript() {
     std::fs::create_dir_all(&dir).unwrap();
     let (wanted, path) = write_session(&dir, cwd);
     let siblings: Vec<_> = (0..31).map(|_| write_session(&dir, cwd).1).collect();
-    let fs = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let fs = Arc::new(NativeFileSystem::new(temp.path().to_owned()));
 
     let catalog = find_session_with_diagnostics(&home, cwd, wanted, fs)
         .await
@@ -308,7 +308,7 @@ async fn ordinary_uuid_lookup_refreshes_same_size_rewrites_with_restored_mtime()
     let home = temp.path().join("home");
     let dir = project_dir_for_cwd(&home, cwd);
     std::fs::create_dir_all(&dir).unwrap();
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_owned()));
 
     for padding in [0, crate::jsonl::LITE_READ_BUF_SIZE] {
         let (id, path) = write_session(&dir, cwd);
@@ -345,7 +345,7 @@ async fn warm_catalog_rechecks_the_source_after_the_access_probe() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let (_, path) = write_session(dir, dir.to_str().unwrap());
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.to_owned()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.to_owned()));
     let backend = fs.cache_identity();
     let mut skipped = 0;
     let mut candidates = Vec::new();
@@ -368,6 +368,9 @@ async fn warm_catalog_rechecks_the_source_after_the_access_probe() {
     let replacement = dir.join("replacement");
     let source = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&replacement, source.replace("hello", "world")).unwrap();
+    // The clock of Windows can stand still between the two files.
+    #[cfg(windows)]
+    filetime::set_file_mtime(&replacement, filetime::FileTime::from_unix_time(1, 0)).unwrap();
     std::fs::rename(replacement, &path).unwrap();
     let rows = enrich_candidates(
         candidates,
@@ -395,7 +398,7 @@ async fn catalog_cache_keeps_256_unchanged_rows_without_full_rereads() {
     let dir = home.join("projects").join(project_dir_name(cwd));
     std::fs::create_dir_all(&dir).unwrap();
     let paths: Vec<_> = (0..256).map(|_| write_session(&dir, cwd).1).collect();
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_path_buf()));
     let first = list_recent_sessions_in_scope_with_diagnostics(
         &home,
         cwd,
@@ -440,7 +443,7 @@ async fn catalog_cache_requires_current_read_and_preserves_full_read_fallback() 
     let dir = home.join("projects").join(project_dir_name(cwd));
     std::fs::create_dir_all(&dir).unwrap();
     let (_, path) = write_session(&dir, cwd);
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_owned()));
     let list = || {
         list_recent_sessions_in_scope_with_diagnostics(
             &home,
@@ -585,7 +588,7 @@ async fn alias_index_retries_until_admission_and_keeps_all_destination_variants(
         (path.clone(), destination.clone()),
         (path.clone(), destination.join(".")),
     ];
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_path_buf()));
     let mut candidates = Vec::new();
     collect_cwd_aliases(&aliases, &fs, &mut candidates, None).await;
     assert_eq!(candidates.len(), 1);
@@ -632,7 +635,7 @@ async fn successful_prefix_and_transient_full_read_failure_does_not_poison_revis
     let dir = home.join("projects").join(project_dir_name(cwd));
     std::fs::create_dir_all(&dir).unwrap();
     let (_, path) = write_session(&dir, cwd);
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_owned()));
     let revision = std::fs::metadata(&path).unwrap();
     {
         let _fault = ReadFaultGuard::new(&path, CatalogReadFault::FullReadOnly);
@@ -679,7 +682,7 @@ fn alias_source_fixture() -> (
     let source = std::fs::read_to_string(&path).unwrap();
     let relocated = json!({"type":"relocated", "sessionId":id, "relocatedCwd":destination});
     std::fs::write(&path, format!("{source}{relocated}\n")).unwrap();
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_owned()));
     (temp, id, path, destination, fs)
 }
 
@@ -1037,6 +1040,8 @@ fn projected_row(
     row
 }
 
+// The folders in its rows are absolute only on Unix.
+#[cfg(unix)]
 #[test]
 fn append_index_matches_complete_catalog_across_successive_revisions() {
     use std::fmt::Write;
@@ -1170,7 +1175,7 @@ async fn catalog_append_rechecks_access_mode_and_authoritative_workspace() {
         .replace("\"/work\"", &json!(foreign).to_string())
         .replace("\"/new\"", &json!(cwd).to_string());
     std::fs::write(&path, &source).unwrap();
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(temp.path().to_owned()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(temp.path().to_owned()));
     let list = || list_recent_sessions_with_diagnostics(&home, cwd, 10, fs.clone());
     let initial = list().await.unwrap();
     assert_eq!(initial.sessions[0].workspace_path.as_deref(), Some(cwd));
@@ -1271,7 +1276,7 @@ fn catalog_uses_exact_prompt_units_without_replay_bookkeeping() {
 #[tokio::test]
 async fn unconfirmed_foreign_head_cannot_hide_a_recovered_uuid() {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = real_path(temp.path()).unwrap();
     let home = base.join("home");
     let cwd = base.join("work+one");
     let other = base.join("work-one");
@@ -1288,7 +1293,7 @@ async fn unconfirmed_foreign_head_cannot_hide_a_recovered_uuid() {
         .replace("\"/work\"", &json!(other).to_string())
         .replace("\"/new\"", &json!(other).to_string());
     std::fs::write(dir.join(format!("{id}.jsonl")), foreign).unwrap();
-    let fs = Arc::new(PosixFileSystem::new(base));
+    let fs = Arc::new(NativeFileSystem::new(base));
     let rows = list_recent_sessions_with_diagnostics(&home, cwd, 10, fs)
         .await
         .unwrap();

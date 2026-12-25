@@ -246,7 +246,7 @@ fn atomic_json(
         check(PersistStage::BeforeRename)?;
         fs::rename(&temp, path)?;
         check(PersistStage::AfterRename)?;
-        File::open(parent)?.sync_all()?;
+        rooted_fs::sync_directory(parent)?;
         Ok(())
     })();
     if result.is_err() {
@@ -369,7 +369,7 @@ impl ChatStore {
         // A previous rename may have succeeded before its directory sync failed.
         // Re-establish durability before reporting that index as committed.
         if index_exists {
-            File::open(root)?.sync_all()?;
+            rooted_fs::sync_directory(root)?;
         }
         let store = Self {
             root: root.to_path_buf(),
@@ -451,7 +451,7 @@ impl ChatStore {
 
     fn sync_deleted_directory_parent(&self) -> Result<(), AppError> {
         self.check_cleanup_stage(CleanupStage::BeforeParentSync)?;
-        File::open(self.cleanup_parent()?)?.sync_all()?;
+        rooted_fs::sync_directory(&self.cleanup_parent()?)?;
         Ok(())
     }
 
@@ -1636,7 +1636,7 @@ impl ChatStore {
                 }
                 Err(error) => return Err(error.into()),
             }
-            File::open(&directory)?.sync_all()?;
+            rooted_fs::sync_directory(&directory)?;
             Ok(())
         })();
         if result.is_err() {

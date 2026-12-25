@@ -14,6 +14,18 @@ fn windows_drive_letter_keeps_alnum_only() {
     assert_eq!(project_dir_name("C:\\Users\\foo"), "C--Users-foo");
 }
 
+/// `std::fs::canonicalize` answers `\\?\C:\…` for a folder that people call
+/// `C:\…`. The sessions of both names belong together.
+#[cfg(windows)]
+#[test]
+fn both_forms_of_a_windows_path_lead_to_one_folder() {
+    let deep = format!(r"C:\{}", "a".repeat(MAX_SANITIZED_LENGTH));
+    for short in [r"C:\Users\foo", deep.as_str()] {
+        let long = format!(r"\\?\{short}");
+        assert_eq!(project_dir_name(&long), project_dir_name(short));
+    }
+}
+
 #[test]
 fn dot_and_space_become_hyphens() {
     assert_eq!(project_dir_name("/a b.c/d"), "-a-b-c-d");

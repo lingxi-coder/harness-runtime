@@ -14,9 +14,11 @@
 //! line, so it must not run beside other `append` tests. Everything is one
 //! sequential test function for the same reason.
 
+mod support;
+
+use crate::support::NativeFileSystem;
 use lingxi_core::host::FileSystem;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use platform_posix::fs::PosixFileSystem;
 use serde_json::{json, Map};
 use session::jsonl::schema::{JsonlMessage, SESSION_KIND_ENV};
 use session::jsonl::writer::JsonlWriter;
@@ -59,7 +61,7 @@ fn make_msg(uuid: &str, extra: Map<String, serde_json::Value>) -> JsonlMessage {
 async fn append_one(kind: Option<&str>, extra: Map<String, serde_json::Value>) -> String {
     let dir = TempDir::new().expect("tempdir");
     let path = dir.path().join(format!("{SESSION_ID}.jsonl"));
-    let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(dir.path().to_path_buf()));
+    let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(dir.path().to_path_buf()));
     let writer = JsonlWriter::new(path.clone(), fs);
 
     match kind {

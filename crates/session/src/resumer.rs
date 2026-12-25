@@ -133,13 +133,13 @@ mod rollout_resume_tests {
 
     use super::*;
     use crate::rollout::{InitialHistory, RolloutItem};
-    use platform_posix::fs::PosixFileSystem;
+    use crate::test_fs::NativeFileSystem;
     use std::io::Write;
     use tempfile::TempDir;
     use uuid::Uuid;
 
     fn make_resumer(root: &std::path::Path) -> SessionResumer {
-        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(root.to_path_buf()));
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(root.to_path_buf()));
         let storage = Arc::new(SessionStorage::new(root.to_path_buf(), Arc::clone(&fs)));
         SessionResumer::new(storage, fs)
     }

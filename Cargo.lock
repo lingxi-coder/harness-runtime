@@ -5460,6 +5460,7 @@ dependencies = [
  "memchr",
  "once_cell",
  "platform-posix",
+ "platform-windows",
  "regex",
  "serde",
  "serde_json",
