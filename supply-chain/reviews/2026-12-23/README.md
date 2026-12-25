@@ -20,7 +20,7 @@ Bytecode Alliance peers and 123 in the new snapshot. Existing peers keep
 only the explicit built-in `safe-to-deploy` criterion from the selected
 records, without translating their project-specific criteria. The new peer
 retains the exact fields of its records. App uses 117 new-peer records and
-139 existing-peer records. Runtime uses 112 and 131 respectively. Other
+139 existing-peer records. Runtime uses 115 and 131 respectively. Other
 rows in the shared snapshot serve the other workspace. The verifier's
 excluded indices refer to the zero-based provenance record array.
 

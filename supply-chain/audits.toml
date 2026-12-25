@@ -13,6 +13,18 @@ criteria = "safe-to-deploy"
 version = "3.0.11"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/format-and-helpers.md (SHA-256 3121885b5ec0c47a02bdd5362ee94804ac36182585940e9ffa56f2b7118481c5). Console colors and FFI. Sanitize terminal input separately."
 
+[[audits.appendlist]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "1.4.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 e149dc73cd30538307e7ffa2acd3d2221148eaeed4871f246657b1c3eaa1cbd2. The report names findings and limits. Earlier reviews held this package back; the report says why the known fault is acceptable."
+
+[[audits.asn1-rs-derive]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.6.0 -> 0.5.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 965c2d33e53cb6b267e148a4cb0760bc01f4904c1cd4bb4002a085bb016d1490. The report names findings and limits."
+
 [[audits.asn1-rs-impl]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -25,11 +37,41 @@ criteria = "safe-to-deploy"
 version = "0.2.5"
 notes = "Single AI source review. Archive SHA-256 a1ba85bc55464dcbf728b56d97e119d673f4cf9062be330a9a26f3acf504a590. See supply-chain/reviews/2026-12-23/batch-af.md (SHA-256 61704e4d7eb44091d50f20ffca5377c983e4f1c2d4899d92a75ac17c48bc876d) for pinning, runtime lifetime, I/O and seek behavior, host probes and limitations."
 
+[[audits.block-padding]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.3.3"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 a8894febbff9f758034a5b8e12d87918f56dfc64a8e1fe757d65e29041538d93. The report names findings and limits."
+
+[[audits.block-padding]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.4.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b. The report names findings and limits."
+
 [[audits.borrow-or-share]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.2.4"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c. AI-assisted full source review and independent root cross-review; evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
+
+[[audits.bstr]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "1.11.3 -> 1.12.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 63044e1ae8e69f3b5a92c736ca6269b8d12fa7efe39bf34ddb06d102cf0e2cab. The report names findings and limits."
+
+[[audits.cbc]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6. The report names findings and limits."
+
+[[audits.cbc]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896. The report names findings and limits."
 
 [[audits.cfg-if]]
 who = "Codex AI-assisted"
@@ -43,11 +85,23 @@ criteria = "safe-to-deploy"
 version = "0.1.1"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/cfg_aliases-0.1.1.md (SHA-256 0b59ea24f0d7c7e413d250b08b9d5094c326c67b4165096383b2d177592ff3c6); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-2.md (SHA-256 e04bf0397878fbc8f34ae4dc36755604dd62f4d270f4c82524e7fb2616455713). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
 
+[[audits.ciborium]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.2.0 -> 0.2.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e. The report names findings and limits."
+
 [[audits.ciborium-io]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.2.2"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757. AI-assisted full source review and independent root cross-review; evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
+
+[[audits.clap_builder]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "4.5.18 -> 4.5.20"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 19bc80abd44e4bed93ca373a0704ccbd1b710dc5749406201bb018272808dc54. The report names findings and limits."
 
 [[audits.colorchoice]]
 who = "Codex AI-assisted"
@@ -61,11 +115,29 @@ criteria = "safe-to-deploy"
 version = "0.4.33"
 notes = "Single AI source review, supply-chain/reviews/2026-12-19/compression-core.md (SHA-256 99c95a9116355ef7bb12b341f9c65ff3dc38198e9abe2e4ad5237fd154220d39). Buffer abstractions only. Unsafe callers must honor byte initialization contracts."
 
+[[audits.core-foundation]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.10.0 -> 0.10.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6. The report names findings and limits."
+
 [[audits.cpubits]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.1.1"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/format-and-helpers.md (SHA-256 3121885b5ec0c47a02bdd5362ee94804ac36182585940e9ffa56f2b7118481c5). Trusted cfg-based word selection."
+
+[[audits.cpufeatures]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.3.1 -> 0.2.17"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280. The report names findings and limits."
+
+[[audits.crc32fast]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "1.4.2 -> 1.5.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511. The report names findings and limits."
 
 [[audits.crunchy]]
 who = "Codex (AI)"
@@ -78,6 +150,18 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.1.7"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a. AI-assisted full source review and independent root cross-review; evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-a.md (SHA-256 a0282f61bee7952f4b57d9d87f14bd5ca4cfd43612abd2a79845195c8325d47f). Scope: exact crates.io source and documented API use; dependencies reviewed separately. Explicit RNG limits recorded in evidence."
+
+[[audits.crypto-common]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.1.7 -> 0.2.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453. The report names findings and limits."
+
+[[audits.der-parser]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "10.0.0 -> 9.0.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 5cd0a5c643689626bec213c4d8bd4d96acc8ffdb4ad4bb6bc16abf27d5f4b553. The report names findings and limits."
 
 [[audits.diff]]
 who = "Codex AI-assisted"
@@ -109,6 +193,24 @@ criteria = "safe-to-deploy"
 version = "1.0.20"
 notes = "Single AI source review, archive SHA-256 d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555. See supply-chain/reviews/2026-12-23/more-small.md (SHA-256 603dc14e59200eb9fd60009cee377d9aa9698efae41e0921b92a7d6d95fa9e44) for allocation ownership, current Rust wide-pointer layout assumptions, probes and limits."
 
+[[audits.ecb]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.2.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 26f2a8b3e564eba0877223dc343703ad0385794e882e6d13f3a4dd5c6b1f41ac. The report names findings and limits."
+
+[[audits.fastrand]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.4.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6. The report names findings and limits."
+
+[[audits.flate2]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "1.1.4 -> 1.1.9"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c. The report names findings and limits."
+
 [[audits.foreign-types-macros]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -120,6 +222,18 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "1.2.3"
 notes = "Single AI source review, supply-chain/reviews/2026-12-19/form_urlencoded.md (SHA-256 fff515561a304c23951901b1f859cc3ad5f568077199a96462b2831c32df0dbf). Codec only. Duplicate keys and lossy decoding require caller validation. Dependencies excluded."
+
+[[audits.fsevent-sys]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "4.1.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 76ee7a02da4d231650c7cea31349b889be2f45ddb3ef3032d2ec8185f6313fd2. The report names findings and limits."
+
+[[audits.futf]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843. The report names findings and limits. Earlier reviews held this package back; the report says why the known fault is acceptable."
 
 [[audits.futures]]
 who = "Codex (AI)"
@@ -211,6 +325,12 @@ criteria = "safe-to-deploy"
 version = "2.3.0"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/icu-normalization-collation.md (SHA-256 ee105036ab00b0111dd1fa6168665bf96340090cdf3796e17263acb337820b06). Bundled data only. Checked 383 vectors, 94 code point tries and four lookup tries."
 
+[[audits.icu_collections]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 fa68d21081c4a05d5a901a1c62add574c77048b6a1c67be3b50ce0b60d4ca513. The report names findings and limits."
+
 [[audits.icu_locale_core]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -247,6 +367,12 @@ criteria = "safe-to-deploy"
 version = "2.3.0"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/icu-locale-properties.md (SHA-256 b08f72bd3b8d3ea6e3183b1deb476a5997a3f9515ddd765e59bc3f44b07aa2aa). Bundled data only. Checked 137 providers and 18 code point tries."
 
+[[audits.icu_provider]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "2.1.1 -> 2.3.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 d27bbb9d3abbefac45d55f647c9de1d44aafcd1186eb91879afef17c396c3e73. The report names findings and limits."
+
 [[audits.idna_adapter]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -258,6 +384,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 delta = "2.14.0 -> 2.14.2"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/zones-and-maps.md (SHA-256 34ca010d2bcf576610cfb78814f1554814316ebe5757aedaa7fea77cd6a73086). Disjoint mutable access and macro hygiene."
+
+[[audits.inotify-sys]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 e05c02b5e89bff3b946cedeca278abc628fe811e604f027c45a8aa3cf793d0eb. The report names findings and limits."
 
 [[audits.is_terminal_polyfill]]
 who = "Codex AI-assisted"
@@ -307,6 +439,12 @@ criteria = "safe-to-deploy"
 version = "0.1.1"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/mac-0.1.1.md (SHA-256 1c084d1e19844bfbe41f93befdd9c1305cda832f53d294653652d11f7c28b797); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-1.md (SHA-256 c8d5660bcde576172e6069013ba2997f6394473e6b00224421a9b18d7db15036). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
 
+[[audits.md-5]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.10.5 -> 0.11.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98. The report names findings and limits."
+
 [[audits.new_debug_unreachable]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
@@ -343,6 +481,12 @@ criteria = "safe-to-deploy"
 version = "0.2.2"
 notes = "Single AI source review, supply-chain/reviews/2026-12-19/num-conv.md (SHA-256 e3982ebfec193727da129c20d151a34175b22e44ef3b8125f47124c070907fe4). Same-sign integer conversions. Plain truncation is intentionally lossy."
 
+[[audits.oid-registry]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.8.1 -> 0.7.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 a8d8034d9489cdaf79228eb9f6a3b8d7bb32ba00d6645ebd48eef4077ceb5bd9. The report names findings and limits."
+
 [[audits.once_cell_polyfill]]
 who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
@@ -360,6 +504,18 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.31.0"
 notes = "Single AI source review, supply-chain/reviews/2026-12-19/opentelemetry-http.md (SHA-256 f6af010ff31b83d28e59860f447e345c3536e88071b7b8fda66d38c471717344). HTTP adapters only. Bound response sizes and configure transport policy separately."
+
+[[audits.outref]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.5.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e. The report names findings and limits. Earlier reviews held this package back; the report says why the known fault is acceptable."
+
+[[audits.pbkdf2]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.12.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2. The report names findings and limits."
 
 [[audits.phf]]
 who = "Codex (AI)"
@@ -433,11 +589,23 @@ criteria = "safe-to-deploy"
 version = "0.3.1"
 notes = "Single AI source review and host tests, supply-chain/reviews/2026-12-23/batch-rt.md (SHA-256 49745db6887da905ab7fe93dd65a470763061cd2c3f3b4817cabda44ab48919f). Trusted test executables, environment and arguments only. No containment or output limits."
 
+[[audits.salsa20]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.10.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 97a22f5af31f73a954c10289c93e8a50cc23d971e80ee446f1f6f7137a088213. The report names findings and limits."
+
 [[audits.scopeguard]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "1.2.0"
 notes = "Single AI source review. Archive SHA-256 94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49. See supply-chain/reviews/2026-12-22/guards-and-comparisons.md (SHA-256 196764eec2de9a427ab4e26ce076908fe70f493ac23382ca0d4dff51d1f05e67) for source analysis, probes, assumptions and limitations."
+
+[[audits.scrypt]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.11.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 0516a385866c09368f0b5bcd1caff3366aace790fcd46e2bb032697bb172fd1f. The report names findings and limits."
 
 [[audits.secrecy]]
 who = "Codex (AI)"
@@ -469,11 +637,29 @@ criteria = "safe-to-deploy"
 version = "0.7.1"
 notes = "Single AI source review and host probes, supply-chain/reviews/2026-12-23/batch-qz.md (SHA-256 beb8dcb1598982f828087d3056fc6599b69063f11ae9c26fd27f32cca5eb9793). Bound reads externally and validate permissive form decoding."
 
+[[audits.shared_library]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.1.9"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 5a9e7e0f2bfae24d8a5b5a66c5b257a83c7412304311512a0c054cd5e619da11. The report names findings and limits."
+
 [[audits.shell-words]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "1.1.1"
 notes = "Single AI source review, supply-chain/reviews/2026-12-19/shell-words.md (SHA-256 c12571d3e84830bf681010f8d675cbf4c6ee12faea7ad9f9beaf949894171fc4). Unix-style text processing only. No command policy or execution assurance."
+
+[[audits.signal-hook-registry]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "1.4.1 -> 1.4.8"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b. The report names findings and limits."
+
+[[audits.simd-adler32]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.3.7 -> 0.3.9"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214. The report names findings and limits."
 
 [[audits.slab]]
 who = "Codex (AI)"
@@ -486,6 +672,30 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "1.2.1"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596. AI-assisted full exact package source review and independent cross-review. Primary: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-b/review.md (SHA-256 81f9752102d7bc822e3783ae770bb3c1d045426062e108685cfb8fcb20783867); cross-review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/round3/lane-a/cross-lane-b.md (SHA-256 223935f928dc70f0bfafb659e8eafb783596db8c4e390f1f0ffcf20cdbea7d90). All 23 shipped unsafe marker implementations and feature gates reviewed under documented aliasing, lifetime and mutation contracts; downstream unsafe implementations and consumers require separate review."
+
+[[audits.string_cache_codegen]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.5.4"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 c711928715f1fe0fe509c53b43e993a9a557babc2d0a3567d0a3006f1ac931a0. The report names findings and limits. Earlier reviews held this package back; the report says why the known fault is acceptable."
+
+[[audits.subtle]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "2.5.0 -> 2.6.1"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292. The report names findings and limits."
+
+[[audits.sys-locale]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.3.1 -> 0.3.2"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4. The report names findings and limits."
+
+[[audits.thread_local]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "1.1.4 -> 1.1.9"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 f60246a4944f24f6e018aa17cdeffb7818b76356965d03b07d6a9886e8962185. The report names findings and limits."
 
 [[audits.tinystr]]
 who = "Codex (AI)"
@@ -504,6 +714,12 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 version = "0.26.4"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/tokio-adapters.md (SHA-256 80d124c52273c15fa9f3ba62c967b3ef21f9a39aeb1820be2c39da962d25152a). Handshake state, buffered transport and shutdown. Configure peer verification and timeouts at the caller."
+
+[[audits.tokio-stream]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.1.14 -> 0.1.18"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 32da49809aab5c3bc678af03902d4ccddea2a87d028d86392a4b1560c6906c70. The report names findings and limits."
 
 [[audits.tokio-tungstenite]]
 who = "Codex (AI)"
@@ -540,6 +756,18 @@ who = "Codex AI-assisted"
 criteria = "safe-to-deploy"
 version = "0.3.3"
 notes = "Reused exact registry review from https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/audits.toml. Archive SHA-256 8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3. AI-assisted full source review and independent cross-review. Evidence: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/tower-service-0.3.3.md (SHA-256 032c52780b33dd4dd8c9f75898cd9b311bd19964bfd95a008ca2f0db8dac0d6e); independent review: https://github.com/lingxi-coder/lingxi-app/blob/d1e89ecb54bdbb6c2a6646da08aacc804ee33a49/supply-chain/reviews/2026-11-03/batch002-lane-b-cross-1.md (SHA-256 c8d5660bcde576172e6069013ba2997f6394473e6b00224421a9b18d7db15036). Exact crates.io version; documented API and disclosure limits in reports; dependencies reviewed separately."
+
+[[audits.try-lock]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.2.4 -> 0.2.5"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b. The report names findings and limits. Earlier reviews held this package back; the report says why the known fault is acceptable."
+
+[[audits.unicase]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "2.8.1 -> 2.9.0"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 dbc4bc3a9f746d862c45cb89d705aa10f187bb96c76001afab07a0d35ce60142. The report names findings and limits."
 
 [[audits.url]]
 who = "Codex (AI)"
@@ -703,11 +931,23 @@ criteria = "safe-to-deploy"
 version = "0.53.1"
 notes = "Single AI review of Rust, manifests and 21689 native import objects. Archive SHA-256 d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650. See supply-chain/reviews/2026-12-22/windows-imports.md (SHA-256 cf77933787e5b68b6bdae620209b705d7052f48d7193f0aeac092034b7441ad3) for structural checks, DLL and ABI assumptions and limits."
 
+[[audits.winnow]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "1.0.3 -> 1.0.4"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81. The report names findings and limits."
+
 [[audits.writeable]]
 who = "Codex (AI)"
 criteria = "safe-to-deploy"
 delta = "0.6.2 -> 0.6.4"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/icu-text.md (SHA-256 dbba12b92750ee876659917612efd9230f2e2a3d1463fb307c71bc1778a72c79). Streaming replacement, composition and fallible output."
+
+[[audits.yoke]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.8.0 -> 0.8.3"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 709fe23a0424b6a435d82152b1bd3fdfb0833487d5fa90d05d42762a9891fef5. The report names findings and limits."
 
 [[audits.yoke-derive]]
 who = "Codex (AI)"
@@ -726,3 +966,9 @@ who = "Codex (AI)"
 criteria = "safe-to-deploy"
 delta = "0.1.6 -> 0.1.8"
 notes = "Single AI source review, supply-chain/reviews/2026-12-22/icu-text.md (SHA-256 dbba12b92750ee876659917612efd9230f2e2a3d1463fb307c71bc1778a72c79). Generic bounds and syn migration."
+
+[[audits.zerovec-derive]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+delta = "0.11.1 -> 0.11.6"
+notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da. The report names findings and limits."

@@ -13,7 +13,7 @@ FOLDER = Path("supply-chain/reviews/2026-12-23")
 URL = f"https://raw.githubusercontent.com/lingxi-coder/lingxi-app/{COMMIT}/{FOLDER.as_posix()}/audits.toml"
 LEGACY = {"google", "mozilla", "bytecode-alliance"}
 # Zero-based indices in the digest-pinned provenance for the other workspace only.
-EXCLUDED = {16, 17, 18, 49, 196, 198, 199, 200, 201, 76, 77, 78, 83, 87, 88, 89, 103, 104, 254}
+EXCLUDED = {16, 17, 18, 49, 196, 198, 199, 200, 201, 83, 87, 88, 89, 103, 104, 254}
 
 
 def read(root, path, digest=None):
