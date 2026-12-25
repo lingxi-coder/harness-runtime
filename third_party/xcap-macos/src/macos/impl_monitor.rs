@@ -1,5 +1,3 @@
-use std::sync::mpsc::Receiver;
-
 use image::RgbaImage;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
@@ -11,12 +9,9 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSNumber, NSString};
 
-use crate::{
-    error::{XCapError, XCapResult},
-    video_recorder::Frame,
-};
+use crate::error::{XCapError, XCapResult};
 
-use super::{capture::capture, impl_video_recorder::ImplVideoRecorder};
+use super::capture::capture;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ImplMonitor {
@@ -247,9 +242,5 @@ impl ImplMonitor {
             CGWindowListOption::OptionAll,
             self.cg_direct_display_id,
         )
-    }
-
-    pub fn video_recorder(&self) -> XCapResult<(ImplVideoRecorder, Receiver<Frame>)> {
-        ImplVideoRecorder::new(self.cg_direct_display_id)
     }
 }

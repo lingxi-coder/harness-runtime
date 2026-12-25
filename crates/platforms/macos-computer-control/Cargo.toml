@@ -11,10 +11,10 @@ license.workspace = true
 # Rust/enigo native modules, `executor.ts`'s `createCliExecutor` throws on
 # `process.platform !== 'darwin'`) — this crate mirrors that platform
 # restriction, but reaches the OS through pure-Rust crates (`enigo` for
-# mouse/keyboard, `xcap` for screen capture, `arboard` for the clipboard,
-# `objc2-app-kit` for NSWorkspace/NSRunningApplication app management) instead
-# of a bundled Swift module, so there is no native toolchain/signing
-# dependency beyond what the Rust build already requires.
+# mouse/keyboard, `xcap` for screen capture, `objc2-app-kit` for the clipboard
+# and NSWorkspace/NSRunningApplication app management) instead of a bundled
+# Swift module, so there is no native toolchain/signing dependency beyond what
+# the Rust build already requires.
 #
 # Compiles on every desktop target, but every method returns `ComputerError::Unsupported` off
 # macOS via `#[cfg(target_os = "macos")]` — `MacosComputerControl::new()` is
@@ -28,18 +28,18 @@ async-trait.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Platform versions are validated with the workspace Rust 1.95 toolchain.
-enigo = "=0.3.0"
+enigo = { path = "../../../third_party/enigo-macos" }
 xcap = { path = "../../../third_party/xcap-macos" }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "=0.24.9", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.22"
 serde_json.workspace = true
-objc2-core-foundation = "0.3"
-objc2-core-graphics = "0.3"
-arboard = { version = "3", default-features = false } # Only text clipboard support is used.
+# The objc2 crates enable bindings for every framework class by default.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGEvent", "CGEventTypes", "CGImage"] }
 plist = "=1.10.1" # XML parsing fixes; supported by the workspace Rust 1.95 toolchain
 objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-app-kit = { version = "0.3", features = ["NSRunningApplication", "NSWorkspace", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSFileManager", "NSGeometry", "NSPathUtilities", "NSProcessInfo", "NSString", "NSURL", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSBitmapImageRep", "NSEvent", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSWorkspace", "objc2-core-graphics"] }
 tokio = { workspace = true, features = ["time"] }
 # Builds the `{ kAXTrustedCheckOptionPrompt: true }` options dictionary
 # `AXIsProcessTrustedWithOptions` takes (tcc.rs) — already in the dependency

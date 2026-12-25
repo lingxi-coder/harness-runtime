@@ -9,15 +9,19 @@ has SHA-256
 The included Apache-2.0 license, original manifest and upstream README come
 from that archive.
 
-All files in `src/macos/` and the shared `monitor.rs`, `window.rs`, and
-`video_recorder.rs` are unchanged from the archive. The local modifications
-are limited to:
+`src/macos/impl_window.rs` and the shared `window.rs` are unchanged from the
+archive. The local modifications are:
 
 - Removing other platform modules, their error variants and dependencies, the
   Windows-specific feature, and the OHOS build script.
 - Declaring this package macOS-only in `src/lib.rs`.
-- Reducing `Cargo.toml` to the common and macOS dependencies. The full
-  original is preserved as `Cargo.toml.orig`.
+- Capturing displays and windows through ScreenCaptureKit in
+  `src/macos/capture.rs`, with the functions for it in `src/lib.rs`.
+- Removing the video recorder, which Harness does not use, with its
+  AVFoundation, CoreAudio and ImageIO bindings.
+- Reducing `Cargo.toml` to the common and macOS dependencies and to the
+  framework classes that the sources name. The full original is preserved as
+  `Cargo.toml.orig`.
 
 Harness uses xcap only from its macOS computer-control dependency. Future
 upgrades should compare the macOS source and behavior to the published

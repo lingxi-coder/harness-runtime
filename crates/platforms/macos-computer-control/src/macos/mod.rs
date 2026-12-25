@@ -2,14 +2,15 @@
 //!
 //! Backed entirely by pure-Rust crates rather than a bundled Swift module:
 //! `enigo` (mouse/keyboard), `xcap` (CoreGraphics screen capture),
-//! `arboard` (clipboard, functionally the same `pbcopy`/
-//! `pbpaste` round trip claude-code's own executor uses), and
-//! `objc2-app-kit` (`NSWorkspace`/`NSRunningApplication` for app
-//! enumeration, frontmost detection, and hide/unhide).
+//! and `objc2-app-kit` (`NSPasteboard` for the clipboard, functionally the
+//! same `pbcopy`/`pbpaste` round trip claude-code's own executor uses, and
+//! `NSWorkspace`/`NSRunningApplication` for app enumeration, frontmost
+//! detection, and hide/unhide).
 
 mod app_scoped;
 mod apps;
 mod capture_policy;
+mod clipboard;
 mod escape;
 mod jpeg;
 mod keymap;
@@ -695,17 +696,11 @@ impl ComputerControl for MacosComputerControl {
     }
 
     async fn read_clipboard(&self) -> Result<String, ComputerError> {
-        let mut cb = arboard::Clipboard::new()
-            .map_err(|e| ComputerError::Other(format!("clipboard init failed: {e}")))?;
-        cb.get_text()
-            .map_err(|e| ComputerError::Other(format!("clipboard read failed: {e}")))
+        clipboard::read_text()
     }
 
     async fn write_clipboard(&self, text: String) -> Result<(), ComputerError> {
-        let mut cb = arboard::Clipboard::new()
-            .map_err(|e| ComputerError::Other(format!("clipboard init failed: {e}")))?;
-        cb.set_text(text)
-            .map_err(|e| ComputerError::Other(format!("clipboard write failed: {e}")))
+        clipboard::write_text(&text)
     }
 
     async fn open_application(&self, name_or_bundle_id: String) -> Result<(), ComputerError> {

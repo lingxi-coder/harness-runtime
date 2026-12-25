@@ -6,8 +6,6 @@ mod error;
 #[cfg(target_os = "macos")]
 mod monitor;
 #[cfg(target_os = "macos")]
-mod video_recorder;
-#[cfg(target_os = "macos")]
 mod window;
 
 #[cfg(target_os = "macos")]
@@ -23,11 +21,6 @@ pub use error::{XCapError, XCapResult};
 pub use monitor::Monitor;
 #[cfg(target_os = "macos")]
 pub use window::Window;
-
-#[cfg(target_os = "macos")]
-pub use video_recorder::Frame;
-#[cfg(target_os = "macos")]
-pub use video_recorder::VideoRecorder;
 
 /// Capture one explicitly identified window via ScreenCaptureKit. Bounds are
 /// checked against the live SCWindow; geometry never substitutes for identity.

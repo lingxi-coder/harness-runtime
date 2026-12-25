@@ -1,10 +1,6 @@
-use std::sync::mpsc::Receiver;
-
 use image::RgbaImage;
 
-use crate::{
-    VideoRecorder, error::XCapResult, platform::impl_monitor::ImplMonitor, video_recorder::Frame,
-};
+use crate::{error::XCapResult, platform::impl_monitor::ImplMonitor};
 
 #[derive(Debug, Clone)]
 pub struct Monitor {
@@ -94,12 +90,6 @@ impl Monitor {
 
     pub fn capture_region(&self, x: u32, y: u32, width: u32, height: u32) -> XCapResult<RgbaImage> {
         self.impl_monitor.capture_region(x, y, width, height)
-    }
-
-    pub fn video_recorder(&self) -> XCapResult<(VideoRecorder, Receiver<Frame>)> {
-        let (impl_video_recorder, sx) = self.impl_monitor.video_recorder()?;
-
-        Ok((VideoRecorder::new(impl_video_recorder), sx))
     }
 }
 

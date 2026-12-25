@@ -1,0 +1,25 @@
+[package]
+name = "enigo"
+version = "0.3.0-harness.1"
+edition = "2021"
+description = "macOS-only source copy of the enigo input simulation library"
+license = "MIT"
+repository = "https://github.com/enigo-rs/enigo.git"
+
+[workspace]
+members = ["."]
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+log = "0.4"
+serde = { version = "1", features = ["derive"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = { version = "0.24", features = ["highsierra"] }
+foreign-types-shared = "0.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSGraphicsContext", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
