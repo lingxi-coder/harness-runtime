@@ -319,6 +319,7 @@ struct MobileSessionRetirementState {
     orchestrator: Arc<ConversationOrchestrator>,
     registry: Arc<RwLock<command_api::CommandRegistry>>,
     tasks: Arc<tasks::registry::TaskRegistry>,
+    spawner: Arc<agent::PoolSubagentSpawner>,
     receipt: Option<Arc<MobileRetirementReceipt>>,
 }
 
@@ -353,6 +354,7 @@ impl MobileSessionRetirement {
         orchestrator: Arc<ConversationOrchestrator>,
         registry: Arc<RwLock<command_api::CommandRegistry>>,
         tasks: Arc<tasks::registry::TaskRegistry>,
+        spawner: Arc<agent::PoolSubagentSpawner>,
         receipt: Option<Arc<MobileRetirementReceipt>>,
     ) -> Self {
         if let Some(receipt) = &receipt {
@@ -365,6 +367,7 @@ impl MobileSessionRetirement {
                 orchestrator,
                 registry,
                 tasks,
+                spawner,
                 receipt,
             }),
         }
@@ -416,6 +419,9 @@ impl MobileSessionRetirementState {
         // A handler may release the orchestrator, whose listing provider reads
         // this registry; never run those destructors under the write lock.
         drop(handlers);
+        // The tools, hooks and skills to which the pool links own the pool in
+        // turn. Every child has stopped, so nothing can start another one.
+        self.spawner.release_runtime_links();
         if let Some(receipt) = self.receipt {
             receipt
                 .complete

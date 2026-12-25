@@ -3386,6 +3386,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         orch.clone(),
         shared_command_registry.clone(),
         task_registry.clone(),
+        subagent_spawner_arc.clone(),
         retirement_receipt,
     );
     if let Some(initial) = &initial_session {

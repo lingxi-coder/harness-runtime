@@ -378,3 +378,31 @@ fn mobile_drop_can_abort_a_turn_after_its_join_handle_was_taken() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the timeout must abort the turn despite the missing join handle");
 }
+
+/// The pool that runs subagents and the tools of its children own each other. Unless closing an
+/// engine undoes that, each one leaves its tools and its copies of the model catalog behind.
+#[test]
+fn mobile_drop_releases_the_tools_and_the_model_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let handle = build_test_handle(root.path());
+    let models = Arc::downgrade(&handle.inner.account_runtime);
+    let commands = Arc::downgrade(&handle.inner.slash_registry);
+    let workflow_tool = Arc::downgrade(&handle.inner.wired_workflow_tool);
+    drop(handle);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let owners = [
+            models.strong_count(),
+            commands.strong_count(),
+            workflow_tool.strong_count(),
+        ];
+        if owners == [0, 0, 0] {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a closed engine is still in use: {owners:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
