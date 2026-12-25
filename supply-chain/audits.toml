@@ -229,6 +229,12 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 26f2a8b3e564eba0877223dc343703ad0385794e882e6d13f3a4dd5c6b1f41ac. The report names findings and limits."
 
+[[audits.enigo]]
+who = "Claude (AI)"
+criteria = "safe-to-deploy"
+version = "0.3.0-harness.1"
+notes = "Single AI source review of the local macOS copy, third_party/enigo-macos/README.md (SHA-256 964e9bd7f834287e830e5def9f4fcdb0f05b48a46ad0ee259cb5625b13054969). It does not cover the published crate. The report names findings and limits."
+
 [[audits.fastrand]]
 who = "Claude (AI)"
 criteria = "safe-to-deploy"
@@ -1038,3 +1044,304 @@ who = "Claude (AI)"
 criteria = "safe-to-deploy"
 delta = "0.11.1 -> 0.11.6"
 notes = "Single AI source review, supply-chain/reviews/2026-12-24/small-crates.md (SHA-256 e7a57588196f7e89f6ac9ef3b7e39db2ca5e1c23f80badaeac63ff795d8be6aa). Archive SHA-256 34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da. The report names findings and limits."
+
+[[trusted.anstream]]
+criteria = "safe-to-deploy"
+user-id = 6743 # Ed Page (epage)
+start = "2023-03-16"
+end = "2026-10-08"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.anstyle-parse]]
+criteria = "safe-to-deploy"
+user-id = 6743 # Ed Page (epage)
+start = "2023-03-08"
+end = "2026-10-08"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.async-trait]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-07-23"
+end = "2026-10-10"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.bytes]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-01-11"
+end = "2027-02-14"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.cc]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:rust-lang/cc-rs"
+start = "2025-09-01"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.clap_derive]]
+criteria = "safe-to-deploy"
+user-id = 6743 # Ed Page (epage)
+start = "2021-12-08"
+end = "2027-11-18"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.clap_lex]]
+criteria = "safe-to-deploy"
+user-id = 6743 # Ed Page (epage)
+start = "2022-04-15"
+end = "2027-11-18"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.cmake]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2022-10-29"
+end = "2027-12-09"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.filetime]]
+criteria = "safe-to-deploy"
+user-id = 1 # Alex Crichton (alexcrichton)
+start = "2019-04-23"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.h2]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2019-03-13"
+end = "2027-05-01"
+notes = "Publisher and dates as trusted for this package by Mozilla, Firefox."
+
+[[trusted.hashbrown]]
+criteria = "safe-to-deploy"
+user-id = 2915 # Amanieu d'Antras (Amanieu)
+start = "2019-04-02"
+end = "2025-12-02"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.hashbrown]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2025-04-30"
+end = "2027-01-24"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.http]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2019-04-05"
+end = "2027-12-07"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.httparse]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2019-07-03"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.hyper]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2019-03-01"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.hyper-util]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2022-01-15"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.jiff]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:BurntSushi/jiff"
+start = "2026-11-02"
+end = "2027-11-18"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.jiff-core]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:BurntSushi/jiff"
+start = "2026-11-02"
+end = "2027-11-18"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.js-sys]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.libc]]
+criteria = "safe-to-deploy"
+user-id = 55123 # rust-lang-owner
+start = "2024-08-15"
+end = "2026-10-10"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.linux-raw-sys]]
+criteria = "safe-to-deploy"
+user-id = 6825 # Dan Gohman (sunfishcode)
+start = "2021-06-12"
+end = "2027-09-08"
+notes = "Publisher and dates as trusted for this package by Mozilla, Firefox."
+
+[[trusted.mio]]
+criteria = "safe-to-deploy"
+user-id = 6025 # Thomas de Zeeuw (Thomasdezeeuw)
+start = "2019-12-17"
+end = "2027-04-27"
+notes = "Publisher and dates as trusted for this package by Mozilla, Firefox."
+
+[[trusted.parking_lot]]
+criteria = "safe-to-deploy"
+user-id = 2915 # Amanieu d'Antras (Amanieu)
+start = "2019-05-04"
+end = "2026-04-29"
+notes = "Publisher and dates as trusted for this package by Mozilla, Firefox."
+
+[[trusted.quinn]]
+criteria = "safe-to-deploy"
+user-id = 4556 # Dirkjan Ochtman (djc)
+start = "2019-09-09"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.quinn-proto]]
+criteria = "safe-to-deploy"
+user-id = 4556 # Dirkjan Ochtman (djc)
+start = "2019-09-09"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.reqwest]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2019-03-04"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.rustix]]
+criteria = "safe-to-deploy"
+user-id = 6825 # Dan Gohman (sunfishcode)
+start = "2021-10-29"
+end = "2027-10-11"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.rustls]]
+criteria = "safe-to-deploy"
+user-id = 2751 # Joe Birr-Pixton (ctz)
+start = "2019-04-02"
+end = "2027-12-09"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.rustls-pki-types]]
+criteria = "safe-to-deploy"
+user-id = 4556 # Dirkjan Ochtman (djc)
+start = "2023-08-31"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.rustls-webpki]]
+criteria = "safe-to-deploy"
+user-id = 2751 # Joe Birr-Pixton (ctz)
+start = "2023-01-09"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.ryu]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-05-02"
+end = "2026-06-18"
+notes = "Publisher and dates as trusted for this package by Mozilla, Glean."
+
+[[trusted.socket2]]
+criteria = "safe-to-deploy"
+user-id = 6025 # Thomas de Zeeuw (Thomasdezeeuw)
+start = "2020-09-09"
+end = "2027-04-15"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.tokio]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2020-12-25"
+end = "2027-10-26"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.toml]]
+criteria = "safe-to-deploy"
+user-id = 6743 # Ed Page (epage)
+start = "2022-12-14"
+end = "2027-01-08"
+notes = "Publisher and dates as trusted for this package by Mozilla, Glean."
+
+[[trusted.toml_write]]
+criteria = "safe-to-deploy"
+user-id = 6743 # Ed Page (epage)
+start = "2025-04-25"
+end = "2027-07-20"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.tower]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2024-09-09"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.tower-http]]
+criteria = "safe-to-deploy"
+user-id = 359 # Sean McArthur (seanmonstar)
+start = "2024-09-23"
+end = "2027-10-21"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.walkdir]]
+criteria = "safe-to-deploy"
+user-id = 189 # Andrew Gallant (BurntSushi)
+start = "2019-06-09"
+end = "2024-07-15"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."
+
+[[trusted.wasi]]
+criteria = "safe-to-deploy"
+user-id = 1 # Alex Crichton (alexcrichton)
+start = "2020-06-03"
+end = "2026-06-02"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.wasm-bindgen]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.wasm-bindgen-macro-support]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:wasm-bindgen/wasm-bindgen"
+start = "2026-04-28"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.webpki-roots]]
+criteria = "safe-to-deploy"
+user-id = 2751 # Joe Birr-Pixton (ctz)
+start = "2019-07-21"
+end = "2027-10-22"
+notes = "Publisher and dates as trusted for this package by Mozilla, cargo-vet."
+
+[[trusted.windows-sys]]
+criteria = "safe-to-deploy"
+user-id = 64539 # Kenny Kerr (kennykerr)
+start = "2021-11-15"
+end = "2027-12-09"
+notes = "Publisher and dates as trusted for this package by Bytecode Alliance, Wasmtime."

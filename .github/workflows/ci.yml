@@ -312,7 +312,8 @@ jobs:
       - name: Verify reviewed cargo-vet imports
         run: python3 scripts/verify_reviewed_import.py
       - name: cargo vet
-        # Source reviews are required; the checked-in audit store has no exemptions.
+        # A version needs a source review or a trusted publisher. The known gaps are
+        # listed in the store; supply-chain/README.md says how to treat them.
         run: cargo vet check --locked
 
   parity-fixtures:
