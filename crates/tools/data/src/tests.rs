@@ -51,7 +51,9 @@ fn command(request: &DataRequest) -> Option<Value> {
             command.as_object_mut().unwrap().remove("dataset");
             command
         }
-        DataRequest::Tables { .. } | DataRequest::DescribeTable { .. } => return None,
+        DataRequest::Create { .. }
+        | DataRequest::Tables { .. }
+        | DataRequest::DescribeTable { .. } => return None,
     })
 }
 
@@ -160,6 +162,20 @@ fn a_bot_gets_tools_only_for_what_its_offers_allow() {
     }]);
     assert_eq!(names(read_only), [CATALOG, QUERY]);
     assert!(names(Principal::Bot(vec![])).is_empty());
+    let create = personal_create_tool(host, "session".into());
+    assert_eq!(create.name(), CREATE);
+    let input = Json::from_serde_value(
+        &json!({"title":"Costs","fields":[{"id":"total","label":"Total","type":"number"}]}),
+    )
+    .unwrap();
+    assert!(!create.is_read_only(&input));
+    assert!(!create.is_concurrency_safe(&input));
+    assert!(create.parse(&input, false).is_ok());
+    assert!(create.parse(&input, true).is_err());
+    assert_eq!(
+        schema(CREATE, &Principal::Owner)["required"],
+        json!(["title", "fields"])
+    );
 }
 
 #[test]
@@ -171,4 +187,20 @@ fn rules_match_the_dataset() {
         Some("orders".encode_utf16().collect())
     );
     assert_eq!((rows.rule_content)("Write", &input), None);
+}
+
+#[test]
+fn personal_create_is_an_explicit_interactive_capability_only() {
+    let input = json!({"title":"Expenses","fields":[{"id":"cost","label":"Cost","type":"number"}]});
+    for principal in [Principal::Owner, bot()] {
+        assert!(parse(CREATE, &input, &principal).is_err());
+    }
+    assert!(personal_create(&input, true).is_err());
+    let request = personal_create(&input, false).unwrap();
+    assert_eq!(request.dataset(), None);
+    let mut wire = input;
+    wire["action"] = json!("dataset_create");
+    assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+    assert!(personal_create(&wire, false).is_err());
+    assert!(!permission_rows().plan_safe.contains(&CREATE));
 }

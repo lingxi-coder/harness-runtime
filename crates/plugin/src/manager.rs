@@ -316,6 +316,7 @@ pub struct PluginManager {
     managed_mod_seats: Arc<RwLock<ManagedModSeats>>,
     analytics_bus: Arc<AnalyticsBus>,
     safe_mode: bool,
+    local_apps_enabled: bool,
     mods_enabled: bool,
     workspace_trusted: bool,
     disable_all_mods: bool,
@@ -583,6 +584,7 @@ impl PluginManager {
             managed_mod_seats: Arc::new(RwLock::new(ManagedModSeats::default())),
             analytics_bus: Arc::new(AnalyticsBus::with_default_sink()),
             safe_mode: false,
+            local_apps_enabled: true,
             mods_enabled: true,
             workspace_trusted: true,
             disable_all_mods: false,
@@ -767,6 +769,14 @@ impl PluginManager {
         self
     }
 
+    /// Gate the bundled marketplace builder before loading any commands, hooks or MCP servers.
+    /// This does not alter its installed files or the user's marketplace settings.
+    #[must_use]
+    pub fn with_local_apps_enabled(mut self, enabled: bool) -> Self {
+        self.local_apps_enabled = enabled;
+        self
+    }
+
     /// Disable executable Mods on hosts without a supported JS worker.
     #[must_use]
     pub fn with_mods_enabled(mut self, enabled: bool) -> Self {
@@ -942,6 +952,11 @@ impl PluginManager {
         manifest: PluginManifest,
         install_dir: PathBuf,
     ) -> Result<(), PluginManagerError> {
+        if !self.local_apps_enabled && manifest.name.eq_ignore_ascii_case("local-app-builder") {
+            return Err(PluginManagerError::Validation(
+                "Local Apps are unavailable on this host".into(),
+            ));
+        }
         let _lifecycle_guard = self.monitor_lifecycle.lock().await;
         if let Some(marketplace) = cache_marketplace_name(&install_dir) {
             if self
@@ -5199,6 +5214,32 @@ mod telemetry_tests {
         .unwrap();
         fs::write(plugin_dir.join("commands").join("ping.md"), "# ping").unwrap();
         plugin_dir
+    }
+
+    #[tokio::test]
+    async fn local_app_builder_is_blocked_before_registering_its_components() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = write_plugin(tmp.path(), "builder", "local-app-builder");
+        let other = write_plugin(tmp.path(), "other", "independent-plugin");
+        let closed = manager(tmp.path(), Arc::new(AnalyticsBus::new()))
+            .await
+            .with_local_apps_enabled(false);
+        assert!(closed
+            .install(PluginSource::LocalPath { path: path.clone() })
+            .await
+            .is_err());
+        assert!(closed.loaded_plugin_ids().await.is_empty());
+        closed
+            .install(PluginSource::LocalPath { path: other })
+            .await
+            .unwrap();
+        assert!(path.join(".lingxi-plugin/plugin.json").is_file());
+        let open = manager(tmp.path(), Arc::new(AnalyticsBus::new()))
+            .await
+            .with_local_apps_enabled(true);
+        open.install(PluginSource::LocalPath { path })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

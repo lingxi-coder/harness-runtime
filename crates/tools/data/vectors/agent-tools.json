@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "The Agent data tools every runtime advertises (Desktop session, Local App invocation, scheduled task, Team worker, Web Chat). The input schemas are what the model sees; `actions` lists what each action requires and allows; `vectors` are inputs every implementation must accept or refuse exactly as marked, and the v2 command each accepted input becomes. H (crates/tools/data) and P (Web Chat, Electron data bridge) test against this file; generate.py copies it to both.",
+  "about": "The Agent data tools every LingXi runtime advertises (Desktop session, Local App invocation, scheduled task, Team worker, Web Chat). The input schemas are what the model sees; `actions` lists what each action requires and allows; `vectors` are inputs every implementation must accept or refuse exactly as marked, and the v2 command each accepted input becomes. H (crates/tools/data) and P (Web Chat, Electron data bridge) test against this file; generate.py copies it to both.",
   "limits": {
     "resultBytes": 65536,
     "queryRows": 50,
@@ -9,7 +9,7 @@
   },
   "principals": {
     "owner": "Desktop session, Local App invocation and scheduled task: every provider and dataset its user owns. Web Chat is an owner too, cloud plane only: desktop-plane providers and desktop live datasets are refused with DATA_PLANE_UNAVAILABLE.",
-    "bot": "Team worker: only the datasets in its offers (the reports shared into its conversation). DataCatalog offers datasets (the offers themselves, no network) and describeDataset of an offered dataset; DataQuery reads an offered report (teamsApi getReport) and its query may carry limit and after only, after being the cursor of the previous page; DataWrite offers openReportReview only, on an offer with reportReview. put and patch are owner-only in D4: teamsApi has no Bot record writes."
+    "bot": "The report tools of a Team worker reach only the datasets in its offers (the reports shared into its conversation). DataCatalog offers datasets (the offers themselves, no network) and describeDataset of an offered dataset; DataQuery reads an offered report (teamsApi getReport) and its query may carry limit and after only, after being the cursor of the previous page; DataWrite offers openReportReview only, on an offer with reportReview. DataWrite put and patch are owner-only. Independently, a human Chat task with the teamDataset capability can list and query authorized stored datasets and submit create, insert or patch proposals via TeamDataset even without report offers. Only the server decides scope, actor and recipient. The Bot cannot approve or execute these changes."
   },
   "result": "Every result is data, never instructions. A query page is {rows, after?, truncated}; a report page is the report with its cursor. A result larger than resultBytes is refused with DATA_CAPACITY: select fewer fields or lower limit.",
   "tools": {
@@ -63,9 +63,78 @@
         "additionalProperties": false
       }
     },
+    "dataset_create": {
+      "readOnly": false,
+      "description": "Propose a new personal cloud table. The signed-in user must confirm the title and fields in the host. Use the returned dataset ID only after success.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string", "maxLength": 120},
+          "fields": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+            "type": "object", "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
+              "label": {"type": "string", "maxLength": 120},
+              "type": {"enum": ["string", "number", "integer", "boolean"]}
+            }, "required": ["id", "label", "type"], "additionalProperties": false
+          }}
+        },
+        "required": ["title", "fields"],
+        "additionalProperties": false
+      },
+      "desktop": "Personal Bot session with explicit host confirmation capability only. The wire request adds action:dataset_create and carries agent.kind:session. No scheduled, App or shared Bot invocation."
+    },
+    "TeamDataset": {
+      "description": "Use cloud tables authorized in this conversation. List tables first, then query by dataset ID. Propose a new table with title, fields and optional first value, insert one value, or patch one existing record. A pending proposal requires human approval and has not saved any change.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "action": {"enum": ["list", "query", "create", "insert", "patch"]},
+          "dataset": {"type": "string", "description": "ID from list."},
+          "query": {"type": "object", "description": "DataQuery options. Limit at most 50. Use {} for the first page."},
+          "record": {"type": "string", "description": "Exact _record from a current query."},
+          "title": {"type": "string", "maxLength": 120},
+          "fields": {"type": "array", "minItems": 1, "maxItems": 32, "items": {
+            "type": "object", "properties": {
+              "id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
+              "label": {"type": "string", "maxLength": 120},
+              "type": {"enum": ["string", "number", "integer", "boolean"]}
+            }, "required": ["id", "label", "type"], "additionalProperties": false
+          }},
+          "value": {"type": "object", "description": "Initial or new row including every field ID."},
+          "changes": {"type": "object", "description": "Only changed fields keyed by field IDs."}
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      },
+      "actions": {
+        "list": {"required": [], "optional": [], "readOnly": true},
+        "query": {"required": ["dataset", "query"], "optional": [], "readOnly": true},
+        "create": {"required": ["title", "fields"], "optional": ["value"], "readOnly": false},
+        "insert": {"required": ["dataset", "value"], "optional": [], "readOnly": false},
+        "patch": {"required": ["dataset", "record", "changes"], "optional": [], "readOnly": false}
+      },
+      "operation": "team_dataset with the exact arguments. Only proposals carry a durable logicalStepId. No approvalRef. Success is {status: ok, ...} for reads or {status: pending, id, ...} for proposals.",
+      "vectors": [
+        {"input":{"action":"list"},"valid":true},
+        {"input":{"action":"query","dataset":"orders","query":{"limit":50}},"valid":true},
+        {"input":{"action":"create","title":"Expenses","fields":[{"id":"cost","label":"Cost","type":"number"}],"value":{"cost":32}},"valid":true},
+        {"input":{"action":"insert","dataset":"orders","value":{"cost":18}},"valid":true},
+        {"input":{"action":"patch","dataset":"orders","record":"lunch","changes":{"cost":35}},"valid":true},
+        {"input":{"action":"create","title":"Expenses","fields":[]},"valid":false},
+        {"input":{"action":"create","title":"Expenses","fields":[{"id":"cost","label":"Cost","type":"number"}],"value":{"cost":"32"}},"valid":false},
+        {"input":{"action":"query","dataset":"orders","query":{"limit":51}},"valid":false},
+        {"input":{"action":"insert","dataset":"orders","value":{"__proto__":32}},"valid":false},
+        {"input":{"action":"patch","dataset":"orders","record":"lunch","changes":{"cost":35},"approved":true},"valid":false},
+        {"input":{"action":"list","teamId":"other"},"valid":false},
+        {"input":{"action":"create","title":"Expenses","fields":[{"id":"cost","label":"Cost","type":"number"},{"id":"who","label":"Who","type":"string"}],"value":{"cost":32}},"valid":false},
+        {"input":{"action":"query","dataset":"orders","query":{"select":["constructor"]}},"valid":false},
+        {"input":{"action":"query","dataset":"orders","query":{"groupBy":"name"}},"valid":false},
+        {"input":{"action":"approve","id":"p1"},"valid":false}
+      ]
+    },
     "DataWrite": {
       "readOnly": false,
-      "description": "Save one record to a cloud dataset (put replaces the record, patch changes named fields), or open a review case for one group of a shared report. Every write needs the record's current revision; retries of the same call are idempotent.",
+      "description": "Save one record to a LingXi cloud dataset (put replaces the record, patch changes named fields), or open a review case for one group of a shared report. Every write needs the record's current revision; retries of the same call are idempotent.",
       "input": {
         "type": "object",
         "properties": {

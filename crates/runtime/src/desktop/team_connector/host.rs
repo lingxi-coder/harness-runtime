@@ -43,6 +43,7 @@ struct Start {
     scheduled_occurrence: Option<team_process::TeamScheduledOccurrence>,
     shared_list: Option<team_process::TeamSharedList>,
     shared_data: Option<Vec<team_process::TeamDatasetOffer>>,
+    team_dataset: Option<bool>,
     local_apps: Option<Vec<team_process::TeamLocalAppOffer>>,
     delegates: Option<Vec<team_process::TeamDelegateOffer>>,
     visualizations: Option<bool>,
@@ -97,6 +98,7 @@ impl Start {
             || self.ask_requester.is_some()
             || self.shared_list.is_some()
             || self.shared_data.is_some()
+            || self.team_dataset.is_some()
             || self.local_apps.is_some()
             || self.delegates.is_some()
             || self.visualizations.is_some()
@@ -137,6 +139,7 @@ impl Start {
                 && self.ask_requester.is_none()
                 && self.shared_list.is_none()
                 && self.shared_data.is_none()
+                && self.team_dataset.is_none()
                 && self.local_apps.is_none()
                 && self.delegates.is_none()
                 && self.visualizations.is_none()
@@ -150,6 +153,14 @@ impl Start {
         if self.schedule_management.is_some() && self.scheduled_occurrence.is_some()
             || self.kind == "run_private"
                 && (self.schedule_management.is_some() || self.scheduled_occurrence.is_some())
+        {
+            return Err(Error::Protocol);
+        }
+        if self.team_dataset.is_some()
+            && (self.team_dataset != Some(true)
+                || self.kind == "run_private"
+                || self.scheduled_occurrence.is_some()
+                || self.may_decline == Some(true) && self.addressed != Some(true))
         {
             return Err(Error::Protocol);
         }
@@ -203,6 +214,7 @@ impl Start {
             scheduled_occurrence: self.scheduled_occurrence,
             shared_list: self.shared_list,
             shared_data: self.shared_data.unwrap_or_default(),
+            team_dataset: self.team_dataset.unwrap_or_default(),
             local_apps: self.local_apps.unwrap_or_default(),
             delegates: self.delegates.unwrap_or_default(),
             visualizations: self.visualizations.unwrap_or(false),
@@ -773,6 +785,33 @@ mod tests {
     }
     fn apps() -> Value {
         json!([{"id":"notes","name":"Notes","description":"Meeting notes"},{"id":"calendar","name":"Calendar"}])
+    }
+
+    #[test]
+    fn conversation_data_is_explicit_and_independent_of_report_offers() {
+        let (_directory, root) = private_root();
+        let mut fields = run_fields();
+        fields["teamDataset"] = json!(true);
+        let run = start(&root, "run", fields.clone()).unwrap();
+        assert!(run.validate().is_ok());
+        assert_eq!(run.team_dataset, Some(true));
+        assert!(run.shared_data.is_none());
+        assert!(start(&root, "run_private", fields.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert!(start(&root, "inspect_scope", json!({"teamDataset":true}))
+            .unwrap()
+            .validate()
+            .is_err());
+        fields["mayDecline"] = json!(true);
+        assert!(start(&root, "run", fields.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        fields["addressed"] = json!(true);
+        fields["continuation"] = json!({"epoch":2,"expected_checkpoint_digest":"0".repeat(64)});
+        assert!(start(&root, "continue", fields).unwrap().validate().is_ok());
     }
 
     #[test]

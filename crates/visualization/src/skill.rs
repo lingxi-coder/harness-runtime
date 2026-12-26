@@ -19,12 +19,20 @@ pub fn dataset_guide(request: &str) -> Option<&'static str> {
     let needs_data = request
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| {
-            ["dataset", "datasets", "teamvisualization", "channel", "dm"]
-                .iter()
-                .any(|key| word.eq_ignore_ascii_case(key))
+            [
+                "dataset",
+                "datasets",
+                "teamvisualization",
+                "teamdataset",
+                "channel",
+                "dm",
+            ]
+            .iter()
+            .any(|key| word.eq_ignore_ascii_case(key))
         })
         || [
             "数据集",
+            "云端表单",
             "频道",
             "私聊",
             "共享卡片",
@@ -143,14 +151,19 @@ mod tests {
             "Dataset",
             "频道库存",
             "数据集",
+            "云端表单",
             "DM",
             "lingxi.data",
         ] {
             let guide = dataset_guide(request).unwrap();
             assert!(guide.contains("lingxi.data.watch("));
             assert!(guide.contains("lingxi.data.patch("));
+            assert!(guide.contains("lingxi.data.insert("));
+            assert!(guide.contains("page.canInsert === true"));
+            assert!(guide.contains("single Save"));
+            assert!(guide.contains("TeamDataset"));
         }
-        assert!(!skill_markdown(None).contains("saveEdit("));
+        assert!(!skill_markdown(None).contains("reviewDraft("));
     }
 
     #[test]
