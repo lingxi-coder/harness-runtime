@@ -152,6 +152,25 @@ async fn commit_with_semaphore<T: Send + 'static>(
     result
 }
 
+/// Snapshot the exact bytes before handing the parent receipt to /rewind.
+/// A missing tool ID prevents turn undo but does not invalidate /rewind.
+pub(crate) fn record_commit(
+    history: Option<&dyn lingxi_core::host::FileHistorySink>,
+    id: Option<&str>,
+    path: &std::path::Path,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+    receipt: &mut lingxi_core::host::rooted_fs::RootedWriteResult,
+) {
+    let Some(history) = history else { return };
+    if let Some(id) = id {
+        history.committed_edit(id, path, before, after, receipt);
+    }
+    if let Some(parent) = receipt.parent.take() {
+        history.track_completed_write(&path.to_string_lossy(), parent);
+    }
+}
+
 fn join_error(error: tokio::task::JoinError) -> ToolError {
     ToolError::Io(format!("File operation task failed: {error}").into())
 }

@@ -21,7 +21,7 @@ use async_trait::async_trait;
 /// A transport-agnostic destination for the [`ClientEvent`] DTOs the adapter
 /// emits.
 ///
-/// The single [`emit`](ClientEventSink::emit) method takes the event by value:
+/// The [`emit`](ClientEventSink::emit) method takes the event by value:
 /// the adapter has already lowered the engine type to an owned DTO, and each
 /// transport serializes/forwards it independently. The trait is object-safe and
 /// always used behind an `Arc<dyn ClientEventSink>` so a connection-scoped sink
@@ -32,6 +32,11 @@ use async_trait::async_trait;
 /// and resolved from a separate transport task (see the F1-14 id-keyed gate).
 #[async_trait]
 pub trait ClientEventSink: Send + Sync {
+    /// Optional live-only metadata on successful Edit/Write results. The
+    /// parsed view is borrowed from display lowering. The JSON belongs to the
+    /// outgoing event only, never to the model or durable transcript.
+    fn decorate_file_result(&self, _event: &mut ClientEvent, _display_result: &serde_json::Value) {}
+
     /// Forward one fully-lowered [`ClientEvent`] to the underlying transport.
     ///
     /// Implementations should be cheap and non-blocking on the engine task —
