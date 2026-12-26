@@ -2215,14 +2215,7 @@ pub async fn build_with_credential_stack(
     // resolved against the project root with a within-root containment check by
     // the orchestrator. `None` keeps the default `<project-root>/.lingxi/plans/`
     // (project-local so the file tools' trusted-dir gate accepts the plan file).
-    // 2.1.266 `Zl`/`ay`: the session's plan-file identity. Published into the
-    // permission policy (so plan mode's one write carve-out fires — without it
-    // the plan-mode reminder tells the model to write a file the gate then
-    // prompts on) and read back by `ExitPlanMode` through the same policy, so
-    // the file the model was allowed to write is exactly the file whose contents
-    // are echoed on approval. The plans directory derivation is shared with the
-    // orchestrator's reminder (`ConversationOrchestrator::plans_dir`) rather than
-    // re-derived here.
+    // The workflow reminder, file policy and approval preview share the same plan path.
     // 2.1.266 `getPlanSlug`: the plan file is named by a random three-word slug
     // (`brave-quiet-otter.md`), re-rolled on collision, NOT by the session id.
     // A new session takes the unseeded form. Captured-session restore replaces
@@ -2597,14 +2590,8 @@ pub async fn build_with_credential_stack(
         // here; the raw alias is still threaded via `with_model_setting` below for
         // the plan-mode `opusplan→Opus` swap.
         .with_default_model(resolved_boot_model.clone())
-        // #15: thread the live permission mode + the RAW user model setting
-        // (e.g. "opusplan" / "haiku" — claude-code's
-        // `getUserSpecifiedModelSetting()`, the UN-resolved alias) into the
-        // spawner so `resolve_agent_model`'s `getRuntimeMainLoopModel` branch
-        // actually fires for an `AgentModel::Inherit` spawn: an `opusplan` install
-        // in plan mode resolves the subagent to Opus (not the resolved Sonnet
-        // main-loop model). Without these the Inherit branch returns the parent
-        // model unchanged (default mode → byte-identical to before this seam).
+        // Planning is captured with the live model selection. The boot
+        // permission is only a fallback for tool authorization.
         .with_permission_mode(cfg.permission_mode)
         .with_model_setting(main_model_setting.clone())
         // (parity 2.1.207 H-BIN-08) Managed availableModels restriction: a
@@ -3732,7 +3719,6 @@ pub async fn build_with_credential_stack(
             bypass_disabled,
             persistent_bypass_consent,
             auto_mode_disabled,
-            auto_mode_during_plan,
             classify_all_shell,
             classifier_auto_mode_settings,
             mut additional_working_dirs,
@@ -3935,11 +3921,7 @@ pub async fn build_with_credential_stack(
                     &main_session_uuid,
                     session_kind_for_job_tmp().as_deref(),
                     job_dir_from_env().as_deref(),
-                ))
-                // `zj`'s `!Ae()` — plan mode counts as bypassPermissions only
-                // in an interactive launch. `interactive_session` is the
-                // `host.launchOptions.isInteractive()` twin resolved above.
-                .with_interactive_session(interactive_session);
+                ));
         policy.remote_mcp_server_policy_bypass_exempt =
             mcp::tool_policy::remote_server_policy_bypass_exempt();
         policy.bypass_killswitch_active = bypass_disabled;
@@ -3970,7 +3952,6 @@ pub async fn build_with_credential_stack(
         // (the concrete handle is only reachable pre-coercion); it is filled once
         // the orchestrator exists (below).
         let enforcing = permission::PolicyPermissionGate::new(policy, perms);
-        enforcing.update_auto_mode_during_plan(auto_mode_during_plan);
         enforcing.set_classifier_auto_mode_settings(classifier_auto_mode_settings);
         enforcing.set_classifier_host_capabilities(
             lingxi_core::host::permission_gate::PermissionClassifierHostCapabilities {
@@ -4645,10 +4626,7 @@ pub async fn build_with_credential_stack(
     .with_default_model_selection_provider_handle(
         subagent_default_model_selection_provider_cell.clone(),
     )
-    // #15: thread the live permission mode + the RAW user model setting (the
-    // un-resolved alias, e.g. "opusplan") so the teammate's `Inherit` resolution
-    // gets the same `getRuntimeMainLoopModel` plan-mode swap as the spawner above
-    // (opusplan + plan → Opus). Default mode → byte-identical to before.
+    // The same live selection supplies the planning flag for teammates.
     .with_permission_mode(cfg.permission_mode)
     .with_model_setting(main_model_setting.clone())
     .with_session_interactive(interactive_session)
@@ -5463,9 +5441,6 @@ pub async fn build_with_credential_stack(
                         cfg.permission_mode == permission::PermissionMode::BypassPermissions
                             || cfg.allow_dangerously_skip_permissions,
                     )
-                    // `zj`'s `!Ae()`; this fallback path has no settings read,
-                    // so it takes the launch kind straight from the config.
-                    .with_interactive_session(cfg.session_composition().is_interactive_session())
                     .with_roots(permission::FsRoots {
                         cwd: cwd.clone(),
                         home: dirs::home_dir(),
@@ -7406,6 +7381,7 @@ pub async fn build_with_credential_stack(
                     .context_for_route(&state.model, state.model_profile.as_deref())
                     .ok()?;
                 Some(agent::DefaultModelSelection {
+                    plan_mode: state.plan_mode,
                     model: state.model.clone(),
                     model_profile: context
                         .route
@@ -7421,6 +7397,7 @@ pub async fn build_with_credential_stack(
                 let context = selection_context_provider
                     .context_for_route(&state.model, state.model_profile.as_deref())?;
                 let selection = agent::DefaultModelSelection {
+                    plan_mode: state.plan_mode,
                     model: state.model.clone(),
                     model_profile: context
                         .route
@@ -8481,7 +8458,6 @@ pub async fn build_with_credential_stack(
             .with_permission_gate(settings_permission_gate)
             .with_classifier_auto_mode_sources(
                 cfg.setting_source_scope.0,
-                cfg.local_settings_enabled(),
                 cfg.flag_settings.is_some(),
                 cfg.flag_settings_source.clone(),
             )

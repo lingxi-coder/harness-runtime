@@ -2051,11 +2051,11 @@ impl ConversationOrchestrator {
         .await;
     }
 
-    pub(crate) async fn record_plan_classifier_result(
+    pub(crate) async fn record_auto_classifier_result(
         &self,
         result: &ConversationMessage,
         id: &lingxi_core::types::ToolUseId,
-        review: super::native_classifier_context::PlanClassifierToolReview,
+        review: super::native_classifier_context::AutoClassifierToolReview,
         is_error: bool,
         published_denial: Option<&str>,
     ) {
@@ -2075,7 +2075,7 @@ impl ConversationOrchestrator {
             .get(id.as_str())
             .cloned();
         self.transcript
-            .plan_classifier_history
+            .auto_classifier_history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .record_result(
@@ -5327,17 +5327,13 @@ impl ConversationOrchestrator {
             // Keep the policy wire id usable by hooks and session readers. A
             // separate marker restores planning without granting any permissions.
             let permission_mode = self.permission_mode_or_default();
-            // Explicit legacy policies can still be named "plan". Record
-            // false as well so replay won't reopen a closed workflow.
-            if plan_mode || permission_mode == "plan" {
-                jmsg.extra
-                    .set_field(
-                        "planActive",
-                        Source::from_serde_value(&serde_json::Value::Bool(plan_mode))
-                            .expect("generated transcript metadata is valid JSON"),
-                    )
-                    .expect("extra metadata is an object");
-            }
+            jmsg.extra
+                .set_field(
+                    "planActive",
+                    Source::from_serde_value(&serde_json::Value::Bool(plan_mode))
+                        .expect("generated transcript metadata is valid JSON"),
+                )
+                .expect("extra metadata is an object");
             jmsg.extra
                 .set_field(
                     "permissionMode",

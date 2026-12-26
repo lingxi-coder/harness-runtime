@@ -26,12 +26,8 @@ pub struct SideChatParentSnapshot {
     pub reasoning: lingxi_core::host::ReasoningSelection,
     /// Selected tool approval policy, independent of the planning workflow.
     pub permission_mode: String,
-    /// The child owns this flag after creation. Only old checkpoints omit it.
-    #[serde(default)]
-    pub plan_mode: Option<bool>,
-    /// Older checkpoints stored "plan" as the policy and the selection here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pre_plan_mode: Option<String>,
+    /// The child owns its planning workflow after creation.
+    pub plan_mode: bool,
     /// Independent initial working directory.
     pub cwd: std::path::PathBuf,
     /// Fixed parent instruction-file context kept in RAM.
@@ -45,18 +41,6 @@ pub struct SideChatParentSnapshot {
     /// Child-only discovery witnesses. Never inherit parent reads or file contents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_paths: Vec<std::path::PathBuf>,
-}
-
-impl SideChatParentSnapshot {
-    /// A selection saved underneath the old combined Plan mode. A parent
-    /// with its own explicit legacy Plan policy has no selection to restore.
-    pub fn legacy_chat_permission(&self) -> Option<&str> {
-        if self.plan_mode.is_none() && self.permission_mode == "plan" {
-            self.pre_plan_mode.as_deref().filter(|mode| *mode != "plan")
-        } else {
-            None
-        }
-    }
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -177,8 +161,7 @@ impl ConversationOrchestrator {
             user_model_setting_source: session.user_model_setting_source,
             reasoning: self.current_reasoning_selection(),
             permission_mode: self.permission_mode_or_default(),
-            plan_mode: Some(session.plan_mode),
-            pre_plan_mode: None,
+            plan_mode: session.plan_mode,
             cwd: self.current_cwd(),
             memory_files: Vec::new(),
             restored: self.side_chat,
@@ -271,11 +254,7 @@ impl ConversationOrchestrator {
         session.model_profile = snapshot.model_profile.clone();
         session.user_model_setting = snapshot.user_model_setting.clone();
         session.user_model_setting_source = snapshot.user_model_setting_source;
-        session.set_plan_mode(
-            snapshot
-                .plan_mode
-                .unwrap_or(snapshot.permission_mode == "plan"),
-        );
+        session.set_plan_mode(snapshot.plan_mode);
         drop(session);
         if let Some(skills) = snapshot.child_skills.as_ref().filter(|_| snapshot.restored) {
             use lingxi_core::types::utf16_json::Utf16JsonProjection;
@@ -303,11 +282,6 @@ impl ConversationOrchestrator {
             );
             self.restore_effective_skill_activations(skills.epoch, Some(skills))
                 .await;
-        }
-        // Migrate the combined old snapshot once, using the child's live
-        // admission checks. A fresh explicit legacy policy stays restricted.
-        if let Some(origin) = snapshot.legacy_chat_permission() {
-            let _ = self.perms.set_permission_mode(origin).await;
         }
         self.refresh_auto_compact_settings(snapshot.auto_compact.clone());
         *self

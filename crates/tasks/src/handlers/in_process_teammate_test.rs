@@ -1394,6 +1394,7 @@ async fn build_context_uses_shared_live_session_model_and_profile_selection() {
     assert!(live_selection
         .set(Arc::new(|| {
             Ok(Some(agent::DefaultModelSelection {
+                plan_mode: false,
                 model: "live-sonnet".into(),
                 model_profile: Some("live-provider".into()),
                 model_resolution_context: agent::ModelResolutionContext {
@@ -2008,23 +2009,7 @@ async fn build_context_does_not_fall_back_to_boot_route_when_live_selection_is_u
         .contains("model/provider selection is unavailable"));
 }
 
-// ---- #15: opusplan + plan mode resolves an Inherit teammate to Opus -------
-//
-// The composition root threads `with_permission_mode(cfg.permission_mode)` +
-// `with_model_setting(cfg.default_model)` (the RAW user alias, e.g.
-// "opusplan") onto the handler alongside
-// `with_default_model(resolve_user_specified_model(orch_cfg.model))` — the
-// RESOLVED main-loop id (Sonnet for an opusplan install). To stay FAITHFUL to
-// production these tests derive the parent the SAME way: feed
-// `resolve_user_specified_model("opusplan")` (= "claude-sonnet-5" since the
-// 2.1.197 sonnet-family default flip, M1) as
-// `with_default_model`, not a hand-picked literal the wired path never emits.
-// These three together drive `resolve_agent_model`'s `getRuntimeMainLoopModel`
-// branch (model.ts:145-167), proving the wired path end-to-end: an
-// `AgentModel::Inherit` teammate on an `opusplan` install IN PLAN MODE resolves
-// to Opus (without `[1m]`), NOT the resolved Sonnet main-loop model — i.e. the
-// plan-mode swap fires through the builders the composition root populates.
-
+// Inherited models use the planning flag captured with the live route.
 #[tokio::test]
 async fn build_context_opusplan_plan_mode_resolves_inherit_to_opus() {
     // Pin firstParty so `getDefaultOpusModel()` is deterministic regardless of
@@ -2045,9 +2030,24 @@ async fn build_context_opusplan_plan_mode_resolves_inherit_to_opus() {
         },
     )
     .unwrap();
-    let handler = model_test_handler(Some(&parent))
-        .with_permission_mode(PermissionMode::Plan)
-        .with_model_setting("opusplan");
+    let handler = model_test_handler(Some(&parent)).with_model_setting("opusplan");
+    let context = handler
+        .model_resolution_context_provider
+        .as_ref()
+        .unwrap()
+        .context_for_route(&parent, None)
+        .unwrap();
+    let live_selection: Arc<std::sync::OnceLock<agent::DefaultModelSelectionProvider>> =
+        Arc::new(std::sync::OnceLock::new());
+    assert!(live_selection
+        .set(Arc::new(move || Ok(Some(agent::DefaultModelSelection {
+            plan_mode: true,
+            model: parent.clone(),
+            model_profile: None,
+            model_resolution_context: context.clone(),
+        }))))
+        .is_ok());
+    let handler = handler.with_default_model_selection_provider_handle(live_selection);
     let def = DefaultTeammateDefinition
         .resolve(&lingxi_core::types::AgentId::new(), "lead")
         .await
@@ -2086,9 +2086,7 @@ async fn build_context_opusplan_default_mode_returns_resolved_parent() {
         parent, "claude-sonnet-5",
         "opusplan resolves to Sonnet outside plan mode"
     );
-    let handler = model_test_handler(Some(&parent))
-        .with_permission_mode(PermissionMode::Default)
-        .with_model_setting("opusplan");
+    let handler = model_test_handler(Some(&parent)).with_model_setting("opusplan");
     let def = DefaultTeammateDefinition
         .resolve(&lingxi_core::types::AgentId::new(), "lead")
         .await

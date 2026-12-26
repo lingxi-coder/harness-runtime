@@ -3618,10 +3618,8 @@ fn resume_runtime_metadata(messages: &[JsonlMessage]) -> ResumeRuntimeMetadata {
     }
 }
 
-/// Claude Code 2.1.246 `uy`: recover whether the transcript ended inside an
-/// open plan-mode segment. The reverse walk gives newer explicit non-plan user
-/// modes precedence over older plan markers and treats only successful
-/// Enter/ExitPlanMode tool results as state transitions.
+/// Recover the latest planning marker or successful workflow tool transition.
+/// The user's permission selection is independent of planning.
 fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
     let mut duplicate_tool_uses = HashSet::new();
     let mut seen_tool_uses = HashSet::new();
@@ -3652,7 +3650,6 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
 
     let mut successful_tool_results = HashSet::new();
     let mut failed_tool_results = HashSet::new();
-    let mut newer_non_plan_mode = false;
     for message in messages.iter().rev() {
         if message.message_type == "attachment" {
             match message
@@ -3660,7 +3657,7 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                 .as_ref()
                 .and_then(|attachment| attachment.string_at("/type"))
             {
-                Some("plan_mode" | "plan_mode_reentry") => return !newer_non_plan_mode,
+                Some("plan_mode" | "plan_mode_reentry") => return true,
                 Some("plan_mode_exit") => return false,
                 _ => {}
             }
@@ -3698,7 +3695,7 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                     && successful_tool_results.contains(id)
                     && (!failed_tool_results.contains(id) || duplicate_tool_uses.contains(id))
                 {
-                    return !newer_non_plan_mode;
+                    return true;
                 }
             }
             continue;
@@ -3707,9 +3704,15 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
         if message.message_type != "user" {
             continue;
         }
+        if let Some(active) = message
+            .extra
+            .at_pointer("/planActive")
+            .and_then(JsonValueView::as_bool)
+        {
+            return active;
+        }
         if let Some(content) = message.message.at_pointer("/content") {
             if let Some(length) = content.array_len() {
-                let mut had_tool_result = false;
                 for index in 0..length {
                     let Some(block) = content.get_index(index) else {
                         continue;
@@ -3719,7 +3722,6 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                     {
                         continue;
                     }
-                    had_tool_result = true;
                     let Some(id) = block
                         .get_property("tool_use_id")
                         .and_then(JsonValueView::as_str)
@@ -3736,49 +3738,7 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                         successful_tool_results.insert(id.to_string());
                     }
                 }
-                if had_tool_result {
-                    continue;
-                }
             }
-        }
-
-        let content = message.message.at_pointer("/content");
-        let text = content.and_then(JsonValueView::as_str).or_else(|| {
-            let content = content?;
-            let length = content.array_len()?;
-            (0..length).find_map(|index| {
-                let block = content.get_index(index)?;
-                (block.get_property("type").and_then(JsonValueView::as_str) == Some("text"))
-                    .then(|| block.get_property("text").and_then(JsonValueView::as_str))
-                    .flatten()
-            })
-        });
-        if text.is_some_and(|text| {
-            text.trim_start()
-                .starts_with("<command-name>/plan</command-name>")
-        }) {
-            return !newer_non_plan_mode;
-        }
-        if let Some(active) = message
-            .extra
-            .at_pointer("/planActive")
-            .and_then(JsonValueView::as_bool)
-        {
-            return active && !newer_non_plan_mode;
-        }
-        // Older transcripts encoded the planning flag as a permission mode.
-        match message.extra.string_at("/permissionMode") {
-            Some("plan") => return !newer_non_plan_mode,
-            Some(_)
-                if !message
-                    .extra
-                    .at_pointer("/isMeta")
-                    .and_then(JsonValueView::as_bool)
-                    .unwrap_or(false) =>
-            {
-                newer_non_plan_mode = true;
-            }
-            _ => {}
         }
     }
     false
@@ -4269,9 +4229,7 @@ impl ConversationOrchestrator {
                 });
             }
         }
-        // The host has already resolved any legacy Plan gate at boot.
-        // Routing that value through the old command would reopen planning.
-        if permission_mode != permission::PermissionMode::Plan {
+        if self.permission_mode().as_deref() != Some(permission_mode.wire_str()) {
             self.set_permission_mode(permission_mode.wire_str()).await?;
         }
         self.restart_restored_goal_metrics().await;

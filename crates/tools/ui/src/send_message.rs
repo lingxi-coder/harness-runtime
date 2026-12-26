@@ -401,12 +401,9 @@ impl SendMessageTool {
             .as_ref()
             .and_then(|gate| gate.permission_mode())
             .unwrap_or_else(|| self.ctx.permission_mode.wire_str().to_string());
-        let mode = permission::permission_mode_from_cli_string(&raw);
-        if mode == permission::PermissionMode::Plan {
-            permission::PermissionMode::Default.wire_str()
-        } else {
-            mode.wire_str()
-        }
+        permission::PermissionMode::from_chat_wire(&raw)
+            .unwrap_or(permission::PermissionMode::Default)
+            .wire_str()
     }
 
     /// Refuse a message aimed at an agent the USER stopped (AGT-07).

@@ -51,7 +51,6 @@ use crate::definition::{AgentDefinition, AgentModel, AgentSource};
 use lingxi_core::host::env::is_env_truthy;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use llm_runtime::model::allowlist::{self, ModelEnforcement};
-use permission::PermissionMode;
 
 /// Provider kind that affects Native alias and legacy-model decisions.
 ///
@@ -625,13 +624,13 @@ fn env_default(env_var: &str, family_lower: &str) -> String {
 /// threaded SEPARATELY from `main_loop_model` (the resolved id). Without it the
 /// Inherit branch is byte-identical to returning the parent model.
 fn get_runtime_main_loop_model(
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     main_loop_model: &str,
     exceeds_200k_tokens: bool,
     model_setting: Option<&str>,
 ) -> String {
     get_runtime_main_loop_model_restricted(
-        permission_mode,
+        plan_mode,
         main_loop_model,
         exceeds_200k_tokens,
         model_setting,
@@ -650,19 +649,17 @@ fn get_runtime_main_loop_model(
 /// set). With `restriction == None` (or an inactive one) this is byte-identical
 /// to the unrestricted resolution.
 fn get_runtime_main_loop_model_restricted(
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     main_loop_model: &str,
     exceeds_200k_tokens: bool,
     model_setting: Option<&str>,
     restriction: Option<ModelRestriction<'_>>,
     warn: &mut dyn FnMut(&str),
 ) -> String {
-    let plan = permission_mode == PermissionMode::Plan;
-
     // opusplan (with or without an explicit [1m] tag) upgrades to Opus in plan
     // mode unless the context already exceeds 200k tokens.
     let is_opusplan = model_setting == Some("opusplan") || model_setting == Some("opusplan[1m]");
-    if is_opusplan && plan && !exceeds_200k_tokens {
+    if is_opusplan && plan_mode && !exceeds_200k_tokens {
         let one_m = model_setting == Some("opusplan[1m]");
         let upgrade = if one_m {
             format!("{}[1m]", get_default_opus_model())
@@ -689,7 +686,7 @@ fn get_runtime_main_loop_model_restricted(
     }
 
     // haiku plan setting upgrades to Sonnet in plan mode.
-    if model_setting == Some("haiku") && plan {
+    if model_setting == Some("haiku") && plan_mode {
         let upgrade = get_default_sonnet_model();
         if restriction_bars(restriction, &upgrade) {
             if let Some((allow, ovr, catalog)) =
@@ -1041,14 +1038,14 @@ fn resolve_configured_catalog_alias(
 pub fn resolve_agent_model_with_context(
     model: &AgentModel,
     parent_model: &str,
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     model_setting: Option<&str>,
     context: &ModelResolutionContext,
 ) -> Result<String, ModelResolutionError> {
     resolve_agent_model_restricted_with_context(
         model,
         parent_model,
-        permission_mode,
+        plan_mode,
         model_setting,
         None,
         context,
@@ -1068,7 +1065,7 @@ pub fn resolve_agent_model_with_context(
 /// resolved only through `context`; this function does not consult ambient
 /// provider environment to guess a route.
 pub fn resolve_main_loop_model_restricted_with_context(
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     main_loop_model: &str,
     exceeds_200k_tokens: bool,
     raw_model_setting: Option<&str>,
@@ -1076,7 +1073,7 @@ pub fn resolve_main_loop_model_restricted_with_context(
     context: &ModelResolutionContext,
     warn: &mut dyn FnMut(&str),
 ) -> Result<String, ModelResolutionError> {
-    if permission_mode != PermissionMode::Plan {
+    if !plan_mode {
         return Ok(main_loop_model.to_owned());
     }
 
@@ -1156,7 +1153,7 @@ pub fn resolve_main_loop_model_restricted_with_context(
 pub fn resolve_agent_model_restricted_with_context(
     model: &AgentModel,
     parent_model: &str,
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     model_setting: Option<&str>,
     restriction: Option<ModelRestriction<'_>>,
     context: &ModelResolutionContext,
@@ -1164,7 +1161,7 @@ pub fn resolve_agent_model_restricted_with_context(
 ) -> Result<String, ModelResolutionError> {
     let inherit = |warn: &mut dyn FnMut(&str)| {
         resolve_main_loop_model_restricted_with_context(
-            permission_mode,
+            plan_mode,
             parent_model,
             false,
             model_setting,
@@ -1440,11 +1437,11 @@ pub fn resolve_builtin_explore_model(
 }
 
 /// Resolve `model` to a concrete wire model string given the parent / main-loop
-/// model, the live permission mode, and the RAW user model setting. 1:1 port of
+/// model, the planning workflow, and the RAW user model setting. 1:1 port of
 /// `getAgentModel` (`agent.ts:37-95`). See the module docs for the precedence and
 /// the deferred nuances.
 ///
-/// `permission_mode` is the live/boot permission mode anchor (Inherit routes
+/// `plan_mode` is the parent session's planning flag (Inherit routes
 /// through `getRuntimeMainLoopModel`). `model_setting` is the RAW user model
 /// setting string (`getUserSpecifiedModelSetting()`, e.g. `"opusplan"` /
 /// `"haiku"` / `None`) — NOT the resolved id; without it the Inherit branch
@@ -1454,13 +1451,13 @@ pub fn resolve_builtin_explore_model(
 pub fn resolve_agent_model(
     model: &AgentModel,
     parent_model: &str,
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     model_setting: Option<&str>,
 ) -> String {
     resolve_agent_model_restricted(
         model,
         parent_model,
-        permission_mode,
+        plan_mode,
         model_setting,
         None,
         &mut |_| {},
@@ -1484,7 +1481,7 @@ pub fn resolve_agent_model(
 pub fn resolve_agent_model_restricted(
     model: &AgentModel,
     parent_model: &str,
-    permission_mode: PermissionMode,
+    plan_mode: bool,
     model_setting: Option<&str>,
     restriction: Option<ModelRestriction<'_>>,
     warn: &mut dyn FnMut(&str),
@@ -1494,7 +1491,7 @@ pub fn resolve_agent_model_restricted(
     // `i()` = `RF(...)`).
     let inherit = |warn: &mut dyn FnMut(&str)| {
         get_runtime_main_loop_model_restricted(
-            permission_mode,
+            plan_mode,
             parent_model,
             false,
             model_setting,
@@ -1618,8 +1615,6 @@ mod tests {
         }
     }
 
-    const DEFAULT: PermissionMode = PermissionMode::Default;
-
     // Unit-test adapter that turns the isolated env fixture into explicit
     // route facts. Production callers must obtain these facts from the host's
     // ModelRuntime-backed provider instead of consulting provider env flags.
@@ -1670,7 +1665,7 @@ mod tests {
     #[test]
     fn inherit_resolves_to_parent_model() {
         assert_eq!(
-            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", DEFAULT, None),
+            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", false, None),
             "claude-opus-4-7"
         );
     }
@@ -1683,7 +1678,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Explicit("claude-sonnet-4-6".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-4-6"
@@ -1701,7 +1696,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("haiku".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-haiku-4-5"
@@ -1710,7 +1705,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-5"
@@ -1724,7 +1719,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opus".to_string()),
                 "claude-opus-4-9-future",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-opus-4-9-future"
@@ -1733,7 +1728,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "claude-sonnet-4-6",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-4-6"
@@ -1746,7 +1741,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("Haiku".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-haiku-4-5"
@@ -1760,7 +1755,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("my-fast-model".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "my-fast-model"
@@ -1779,7 +1774,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opus".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-opus-4-8"
@@ -1788,7 +1783,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "gemini/gemini-2.0-flash",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-5"
@@ -1805,7 +1800,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opus".to_string()),
                 "claude-sonnet-4-6",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-opus-4-8"
@@ -1821,14 +1816,14 @@ mod tests {
         // Override beats Inherit, Alias, and Explicit alike — resolved via
         // parse_user_specified_model.
         assert_eq!(
-            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", DEFAULT, None),
+            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", false, None),
             "claude-haiku-4-5"
         );
         assert_eq!(
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-haiku-4-5"
@@ -1837,7 +1832,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Explicit("claude-sonnet-4-6".to_string()),
                 "claude-opus-4-7",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-haiku-4-5"
@@ -1851,7 +1846,7 @@ mod tests {
         // Empty-string is falsy in the TS guard → not honored; Inherit falls
         // through to the parent.
         assert_eq!(
-            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", DEFAULT, None),
+            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", false, None),
             "claude-opus-4-7"
         );
     }
@@ -1866,7 +1861,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Inherit,
                 "claude-sonnet-4-6",
-                PermissionMode::Plan,
+                true,
                 Some("opusplan"),
             ),
             "claude-opus-4-8"
@@ -1879,7 +1874,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Inherit,
                 "claude-sonnet-4-6",
-                PermissionMode::Default,
+                false,
                 Some("opusplan"),
             ),
             "claude-sonnet-4-6"
@@ -1893,12 +1888,7 @@ mod tests {
         let _lock = ENV_LOCK.lock().unwrap();
         let _g = clear_provider_env();
         assert_eq!(
-            resolve_agent_model(
-                &AgentModel::Inherit,
-                "claude-opus-4-7",
-                PermissionMode::Plan,
-                Some("haiku"),
-            ),
+            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", true, Some("haiku"),),
             "claude-sonnet-5"
         );
     }
@@ -1906,12 +1896,7 @@ mod tests {
     #[test]
     fn inherit_no_setting_plan_mode_returns_parent_unchanged() {
         assert_eq!(
-            resolve_agent_model(
-                &AgentModel::Inherit,
-                "claude-opus-4-7",
-                PermissionMode::Plan,
-                None
-            ),
+            resolve_agent_model(&AgentModel::Inherit, "claude-opus-4-7", true, None),
             "claude-opus-4-7"
         );
     }
@@ -1930,7 +1915,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "us.anthropic.claude-opus-4-6-v1:0",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-4-5-20250929"
@@ -1946,7 +1931,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Explicit("anthropic.claude-sonnet-4-6-v1:0".to_string()),
                 "us.anthropic.claude-opus-4-6-v1:0",
-                DEFAULT,
+                false,
                 None,
             ),
             "us.anthropic.claude-sonnet-4-6-v1:0"
@@ -1963,7 +1948,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Explicit("eu.anthropic.claude-sonnet-4-6-v1:0".to_string()),
                 "us.anthropic.claude-opus-4-6-v1:0",
-                DEFAULT,
+                false,
                 None,
             ),
             "eu.anthropic.claude-sonnet-4-6-v1:0"
@@ -1985,7 +1970,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Explicit("anthropic.claude-sonnet-4-6-v1:0".to_string()),
                 "us.anthropic.claude-opus-4-6-v1:0",
-                DEFAULT,
+                false,
                 None,
             ),
             "anthropic.claude-sonnet-4-6-v1:0"
@@ -2000,7 +1985,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opus".to_string()),
                 "us.anthropic.claude-opus-4-6-v1:0",
-                DEFAULT,
+                false,
                 None,
             ),
             "us.anthropic.claude-opus-4-6-v1:0"
@@ -2071,7 +2056,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-5"
@@ -2100,7 +2085,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-4-5-20250929"
@@ -2111,7 +2096,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opusplan".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "claude-sonnet-4-5-20250929"
@@ -2237,7 +2222,7 @@ mod tests {
                 resolve_agent_model(
                     &AgentModel::Explicit(id.to_string()),
                     "claude-opus-4-8",
-                    DEFAULT,
+                    false,
                     None,
                 ),
                 id
@@ -2264,7 +2249,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opus".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "custom-opus-id"
@@ -2274,7 +2259,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opus[1m]".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "custom-opus-id[1m]"
@@ -2289,7 +2274,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("sonnet".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "custom-sonnet-id"
@@ -2300,7 +2285,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("opusplan".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "custom-sonnet-id"
@@ -2315,7 +2300,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("haiku".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "custom-haiku-id"
@@ -2331,7 +2316,7 @@ mod tests {
             resolve_agent_model(
                 &AgentModel::Alias("best".to_string()),
                 "openai/gpt-4o",
-                DEFAULT,
+                false,
                 None,
             ),
             "custom-opus-id"
@@ -2397,7 +2382,7 @@ mod tests {
 
         assert_eq!(
             resolve_main_loop_model_restricted_with_context(
-                PermissionMode::Plan,
+                true,
                 "aws-sonnet",
                 false,
                 Some("opusplan"),
@@ -2410,7 +2395,7 @@ mod tests {
         );
         assert_eq!(
             resolve_main_loop_model_restricted_with_context(
-                PermissionMode::Plan,
+                true,
                 "aws-sonnet",
                 true,
                 Some("opusplan"),
@@ -2424,7 +2409,7 @@ mod tests {
         );
         assert_eq!(
             resolve_main_loop_model_restricted_with_context(
-                PermissionMode::Plan,
+                true,
                 "aws-opus",
                 true,
                 Some("haiku"),
@@ -2438,7 +2423,7 @@ mod tests {
         );
         assert_eq!(
             resolve_main_loop_model_restricted_with_context(
-                PermissionMode::Default,
+                false,
                 "aws-haiku",
                 false,
                 Some("opusplan"),
@@ -2478,7 +2463,7 @@ mod tests {
 
         assert_eq!(
             resolve_main_loop_model_restricted_with_context(
-                PermissionMode::Plan,
+                true,
                 "claude-sonnet-5",
                 false,
                 Some("opusplan"),
@@ -2503,7 +2488,7 @@ mod tests {
         warnings.clear();
         assert_eq!(
             resolve_main_loop_model_restricted_with_context(
-                PermissionMode::Plan,
+                true,
                 "claude-sonnet-5",
                 false,
                 Some("opusplan"),
@@ -2555,7 +2540,7 @@ mod tests {
             resolve_agent_model_with_context(
                 &AgentModel::Inherit,
                 "gpt-model",
-                PermissionMode::Plan,
+                true,
                 Some("opusplan"),
                 &context,
             )
@@ -2581,7 +2566,7 @@ mod tests {
             resolve_agent_model_with_context(
                 &AgentModel::Inherit,
                 "gpt-model",
-                PermissionMode::Plan,
+                true,
                 Some("opusplan"),
                 &configured_families,
             )
@@ -2658,7 +2643,7 @@ mod tests {
             resolve_agent_model_with_context(
                 &AgentModel::Inherit,
                 "claude-sonnet-5",
-                PermissionMode::Plan,
+                true,
                 Some("opusplan"),
                 &context,
             )
@@ -2999,7 +2984,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Alias("sonnet".to_string()),
             "claude-opus-4-8",
-            DEFAULT,
+            false,
             None,
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3031,7 +3016,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Alias("sonnet".to_string()),
             "claude-opus-4-8",
-            DEFAULT,
+            false,
             None,
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3055,7 +3040,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Inherit,
             "claude-opus-4-8",
-            DEFAULT,
+            false,
             None,
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3087,7 +3072,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Alias("sonnet".to_string()),
             "claude-opus-4-8",
-            DEFAULT,
+            false,
             None,
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3112,7 +3097,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Inherit,
             "claude-sonnet-5",
-            PermissionMode::Plan,
+            true,
             Some("opusplan"),
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3140,7 +3125,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Inherit,
             "claude-sonnet-5",
-            PermissionMode::Plan,
+            true,
             Some("opusplan"),
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3170,7 +3155,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Inherit,
             "claude-opus-4-8",
-            PermissionMode::Plan,
+            true,
             Some("haiku"),
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3198,7 +3183,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Inherit,
             "claude-opus-4-8",
-            PermissionMode::Plan,
+            true,
             Some("haiku"),
             Some(restriction),
             &mut |m| warns.push(m.to_string()),
@@ -3226,7 +3211,7 @@ mod tests {
         let out = resolve_agent_model_restricted(
             &AgentModel::Inherit,
             "claude-sonnet-5",
-            PermissionMode::Plan,
+            true,
             Some("opusplan"),
             Some(restriction),
             &mut |m| warns.push(m.to_string()),

@@ -1183,7 +1183,6 @@ const NATIVE_NULL_REMOVAL_FIELDS: &[&str] = &[
     "enableArtifact",
     "enableWorkflows",
     "syncClaudeAiPlugins",
-    "useAutoModeDuringPlan",
     "skipDangerousModePermissionPrompt",
     "skipAutoPermissionPrompt",
     "enableAllProjectMcpServers",

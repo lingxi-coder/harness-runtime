@@ -55,15 +55,19 @@ async fn plan_controls_preserve_the_live_policy_across_repeated_entries_and_exit
         "acceptEdits",
         "dontAsk",
     ] {
-        orch.set_chat_permission_mode(mode).await.unwrap();
+        orch.set_permission_mode(mode).await.unwrap();
         for active in [true, true, false, false] {
             orch.set_plan_mode(active).await.unwrap();
             let controls = orch.conversation_controls().await.unwrap();
             assert_eq!(controls.plan_active, active);
+            assert!(controls
+                .permission
+                .modes
+                .iter()
+                .all(|item| item.mode != "plan"));
             assert_eq!(controls.permission.effective, mode);
             assert_eq!(controls.permission.requested, mode);
             assert_eq!(orch.permission_mode().as_deref(), Some(mode));
-            assert_eq!(orch.chat_permission_mode().await.as_deref(), Some(mode));
         }
         assert!(orch.plan_mode_turn_messages().await.is_empty());
         assert!(orch.plan_mode_exit_message().await.is_some());
@@ -75,12 +79,10 @@ async fn plan_controls_preserve_the_live_policy_across_repeated_entries_and_exit
 async fn changing_policy_inside_plan_survives_exit() {
     use lingxi_core::host::OrchestratorHandle;
     let orch = orchestrator();
-    orch.set_chat_permission_mode("bypassPermissions")
-        .await
-        .unwrap();
+    orch.set_permission_mode("bypassPermissions").await.unwrap();
     orch.set_plan_mode(true).await.unwrap();
     for mode in ["default", "auto"] {
-        orch.set_chat_permission_mode(mode).await.unwrap();
+        orch.set_permission_mode(mode).await.unwrap();
         assert!(orch.plan_mode().await);
         assert_eq!(orch.permission_mode().as_deref(), Some(mode));
     }
@@ -89,17 +91,17 @@ async fn changing_policy_inside_plan_survives_exit() {
 }
 
 #[tokio::test]
-async fn live_permission_mode_enters_plan_and_rearms_reminders_only_on_transition() {
+async fn plan_reminders_rearm_only_on_transition() {
     let orch = orchestrator();
-    orch.set_permission_mode("plan").await.unwrap();
+    orch.set_session_plan_mode(true).await;
     assert!(orch.session.lock().await.plan_mode);
     assert!(!orch.plan_mode_turn_messages().await.is_empty());
     assert!(orch.session.lock().await.plan_reminder_shown);
-    orch.set_permission_mode("plan").await.unwrap();
+    orch.set_session_plan_mode(true).await;
     assert!(orch.session.lock().await.plan_reminder_shown);
 
     orch.set_session_plan_mode(false).await;
-    orch.set_permission_mode("plan").await.unwrap();
+    orch.set_session_plan_mode(true).await;
     let session = orch.session.lock().await;
     assert!(session.plan_mode);
     assert!(!session.plan_reminder_shown);
@@ -109,7 +111,7 @@ async fn live_permission_mode_enters_plan_and_rearms_reminders_only_on_transitio
 #[tokio::test]
 async fn rejected_live_permission_mode_preserves_plan_state() {
     let orch = orchestrator();
-    orch.set_permission_mode("plan").await.unwrap();
+    orch.set_session_plan_mode(true).await;
     assert!(orch.set_permission_mode("invalid").await.is_err());
     assert_eq!(orch.permission_mode().as_deref(), Some("default"));
     let session = orch.session.lock().await;

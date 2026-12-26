@@ -2437,7 +2437,6 @@ const RESTRICTIONS: &[RestrictionSpec] = &[
     restriction!(["enableArtifact"], [false]),
     restriction!(["enableWorkflows"], [false]),
     restriction!(["syncClaudeAiPlugins"], [false]),
-    restriction!(["useAutoModeDuringPlan"], [false]),
     restriction!(["skipDangerousModePermissionPrompt"], [false]),
     restriction!(["skipAutoPermissionPrompt"], [false]),
     restriction!(["enableAllProjectMcpServers"], [false]),

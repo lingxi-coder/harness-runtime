@@ -9,14 +9,8 @@
 //! oneshot until a [`PermissionResolved`] (carrying a [`PermissionResponseDto`])
 //! arrives on the inbound command path.
 //!
-//! Live vs. reserved (decision §0.6):
-//! - [`PermissionKindDto::ToolUseConfirm`] is the ONLY kind with a live engine
-//!   source — `check()` can source only it.
-//! - [`PermissionKindDto::ExitPlanMode`] and
-//!   [`PermissionKindDto::BypassPermissionsMode`] are RESERVED / feed-deferred:
-//!   defined here so the contract freezes now, but they MUST NOT be wired to a
-//!   live source in the foundation. They mirror the engine-side
-//!   `lingxi_core::host::PermissionRequest` (`prompting_gate.rs:32`) three-variant shape.
+//! Tool requests use [`PermissionKindDto::ToolUseConfirm`]. Plan approvals
+//! carry a separate document in [`PermissionKindDto::ExitPlanMode`].
 //!
 //! Frozen serde conventions (decision §0.1):
 //! - internally tagged: `#[serde(tag = "type", rename_all = "snake_case")]`,
@@ -73,8 +67,6 @@ fn is_false(value: &bool) -> bool {
 pub enum AutoModePromptDto {
     /// Workflow-agent Bash: approve this call and switch to Auto mode.
     WorkflowBash,
-    /// Legacy value retained for decoding existing clients and sessions.
-    ExitPlanMode,
 }
 
 /// Session/turn or worker that owns one parked permission request.
@@ -115,9 +107,7 @@ pub enum PermissionKindDto {
         default_allow: bool,
     },
 
-    /// Approve exiting plan mode. **RESERVED / feed-deferred** (§0.6): present
-    /// so the contract freezes now, but `check()` never sources it in the
-    /// foundation.
+    /// Approve a single plan and exit planning.
     ExitPlanMode {
         /// The plan text presented for approval.
         plan: String,

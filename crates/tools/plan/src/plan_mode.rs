@@ -795,22 +795,27 @@ impl Tool for ExitPlanModeTool {
         let plan = plan_for_approval.as_deref().unwrap_or_default();
         let permission_ctx = lingxi_core::host::permission_gate::PermissionCheckContext {
             tool_use_id: ctx.tool_use_id.as_ref().map(ToString::to_string),
-            is_agent_context: ctx.agent_id.is_some(),
             is_non_interactive_session: ctx.options.is_non_interactive_session,
             suppress_always_allow_rule: true,
             ..Default::default()
         };
         let outcome = gate.check_exit_plan_mode(plan, &permission_ctx).await;
-        // Legacy approval responses can bundle a mode change with the plan.
-        // Only the Chat permission control may select a new mode.
         let (updated_input, mut approved_permission_updates) = match outcome {
             lingxi_core::host::permission_gate::PermissionOutcome::Allow {
                 updated_input,
                 permission_updates,
                 ..
             } => (updated_input, permission_updates),
-            lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto { updated_input } => {
-                (updated_input, Vec::new())
+            lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto { .. } => {
+                self.emit_failed(
+                    &invocation_id,
+                    "permission_denied",
+                    started_at.elapsed().as_millis() as u64,
+                )
+                .await;
+                return Err(ToolError::PermissionDenied(
+                    "Invalid response to plan approval".into(),
+                ));
             }
             lingxi_core::host::permission_gate::PermissionOutcome::Deny { reason } => {
                 let dur = started_at.elapsed().as_millis() as u64;
@@ -822,6 +827,7 @@ impl Tool for ExitPlanModeTool {
         if let Some(updated) = updated_input {
             input = updated;
         }
+        // Only explicit permission controls can change the session mode.
         approved_permission_updates.retain(|update| update.string_at("/type") != Some("setMode"));
 
         let transition = session.lock().await.plan_mode_transition.clone();
@@ -1260,9 +1266,7 @@ mod tests {
     fn allowing_exit_gate() -> Arc<dyn lingxi_core::host::permission_gate::PermissionGate> {
         Arc::new(ScriptedExitGate {
             seen: Arc::new(StdMutex::new(Vec::new())),
-            outcome: lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto {
-                updated_input: None,
-            },
+            outcome: PlanApprovalTransport::ordinary_allow(),
         })
     }
 
@@ -1381,7 +1385,6 @@ mod tests {
         let policy = Arc::new(
             permission::PermissionPolicy::new(permission::PermissionMode::BypassPermissions)
                 .with_bypass_available(true)
-                .with_interactive_session(true)
                 .with_roots(permission::FsRoots {
                     cwd: home.join("project"),
                     lingxi_home: home.join(".lingxi"),
@@ -1409,7 +1412,7 @@ mod tests {
         assert_eq!(gate.check("Bash", &shell).await, PermissionDecision::Allow);
 
         // An explicit change during planning must survive approval and re-entry.
-        gate.set_chat_permission_mode("default").await.unwrap();
+        gate.set_permission_mode("default").await.unwrap();
         exit.call(
             source(json!({"plan":"Approved work"})),
             use_ctx.clone(),
@@ -1427,9 +1430,7 @@ mod tests {
             .call(source(json!({})), use_ctx.clone(), fresh_tx())
             .await
             .unwrap();
-        gate.set_chat_permission_mode("bypassPermissions")
-            .await
-            .unwrap();
+        gate.set_permission_mode("bypassPermissions").await.unwrap();
         let error = exit
             .call(
                 source(json!({"plan":"Unapproved work"})),
@@ -1444,7 +1445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_after_failed_plan_save_keeps_permissions_even_with_legacy_allow_auto() {
+    async fn retry_after_failed_plan_save_keeps_permissions() {
         let plans_dir = std::env::temp_dir().join(format!(
             "lingxi-plan-save-retry-{}",
             tool_api::util::ids::ulid_or_uuid()
@@ -1455,7 +1456,9 @@ mod tests {
         std::fs::create_dir_all(&plan_path).unwrap();
         let (mut bctx, _, session, mut use_ctx) = make_ctx();
         use_ctx.options.is_non_interactive_session = false;
-        let transport = PlanApprovalTransport::new(PermissionOutcome::AllowAuto {
+        let transport = PlanApprovalTransport::new(PermissionOutcome::Allow {
+            permission_updates: vec![],
+            decision_classification: None,
             updated_input: Some(source(json!({"plan":"The user-edited approved plan"}))),
         });
         let policy = Arc::new(
@@ -1658,7 +1661,9 @@ mod tests {
             requested: tokio::sync::Notify::new(),
             continue_review: tokio::sync::Notify::new(),
             pause_next: std::sync::atomic::AtomicBool::new(true),
-            outcome: StdMutex::new(PermissionOutcome::AllowAuto {
+            outcome: StdMutex::new(PermissionOutcome::Allow {
+                permission_updates: vec![],
+                decision_classification: None,
                 updated_input: Some(source(json!({"plan":"Old approved plan"}))),
             }),
         });
@@ -2206,21 +2211,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exit_call_changes_plan_state_only_after_approved_auto_outcome() {
+    async fn exit_call_forwards_plan_body_for_approval() {
         let (mut bctx, sink, session, use_ctx) = make_ctx();
         bctx.bus.attach_sink(sink).await;
         session.lock().await.plan_mode = true;
         let seen = Arc::new(StdMutex::new(Vec::new()));
         bctx.permission_gate = Some(Arc::new(ScriptedExitGate {
             seen: seen.clone(),
-            outcome: lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto {
-                updated_input: None,
-            },
+            outcome: PlanApprovalTransport::ordinary_allow(),
         }));
         let tool = ExitPlanModeTool::new(bctx);
         tool.call(source(json!({ "plan": "1. Ship it" })), use_ctx, fresh_tx())
             .await
-            .expect("approved auto response exits plan mode");
+            .expect("approval exits plan mode");
         assert!(!session.lock().await.plan_mode);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);

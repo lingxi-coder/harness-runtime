@@ -788,10 +788,7 @@ pub async fn persist_permission_mode(
     if mode == "bypassPermissions" {
         return Ok(false);
     }
-    if !matches!(
-        mode,
-        "default" | "acceptEdits" | "plan" | "dontAsk" | "auto"
-    ) {
+    if !matches!(mode, "default" | "acceptEdits" | "dontAsk" | "auto") {
         return Ok(false);
     }
     mutate_settings_file(paths, destination, true, |raw| {
@@ -1037,14 +1034,14 @@ mod tests {
         let replaced = replace_rules_in_settings_json(raw, PermissionBehavior::Allow, &rules)
             .unwrap()
             .unwrap();
-        let with_mode = set_default_mode_in_settings_json(&replaced, "plan")
+        let with_mode = set_default_mode_in_settings_json(&replaced, "acceptEdits")
             .unwrap()
             .unwrap();
         let value: Value = serde_json::from_str(&with_mode).unwrap();
         assert_eq!(value["model"], "x");
         assert_eq!(value["permissions"]["allow"], json!(["Edit(src/**)"]));
         assert_eq!(value["permissions"]["deny"], json!(["Bash(rm:*)"]));
-        assert_eq!(value["permissions"]["defaultMode"], "plan");
+        assert_eq!(value["permissions"]["defaultMode"], "acceptEdits");
     }
 
     #[test]
@@ -1189,7 +1186,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(persist_permission_mode("plan", destination, &paths)
+        assert!(persist_permission_mode("acceptEdits", destination, &paths)
             .await
             .unwrap());
         // SECURITY: `bypassPermissions` is session-scoped and is NEVER persisted
@@ -1205,7 +1202,7 @@ mod tests {
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["permissions"]["allow"], json!(["Read"]));
         assert_eq!(
-            value["permissions"]["defaultMode"], "plan",
+            value["permissions"]["defaultMode"], "acceptEdits",
             "the last non-bypass mode survives; bypassPermissions is not written"
         );
         // An unrecognized mode string is still ignored.

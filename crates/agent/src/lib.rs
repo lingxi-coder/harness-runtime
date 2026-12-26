@@ -107,10 +107,9 @@ pub use tool_resolver::{augment_teammate_tool_policy, resolve_subagent_tools};
 // `tasks` in-process-teammate handler can hold one for per-spawn tool resolution
 // without widening its own dep graph.
 pub use tool_api::ToolRegistry;
-// Re-export `PermissionMode` (lives in the `permission` crate, which `agent`
-// already depends on) so the `tasks` crate can reference `agent::PermissionMode`
-// for `resolve_agent_model`'s seam without widening its own dep graph.
+
 pub use multi_dispatch::{MultiAgentDispatcher, MultiAgentSpawnSpec};
+// The tasks crate uses this as the fallback tool policy for idle teammates.
 pub use permission::PermissionMode;
 pub use pool::{StateMachinePool, StateMachineSlot};
 pub use runner::SubagentEvent;

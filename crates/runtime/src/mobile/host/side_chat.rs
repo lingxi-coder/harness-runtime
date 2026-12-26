@@ -49,7 +49,7 @@ impl SideChatFactory for MobileSideChatFactory {
         ctx.permission_mode = crate::side_chat::composition::initial_permission_mode(
             &snapshot,
             &self.context.permission_policy,
-        );
+        )?;
         ctx.permission_policy = Arc::new(
             self.context
                 .permission_policy

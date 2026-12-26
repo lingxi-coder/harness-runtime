@@ -2610,107 +2610,19 @@ mod tests {
         assert_eq!(p2.agent_deny_content_types(), ["Explore"]);
     }
 
-    // ── PERM.4: Plan mode + isBypassPermissionsModeAvailable bypasses ──────
-
-    /// 🚨 `zj(e,n)` is `e==="plan" && n===!0 && !Ae()`, and `Ae()` is
-    /// `!host.launchOptions.isInteractive()` (2.1.270 `src_165140675.js`
-    /// @64480, `src_164505306.js` @77144). A HEADLESS run launched with
-    /// `--dangerously-skip-permissions` and then put into plan mode therefore
-    /// does NOT get the blanket allow. This port had `!bypass_killswitch_active`
-    /// where upstream has `!Ae()`, which is a different predicate entirely and
-    /// let exactly that case through.
     #[test]
-    fn plan_bypass_requires_an_interactive_launch() {
-        let headless = PermissionPolicy::new(PermissionMode::Plan)
-            .with_bypass_available(true)
-            .with_interactive_session(false);
-        // The plan-mutation backstop still binds: no blanket allow.
-        assert!(
-            matches!(
-                headless.authorize("Edit", &edit("/proj/src/x.rs")),
-                PermissionResult::Ask { .. }
-            ),
-            "a non-interactive launch must not take the plan bypass"
-        );
-        assert!(matches!(
-            headless.authorize("Bash", &source_json!({ "command": "rm -rf /tmp/x" })),
-            PermissionResult::Ask { .. } | PermissionResult::Deny { .. }
-        ));
-        // Premise: the SAME policy with an interactive launch does take it, so
-        // the assertion above is about `interactive_session` and not about some
-        // unrelated arm having swallowed the call.
-        let interactive = PermissionPolicy::new(PermissionMode::Plan)
-            .with_bypass_available(true)
-            .with_interactive_session(true);
-        assert!(matches!(
-            interactive.authorize("Edit", &edit("/proj/src/x.rs")),
-            PermissionResult::Allow { .. }
-        ));
-        // `bypassPermissions` itself is NOT interactive-gated — `zj` governs
-        // only the plan arm.
-        let headless_bypass = PermissionPolicy::new(PermissionMode::BypassPermissions)
-            .with_interactive_session(false);
-        assert!(matches!(
-            headless_bypass.authorize("Edit", &edit("/proj/src/x.rs")),
-            PermissionResult::Allow { .. }
-        ));
-    }
-
-    #[test]
-    fn plan_with_bypass_available_allows_mutating_tool() {
-        // Plan + bypass-available → a mutating tool is ALLOWED (tagged Plan),
-        // instead of the plan-mutation backstop ask.
-        // `zj`'s third conjunct (`!Ae()`): the bypass is interactive-only, so
-        // the session has to declare its launch kind.
-        let p = PermissionPolicy::new(PermissionMode::Plan)
-            .with_bypass_available(true)
-            .with_interactive_session(true);
-        match p.authorize("Edit", &edit("/proj/src/x.rs")) {
-            PermissionResult::Allow { reason, .. } => assert!(
-                matches!(
-                    reason,
-                    PermissionDecisionReason::PermissionMode {
-                        mode: PermissionMode::Plan
-                    }
-                ),
-                "plan bypass must tag the Allow with Plan mode, got {reason:?}"
-            ),
-            other => panic!("expected Allow(Plan), got {other:?}"),
-        }
-        // Bash (also non-plan-safe) is likewise allowed.
-        assert!(matches!(
-            p.authorize("Bash", &source_json!({ "command": "rm -rf /tmp/x" })),
-            PermissionResult::Allow { .. }
-        ));
-    }
-
-    #[test]
-    fn plan_without_bypass_available_still_asks() {
-        // No bypass-available → the plan-mutation backstop still fires.
-        let p = PermissionPolicy::new(PermissionMode::Plan);
-        assert!(matches!(
-            p.authorize("Edit", &edit("/proj/src/x.rs")),
-            PermissionResult::Ask { .. }
-        ));
-    }
-
-    #[test]
-    fn plan_bypass_respects_deny_rule_and_killswitch() {
-        // A deny rule still wins (bypass-immune — it runs before the bypass check).
-        let p = policy_with_roots(
-            r#"{ "permissions": { "deny": ["Edit(src/**)"] } }"#,
+    fn restricted_agent_keeps_mutation_checks_when_bypass_is_available() {
+        let policy = policy_with_roots(
+            r#"{ "permissions": { "deny": ["Edit(src/secret.rs)"] } }"#,
             PermissionMode::Plan,
         )
         .with_bypass_available(true);
         assert!(matches!(
-            p.authorize("Edit", &edit("/proj/src/secret.rs")),
+            policy.authorize("Edit", &edit("/proj/src/secret.rs")),
             PermissionResult::Deny { .. }
         ));
-        // The killswitch overrides the plan bypass → back to the plan-mutation ask.
-        let mut p2 = PermissionPolicy::new(PermissionMode::Plan).with_bypass_available(true);
-        p2.bypass_killswitch_active = true;
         assert!(matches!(
-            p2.authorize("Edit", &edit("/proj/src/x.rs")),
+            policy.authorize("Edit", &edit("/proj/src/x.rs")),
             PermissionResult::Ask { .. }
         ));
     }
@@ -4504,26 +4416,6 @@ mod tests {
         assert!(matches!(
             p.authorize("Bash", &bash("cat /etc/passwd")),
             PermissionResult::Ask { .. }
-        ));
-    }
-
-    /// Plan mode with `isBypassPermissionsModeAvailable` behaves like bypass:
-    /// guard asks are suppressed, dangerous rm survives.
-    #[test]
-    fn bypass01_plan_with_bypass_available_suppresses_guard() {
-        let mut p = policy_with_roots(r#"{ "permissions": {} }"#, PermissionMode::Plan);
-        p.bypass_permissions_available = true;
-        p.interactive_session = true;
-        assert!(matches!(
-            p.authorize("Bash", &bash("cat /etc/passwd")),
-            PermissionResult::Allow { .. }
-        ));
-        assert!(matches!(
-            p.authorize("Bash", &bash("rm -rf /")),
-            PermissionResult::Ask {
-                reason: PermissionDecisionReason::SafetyCheck { .. },
-                ..
-            }
         ));
     }
 

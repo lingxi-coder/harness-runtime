@@ -371,7 +371,7 @@ define_client_command! {
     // by a [`PermissionModeChanged`](crate::protocol::events::ClientEvent::PermissionModeChanged)
     // event carrying the authoritative mode after engine-side validation.
     SetPermissionMode {
-        // Permission-mode wire id (`default`, `acceptEdits`, `plan`, `auto`,
+        // Permission-mode wire id (`default`, `acceptEdits`, `auto`,
         // `dontAsk`, or `bypassPermissions`).
         mode: String,
     },
@@ -615,7 +615,7 @@ define_client_command! {
     SetDefaultPermissionMode {
         // Which writable layer's file to edit.
         destination: WritableScopeDto,
-        // Permission-mode wire id (`default`, `acceptEdits`, `plan`, `auto`,
+        // Permission-mode wire id (`default`, `acceptEdits`, `auto`,
         // `dontAsk`, or `bypassPermissions` — the last is always refused).
         mode: String,
     },

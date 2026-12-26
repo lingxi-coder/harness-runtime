@@ -2462,11 +2462,6 @@ fn canonical_conversation_controls() -> ConversationControlsDto {
                     disabled_reason: None,
                 },
                 PermissionModeOptionDto {
-                    mode: "plan".to_string(),
-                    available: true,
-                    disabled_reason: None,
-                },
-                PermissionModeOptionDto {
                     mode: "auto".to_string(),
                     available: true,
                     disabled_reason: None,

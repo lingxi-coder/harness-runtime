@@ -1075,7 +1075,6 @@ impl Fixture {
                 query_history: vec![].into(),
                 assistant_message,
                 same_turn_tool_uses: vec![],
-                native_auto_classifier_verdict: None,
                 refusal_call_boundary: None,
             },
             None,

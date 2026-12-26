@@ -2137,7 +2137,8 @@ impl Tool for MCPTool {
                         .as_ref()
                         .and_then(|gate| gate.permission_mode())
                 })
-                .map(|mode| permission::permission_mode_from_cli_string(&mode))
+                .as_deref()
+                .and_then(permission::PermissionMode::from_policy_wire)
                 .unwrap_or(self.ctx.permission_mode);
             let scoped = policy.authorize_with_mode(self.name(), input, mode);
             if matches!(scoped, PermissionResult::Deny { .. })

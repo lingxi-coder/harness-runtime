@@ -959,38 +959,6 @@ async fn user_lines_persist_the_live_permission_mode_before_the_common_trailer()
     );
 }
 
-#[tokio::test]
-async fn plan_exit_is_retained_on_replay_with_an_explicit_legacy_policy() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session.jsonl");
-    let mut orch = orch_with_writer(dir.path(), path.clone());
-    orch.perms = Arc::new(permission::PolicyPermissionGate::new(
-        Arc::new(permission::PermissionPolicy::new(
-            permission::PermissionMode::Plan,
-        )),
-        Arc::new(NoOpPermissionGate),
-    ));
-    for active in [true, false] {
-        orch.set_plan_mode(active).await.unwrap();
-        orch.persist_message_to_jsonl(&ConversationMessage::user(
-            MessageId::new(),
-            "continue".into(),
-        ))
-        .await;
-        let messages = read_jsonl(&path);
-        let row = messages.last().unwrap();
-        assert_eq!(row.extra.string_at("/permissionMode"), Some("plan"));
-        assert_eq!(
-            row.extra
-                .at_pointer("/planActive")
-                .and_then(JsonValueView::as_bool),
-            Some(active)
-        );
-        let id = orch.session.lock().await.session_id.as_uuid().to_owned();
-        assert_eq!(crate::state_from_messages(id, &messages).plan_mode, active);
-    }
-}
-
 // ── test 1: explicit parent_override ─────────────────────────────────────
 
 #[tokio::test]

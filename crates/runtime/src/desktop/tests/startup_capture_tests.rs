@@ -42,7 +42,7 @@ fn runtime_controls_release_captures_without_consuming_construction_authority() 
             ..Default::default()
         }),
         session_writer_lease: Some(lease),
-        permission_mode: permission::PermissionMode::Plan,
+        permission_mode: permission::PermissionMode::DontAsk,
         ..Default::default()
     };
     cfg.session_resume_loaded = Some(DesktopSessionResumeLoaded::new(
@@ -57,7 +57,10 @@ fn runtime_controls_release_captures_without_consuming_construction_authority() 
     assert!(controls.session_resume_cost.is_none());
     assert!(controls.session_writer_lease.is_none());
     assert_eq!(controls.session_id_override, cfg.session_id_override);
-    assert_eq!(controls.permission_mode, permission::PermissionMode::Plan);
+    assert_eq!(
+        controls.permission_mode,
+        permission::PermissionMode::DontAsk
+    );
     assert_eq!(cfg.session_resume_cost.as_ref().unwrap().total_nano_usd, 37);
     assert_eq!(lease_weak.strong_count(), 1);
     assert!(source_weak.upgrade().is_some());
@@ -68,7 +71,10 @@ fn runtime_controls_release_captures_without_consuming_construction_authority() 
     assert!(target_weak.upgrade().is_none());
     assert!(parsed_weak.upgrade().is_none());
     assert!(lease_weak.upgrade().is_none());
-    assert_eq!(controls.permission_mode, permission::PermissionMode::Plan);
+    assert_eq!(
+        controls.permission_mode,
+        permission::PermissionMode::DontAsk
+    );
 }
 
 #[tokio::test]

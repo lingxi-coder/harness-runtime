@@ -25,19 +25,19 @@ const NATIVE_CLASSIFIER_PATH_MAX_UNITS: usize = 1024;
 const NATIVE_CLASSIFIER_IDENTITY_MAX_UNITS: usize = 200;
 const NATIVE_CLASSIFIER_DIRECTORY_LIMIT: usize = 16;
 
-const PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES: usize = 256_000;
-const PLAN_CLASSIFIER_TOOL_ID_MAX_UNITS: usize = 200;
-const PLAN_CLASSIFIER_TOOL_IDS_PER_ATTEMPT: usize = 64;
-const PLAN_CLASSIFIER_REFUSED_CALL_LIMIT: usize = 1024;
+const CLI_CLASSIFIER_CONTEXT_BUDGET_BYTES: usize = 256_000;
+const CLI_CLASSIFIER_TOOL_ID_MAX_UNITS: usize = 200;
+const CLI_CLASSIFIER_TOOL_IDS_PER_ATTEMPT: usize = 64;
+const CLI_CLASSIFIER_REFUSED_CALL_LIMIT: usize = 1024;
 
 /// Facts from the physical request that included the classifier safeguard.
-pub(crate) struct PlanClassifierAttempt {
+pub(crate) struct AutoClassifierAttempt {
     id: MessageId,
     context: Utf16JsonProjection,
     pub(crate) bash_prescreen_retry: bool,
 }
 
-impl PlanClassifierAttempt {
+impl AutoClassifierAttempt {
     pub(crate) fn from_wire(payload: &JsonPayload) -> Option<Self> {
         let projection = Utf16JsonProjection::parse(payload.as_json_source()).ok()?;
         let context = object_projection(vec![
@@ -69,14 +69,14 @@ impl PlanClassifierAttempt {
     }
 }
 
-pub(crate) struct PlanClassifierToolReview {
-    pub(crate) attempt: Arc<PlanClassifierAttempt>,
+pub(crate) struct AutoClassifierToolReview {
+    pub(crate) attempt: Arc<AutoClassifierAttempt>,
     pub(crate) evaluated: bool,
     pub(crate) bash_prescreen_skipped: bool,
 }
 
-struct PlanClassifierResult {
-    attempt: Option<Arc<PlanClassifierAttempt>>,
+struct AutoClassifierResult {
+    attempt: Option<Arc<AutoClassifierAttempt>>,
     classifier_denied: bool,
 }
 
@@ -84,21 +84,21 @@ struct PlanClassifierResult {
 /// filters it through its current history so a discarded row cannot appear
 /// in a retry, compacted history or replaced branch.
 #[derive(Default)]
-pub(crate) struct PlanClassifierHistory {
+pub(crate) struct AutoClassifierHistory {
     assistant_rows: HashMap<MessageId, MessageId>,
-    results: HashMap<MessageId, PlanClassifierResult>,
+    results: HashMap<MessageId, AutoClassifierResult>,
     bash_prescreen_refused: HashSet<MessageId>,
 }
 
-impl PlanClassifierHistory {
-    pub(crate) fn record_assistant(&mut self, row: MessageId, attempt: &PlanClassifierAttempt) {
+impl AutoClassifierHistory {
+    pub(crate) fn record_assistant(&mut self, row: MessageId, attempt: &AutoClassifierAttempt) {
         self.assistant_rows.insert(row, attempt.id);
     }
 
     pub(crate) fn record_result(
         &mut self,
         row: MessageId,
-        review: PlanClassifierToolReview,
+        review: AutoClassifierToolReview,
         is_error: bool,
         denial_kind: Option<&str>,
     ) {
@@ -113,7 +113,7 @@ impl PlanClassifierHistory {
         if review.evaluated || classifier_denied {
             self.results.insert(
                 row,
-                PlanClassifierResult {
+                AutoClassifierResult {
                     attempt: review.evaluated.then_some(review.attempt),
                     classifier_denied,
                 },
@@ -121,8 +121,8 @@ impl PlanClassifierHistory {
         }
     }
 
-    pub(crate) fn followup(&self, messages: &[ConversationMessage]) -> PlanClassifierFollowup {
-        let mut followup = PlanClassifierFollowup::default();
+    pub(crate) fn followup(&self, messages: &[ConversationMessage]) -> AutoClassifierFollowup {
+        let mut followup = AutoClassifierFollowup::default();
         let mut groups = HashMap::new();
         let mut denied = HashSet::new();
         let mut assistant_tool_ids = Vec::new();
@@ -175,7 +175,7 @@ impl PlanClassifierHistory {
                     let Some(attempt) = result.and_then(|result| result.attempt.as_ref()) else {
                         continue;
                     };
-                    if call.encode_utf16().count() > PLAN_CLASSIFIER_TOOL_ID_MAX_UNITS {
+                    if call.encode_utf16().count() > CLI_CLASSIFIER_TOOL_ID_MAX_UNITS {
                         continue;
                     }
                     let entry = groups.entry(attempt.id).or_insert_with(|| {
@@ -184,7 +184,7 @@ impl PlanClassifierHistory {
                         index
                     });
                     let ids = &mut followup.prior[*entry].1;
-                    if ids.len() < PLAN_CLASSIFIER_TOOL_IDS_PER_ATTEMPT
+                    if ids.len() < CLI_CLASSIFIER_TOOL_IDS_PER_ATTEMPT
                         && !ids.iter().any(|known| known == call)
                     {
                         ids.push(call.to_owned());
@@ -203,8 +203,8 @@ impl PlanClassifierHistory {
 }
 
 #[derive(Default)]
-pub(crate) struct PlanClassifierFollowup {
-    prior: Vec<(Arc<PlanClassifierAttempt>, Vec<String>)>,
+pub(crate) struct AutoClassifierFollowup {
+    prior: Vec<(Arc<AutoClassifierAttempt>, Vec<String>)>,
     refused_calls: Vec<String>,
     skip_bash_prescreen: bool,
     /// Present only for the interactive CLI, never for a bridge or side query.
@@ -212,7 +212,7 @@ pub(crate) struct PlanClassifierFollowup {
     cli_provenance: cli_provenance::Provenance,
 }
 
-impl PlanClassifierFollowup {
+impl AutoClassifierFollowup {
     /// 2.1.348 enumerates the built-in names in registration order, including
     /// optional tools unavailable on this machine. The live registry remains
     /// the authority for --tools, its aliases and the default selection.
@@ -247,7 +247,7 @@ impl PlanClassifierFollowup {
                 })
                 .collect::<Option<Vec<_>>>()?;
             let prior = format!(r#","prior_turn_context":[{}]"#, groups.join(","));
-            if base_bytes + prior.len() <= PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES {
+            if base_bytes + prior.len() <= CLI_CLASSIFIER_CONTEXT_BUDGET_BYTES {
                 return Some(prior);
             }
             count /= 2;
@@ -267,7 +267,7 @@ pub(crate) async fn request_context(
     mid_conversation_tool_changes_feature_gate: bool,
     inline_tools_feature_gate: bool,
     query_source: &str,
-    followup: &PlanClassifierFollowup,
+    followup: &AutoClassifierFollowup,
 ) -> Option<NativeAnthropicRequestContext> {
     let mut request_context = NativeAnthropicRequestContext {
         // The selected provider route has been admitted by the caller. The
@@ -327,13 +327,7 @@ fn afk_mode_admitted(
     {
         return false;
     }
-    match snapshot.permission_mode.as_str() {
-        // Native's default branch accepts AFK in Auto directly; the enabled
-        // `tengu_fizzy_bonbon` branch requires the AutoMode latch in every mode.
-        "auto" => !auto_mode_latch_only || snapshot.active_auto_mode,
-        "plan" => snapshot.active_auto_mode,
-        _ => false,
-    }
+    snapshot.permission_mode == "auto" && (!auto_mode_latch_only || snapshot.active_auto_mode)
 }
 
 fn afk_query_source_allowed(query_source: &str) -> bool {
@@ -347,12 +341,12 @@ fn classifier_session_admitted(snapshot: &PermissionPolicySnapshot) -> bool {
         && !snapshot.auto_mode_disabled
         && !snapshot.denial_circuit_broken
         && !snapshot.native_auto_mode_circuit_broken
-        && matches!(snapshot.permission_mode.as_str(), "auto" | "plan")
+        && snapshot.permission_mode == "auto"
 }
 
 async fn server_classifier_context(
     snapshot: &PermissionPolicySnapshot,
-    followup: &PlanClassifierFollowup,
+    followup: &AutoClassifierFollowup,
 ) -> Option<NativeAnthropicServerClassifierContext> {
     let auto_mode = snapshot.classifier_auto_mode_settings.as_ref()?;
     let cwd = snapshot.working_directory.as_deref()?;
@@ -370,11 +364,11 @@ async fn server_classifier_context(
     };
     let mut context = classifier_projection(snapshot, auto_mode, cwd, identity)?;
     let git = git.value.unwrap_or_else(|| pending_git_state_value(cwd));
-    let source = if snapshot.permission_mode == "plan" || followup.cli_exclusions.is_some() {
+    let source = if followup.cli_exclusions.is_some() {
         context
             .replace_pointer_projection("/platform", string_projection(std::env::consts::OS))
             .ok()?;
-        plan_classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?
+        auto_classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?
     } else {
         classifier_safeguard_payload(context, git)
             .to_json_string()
@@ -577,11 +571,7 @@ fn classifier_projection_pass(
         ),
         (
             "platform".to_owned(),
-            string_projection(if snapshot.permission_mode == "plan" {
-                std::env::consts::OS
-            } else {
-                super::node_platform_name(std::env::consts::OS)
-            }),
+            string_projection(super::node_platform_name(std::env::consts::OS)),
         ),
         (
             "live_cwd".to_owned(),
@@ -940,11 +930,11 @@ fn append_object_field(
     Utf16JsonProjection::parse(&source).expect("appended classifier object field forms valid JSON")
 }
 
-fn plan_classifier_wire_context(
+fn auto_classifier_wire_context(
     context: Utf16JsonProjection,
     git: Utf16JsonProjection,
     classify_all_shell: bool,
-    followup: &PlanClassifierFollowup,
+    followup: &AutoClassifierFollowup,
 ) -> Option<String> {
     let context = context.to_json_string().ok()?;
     let git = git.to_json_string().ok()?;
@@ -956,7 +946,7 @@ fn plan_classifier_wire_context(
     } else {
         r#","classifier_facts":{"bashPrescreenRetry":"true"}"#
     };
-    let refused_calls = if followup.refused_calls.len() <= PLAN_CLASSIFIER_REFUSED_CALL_LIMIT {
+    let refused_calls = if followup.refused_calls.len() <= CLI_CLASSIFIER_REFUSED_CALL_LIMIT {
         format!(
             r#","refused_calls":{}"#,
             serde_json::to_string(&followup.refused_calls).ok()?
@@ -971,7 +961,7 @@ fn plan_classifier_wire_context(
     // Preserve the classifier and refusal facts even when a long interactive
     // history would exhaust the context budget.
     let (reminders, provenance) =
-        if fixed + reminders.len() + provenance.len() <= PLAN_CLASSIFIER_CONTEXT_BUDGET_BYTES {
+        if fixed + reminders.len() + provenance.len() <= CLI_CLASSIFIER_CONTEXT_BUDGET_BYTES {
             (reminders, provenance)
         } else {
             (String::new(), String::new())
@@ -1446,7 +1436,7 @@ fn pending_git_state_value(cwd: &Path) -> Utf16JsonProjection {
 mod tests {
     use super::*;
 
-    fn admitted_plan_snapshot(cwd: &Path, home: &Path) -> PermissionPolicySnapshot {
+    fn admitted_auto_snapshot(cwd: &Path, home: &Path) -> PermissionPolicySnapshot {
         let rule_sources = [
             "userSettings",
             "projectSettings",
@@ -1461,7 +1451,7 @@ mod tests {
             "hostCredential",
         ];
         PermissionPolicySnapshot {
-            permission_mode: "plan".to_owned(),
+            permission_mode: "auto".to_owned(),
             active_auto_mode: true,
             native_auto_mode_circuit_broken: false,
             allow_rules: vec![PermissionPolicyRuleFact {
@@ -1530,13 +1520,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admitted_plan_snapshot_builds_native_context_with_source_units() {
+    async fn admitted_auto_snapshot_builds_native_context_with_source_units() {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().join("cwd");
         let home = temp.path().join("home");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let snapshot = admitted_plan_snapshot(&cwd, &home);
+        let snapshot = admitted_auto_snapshot(&cwd, &home);
         let auto_mode = snapshot
             .classifier_auto_mode_settings
             .as_ref()
@@ -1575,7 +1565,7 @@ mod tests {
             true,
             false,
             "repl_main_thread",
-            &PlanClassifierFollowup::default(),
+            &AutoClassifierFollowup::default(),
         )
         .await
         .unwrap();
@@ -1587,19 +1577,19 @@ mod tests {
     }
 
     #[test]
-    fn plan_classifier_followup_preserves_wire_order_and_tool_ids() {
+    fn auto_classifier_followup_preserves_wire_order_and_tool_ids() {
         let payload = JsonPayload::parse(
             r#"{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos","classifier_facts":{"bashPrescreenRetry":"true"}}"#,
         ).unwrap();
-        let attempt = Arc::new(PlanClassifierAttempt::from_wire(&payload).unwrap());
-        let followup = PlanClassifierFollowup {
+        let attempt = Arc::new(AutoClassifierAttempt::from_wire(&payload).unwrap());
+        let followup = AutoClassifierFollowup {
             prior: vec![(attempt, vec!["toolu_first".into(), "toolu_second".into()])],
             refused_calls: vec!["toolu_second".into()],
             skip_bash_prescreen: true,
             ..Default::default()
         };
-        let actual = plan_classifier_wire_context(
-            Utf16JsonProjection::parse(r#"{"permission_mode":"plan"}"#).unwrap(),
+        let actual = auto_classifier_wire_context(
+            Utf16JsonProjection::parse(r#"{"permission_mode":"auto"}"#).unwrap(),
             Utf16JsonProjection::parse(r#"{"error":"not_a_repo","cwd":"/current"}"#).unwrap(),
             false,
             &followup,
@@ -1607,15 +1597,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             actual,
-            r#"{"v":1,"permission_mode":"plan","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"},"refused_calls":["toolu_second"]}"#,
+            r#"{"v":1,"permission_mode":"auto","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"},"refused_calls":["toolu_second"]}"#,
         );
     }
 
     #[tokio::test]
     async fn interactive_auto_reports_the_live_tool_selection_and_preserves_denies() {
         let temp = tempfile::tempdir().unwrap();
-        let mut snapshot = admitted_plan_snapshot(temp.path(), temp.path());
-        snapshot.permission_mode = "auto".to_owned();
+        let mut snapshot = admitted_auto_snapshot(temp.path(), temp.path());
         snapshot.classifier_host_capabilities.diskless = true;
         snapshot.deny_rules.push(PermissionPolicyRuleFact {
             rule: string_projection("Read(./private)"),
@@ -1626,7 +1615,7 @@ mod tests {
         });
         let mut tools = tool_api::registry::ToolRegistry::new();
         tools.set_restricted_builtin_filter(Some(&["Read".to_owned()]));
-        let mut followup = PlanClassifierFollowup::default();
+        let mut followup = AutoClassifierFollowup::default();
         followup.with_cli_selection(&tools);
         let result = request_context(
             Some(snapshot),
@@ -1666,8 +1655,7 @@ mod tests {
         let home = temp.path().join("home");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let mut snapshot = admitted_plan_snapshot(&cwd, &home);
-        snapshot.permission_mode = "auto".to_owned();
+        let mut snapshot = admitted_auto_snapshot(&cwd, &home);
         snapshot.classifier_host_capabilities.diskless = true;
 
         let request_context = request_context(
@@ -1677,7 +1665,7 @@ mod tests {
             false,
             false,
             "repl_main_thread",
-            &PlanClassifierFollowup::default(),
+            &AutoClassifierFollowup::default(),
         )
         .await
         .unwrap();
@@ -1720,41 +1708,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn direct_plan_keeps_mctc_but_omits_auto_mode_facts() {
-        let temp = tempfile::tempdir().unwrap();
-        let cwd = temp.path().join("cwd");
-        let home = temp.path().join("home");
-        std::fs::create_dir_all(&cwd).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        let mut snapshot = admitted_plan_snapshot(&cwd, &home);
-        snapshot.active_auto_mode = false;
-
-        let context = request_context(
-            Some(snapshot),
-            true,
-            true,
-            true,
-            false,
-            "repl_main_thread",
-            &PlanClassifierFollowup::default(),
-        )
-        .await
-        .unwrap();
-
-        assert!(context.server_classifier.is_none());
-        assert!(!context.afk_mode);
-        assert!(context.mid_conversation_tool_changes);
-        assert!(context.mid_conversation_tool_changes_feature_gate);
-        assert!(!context.inline_tools_feature_gate);
-    }
-
     #[test]
     fn native_afk_auto_latch_flag_switches_auto_admission() {
         let cwd = Path::new("/workspace");
         let home = Path::new("/home/tester");
-        let mut snapshot = admitted_plan_snapshot(cwd, home);
-        snapshot.permission_mode = "auto".to_owned();
+        let mut snapshot = admitted_auto_snapshot(cwd, home);
         snapshot.active_auto_mode = false;
 
         assert!(afk_mode_admitted(&snapshot, "repl_main_thread", false));
@@ -1764,16 +1722,6 @@ mod tests {
         assert!(afk_mode_admitted(&snapshot, "repl_main_thread", false));
         assert!(afk_mode_admitted(&snapshot, "repl_main_thread", true));
 
-        snapshot.permission_mode = "plan".to_owned();
-        assert!(afk_mode_admitted(&snapshot, "repl_main_thread", false));
-        assert!(afk_mode_admitted(&snapshot, "repl_main_thread", true));
-
-        snapshot.active_auto_mode = false;
-        assert!(!afk_mode_admitted(&snapshot, "repl_main_thread", false));
-        assert!(!afk_mode_admitted(&snapshot, "repl_main_thread", true));
-
-        snapshot.permission_mode = "auto".to_owned();
-        snapshot.active_auto_mode = true;
         snapshot.native_auto_mode_circuit_broken = true;
         assert!(!afk_mode_admitted(&snapshot, "repl_main_thread", false));
         assert!(!afk_mode_admitted(&snapshot, "repl_main_thread", true));
@@ -1786,8 +1734,7 @@ mod tests {
         let home = temp.path().join("home");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&home).unwrap();
-        let mut snapshot = admitted_plan_snapshot(&cwd, &home);
-        snapshot.permission_mode = "auto".to_owned();
+        let mut snapshot = admitted_auto_snapshot(&cwd, &home);
         snapshot.native_auto_mode_circuit_broken = true;
 
         let context = request_context(
@@ -1797,7 +1744,7 @@ mod tests {
             true,
             false,
             "repl_main_thread",
-            &PlanClassifierFollowup::default(),
+            &AutoClassifierFollowup::default(),
         )
         .await
         .unwrap();
@@ -1814,7 +1761,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().join("cwd");
         let home = temp.path().join("home");
-        let mut snapshot = admitted_plan_snapshot(&cwd, &home);
+        let mut snapshot = admitted_auto_snapshot(&cwd, &home);
         snapshot.classifier_host_capabilities.diskless = true;
         snapshot.additional_working_directories = (0..17)
             .map(|index| PermissionPolicyWorkingDirectory {
@@ -1867,7 +1814,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().join("cwd");
         let home = temp.path().join("home");
-        let mut snapshot = admitted_plan_snapshot(&cwd, &home);
+        let mut snapshot = admitted_auto_snapshot(&cwd, &home);
         snapshot.classifier_host_capabilities.diskless = true;
         snapshot.allow_rules = (0..NATIVE_CLASSIFIER_INITIAL_ALLOW_RULE_LIMIT)
             .map(|index| PermissionPolicyRuleFact {

@@ -1247,19 +1247,9 @@ async fn finish_normal_tool_check_core(
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
-    native_review: Option<&lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
     mut core: NormalToolCheckCore,
 ) -> Result<NormalToolCheckCore, OrchestratorError> {
     let resolution_ctx = lingxi_core::host::permission_gate::PermissionCheckContext {
-        native_auto_classifier_verdict: native_review
-            .filter(|_| {
-                !requires_user_interaction
-                    && core
-                        .updated_input
-                        .as_ref()
-                        .is_none_or(|updated| updated == input)
-            })
-            .cloned(),
         mcp_deny_aliases: mcp_restrictive_aliases(tool),
         request_source: (tool)
             .suppresses_all_permission_updates()
@@ -1349,7 +1339,6 @@ async fn resolve_normal_tool_check_core(
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
-    native_review: Option<&lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
 ) -> Result<NormalToolCheckCore, OrchestratorError> {
     let core = evaluate_normal_tool_check_core(
         orch,
@@ -1373,7 +1362,6 @@ async fn resolve_normal_tool_check_core(
         hook_ask,
         requires_user_interaction,
         restricted_protected_mutation,
-        native_review,
         core,
     )
     .await
@@ -3511,7 +3499,6 @@ async fn apply_mod_tool_check_lazy_normal(
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
-    native_review: Option<&lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
     publication_fence: Option<std::sync::Arc<dyn HookPublicationGuard>>,
 ) -> Result<
     (
@@ -3542,7 +3529,6 @@ async fn apply_mod_tool_check_lazy_normal(
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
-            native_review,
         )
         .await?;
         return Ok((
@@ -3694,7 +3680,6 @@ async fn apply_mod_tool_check_lazy_normal(
                 hook_ask,
                 requires_user_interaction,
                 restricted_protected_mutation,
-                native_review,
             )
             .await?;
             return Ok((
@@ -3736,7 +3721,6 @@ async fn apply_mod_tool_check_lazy_normal(
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
-            native_review,
             core,
         )
         .await?;
@@ -3781,7 +3765,6 @@ async fn apply_mod_tool_check_lazy_normal(
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
-            native_review,
             core,
         )
         .await?;
@@ -3850,7 +3833,6 @@ async fn apply_mod_tool_check_lazy_normal(
                         hook_ask,
                         requires_user_interaction,
                         restricted_protected_mutation,
-                        native_review,
                         core,
                     )
                     .await?
@@ -3909,8 +3891,6 @@ pub(crate) struct ToolUseDispatchFacts {
     pub(crate) query_history: tool_api::context::RequestHistory,
     pub(crate) assistant_message: ConversationMessage,
     pub(crate) same_turn_tool_uses: Vec<ContentBlock>,
-    pub(crate) native_auto_classifier_verdict:
-        Option<lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
     pub(crate) refusal_call_boundary: Option<std::sync::Arc<RefusalToolCallBoundary>>,
 }
 
@@ -4030,7 +4010,6 @@ mod dispatch_facts_tests {
             .into(),
             assistant_message: ConversationMessage::user(MessageId::new(), "row".into()),
             same_turn_tool_uses: Vec::new(),
-            native_auto_classifier_verdict: None,
             refusal_call_boundary: None,
         };
         let tool_uses = vec![(
@@ -6846,10 +6825,6 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         hook_ask,
                         requires_user_interaction,
                         restricted_protected_mutation,
-                        tool_dispatch_facts
-                            .as_ref()
-                            .and_then(|facts| facts.native_auto_classifier_verdict.as_ref())
-                            .filter(|_| &effective_input == input),
                         publication_fence.clone(),
                     )
                 })
@@ -7123,10 +7098,6 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     hook_ask,
                     requires_user_interaction,
                     restricted_protected_mutation,
-                    tool_dispatch_facts
-                        .as_ref()
-                        .and_then(|facts| facts.native_auto_classifier_verdict.as_ref())
-                        .filter(|_| &effective_input == input),
                     publication_fence.clone(),
                 )
             })

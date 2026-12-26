@@ -239,7 +239,6 @@ pub(super) const NATIVE_DUE_FIELD_ORDER: &[&str] = &[
     "agentPushNotifEnabled",
     // `...ro(Vi(Hdt()), ...)`, in Hdt/jg order.
     "skipAutoPermissionPrompt",
-    "useAutoModeDuringPlan",
     "autoMode",
     "disableDeepLinkRegistration",
     "voiceEnabled",
@@ -1068,7 +1067,6 @@ fn value_rule(key: &str) -> Option<(ValueRule, InvalidBehavior)> {
         | "inputNeededNotifEnabled"
         | "agentPushNotifEnabled"
         | "skipAutoPermissionPrompt"
-        | "useAutoModeDuringPlan"
         | "voiceEnabled"
         | "axScreenReader" => (Boolean, Reject),
         "availableModelsMatch" => (Enum(&["prefix", "exact"]), Reject),
@@ -3112,16 +3110,16 @@ mod tests {
     }
 
     #[test]
-    fn source_index_has_189_unique_due_fields_in_native_order() {
+    fn source_index_has_unique_due_fields_in_native_order() {
         let unique = NATIVE_DUE_FIELD_ORDER
             .iter()
             .copied()
             .collect::<HashSet<_>>();
-        assert_eq!(NATIVE_DUE_FIELD_ORDER.len(), 189);
-        assert_eq!(unique.len(), 189);
+        assert_eq!(NATIVE_DUE_FIELD_ORDER.len(), 188);
+        assert_eq!(unique.len(), NATIVE_DUE_FIELD_ORDER.len());
         assert_eq!(NATIVE_DUE_FIELD_ORDER[0], "$schema");
         assert_eq!(NATIVE_DUE_FIELD_ORDER[182], "skipAutoPermissionPrompt");
-        assert_eq!(NATIVE_DUE_FIELD_ORDER[188], "axScreenReader");
+        assert_eq!(NATIVE_DUE_FIELD_ORDER.last(), Some(&"axScreenReader"));
     }
 
     #[test]

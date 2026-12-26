@@ -731,8 +731,7 @@ impl ConversationOrchestrator {
                         .extra
                         .at_pointer("/planActive")
                         .and_then(|value| value.as_bool())
-                        == Some(true)
-                    || row.extra.string_at("/permissionMode") == Some("plan");
+                        == Some(true);
                 position.plan_path_used
             };
             row.slug = if used {

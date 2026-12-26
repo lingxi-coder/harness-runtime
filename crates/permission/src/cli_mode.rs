@@ -103,28 +103,10 @@ impl CliModeSettings {
     }
 }
 
-/// `permissionModeFromString` (`PermissionMode.ts:117-121`): the valid set is
-/// the five external modes plus `auto`; anything else (incl. internal `bubble`)
-/// → `Default`.
-///
-/// `"manual"` maps to [`PermissionMode::Default`] (parity 2.1.207): the CLI's
-/// commander `.choices` display swaps `default`→`manual` (`bha=WB.map(e=>
-/// e==="default"?"manual":e)`) and the accepted set (`$7_=[...WB,"manual"]`)
-/// keeps both spellings, while the shared `ZS(e)=e==="manual"?"default":e`
-/// preprocess normalizes `manual`→`default`. The catch-all below already
-/// yields `Default`, but the explicit arm documents the alias and keeps this
-/// in lockstep with [`crate::default_mode_from_settings_json`].
+/// Parse a CLI permission selection, using Default for an unknown value.
 #[must_use]
 pub fn permission_mode_from_cli_string(s: &str) -> PermissionMode {
-    match s {
-        "default" | "manual" => PermissionMode::Default,
-        "plan" => PermissionMode::Plan,
-        "acceptEdits" => PermissionMode::AcceptEdits,
-        "bypassPermissions" => PermissionMode::BypassPermissions,
-        "dontAsk" => PermissionMode::DontAsk,
-        "auto" => PermissionMode::Auto,
-        _ => PermissionMode::Default,
-    }
+    PermissionMode::from_chat_wire(s).unwrap_or(PermissionMode::Default)
 }
 
 /// `MODE-ENV-SCRUB-03`: byte-exact `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`
@@ -332,6 +314,7 @@ pub fn initial_permission_mode_from_cli_with_ide(
     if let Some(frontmatter) = agent_frontmatter_mode {
         ordered.push(frontmatter);
     }
+    let settings_mode = settings.default_mode.filter(|mode| mode.is_external());
     if ide.is_ide_owned_session {
         // PERM-09 (`kqd`'s `if(YCe())` arm, cc-238 @284422794). A VS Code-owned
         // session handles the settings `defaultMode` ITSELF and does NOT fall
@@ -349,7 +332,7 @@ pub fn initial_permission_mode_from_cli_with_ide(
         // EXPLICIT consent (a settings file alone cannot grant it to an IDE-owned
         // session), and `auto` is NOT subject to the trusted-source gate
         // (`Iqd()`), only to the auto-mode circuit breaker.
-        if let Some(default_mode) = settings.default_mode {
+        if let Some(default_mode) = settings_mode {
             match default_mode {
                 PermissionMode::BypassPermissions => {
                     if dangerously_skip || ide.bypass_consent {
@@ -369,7 +352,7 @@ pub fn initial_permission_mode_from_cli_with_ide(
                 other => ordered.push(other),
             }
         }
-    } else if let Some(default_mode) = settings.default_mode {
+    } else if let Some(default_mode) = settings_mode {
         // MODE-SETTINGS-AUTO-TRUST-01 / 2.1.257 `C(e)`: auto AND
         // bypassPermissions are only honored when a trusted tier
         // (policy/user/flag) declared that mode. Project/local are
@@ -510,17 +493,17 @@ mod tests {
 
     #[test]
     fn ide_bypass_notice_is_suppressed_when_a_mode_was_already_requested() {
-        // `else if(p.length===0)` — the CLI `--permission-mode plan` already
+        // `else if(p.length===0)` — the CLI `--permission-mode dontAsk` already
         // pushed a candidate, so the settings bypass is dropped SILENTLY.
         let (mode, notice) = initial_permission_mode_from_cli_with_ide(
-            Some("plan"),
+            Some("dontAsk"),
             false,
             None,
             false,
             &settings_default(PermissionMode::BypassPermissions),
             ide(),
         );
-        assert_eq!(mode, PermissionMode::Plan);
+        assert_eq!(mode, PermissionMode::DontAsk);
         assert!(notice.is_none());
     }
 
@@ -591,7 +574,6 @@ mod tests {
     fn ide_session_passes_every_other_settings_mode_straight_through() {
         // `else if(_!=null)p.push(_)`.
         for wanted in [
-            PermissionMode::Plan,
             PermissionMode::AcceptEdits,
             PermissionMode::DontAsk,
             PermissionMode::Default,
@@ -617,14 +599,10 @@ mod tests {
     }
 
     #[test]
-    fn from_string_accepts_the_five_external_modes() {
+    fn from_string_accepts_explicit_permission_modes() {
         assert_eq!(
             permission_mode_from_cli_string("default"),
             PermissionMode::Default
-        );
-        assert_eq!(
-            permission_mode_from_cli_string("plan"),
-            PermissionMode::Plan
         );
         assert_eq!(
             permission_mode_from_cli_string("acceptEdits"),
@@ -680,15 +658,15 @@ mod tests {
     #[test]
     fn cli_flag_used_when_no_skip() {
         let (mode, _) =
-            initial_permission_mode_from_cli(Some("plan"), false, None, false, &no_settings());
-        assert_eq!(mode, PermissionMode::Plan);
+            initial_permission_mode_from_cli(Some("dontAsk"), false, None, false, &no_settings());
+        assert_eq!(mode, PermissionMode::DontAsk);
     }
 
     #[test]
     fn skip_outranks_cli_flag() {
         // ordered_modes pushes bypass first, then the cli mode; first valid wins.
         let (mode, _) =
-            initial_permission_mode_from_cli(Some("plan"), true, None, false, &no_settings());
+            initial_permission_mode_from_cli(Some("dontAsk"), true, None, false, &no_settings());
         assert_eq!(mode, PermissionMode::BypassPermissions);
     }
 
@@ -722,7 +700,7 @@ mod tests {
 
     #[test]
     fn killswitch_falls_through_to_next_valid_mode() {
-        // skip → bypass (disabled, skipped+notice) then cli plan is valid → plan,
+        // skip → bypass (disabled, skipped+notice) then the CLI flag selects dontAsk,
         // but notice is carried (TS keeps `notification` across the loop).
         let s = CliModeSettings {
             default_mode: None,
@@ -730,8 +708,9 @@ mod tests {
             auto_mode_disabled: false,
             ..no_settings()
         };
-        let (mode, notice) = initial_permission_mode_from_cli(Some("plan"), true, None, false, &s);
-        assert_eq!(mode, PermissionMode::Plan);
+        let (mode, notice) =
+            initial_permission_mode_from_cli(Some("dontAsk"), true, None, false, &s);
+        assert_eq!(mode, PermissionMode::DontAsk);
         assert_eq!(
             notice.as_deref(),
             Some("Bypass permissions mode was disabled by settings")
@@ -759,16 +738,17 @@ mod tests {
     }
 
     #[test]
-    fn env_scrub_forces_default_over_settings_and_cli_plan() {
+    fn env_scrub_forces_default_over_settings_and_cli_dont_ask() {
         let s = CliModeSettings {
             default_mode: Some(PermissionMode::BypassPermissions),
             bypass_disabled: false,
             auto_mode_disabled: false,
             ..no_settings()
         };
-        let (mode, notice) = initial_permission_mode_from_cli(Some("plan"), false, None, true, &s);
+        let (mode, notice) =
+            initial_permission_mode_from_cli(Some("dontAsk"), false, None, true, &s);
         assert_eq!(mode, PermissionMode::Default);
-        // CLI mode `plan` is non-default → notice fires.
+        // CLI mode `dontAsk` is non-default → notice fires.
         assert_eq!(notice.as_deref(), Some(ENV_SCRUB_FORCED_TO_DEFAULT_MSG));
     }
 
@@ -811,20 +791,20 @@ mod tests {
     fn cli_flag_outranks_agent_frontmatter_mode() {
         // orderedModes: CLI flag pushed before frontmatter → CLI wins.
         let (mode, _) = initial_permission_mode_from_cli(
-            Some("plan"),
+            Some("dontAsk"),
             false,
             Some(PermissionMode::AcceptEdits),
             false,
             &no_settings(),
         );
-        assert_eq!(mode, PermissionMode::Plan);
+        assert_eq!(mode, PermissionMode::DontAsk);
     }
 
     #[test]
     fn agent_frontmatter_mode_outranks_settings_default_mode() {
         // orderedModes: frontmatter pushed before settings defaultMode.
         let s = CliModeSettings {
-            default_mode: Some(PermissionMode::Plan),
+            default_mode: Some(PermissionMode::DontAsk),
             bypass_disabled: false,
             auto_mode_disabled: false,
             ..no_settings()
@@ -918,13 +898,9 @@ mod tests {
 
     #[test]
     fn settings_external_modes_honored_from_untrusted_tier() {
-        // Plan / acceptEdits / dontAsk may still be set from any tier.
+        // acceptEdits / dontAsk may still be set from any tier.
         // bypassPermissions is trust-gated like auto (2.1.257 `C("bypassPermissions")`).
-        for m in [
-            PermissionMode::Plan,
-            PermissionMode::AcceptEdits,
-            PermissionMode::DontAsk,
-        ] {
+        for m in [PermissionMode::AcceptEdits, PermissionMode::DontAsk] {
             let s = CliModeSettings {
                 default_mode: Some(m),
                 ..no_settings()
@@ -981,8 +957,8 @@ mod tests {
             bypass_default_from_trusted: false,
             ..no_settings()
         };
-        let (mode, _) = initial_permission_mode_from_cli(Some("plan"), false, None, false, &s);
-        assert_eq!(mode, PermissionMode::Plan);
+        let (mode, _) = initial_permission_mode_from_cli(Some("dontAsk"), false, None, false, &s);
+        assert_eq!(mode, PermissionMode::DontAsk);
     }
 
     #[test]
@@ -1010,8 +986,8 @@ mod tests {
             auto_mode_disabled: false,
             ..no_settings()
         };
-        let (mode, _) = initial_permission_mode_from_cli(Some("plan"), false, None, false, &s);
-        assert_eq!(mode, PermissionMode::Plan);
+        let (mode, _) = initial_permission_mode_from_cli(Some("dontAsk"), false, None, false, &s);
+        assert_eq!(mode, PermissionMode::DontAsk);
     }
 
     // ---- MODE-BG-DISCLAIMER-02 ----
@@ -1053,11 +1029,16 @@ mod tests {
 
     #[test]
     fn bg_session_does_not_downgrade_non_bypass_cli_mode() {
-        // The gate only downgrades bypassPermissions; a `plan` CLI mode is
+        // The gate only downgrades bypassPermissions; a `dontAsk` CLI mode is
         // untouched even in a bg session.
-        let (mode, notice) =
-            initial_permission_mode_from_cli(Some("plan"), false, None, false, &bg_gate_tripping());
-        assert_eq!(mode, PermissionMode::Plan);
+        let (mode, notice) = initial_permission_mode_from_cli(
+            Some("dontAsk"),
+            false,
+            None,
+            false,
+            &bg_gate_tripping(),
+        );
+        assert_eq!(mode, PermissionMode::DontAsk);
         assert!(notice.is_none());
     }
 

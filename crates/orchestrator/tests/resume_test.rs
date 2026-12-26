@@ -429,38 +429,24 @@ fn resume_restores_effort_compaction_counters_and_rapid_refill_tracking() {
 fn resume_plan_marker_is_independent_of_the_current_policy() {
     let sid = Uuid::new_v4();
     let row = |mode: &str, active: bool| {
-        let mut value = json!({
+        let value = json!({
             "type":"user", "uuid":Uuid::new_v4().to_string(), "parentUuid":null,
             "sessionId":sid.to_string(), "timestamp":"2026-08-25T00:00:00.000Z",
             "cwd":"/tmp", "version":"0.12.0", "isSidechain":false,
-            "permissionMode":mode,
+            "permissionMode":mode, "planActive":active,
             "message":{"role":"user","content":"next"}
         });
-        if active || mode == "plan" {
-            value["planActive"] = json!(active);
-        }
         serde_json::from_value(value).unwrap()
     };
-    for mode in ["default", "auto", "bypassPermissions", "plan"] {
+    for mode in ["default", "auto", "bypassPermissions"] {
         assert!(state_from_messages(sid, &[row(mode, true)]).plan_mode);
         assert!(!state_from_messages(sid, &[row(mode, true), row(mode, false)]).plan_mode);
+        let mut result = row(mode, false);
+        result.message = lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(&json!({
+            "role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bash","content":"ok"}]
+        })).unwrap();
+        assert!(!state_from_messages(sid, &[row(mode, true), result]).plan_mode);
     }
-}
-
-#[test]
-fn resume_detects_an_open_plan_segment_from_the_latest_user_permission_mode() {
-    let sid = Uuid::new_v4();
-    let messages = vec![serde_json::from_value(json!({
-        "type":"user", "uuid":Uuid::new_v4().to_string(), "parentUuid":null,
-        "sessionId":sid.to_string(), "timestamp":"2026-08-25T00:00:00.000Z",
-        "cwd":"/tmp", "version":"0.12.0", "isSidechain":false,
-        "permissionMode":"plan",
-        "message":{"role":"user","content":"keep planning"}
-    }))
-    .unwrap()];
-
-    let state = state_from_messages(sid, &messages);
-    assert!(state.plan_mode);
 }
 
 #[test]
@@ -498,7 +484,7 @@ fn resume_does_not_reenter_a_plan_segment_after_a_successful_exit() {
             "type":"user", "uuid":Uuid::new_v4().to_string(), "parentUuid":null,
             "sessionId":sid.to_string(), "timestamp":"2026-08-25T00:00:00.000Z",
             "cwd":"/tmp", "version":"0.12.0", "isSidechain":false,
-            "permissionMode":"plan",
+            "permissionMode":"default", "planActive":true,
             "message":{"role":"user","content":"finish the plan"}
         }))
         .unwrap(),

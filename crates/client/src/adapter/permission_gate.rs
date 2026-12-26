@@ -558,8 +558,7 @@ impl AdapterPermissionGate {
             || (ctx.mode_override.as_deref() == Some("plan")
                 && (matches!(name, "Bash" | "Shell")
                     || file_tool_kind(name) == FileToolKind::Editor));
-        // Plans require a decision on this specific document, including when
-        // a previous client cached an AllowAlways for ExitPlanMode.
+        // Each plan requires a separate decision.
         let suppress_always_allow_rule = name == "ExitPlanMode"
             || ctx.suppress_always_allow_rule
             || (requires_suggestion
@@ -613,11 +612,7 @@ impl AdapterPermissionGate {
             }
         }
 
-        // Step 2: build the request DTO. ExitPlanMode carries a real plan body
-        // and must use its dedicated wire kind; every other tool keeps the
-        // generic ToolUseConfirm shape.  Sanitize the optional Auto token at
-        // this transport boundary as a second line of defense against a stale
-        // caller pairing the wrong action with the request kind.
+        // Plan approvals carry the document and have no permission-mode action.
         let (kind, auto_mode_prompt) = if name == "ExitPlanMode" {
             (
                 PermissionKindDto::ExitPlanMode {
@@ -626,8 +621,6 @@ impl AdapterPermissionGate {
                 None,
             )
         } else {
-            let auto_mode_prompt = matches!(auto_mode_prompt, Some(AutoModePrompt::WorkflowBash))
-                .then_some(AutoModePrompt::WorkflowBash);
             let default_allow = prompt_default_to_allow(permission::tool_default(name));
             (
                 PermissionKindDto::ToolUseConfirm {
@@ -692,7 +685,6 @@ impl AdapterPermissionGate {
             suppress_always_allow_rule,
             auto_mode_prompt: auto_mode_prompt.map(|prompt| match prompt {
                 AutoModePrompt::WorkflowBash => AutoModePromptDto::WorkflowBash,
-                AutoModePrompt::ExitPlanMode => AutoModePromptDto::ExitPlanMode,
             }),
         };
         self.sink.emit_request(request).await;
@@ -1032,38 +1024,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exit_plan_approval_ignores_legacy_auto_prompt() {
-        let sink = MockRequestSink::arc();
-        let gate = Arc::new(AdapterPermissionGate::new(sink.clone()));
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(AutoModePrompt::ExitPlanMode),
-            ..PermissionCheckContext::default()
-        };
-        let g = gate.clone();
-        let task = tokio::spawn(async move { g.check_exit_plan_mode("1. Ship it", &ctx).await });
-
-        wait_for_pending(&gate, 1).await;
-        let request = sink.last().await;
-        match &request.kind {
-            PermissionKindDto::ExitPlanMode { plan } => assert_eq!(plan, "1. Ship it"),
-            other => panic!("unexpected kind: {other:?}"),
-        }
-        assert_eq!(request.auto_mode_prompt, None);
-        assert!(
-            gate.resolve(
-                request.request_id,
-                PermissionResponseDto::AllowOnce,
-                "ExitPlanMode"
-            )
-            .await
-        );
-        assert!(matches!(
-            task.await.unwrap(),
-            PermissionOutcome::Allow { .. }
-        ));
-    }
-
-    #[tokio::test]
     async fn exit_plan_approval_neither_uses_nor_creates_persistent_grants() {
         let sink = MockRequestSink::arc();
         let rules = Arc::new(Mutex::new(vec![PermissionRule::allow_tool_session(
@@ -1087,6 +1047,12 @@ mod tests {
             });
             wait_for_pending(&gate, 1).await;
             let request = sink.last().await;
+            assert_eq!(
+                request.kind,
+                PermissionKindDto::ExitPlanMode {
+                    plan: format!("Plan {index}")
+                }
+            );
             assert!(request.suppress_always_allow_rule);
             assert_eq!(request.auto_mode_prompt, None);
             assert!(
@@ -1341,7 +1307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn entering_plan_reuses_the_previous_approval_in_memory_and_on_disk() {
+    async fn bash_approval_is_reused_in_memory_and_on_disk() {
         let tmp =
             std::env::temp_dir().join(format!("lx-plan-permissions-{}", uuid::Uuid::new_v4()));
         let paths = PermissionPaths {
@@ -1402,10 +1368,11 @@ mod tests {
             permission::PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Local),
         )
         .unwrap();
-        let reopened =
-            permission::PermissionPolicy::from_rules(permission::PermissionMode::Plan, rules)
-                .with_roots(roots);
-        gate.set_permission_mode("plan").await.unwrap();
+        let reopened = permission::PermissionPolicy::from_rules(
+            permission::PermissionMode::AcceptEdits,
+            rules,
+        )
+        .with_roots(roots);
         for command in ["pwd; ls -a; node -v; npm -v", "npm -v"] {
             let input = source_fixture(&json!({"command": command}));
             let decision = tokio::time::timeout(Duration::from_secs(1), gate.check("Bash", &input))
@@ -1423,7 +1390,6 @@ mod tests {
             permission::PermissionResult::Ask { .. }
         ));
         assert_eq!(sink.requests().await.len(), 1);
-        gate.exit_plan_mode().await.unwrap();
         assert_eq!(gate.permission_mode().as_deref(), Some("acceptEdits"));
         std::fs::remove_dir_all(tmp).unwrap();
     }

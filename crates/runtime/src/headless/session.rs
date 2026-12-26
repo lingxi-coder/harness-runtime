@@ -653,7 +653,7 @@ pub(crate) async fn mount_prepared(
             .orchestrator
             .permission_mode()
             .as_deref()
-            .map(permission::permission_mode_from_cli_string)
+            .and_then(permission::PermissionMode::from_policy_wire)
             .unwrap_or(config.permission_mode);
         let profile = session::JsonlWriter::fixed_session_mode_from_source(
             &prepared.mounted_content,

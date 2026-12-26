@@ -940,7 +940,6 @@ mod tests {
                 resumable: None,
             },
             same_turn_tool_uses: Vec::new(),
-            native_auto_classifier_verdict: None,
             refusal_call_boundary: None,
         };
         executor
@@ -6897,7 +6896,6 @@ mod tests {
                     query_history: query_history.clone().into(),
                     assistant_message: full_row.clone(),
                     same_turn_tool_uses: Vec::new(),
-                    native_auto_classifier_verdict: None,
                     refusal_call_boundary: None,
                 },
             ),
@@ -6929,7 +6927,6 @@ mod tests {
 
                         provider_id: None,
                     }],
-                    native_auto_classifier_verdict: None,
                     refusal_call_boundary: None,
                 },
             ),
@@ -7087,7 +7084,6 @@ mod tests {
                     query_history: query_history.clone().into(),
                     assistant_message: first_row,
                     same_turn_tool_uses: Vec::new(),
-                    native_auto_classifier_verdict: None,
                     refusal_call_boundary: None,
                 },
             )
@@ -7138,7 +7134,6 @@ mod tests {
                     query_history: query_history.clone().into(),
                     assistant_message: second_row,
                     same_turn_tool_uses: Vec::new(),
-                    native_auto_classifier_verdict: None,
                     refusal_call_boundary: None,
                 },
             )
@@ -7309,7 +7304,6 @@ mod tests {
                             per_turn_effort: None,
                         },
                         same_turn_tool_uses: Vec::new(),
-                        native_auto_classifier_verdict: None,
                         refusal_call_boundary: None,
                     },
                 )

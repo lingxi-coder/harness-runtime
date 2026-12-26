@@ -42,19 +42,10 @@ vm.runInContext(
 const native = vm.runInContext("({model:(m,p)=>{provider=p;return KP(m)},canonical:et,catalog:Nwo,consent:s=>{settings=s;return Ugt()},notice:EDt})", context);
 vm.runInContext(
   source('var lU=["acceptEdits"', "var LAe=", 258000000) +
-  source("function WI(", "function OB(", 258400000) +
-  source("function yhn(", "function rBo(", 281000000), context,
+  source("function WI(", "function OB(", 258400000), context,
 );
-vm.runInContext("const ghn=e=>e.isBypassPermissionsModeAvailable,n3=e=>e.isAutoModeAvailable;", context);
 const parseMode = vm.runInContext("WI", context);
-const nextMode = vm.runInContext("yhn", context);
-const modeParsing = ["default", "manual", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto", "bubble", "unknown", ""].map(input => ({ input, expected: parseMode(input) }));
-const cycle = [];
-for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions", "dontAsk", "auto"]) {
-  for (const bypass of [false, true]) for (const auto of [false, true]) {
-    cycle.push({mode, bypass, auto, expected: nextMode({mode, isBypassPermissionsModeAvailable:bypass, isAutoModeAvailable:auto})});
-  }
-}
+const modeParsing = ["default", "manual", "acceptEdits", "bypassPermissions", "dontAsk", "auto", "bubble", "unknown", ""].map(input => ({ input, expected: parseMode(input) }));
 const models = [];
 for (const model of [
   "claude-3-5-sonnet", "claude-opus-4-0", "claude-opus-4-1",
@@ -118,9 +109,9 @@ const builtins = [...Object.values(constants).map(([, name]) => name), "SearchMc
 const fixture = {
   version: "2.1.318", executableSha256: sha256, sourceRanges: ranges,
   limitations: ["Native et/Dy with the baked catalogue: service-owned model overrides, served model knowledge and application-inference-profile metadata are absent.", "Built-in name-only allowlist only; plugin skill and browser predicates are excluded; FWe uses its public default false.", "Availability service state, fast-mode remote latches and live classifier execution are outside these pure-function probes."],
-  models, normalization, consent, builtins, modeParsing, cycle, backgroundBypassNotice: native.notice,
+  models, normalization, consent, builtins, modeParsing, backgroundBypassNotice: native.notice,
 };
 const output = new URL("../../crates/permission/tests/fixtures/permission_modes_2_1_318.json", import.meta.url);
 if (process.argv.includes("--write")) writeFileSync(output, JSON.stringify(fixture, null, 2) + "\n");
 else assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), fixture);
-console.log(`Claude Code 2.1.318 permission mode oracle: ${models.length} model, ${normalization.length} normalization, ${consent.length} consent, ${builtins.length} built-in, ${modeParsing.length} parsing and ${cycle.length} cycle cases match`);
+console.log(`Claude Code 2.1.318 permission mode oracle: ${models.length} model, ${normalization.length} normalization, ${consent.length} consent, ${builtins.length} built-in, ${modeParsing.length} parsing cases match`);

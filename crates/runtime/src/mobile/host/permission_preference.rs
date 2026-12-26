@@ -2,28 +2,16 @@
 use permission::PermissionMode;
 use std::path::Path;
 
-fn parse(mode: &str) -> Option<PermissionMode> {
-    match mode {
-        "default" => Some(PermissionMode::Default),
-        "acceptEdits" => Some(PermissionMode::AcceptEdits),
-        "plan" => Some(PermissionMode::Plan),
-        "auto" => Some(PermissionMode::Auto),
-        "dontAsk" => Some(PermissionMode::DontAsk),
-        "bypassPermissions" => Some(PermissionMode::BypassPermissions),
-        _ => None,
-    }
-}
-
 pub(super) fn load(home: &Path) -> Option<PermissionMode> {
     if home.as_os_str().is_empty() {
         return None;
     }
     let map = migrations::global_config::read_map(&home.join("last-permission-mode.json")).ok()?;
-    parse(map.get("mode")?.as_str()?)
+    PermissionMode::from_chat_wire(map.get("mode")?.as_str()?)
 }
 
 pub(super) fn save(home: &Path, mode: &str) -> Result<(), String> {
-    if home.as_os_str().is_empty() || parse(mode).is_none() {
+    if home.as_os_str().is_empty() || PermissionMode::from_chat_wire(mode).is_none() {
         return Err("invalid permission preference path or mode".into());
     }
     std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
@@ -52,7 +40,6 @@ mod tests {
         )
         .unwrap();
         for mode in [
-            "plan",
             "acceptEdits",
             "default",
             "auto",
@@ -70,9 +57,9 @@ mod tests {
     fn invalid_preferences_do_not_become_permission_grants() {
         let dir = tempfile::tempdir().unwrap();
         assert!(load(dir.path()).is_none());
-        save(dir.path(), "plan").unwrap();
+        save(dir.path(), "dontAsk").unwrap();
         assert!(save(dir.path(), "unknown").is_err());
-        assert_eq!(load(dir.path()), Some(PermissionMode::Plan));
+        assert_eq!(load(dir.path()), Some(PermissionMode::DontAsk));
         std::fs::write(
             dir.path().join("last-permission-mode.json"),
             "{\"mode\":true}",
@@ -88,7 +75,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("not-a-directory");
         std::fs::write(&home, "occupied").unwrap();
-        assert!(save(&home, "plan").is_err());
+        assert!(save(&home, "default").is_err());
         assert_eq!(std::fs::read_to_string(&home).unwrap(), "occupied");
     }
 }

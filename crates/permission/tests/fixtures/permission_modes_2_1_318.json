@@ -68,11 +68,6 @@
       "sha256": "d013d5b377cb93856890d494af1b69ec3a3e4f0a6a629c3351da1d18e7916639"
     },
     {
-      "start": 281460050,
-      "end": 281460350,
-      "sha256": "e4c78218b36fba4f780320e82acb261679432f561149d6872da0e7ccaa867c9c"
-    },
-    {
       "start": 268795799,
       "end": 268795967,
       "sha256": "10efcde7b37b8cc00d1f1a109119e1437ad36497e0f69f587b6228874b64bf71"
@@ -9518,10 +9513,6 @@
       "expected": "acceptEdits"
     },
     {
-      "input": "plan",
-      "expected": "plan"
-    },
-    {
       "input": "bypassPermissions",
       "expected": "bypassPermissions"
     },
@@ -9543,152 +9534,6 @@
     },
     {
       "input": "",
-      "expected": "default"
-    }
-  ],
-  "cycle": [
-    {
-      "mode": "default",
-      "bypass": false,
-      "auto": false,
-      "expected": "acceptEdits"
-    },
-    {
-      "mode": "default",
-      "bypass": false,
-      "auto": true,
-      "expected": "acceptEdits"
-    },
-    {
-      "mode": "default",
-      "bypass": true,
-      "auto": false,
-      "expected": "acceptEdits"
-    },
-    {
-      "mode": "default",
-      "bypass": true,
-      "auto": true,
-      "expected": "acceptEdits"
-    },
-    {
-      "mode": "acceptEdits",
-      "bypass": false,
-      "auto": false,
-      "expected": "plan"
-    },
-    {
-      "mode": "acceptEdits",
-      "bypass": false,
-      "auto": true,
-      "expected": "plan"
-    },
-    {
-      "mode": "acceptEdits",
-      "bypass": true,
-      "auto": false,
-      "expected": "plan"
-    },
-    {
-      "mode": "acceptEdits",
-      "bypass": true,
-      "auto": true,
-      "expected": "plan"
-    },
-    {
-      "mode": "plan",
-      "bypass": false,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "plan",
-      "bypass": false,
-      "auto": true,
-      "expected": "auto"
-    },
-    {
-      "mode": "plan",
-      "bypass": true,
-      "auto": false,
-      "expected": "bypassPermissions"
-    },
-    {
-      "mode": "plan",
-      "bypass": true,
-      "auto": true,
-      "expected": "bypassPermissions"
-    },
-    {
-      "mode": "bypassPermissions",
-      "bypass": false,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "bypassPermissions",
-      "bypass": false,
-      "auto": true,
-      "expected": "auto"
-    },
-    {
-      "mode": "bypassPermissions",
-      "bypass": true,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "bypassPermissions",
-      "bypass": true,
-      "auto": true,
-      "expected": "auto"
-    },
-    {
-      "mode": "dontAsk",
-      "bypass": false,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "dontAsk",
-      "bypass": false,
-      "auto": true,
-      "expected": "default"
-    },
-    {
-      "mode": "dontAsk",
-      "bypass": true,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "dontAsk",
-      "bypass": true,
-      "auto": true,
-      "expected": "default"
-    },
-    {
-      "mode": "auto",
-      "bypass": false,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "auto",
-      "bypass": false,
-      "auto": true,
-      "expected": "default"
-    },
-    {
-      "mode": "auto",
-      "bypass": true,
-      "auto": false,
-      "expected": "default"
-    },
-    {
-      "mode": "auto",
-      "bypass": true,
-      "auto": true,
       "expected": "default"
     }
   ],

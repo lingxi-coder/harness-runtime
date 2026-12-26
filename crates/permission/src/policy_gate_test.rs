@@ -1137,142 +1137,6 @@ mod tests {
         assert_eq!(gate.calls(), 0);
     }
 
-    // ── Plan-mode dynamic gate: check_in_plan_mode ───────────────────────────
-
-    #[tokio::test]
-    async fn plan_mode_gate_auto_allows_plan_safe_read_without_prompting() {
-        // Live plan mode (boot mode Default): Read is plan-safe AND AllowByDefault
-        // → auto-allowed, the inner prompt is never consulted.
-        let policy = policy_with(r#"{ "permissions": {} }"#, PermissionMode::Default);
-        let inner = RecordingInner::new(PermissionDecision::Deny {
-            reason: "should not prompt for read in plan mode".into(),
-        });
-        let gate = PolicyPermissionGate::new(policy, inner.clone());
-        assert_eq!(
-            gate.check_in_plan_mode("Read", &json!({})).await,
-            PermissionDecision::Allow
-        );
-        assert_eq!(inner.calls(), 0, "plan-safe read auto-allows, no prompt");
-    }
-
-    #[tokio::test]
-    async fn plan_mode_gate_delegates_mutating_tool_to_inner() {
-        // Live plan mode: Edit is NOT plan-safe → the backstop fires → Ask →
-        // Edit is DenyByDefault → delegate to the inner prompt transport.
-        let policy = policy_with(r#"{ "permissions": {} }"#, PermissionMode::Default);
-        let inner = RecordingInner::new(PermissionDecision::Allow);
-        let gate = PolicyPermissionGate::new(policy, inner.clone());
-        assert_eq!(
-            gate.check_in_plan_mode("Edit", &json!({ "file_path": "/x.rs" }))
-                .await,
-            PermissionDecision::Allow // whatever the prompt returned
-        );
-        assert_eq!(
-            inner.calls(),
-            1,
-            "plan-mode mutating tool delegates to the inner prompt"
-        );
-    }
-
-    #[tokio::test]
-    async fn plan_mode_gate_keeps_deny_rule_without_prompting() {
-        // A deny rule binds even under live plan mode (rules resolve before mode).
-        let policy = policy_with(
-            r#"{ "permissions": { "deny": ["Edit"] } }"#,
-            PermissionMode::Default,
-        );
-        let inner = RecordingInner::new(PermissionDecision::Allow);
-        let gate = PolicyPermissionGate::new(policy, inner.clone());
-        assert!(matches!(
-            gate.check_in_plan_mode("Edit", &json!({})).await,
-            PermissionDecision::Deny { .. }
-        ));
-        assert_eq!(
-            inner.calls(),
-            0,
-            "deny rule binds under plan mode, no prompt"
-        );
-    }
-
-    #[tokio::test]
-    async fn plan_mode_gate_keeps_allow_rule_without_prompting() {
-        let policy = policy_with(
-            r#"{ "permissions": { "allow": ["Bash"] } }"#,
-            PermissionMode::Default,
-        );
-        let inner = RecordingInner::new(PermissionDecision::Deny {
-            reason: "should not prompt under an allow rule".into(),
-        });
-        let gate = PolicyPermissionGate::new(policy, inner.clone());
-        assert_eq!(
-            gate.check_in_plan_mode("Bash", &json!({ "command": "npm -v" }))
-                .await,
-            PermissionDecision::Allow
-        );
-        assert_eq!(
-            inner.calls(),
-            0,
-            "allow rule wins under plan mode, no prompt"
-        );
-    }
-
-    #[tokio::test]
-    async fn default_check_in_plan_mode_delegates_to_check() {
-        // A rule-less gate (no mode layer) has nothing extra to enforce under plan
-        // mode, so the default impl just delegates to check().
-        let gate = RecordingInner::new(PermissionDecision::Allow);
-        assert_eq!(
-            gate.check_in_plan_mode("Edit", &json!({})).await,
-            PermissionDecision::Allow
-        );
-        assert_eq!(
-            gate.calls(),
-            1,
-            "default check_in_plan_mode delegates to check()"
-        );
-    }
-
-    #[tokio::test]
-    async fn default_resolve_detailed_in_plan_mode_maps_check_in_plan_mode() {
-        let allow = RecordingInner::new(PermissionDecision::Allow);
-        assert_eq!(
-            allow
-                .resolve_detailed_in_plan_mode_or_abort(
-                    "Edit",
-                    &json!({}),
-                    &PermissionCheckContext::default(),
-                )
-                .await
-                .expect("default impl never aborts"),
-            PermissionResolution::Allow {
-                rule_source: None,
-                classifier_approved: false
-            }
-        );
-
-        let deny = RecordingInner::new(PermissionDecision::Deny {
-            reason: "via-plan-check".into(),
-        });
-        assert_eq!(
-            deny.resolve_detailed_in_plan_mode_or_abort(
-                "Edit",
-                &json!({}),
-                &PermissionCheckContext::default(),
-            )
-            .await
-            .expect("default impl never aborts"),
-            PermissionResolution::Deny {
-                reason: "via-plan-check".into(),
-                source: PermissionDecisionSource::Unspecified,
-                rule_source: None,
-                decision_reason_type: None,
-                decision_reason: None,
-                behavior_ask: false,
-                content_blocks: Vec::new(),
-            }
-        );
-    }
-
     // ── Deny-source substrate: resolve_detailed ──────────────────────────────
 
     #[tokio::test]
@@ -1824,32 +1688,6 @@ mod tests {
             inner.calls(),
             0,
             "resolve_detailed returns Ask, it does not delegate"
-        );
-    }
-
-    #[tokio::test]
-    async fn resolve_detailed_in_plan_mode_mutating_ask_is_source_first() {
-        let policy = policy_with(r#"{ "permissions": {} }"#, PermissionMode::Default);
-        let inner = RecordingInner::new(PermissionDecision::Allow);
-        let gate = PolicyPermissionGate::new(policy, inner.clone());
-        assert_eq!(
-            gate.resolve_detailed_in_plan_mode_or_abort(
-                "Edit",
-                &json!({ "file_path": "/x.rs" }),
-                &PermissionCheckContext {
-                    tool_use_id: Some("toolu_plan_1".into()),
-                    is_non_interactive_session: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("plan source-first ask never aborts outside auto mode"),
-            PermissionResolution::Ask
-        );
-        assert_eq!(
-            inner.calls(),
-            0,
-            "plan source-first resolution must not delegate to the inner transport"
         );
     }
 
@@ -3200,221 +3038,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     // ── set_permission_mode (live mode override) ─────────────────────────────
 
     #[tokio::test]
-    async fn chat_selection_and_plan_constraints_are_independent() {
-        for mode in [
-            PermissionMode::Default,
-            PermissionMode::Auto,
-            PermissionMode::BypassPermissions,
-            PermissionMode::AcceptEdits,
-            PermissionMode::DontAsk,
-        ] {
-            let policy = Arc::new(
-                PermissionPolicy::from_rules(mode, Vec::new())
-                    .with_interactive_session(true)
-                    .with_bypass_available(true),
-            );
-            let inner = RecordingInner::new(PermissionDecision::Deny {
-                reason: "fixture".into(),
-            });
-            let gate = PolicyPermissionGate::new(policy, inner.clone());
-            gate.set_permission_mode("plan").await.unwrap();
-            gate.set_permission_mode("plan").await.unwrap();
-            assert_eq!(
-                gate.permission_mode_with_plan_origin().1.as_deref(),
-                Some(mode.wire_str())
-            );
-            assert_eq!(
-                gate.permission_policy_snapshot().unwrap().active_auto_mode,
-                mode == PermissionMode::Auto
-            );
-            assert_eq!(
-                gate.check_in_plan_mode("Read", &json!({"file_path":"/x.rs"}))
-                    .await,
-                PermissionDecision::Allow
-            );
-            assert!(matches!(
-                gate.check_in_plan_mode("Edit", &json!({"file_path":"/x.rs"}))
-                    .await,
-                PermissionDecision::Deny { .. }
-            ));
-            assert_eq!(inner.calls(), usize::from(mode != PermissionMode::DontAsk));
-            gate.exit_plan_mode().await.unwrap();
-            assert_eq!(gate.permission_mode().as_deref(), Some(mode.wire_str()));
-        }
-    }
-
-    #[tokio::test]
-    async fn proactivity_during_plan_cannot_replace_the_chat_policy() {
-        let gate = PolicyPermissionGate::new(
-            Arc::new(
-                PermissionPolicy::from_rules(PermissionMode::Default, Vec::new())
-                    .with_bypass_available(true),
-            ),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        for level in ["proactive", "ask", "default"] {
-            assert!(gate
-                .set_permission_mode_for_proactivity(level, Some(true), "default", true)
-                .await
-                .is_err());
-            assert_eq!(
-                gate.permission_mode_with_plan_origin(),
-                (Some("plan".into()), Some("default".into()))
-            );
-        }
-        gate.exit_plan_mode().await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
-    }
-
-    #[tokio::test]
-    async fn explicit_chat_selection_during_plan_is_validated_and_survives_exit() {
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Default,
-                Vec::new(),
-            )),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(gate
-            .set_chat_permission_mode("bypassPermissions")
-            .await
-            .is_err());
-        assert_eq!(
-            gate.permission_mode_with_plan_origin().1.as_deref(),
-            Some("default")
-        );
-        gate.set_chat_permission_mode("auto").await.unwrap();
-        assert_eq!(
-            gate.permission_mode_with_plan_origin(),
-            (Some("plan".into()), Some("auto".into()))
-        );
-        gate.exit_plan_mode().await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
-    }
-
-    #[tokio::test]
-    async fn approved_plan_exit_restores_each_entry_mode_without_overwriting_on_repeat() {
-        for mode in [
-            PermissionMode::Default,
-            PermissionMode::AcceptEdits,
-            PermissionMode::DontAsk,
-            PermissionMode::BypassPermissions,
-            PermissionMode::Auto,
-        ] {
-            let policy = Arc::new(
-                PermissionPolicy::from_rules(mode, Vec::new()).with_bypass_available(true),
-            );
-            let gate =
-                PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
-            gate.set_permission_mode("plan").await.unwrap();
-            gate.set_permission_mode("plan").await.unwrap();
-            gate.exit_plan_mode().await.unwrap();
-            assert_eq!(gate.permission_mode().as_deref(), Some(mode.wire_str()));
-        }
-    }
-
-    #[tokio::test]
-    async fn plan_exit_preserves_a_mode_selected_during_approval() {
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Default,
-                Vec::new(),
-            )),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        gate.apply_permission_updates(&[json!({
-            "type": "setMode", "mode": "acceptEdits", "destination": "session"
-        })]);
-        gate.exit_plan_mode().await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("acceptEdits"));
-    }
-
-    #[tokio::test]
-    async fn plan_started_at_boot_returns_to_default_without_an_entry_mode() {
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Plan,
-                Vec::new(),
-            )),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        gate.exit_plan_mode().await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
-    }
-
-    #[tokio::test]
-    async fn headless_plan_exit_only_inherits_previously_authorized_bypass() {
-        for mode in [PermissionMode::Default, PermissionMode::BypassPermissions] {
-            let gate = PolicyPermissionGate::new(
-                Arc::new(PermissionPolicy::from_rules(mode, Vec::new())),
-                RecordingInner::new(PermissionDecision::Deny {
-                    reason: "no interactive transport".into(),
-                }),
-            );
-            gate.set_permission_mode("plan").await.unwrap();
-            let outcome = gate
-                .check_exit_plan_mode(
-                    "PLAN",
-                    &PermissionCheckContext {
-                        is_non_interactive_session: true,
-                        ..Default::default()
-                    },
-                )
-                .await;
-            if mode == PermissionMode::BypassPermissions {
-                assert!(matches!(outcome, PermissionOutcome::Allow { .. }));
-                gate.exit_plan_mode().await.unwrap();
-                assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
-            } else {
-                assert!(matches!(outcome, PermissionOutcome::Deny { .. }));
-                assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn disabled_auto_during_plan_cannot_return_after_a_later_reenable() {
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Auto,
-                Vec::new(),
-            )),
-            RecordingInner::new(PermissionDecision::Allow),
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        gate.update_auto_mode_disabled(true);
-        gate.update_auto_mode_disabled(false);
-        gate.exit_plan_mode().await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
-    }
-
-    #[tokio::test]
-    async fn rejected_plan_keeps_plan_and_the_original_return_mode() {
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::AcceptEdits,
-                Vec::new(),
-            )),
-            RecordingInner::new(PermissionDecision::Deny {
-                reason: "keep planning".into(),
-            }),
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(matches!(
-            gate.check_exit_plan_mode("PLAN", &PermissionCheckContext::default())
-                .await,
-            PermissionOutcome::Deny { .. }
-        ));
-        assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
-        // A subsequent approval must still know how the rejected plan began.
-        gate.exit_plan_mode().await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("acceptEdits"));
-    }
-
-    #[tokio::test]
     async fn native_proactivity_level_selects_modes_from_live_auto_and_bypass_gates() {
         let policy = Arc::new(
             PermissionPolicy::from_rules(PermissionMode::Default, Vec::new())
@@ -3524,29 +3147,10 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         gate.set_permission_mode("bypassPermissions").await.unwrap();
         assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
 
-        // An unknown mode is a no-op — the getter keeps the prior mode.
-        gate.set_permission_mode("gibberish").await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
-    }
-
-    #[tokio::test]
-    async fn set_permission_mode_accepts_unknown_mode_as_noop() {
-        // The binary accepts any mode string and no-ops an unknown one (no error
-        // frame). A mutating tool with no rule is an Ask → delegates to the inner
-        // transport both before and after the unknown set (mode unchanged).
-        let policy = policy_with(r#"{ "permissions": {} }"#, PermissionMode::Default);
-        let inner = RecordingInner::new(PermissionDecision::Deny {
-            reason: "prompt-denied".into(),
-        });
-        let gate = PolicyPermissionGate::new(policy, inner.clone());
-        gate.set_permission_mode("nonsense")
-            .await
-            .expect("unknown mode acked, not errored");
-        // Mode unchanged → still delegates to the inner prompt transport.
-        assert!(matches!(
-            gate.check("Write", &json!({})).await,
-            PermissionDecision::Deny { .. }
-        ));
+        for invalid in ["gibberish", "plan"] {
+            assert!(gate.set_permission_mode(invalid).await.is_err());
+            assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
+        }
     }
 
     #[tokio::test]
@@ -3632,7 +3236,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             PermissionDecision::Allow
         );
 
-        gate.set_permission_mode("plan")
+        gate.set_permission_mode("default")
             .await
             .expect("the user can leave bypass mode");
         assert!(matches!(
@@ -3838,67 +3442,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             gate.check_exit_plan_mode("p", &headless).await,
             PermissionOutcome::Deny { .. }
         ));
-    }
-
-    #[tokio::test]
-    async fn stale_auto_plan_response_approves_only_the_plan() {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let inner = Arc::new(PlanApprovalInner {
-            seen: seen.clone(),
-            response: PermissionOutcome::AllowAuto {
-                updated_input: None,
-            },
-        });
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Default,
-                Vec::new(),
-            )),
-            inner,
-        );
-        let outcome = gate
-            .check_exit_plan_mode("1. Ship it", &PermissionCheckContext::default())
-            .await;
-        assert!(matches!(outcome, PermissionOutcome::Allow { .. }));
-        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0, "ExitPlanMode");
-        assert_eq!(seen[0].1.string_at("/plan"), Some("1. Ship it"));
-        assert_eq!(seen[0].2, None);
-    }
-
-    #[tokio::test]
-    async fn exit_plan_auto_action_is_hidden_when_context_cannot_switch_mode() {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let inner = Arc::new(PlanApprovalInner {
-            seen: seen.clone(),
-            // Simulate a stale/fabricated Auto response from a transport.  The
-            // policy gate must not consume it because headless plan approval
-            // fails closed before touching the inner transport.
-            response: PermissionOutcome::AllowAuto {
-                updated_input: None,
-            },
-        });
-        let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Default,
-                Vec::new(),
-            )),
-            inner,
-        );
-        let ctx = PermissionCheckContext {
-            is_non_interactive_session: true,
-            ..PermissionCheckContext::default()
-        };
-        let outcome = gate.check_exit_plan_mode("plan", &ctx).await;
-        assert!(matches!(
-            outcome,
-            PermissionOutcome::Deny { ref reason }
-                if reason.string_at("") == Some(crate::headless_gate::headless_deny_message("ExitPlanMode").as_str())
-        ));
-        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
-        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -4244,30 +3787,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         );
     }
 
-    #[test]
-    fn parse_settable_mode_accepts_six_modes_noops_unknown() {
-        assert_eq!(
-            parse_settable_mode("default"),
-            Some(PermissionMode::Default)
-        );
-        assert_eq!(parse_settable_mode("plan"), Some(PermissionMode::Plan));
-        assert_eq!(
-            parse_settable_mode("acceptEdits"),
-            Some(PermissionMode::AcceptEdits)
-        );
-        assert_eq!(
-            parse_settable_mode("bypassPermissions"),
-            Some(PermissionMode::BypassPermissions)
-        );
-        assert_eq!(
-            parse_settable_mode("dontAsk"),
-            Some(PermissionMode::DontAsk)
-        );
-        assert_eq!(parse_settable_mode("auto"), Some(PermissionMode::Auto));
-        // Unknown → None (the caller acks + no-ops, matching the binary).
-        assert_eq!(parse_settable_mode("bubble"), None);
-    }
-
     // ---- PERM-GATE-UPDATES-01: live in-memory update apply (Xb) ----
 
     #[test]
@@ -4334,12 +3853,11 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         let gate =
             PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
         assert_eq!(gate.effective_mode(), PermissionMode::Default);
-        // A host allow carrying setMode:'plan' takes effect on the LIVE session.
         gate.apply_permission_update_from_fixture(&serde_json::json!({
             "type": "setMode",
-            "mode": "plan"
+            "mode": "acceptEdits"
         }));
-        assert_eq!(gate.effective_mode(), PermissionMode::Plan);
+        assert_eq!(gate.effective_mode(), PermissionMode::AcceptEdits);
     }
 
     #[test]
@@ -4576,18 +4094,15 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             .expect("valid updatedPermissions directory update"),
         );
         gate.apply_permission_update(
-            &Utf16JsonProjection::parse(r#"{"type":"setMode","mode":"plan"}"#)
+            &Utf16JsonProjection::parse(r#"{"type":"setMode","mode":"dontAsk"}"#)
                 .expect("valid updatedPermissions mode update"),
         );
 
         let after = gate
             .permission_policy_snapshot()
             .expect("policy-backed gate keeps exposing live facts");
-        assert_eq!(after.permission_mode, "plan");
-        assert!(
-            !after.active_auto_mode,
-            "a direct Plan transition stays unlatched"
-        );
+        assert_eq!(after.permission_mode, "dontAsk");
+        assert!(!after.active_auto_mode);
         assert_eq!(after.deny_rules[0].source, "userSettings");
         let added = after
             .allow_rules
@@ -4731,162 +4246,36 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         );
     }
 
-    struct PlanSideClassifier(AtomicUsize);
-
-    #[async_trait]
-    impl crate::classifier::LoopPermissionClassifier for PlanSideClassifier {
-        async fn classify(
-            &self,
-            _tool: &str,
-            _input: &Utf16JsonProjection,
-            _host_context: &[crate::host_context::HostContextRecord],
-            _deny_rules: &[Utf16JsonProjection],
-        ) -> AutoModeClassifierVerdict {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            AutoModeClassifierVerdict::Allow {
-                score: crate::classifier::RULE_MATCH_SCORE,
-                reason: "fixture approved".to_owned(),
-            }
-        }
-    }
-
     #[tokio::test]
-    async fn plan_auto_uses_hosted_review_after_rules_and_restores_previous_mode() {
-        let policy = policy_with_roots(
-            r#"{ "permissions": { "allow": ["Bash(npm -v)"] } }"#,
-            PermissionMode::Auto,
-        );
-        let gate =
-            PolicyPermissionGate::new(policy, RecordingInner::new(PermissionDecision::Allow));
-        let side = Arc::new(PlanSideClassifier(AtomicUsize::new(0)));
-        assert!(gate.loop_classifier_handle().set(side.clone()).is_ok());
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(gate.permission_policy_snapshot().unwrap().active_auto_mode);
-        let flagged = PermissionCheckContext {
-            native_auto_classifier_verdict: Some(NativeAutoClassifierVerdict::Flagged {
-                explanation: Some("Fixture verdict.".to_owned()),
-            }),
-            ..Default::default()
-        };
-        let saved = json!({"command":"pwd; ls -a; node -v; npm -v"});
-        assert!(matches!(
-            gate.resolve_detailed_or_abort("Bash", &saved, &flagged)
-                .await
-                .unwrap(),
-            PermissionResolution::Allow { .. }
-        ));
-        let unknown = json!({"command":"npm --version"});
-        let denied = gate
-            .resolve_detailed_or_abort("Bash", &unknown, &flagged)
-            .await
-            .unwrap();
-        let PermissionResolution::Deny { reason, .. } = denied else {
-            panic!("{denied:?}");
-        };
-        assert_eq!(
-            reason.string_at(""),
-            Some(native_auto_block_message("Bash", "Fixture verdict.").as_str())
-        );
-        assert_eq!(side.0.load(Ordering::Relaxed), 0);
-
-        assert!(matches!(
-            gate.resolve_detailed_or_abort("Bash", &unknown, &PermissionCheckContext::default())
-                .await
-                .unwrap(),
-            PermissionResolution::Allow {
-                classifier_approved: true,
-                ..
-            }
-        ));
-        assert_eq!(side.0.load(Ordering::Relaxed), 1);
-        gate.update_auto_mode_during_plan(false);
-        assert!(!gate.permission_policy_snapshot().unwrap().active_auto_mode);
-        assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
-        gate.commit_plan_exit();
-        assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
-    }
-
-    #[tokio::test]
-    async fn active_auto_mode_latch_tracks_boot_live_and_updated_permission_modes() {
+    async fn active_auto_mode_tracks_live_and_updated_permission_modes() {
         let gate = PolicyPermissionGate::new(
-            Arc::new(PermissionPolicy::from_rules(
-                PermissionMode::Plan,
-                Vec::new(),
-            )),
+            Arc::new(PermissionPolicy::new(PermissionMode::Default)),
             RecordingInner::new(PermissionDecision::Allow),
         );
-        let snapshot = || {
-            gate.permission_policy_snapshot()
-                .expect("policy-backed gate exposes mode state")
-        };
+        let snapshot = || gate.permission_policy_snapshot().unwrap();
 
-        assert!(
-            !snapshot().active_auto_mode,
-            "booting directly in Plan is inactive"
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(
-            !snapshot().active_auto_mode,
-            "reselecting Plan does not activate Auto"
-        );
-
+        assert!(!snapshot().active_auto_mode);
         gate.set_permission_mode("auto").await.unwrap();
         assert!(snapshot().active_auto_mode);
-        assert!(
-            !gate.take_native_auto_mode_exit_attachment_pending(),
-            "entering Auto clears an older exit transition"
-        );
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(
-            snapshot().active_auto_mode,
-            "Auto to Plan preserves the latch"
-        );
-        assert!(
-            !gate.take_native_auto_mode_exit_attachment_pending(),
-            "Auto to Plan does not queue an exit row"
-        );
+        assert!(!gate.take_native_auto_mode_exit_attachment_pending());
         gate.set_permission_mode("default").await.unwrap();
-        assert!(
-            !snapshot().active_auto_mode,
-            "leaving Plan clears the latch"
-        );
+        assert!(!snapshot().active_auto_mode);
+        assert!(gate.take_native_auto_mode_exit_attachment_pending());
+        assert!(!gate.take_native_auto_mode_exit_attachment_pending());
 
         gate.apply_permission_update_from_fixture(&serde_json::json!({
             "type": "setMode",
             "mode": "auto"
         }));
-        assert!(
-            snapshot().active_auto_mode,
-            "updatedPermissions entering Auto sets it"
-        );
-        gate.apply_permission_update_from_fixture(&serde_json::json!({
-            "type": "setMode",
-            "mode": "plan"
-        }));
-        assert!(
-            snapshot().active_auto_mode,
-            "updatedPermissions Auto to Plan retains it"
-        );
+        assert!(snapshot().active_auto_mode);
         gate.apply_permission_update_from_fixture(&serde_json::json!({
             "type": "setMode",
             "mode": "acceptEdits"
         }));
-        assert!(
-            !snapshot().active_auto_mode,
-            "updatedPermissions leaving Plan clears it"
-        );
+        assert!(!snapshot().active_auto_mode);
 
         gate.set_permission_mode("auto").await.unwrap();
-        assert!(
-            !gate.take_native_auto_mode_exit_attachment_pending(),
-            "entering Auto does not queue an exit row"
-        );
-        gate.set_permission_mode("default").await.unwrap();
-        assert!(gate.take_native_auto_mode_exit_attachment_pending());
-        assert!(
-            !gate.take_native_auto_mode_exit_attachment_pending(),
-            "the next staged batch consumes the exit transition exactly once"
-        );
+        assert!(!gate.take_native_auto_mode_exit_attachment_pending());
     }
 
     #[tokio::test]
@@ -4907,9 +4296,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             snapshot().active_auto_mode,
             "resolved Auto boot mode starts active"
         );
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(snapshot().active_auto_mode);
-        gate.set_permission_mode("auto").await.unwrap();
         gate.update_auto_mode_disabled_from_settings(true);
         assert_eq!(snapshot().permission_mode, "default");
         assert!(
@@ -4923,24 +4309,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         assert!(
             !snapshot().active_auto_mode,
             "reopening availability does not re-enter Auto"
-        );
-
-        gate.set_permission_mode("auto").await.unwrap();
-        gate.set_permission_mode("plan").await.unwrap();
-        assert!(snapshot().active_auto_mode);
-        assert!(
-            !gate.take_native_auto_mode_exit_attachment_pending(),
-            "Auto to Plan is not an exit while the pre-plan Auto mode remains active"
-        );
-        gate.update_auto_mode_disabled_from_settings(true);
-        assert_eq!(snapshot().permission_mode, "plan");
-        assert!(
-            !snapshot().active_auto_mode,
-            "the gate removes the hidden pre-plan Auto mode without leaving Plan"
-        );
-        assert!(
-            gate.take_native_auto_mode_exit_attachment_pending(),
-            "Native NQn explicitly calls ED(true) when Plan's prePlanMode was Auto"
         );
     }
 
@@ -5138,8 +4506,8 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     }
 
     #[tokio::test]
-    async fn plan_mode_and_catalog_queries_read_live_rules() {
-        let policy = policy_with(r#"{ "permissions": {} }"#, PermissionMode::Default);
+    async fn restricted_agent_and_catalog_queries_read_live_rules() {
+        let policy = policy_with(r#"{ "permissions": {} }"#, PermissionMode::Plan);
         let inner = RecordingInner::new(PermissionDecision::Deny {
             reason: "plan should honor the live allow".into(),
         });
@@ -5163,8 +4531,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         ]);
 
         assert_eq!(
-            gate.check_in_plan_mode("Bash", &json!({"command": "echo ok"}))
-                .await,
+            gate.check("Bash", &json!({"command": "echo ok"})).await,
             PermissionDecision::Allow
         );
         assert_eq!(inner.calls(), 0);
