@@ -329,12 +329,12 @@ impl Edit {
 
     fn hold_original(&self) -> Result<OwnedLeaf, ()> {
         let file = self.source.open(&self.path).map_err(|_| ())?.ok_or(())?;
-        let path = self
-            .source
-            .root
-            .join(format!(".lingxi-recovery-{}", Uuid::new_v4()));
+        let path =
+            self.source
+                .root
+                .join(format!("{}-recovery-{}", branding::DOT_DIR, Uuid::new_v4()));
         self.move_leaf(&self.path, &path)?;
-        Ok(OwnedLeaf { file, path })
+        Ok(OwnedLeaf { path, file })
     }
 
     fn cleanup(&self, leaf: &OwnedLeaf, phase: &'static str, paths: &mut Vec<PathBuf>) {
@@ -361,7 +361,7 @@ impl Edit {
 
     fn stage(&self, bytes: &[u8]) -> Result<OwnedLeaf, Vec<PathBuf>> {
         let s = &self.source;
-        let leaf = PathBuf::from(format!(".lingxi-stage-{}", Uuid::new_v4()));
+        let leaf = PathBuf::from(format!("{}-stage-{}", branding::DOT_DIR, Uuid::new_v4()));
         let file = fs::open_create_new_file_pinned(&s.root, &leaf, Some(&s.root_identity))
             .map_err(|_| vec![])?;
         let mut staged = OwnedLeaf {
@@ -407,9 +407,8 @@ impl Edit {
                     .is_none_or(|leaf| self.move_owned(leaf).is_ok());
             if !published {
                 if let Some(original) = held {
-                    if self.move_owned(&original).is_err() {
-                        return Err(vec![self.path.clone(), original.path]);
-                    }
+                    self.move_owned(&original)
+                        .map_err(|_| vec![self.path.clone(), original.path])?;
                 }
                 return Err(vec![]);
             }
@@ -562,7 +561,7 @@ mod tests {
         disk::rename(&stage.path, root.join("moved")).unwrap();
         disk::write(&stage.path, b"other").unwrap();
         edit.cleanup(&stage, "stage", &mut paths);
-        assert_eq!(paths, [stage.path.clone()]);
+        assert_eq!(paths.as_slice(), std::slice::from_ref(&stage.path));
         assert_eq!(disk::read(&stage.path).unwrap(), b"other");
         let good = edit.stage(b"ours").unwrap();
         edit.cleanup(&good, "stage", &mut paths);
@@ -587,7 +586,7 @@ mod tests {
         assert!(edit.move_owned(&held).is_err());
         let mut paths = Vec::new();
         edit.cleanup(&held, "recovery", &mut paths);
-        assert_eq!(paths, [held.path.clone()]);
+        assert_eq!(paths.as_slice(), std::slice::from_ref(&held.path));
         assert_eq!(disk::read(&held.path).unwrap(), b"same");
         assert_eq!(disk::read(root.join("moved")).unwrap(), b"same");
         assert!(!edit.path.exists());

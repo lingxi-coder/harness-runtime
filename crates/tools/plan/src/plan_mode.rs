@@ -1384,7 +1384,7 @@ mod tests {
                 .with_interactive_session(true)
                 .with_roots(permission::FsRoots {
                     cwd: home.join("project"),
-                    lingxi_home: home.join(".lingxi"),
+                    lingxi_home: home.join(branding::DOT_DIR),
                     home: Some(home),
                 }),
         );
@@ -1404,8 +1404,9 @@ mod tests {
         assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
         assert!(session.lock().await.plan_mode);
         // PlanApprovalTransport fails if the cross-directory command reaches it.
-        let shell =
-            source(json!({"command": "ls -la agent; ls -la ../.lingxi/projects/project/memdir"}));
+        let shell = source(json!({"command": format!(
+            "ls -la agent; ls -la ../{}/projects/project/memdir", branding::DOT_DIR
+        )}));
         assert_eq!(gate.check("Bash", &shell).await, PermissionDecision::Allow);
 
         // An explicit change during planning must survive approval and re-entry.
