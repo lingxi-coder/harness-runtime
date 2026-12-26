@@ -2910,18 +2910,6 @@ pub(super) async fn build_mobile_inner_with_ask(
             provider.bash_precommit_skills(&snapshot.entries).await
         }
     });
-    // Oracle `kq` — publish the read-auto-allow probe now that BOTH inputs
-    // exist: the policy, and the FINAL tool list. Earlier means an unknown tool
-    // list (which the probe answers `false` for); later means after the file
-    // tools can already run. With no policy there is nothing to evaluate, so
-    // the probe stays unpublished and `read_auto_allowed` keeps answering
-    // `false` — the fail-safe answer.
-    if let Some(policy) = boot_permission_policy.clone() {
-        lingxi_core::host::read_auto_allow::set_read_auto_allow_probe(Arc::new(
-            permission::read_auto_allow::PolicyReadAutoAllow::new(policy, tools.all_names()),
-        ));
-    }
-
     // MCP servers may change their tool catalog after initialization. Keep the
     // mobile ToolRegistry in sync with the same generation-checked refresh path
     // used by desktop; otherwise settings changes and list_changed events only

@@ -1299,6 +1299,13 @@ pub trait PermissionGate: Send + Sync {
         let _ = tools;
     }
 
+    /// Non-interactive Read verdict from this session's live policy. Used for
+    /// edit guidance and rechecked on the actual file before a read waiver.
+    /// A transport without a policy cannot establish a waiver.
+    fn allows_unprompted_read(&self, _path: &Path) -> bool {
+        false
+    }
+
     /// Return the current `Read`-deny patterns rebased to `cwd` for search
     /// result filtering. `None` means this gate has no live policy layer and
     /// the caller should use its construction-time fallback.

@@ -719,7 +719,12 @@ impl Tool for FileEditTool {
         let snapshot_needs_body = old_string.is_empty()
             || tool_api::read_file_state::get_metadata(&self.ctx.read_file_state, &requested_path)
                 .is_some()
-            || crate::read_requirement_waived(Some(&ctx.options.main_loop_model), &canon);
+            || crate::read_requirement_waived(
+                Some(&ctx.options.main_loop_model),
+                &canon,
+                self.ctx.permission_gate.as_deref(),
+                ctx.available_tool_names.as_deref(),
+            );
         let snapshot_path = path.clone();
         let snapshot_canon = canon.clone();
         let snapshot_roots = trusted_dirs.clone();
@@ -879,8 +884,12 @@ impl Tool for FileEditTool {
                         "Cannot create new file - file already exists.".into(),
                     ));
                 }
-                let waived =
-                    crate::read_requirement_waived(Some(&ctx.options.main_loop_model), &canon);
+                let waived = crate::read_requirement_waived(
+                    Some(&ctx.options.main_loop_model),
+                    &canon,
+                    self.ctx.permission_gate.as_deref(),
+                    ctx.available_tool_names.as_deref(),
+                );
                 if !waived
                     && !old_string.is_empty()
                     && tool_api::read_file_state::get_metadata(
@@ -939,7 +948,9 @@ impl Tool for FileEditTool {
                     // `false` and simply keeps the stale error.
                     let applicable_match = if is_stale_error
                         && lingxi_core::host::read_auto_allow::read_auto_allowed(
-                            &canon.to_string_lossy(),
+                            self.ctx.permission_gate.as_deref(),
+                            ctx.available_tool_names.as_deref(),
+                            &canon,
                         ) {
                         find_stale_edit_match_units(&before, old_string, replace_all)
                     } else {

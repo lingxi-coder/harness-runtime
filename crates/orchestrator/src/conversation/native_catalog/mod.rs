@@ -67,9 +67,13 @@ pub(super) fn project_live_prompt(
     definition: &mut SourceToolWireDefinition,
     lean: bool,
     monitor_available: bool,
+    shell_search: bool,
 ) {
     let name = definition.name.as_str();
-    if !matches!(name, "Agent" | "Bash" | "Workflow" | "Monitor") {
+    if !matches!(
+        name,
+        "Agent" | "Bash" | "Workflow" | "Monitor" | "ListAgents"
+    ) {
         return;
     }
     let Some(text) = editable_description(&definition.description) else {
@@ -87,40 +91,41 @@ pub(super) fn project_live_prompt(
             &format!("{}/agents/*.md", branding::DOT_DIR),
             1,
         ),
-        "Bash" if monitor_available && !text.contains("use Monitor with an until-loop") => {
-            if lean {
-                let anchor = "No `&` needed.";
-                let Some(hint) = reference
-                    .split_once(anchor)
-                    .and_then(|(_, tail)| tail.lines().next())
-                else {
-                    return;
-                };
-                text.replacen(anchor, &format!("{anchor}{hint}"), 1)
-            } else {
-                let previous = "  - If you must poll an external process, use a check command (e.g. `gh run view`) rather than sleeping first.\n  - If you must sleep, keep the duration short to avoid blocking the user.";
-                let Some(hint) = reference.lines().find(|line| {
-                    line.starts_with("  - To poll until a condition is met, use Monitor")
-                }) else {
-                    return;
-                };
-                text.replacen(previous, hint, 1)
-            }
+        "Bash" => live_bash_prompt(text, reference, lean, monitor_available, shell_search),
+        // The live tool lists local peers. It has neither a cloud directory
+        // nor a cursor, but names still come from other sessions.
+        "ListAgents" if text.ends_with("an error asks you to disambiguate.") => {
+            let Some((_, tail)) = reference.split_once("an error asks you to disambiguate.") else {
+                return;
+            };
+            let Some((warning, _)) = tail.split_once(" A long listing comes in pages:") else {
+                return;
+            };
+            let local = text.replacen(
+                "other local Claude sessions",
+                &format!("other local {} sessions", branding::PRODUCT_NAME),
+                1,
+            );
+            format!("{local}{warning}")
         }
-        "Workflow" if !text.contains("// parallel() takes functions") => {
-            let Some(example) = reference
-                .lines()
-                .find(|s| s.starts_with("  // parallel() takes functions"))
-            else {
+        "Workflow" => {
+            // Only replace the worked example. The inline authoring guide
+            // and size guideline are host-selected for the current request.
+            const START: &str = "  const results = await pipeline(";
+            const END: &str = "  // Dimension 'bugs' findings verify while dimension 'perf' is still reviewing. No wasted wall-clock.";
+            let Some((before, old)) = text.split_once(START) else {
                 return;
             };
-            let Some(anchor) = text
-                .lines()
-                .find(|s| s.starts_with("  // Dimension 'bugs' findings verify"))
-            else {
+            let Some((_, after)) = old.split_once(END) else {
                 return;
             };
-            text.replacen(anchor, &format!("{anchor}\n{example}"), 1)
+            let Some((_, new)) = reference.split_once(START) else {
+                return;
+            };
+            let Some((example, _)) = new.split_once("\n\nBefore writing a script") else {
+                return;
+            };
+            format!("{before}{START}{example}{after}")
         }
         "Monitor" => {
             // Keep the live timeout, persistent-watch and WebSocket guidance.
@@ -145,6 +150,100 @@ pub(super) fn project_live_prompt(
     if updated != text {
         definition.description = updated.into();
     }
+}
+
+// Preserve the actual working-directory rule, timeout, sandbox and git
+// sections. In particular the host does not install macOS search wrappers.
+fn live_bash_prompt(
+    text: &str,
+    reference: &str,
+    lean: bool,
+    monitor: bool,
+    shell_search: bool,
+) -> String {
+    let mut text = text.to_owned();
+    // The Git template is shared with older interactive hosts. Project only
+    // the built-in lines, preserving the actual Git/attribution settings.
+    if let Some(line) = reference
+        .lines()
+        .find(|line| line.contains("Do not commit files that likely contain secrets"))
+    {
+        let warning = branding::render_namespace_template(line);
+        if lean {
+            let anchor =
+                "- Commit or push only when the user asks. If on the default branch, branch first.";
+            if !text.contains(&warning) {
+                text = text.replacen(anchor, &format!("{anchor}\n{warning}"), 1);
+            }
+        } else {
+            text = text.replacen("  - Do not commit files that likely contain secrets (.env, credentials.json, etc). Warn the user if they specifically request to commit those files", &warning, 1);
+        }
+    }
+    if !lean {
+        text = text
+            .replacen(
+                "on the current working tree, and the compound triggers a permission prompt.",
+                "on the current working tree.",
+                1,
+            )
+            .replacen(
+                "\n   Commit message here.\n   EOF\n   )\"",
+                "\nCommit message here.\nEOF\n)\"",
+                1,
+            )
+            .replacen(
+                "- View comments on a Github PR:",
+                "- View review comments on a Github PR:",
+                1,
+            );
+    }
+    if shell_search {
+        text = text
+            .replacen("to run `find`, `grep`, `cat`", "to run `cat`", 1)
+            .replacen(" - File search: Use Glob (NOT find or ls)\n", "", 1)
+            .replacen(" - Content search: Use Grep (NOT grep or rg)\n", "", 1);
+        if !lean && !text.contains("When running `find`, search from") {
+            let find = reference
+                .lines()
+                .filter(|s| {
+                    s.starts_with(" - When running `find`")
+                        || s.starts_with(" - When using `find -regex`")
+                })
+                .collect::<Vec<_>>();
+            let end = "  - If you must sleep, keep the duration short to avoid blocking the user.";
+            if find.len() == 2 {
+                text = text.replacen(end, &format!("{end}\n{}", find.join("\n")), 1);
+            }
+        }
+    }
+    if monitor && !text.contains("use Monitor with an until-loop") {
+        if lean {
+            let anchor = "No `&` needed.";
+            if let Some(hint) = reference
+                .split_once(anchor)
+                .and_then(|(_, tail)| tail.lines().next())
+            {
+                text = text.replacen(anchor, &format!("{anchor}{hint}"), 1);
+            }
+        } else {
+            let previous = "  - If you must poll an external process, use a check command (e.g. `gh run view`) rather than sleeping first.\n  - If you must sleep, keep the duration short to avoid blocking the user.";
+            if let Some(hint) = reference
+                .lines()
+                .find(|line| line.starts_with("  - To poll until a condition is met, use Monitor"))
+            {
+                text = text.replacen(previous, hint, 1);
+            }
+            let anchor =
+                "  - Do not sleep between commands that can run immediately — just run them.";
+            if let Some(hint) = reference
+                .lines()
+                .find(|line| line.starts_with("  - Use the Monitor tool to stream events"))
+            {
+                text = text.replacen(anchor, &format!("{anchor}\n{hint}"), 1);
+            }
+        }
+    }
+    text
 }
 
 /// The transport of the listing is independent of both catalog and style.
@@ -259,7 +358,7 @@ mod tests {
         let prompt = monitor.prompt(&Default::default()).await;
         let mut def = live_definition("Monitor", prompt.clone());
         def.input_schema = monitor.input_schema().clone();
-        project_live_prompt(&mut def, true, true);
+        project_live_prompt(&mut def, true, true, false);
         let text = def.description.string_at("").unwrap();
         assert!(text.contains("gh pr checks 123 --json name,bucket --jq"));
         let original = prompt.string_at("").unwrap();
@@ -284,10 +383,10 @@ mod tests {
             (false, "Host timeout 1800000.\n  - If you must poll an external process, use a check command (e.g. `gh run view`) rather than sleeping first.\n  - If you must sleep, keep the duration short to avoid blocking the user."),
         ] {
             let mut def = live_definition("Bash", source.into());
-            project_live_prompt(&mut def, lean, false);
+            project_live_prompt(&mut def, lean, false, false);
             assert_eq!(def.description.string_at(""), Some(source));
-            project_live_prompt(&mut def, lean, true);
-            project_live_prompt(&mut def, lean, true);
+            project_live_prompt(&mut def, lean, true, false);
+            project_live_prompt(&mut def, lean, true, false);
             let text = def.description.string_at("").unwrap();
             assert!(text.starts_with("Host timeout 1800000."));
             assert_eq!(text.matches("use Monitor with an until-loop").count(), 1);
@@ -302,7 +401,9 @@ mod tests {
     }
 
     #[test]
-    fn native_358_default_tool_prompts_follow_model_style_and_reminder_transport() {
+    fn native_358_reference_catalog_prompt_digests_follow_model_style_and_transport() {
+        // These are metadata checks. The CLI's live registry and final HTTP
+        // request are exercised separately by scripts/tests/prompt_request_358.py.
         use sha2::{Digest, Sha256};
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/prompt_session_2_1_358.json"

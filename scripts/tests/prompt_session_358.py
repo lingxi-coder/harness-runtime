@@ -22,10 +22,25 @@ MODELS = (
 )
 DEFAULTS = ("sonnet-4-6", "sonnet-5-6", "opus-4-8", "opus-5-5", "opus-5-6", "fable-5-2")
 FAST_SWITCH = ", and otherwise switches the session to Claude Opus. It can be toggled with /fast."
+NATIVE_EDIT = "That no longer holds for files inside the working directory: Edit works there without a prior Read."
+HOST_EDIT = ("For ordinary files inside the working directory that this session may read without asking, "
+             "Edit works there without a prior Read. This exception does not apply to notebooks or files with Read restrictions.")
 
 
 def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def host_body(body, model):
+    """Apply only the documented host differences to a native capture."""
+    for source, target in BRANDING:
+        body = body.replace(source, target)
+    body = expected_host_body(body)
+    assert body.count(FAST_SWITCH) == 1
+    body = body.replace(FAST_SWITCH, ". It can be toggled with /fast.")
+    assert body.count(NATIVE_EDIT) == int(model in {"claude-fable-5-2", "claude-mythos-5-2"})
+    body = body.replace(NATIVE_EDIT, HOST_EDIT)
+    return body
 
 
 def check_request(root, model, variant):
@@ -45,11 +60,7 @@ def check_request(root, model, variant):
     else:
         assert not paths
     original = sha(body)
-    for source, target in BRANDING:
-        body = body.replace(source, target)
-    body = expected_host_body(body)
-    assert body.count(FAST_SWITCH) == 1
-    body = body.replace(FAST_SWITCH, ". It can be toggled with /fast.")
+    body = host_body(body, model)
     messages = "\n".join(
         block.get("text", "") for row in request["messages"] for block in row["content"]
     )
@@ -116,7 +127,8 @@ def build(root, binary):
                 capture(binary, root / variant, model, 40, variant == "on", False,
                         default_tools=variant == "default")
             identity, digests = check_request(root, model, variant)
-            assert row.setdefault("identity", identity) == identity
+            prior = row.setdefault("identity", identity)
+            assert prior == identity
             row[variant] = digests
         cases.append(row)
     return {"version": VERSION, "binary_sha256": SHA256, "cases": cases,

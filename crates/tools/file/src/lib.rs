@@ -512,7 +512,12 @@ pub fn model_waives_read_requirement(model: Option<&str>) -> bool {
 /// never qualifies, an unrecognised model never qualifies, and `kq` answers
 /// `false` unless the model had a reader AND the path was readable.
 #[must_use]
-pub fn read_requirement_waived(model: Option<&str>, canon: &std::path::Path) -> bool {
+pub fn read_requirement_waived(
+    model: Option<&str>,
+    canon: &std::path::Path,
+    gate: Option<&dyn lingxi_core::host::permission_gate::PermissionGate>,
+    names: Option<&[lingxi_core::types::utf16_json::Utf16JsonProjection]>,
+) -> bool {
     // `X_n(S)` — notebooks are excluded; their guard is cell-structured.
     if canon
         .extension()
@@ -523,7 +528,7 @@ pub fn read_requirement_waived(model: Option<&str>, canon: &std::path::Path) -> 
     if !model_waives_read_requirement(model) {
         return false;
     }
-    lingxi_core::host::read_auto_allow::read_auto_allowed(&canon.to_string_lossy())
+    lingxi_core::host::read_auto_allow::read_auto_allowed(gate, names, canon)
 }
 
 /// Check the entry under Native's normalized model-path key. Callers retain
@@ -1075,18 +1080,23 @@ mod staleness_guard_tests {
     fn a_notebook_or_an_unknown_model_vetoes_the_waiver_on_its_own() {
         let notebook = PathBuf::from("/w/a.ipynb");
         assert!(
-            !read_requirement_waived(Some("claude-opus-4-8"), &notebook),
+            !read_requirement_waived(Some("claude-opus-4-8"), &notebook, None, None),
             "a notebook never qualifies, whatever the model or the policy says"
         );
         assert!(
-            !read_requirement_waived(Some("CLAUDE-OPUS-4-8.IPYNB"), &notebook),
+            !read_requirement_waived(Some("CLAUDE-OPUS-4-8.IPYNB"), &notebook, None, None),
             "the extension check is case-insensitive"
         );
         assert!(
-            !read_requirement_waived(Some("deepseek-v3"), &PathBuf::from("/w/a.rs")),
+            !read_requirement_waived(Some("deepseek-v3"), &PathBuf::from("/w/a.rs"), None, None),
             "an unrecognised provider vetoes before the path is even consulted"
         );
-        assert!(!read_requirement_waived(None, &PathBuf::from("/w/a.rs")));
+        assert!(!read_requirement_waived(
+            None,
+            &PathBuf::from("/w/a.rs"),
+            None,
+            None
+        ));
     }
 
     /// The waiver is scoped to the NEVER-READ case (`!F`) and nothing else.

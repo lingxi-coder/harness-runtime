@@ -214,7 +214,7 @@ fn default_matrix_keeps_claude_across_supported_transports() {
             let policy = resolve_prompt_policy(target);
             assert!(policy.tools.is_native(), "{provider}: {model}");
             assert!(policy.reminders.is_native());
-            assert_eq!(policy.bundle_version, "2.1.358-lingxi.1");
+            assert_eq!(policy.bundle_version, "2.1.358-lingxi.2");
             assert_eq!(
                 policy.system,
                 if mode == ConversationMode::Chat {

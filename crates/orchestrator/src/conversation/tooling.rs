@@ -965,26 +965,43 @@ impl ConversationOrchestrator {
         }
         // Project the copy only. A later turn can select another provider
         // (even the same model name) or a user-supplied template.
-        if headless {
+        if prompt_policy.tools.is_native() {
             let lean = tool_api::prompt_uses_lean(&prompt_options);
-            let default_prompts = self.config.print
+            let live_prompts = headless
+                && self.config.print
                 && !self.config.bare
-                && self.tools.uses_default_builtin_selection()
                 && !tool_api::prompt_uses_rewrite(&prompt_options);
-            let monitor_available = tools.iter().any(|tool| tool.name() == "Monitor");
+            let default_selection = self.tools.uses_default_builtin_selection();
+            let monitor_available = tools
+                .iter()
+                .any(|tool| tool.name() == "Monitor" && self.tools.is_registered_builtin(tool));
+            let shell_search = !tools
+                .iter()
+                .any(|tool| matches!(tool.name(), "Glob" | "Grep"));
             let system_turns = lingxi_core::host::model_capabilities::prompt_system_turns_for_route(
                 &prompt_policy.target.canonical_model,
                 self.api
                     .supports_native_mid_conversation_system(&model, model_profile.as_deref()),
             );
             for (tool, definition) in tools.iter().zip(&mut wire) {
-                tool.project_headless_wire(self.config.bare, &prompt_options, definition);
+                if headless {
+                    tool.project_headless_wire(self.config.bare, &prompt_options, definition);
+                } else if !matches!(tool.name(), "Agent" | "Skill" | "Workflow" | "ToolSearch") {
+                    continue;
+                }
                 if self.tools.is_registered_builtin(tool) {
-                    if self.tools.native_headless_defaults() {
+                    if headless && self.tools.native_headless_defaults() {
                         native_catalog::project_builtin(definition, lean);
                     }
-                    if default_prompts {
-                        native_catalog::project_live_prompt(definition, lean, monitor_available);
+                    if live_prompts
+                        && (default_selection || matches!(tool.name(), "Bash" | "Agent"))
+                    {
+                        native_catalog::project_live_prompt(
+                            definition,
+                            lean,
+                            monitor_available,
+                            shell_search && default_selection,
+                        );
                     }
                     native_catalog::project_reminder_format(definition, system_turns);
                 }
@@ -1619,7 +1636,7 @@ impl ConversationOrchestrator {
             });
         }
         Self::apply_wait_for_mcp_servers_gate(&mut tools);
-        {
+        let has_main_agent = {
             let guard = self.lifecycle_runtime.main_thread_agent.read().await;
             if let Some(agent) = guard.as_ref() {
                 if !agent.disallowed_tools.is_empty() {
@@ -1683,9 +1700,29 @@ impl ConversationOrchestrator {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
-        }
+            guard.is_some()
+        };
         if self.is_coordinator_mode_enabled() {
             tools.retain(|t| self.is_coordinator_pool_tool(t.as_ref()));
+        }
+        // The native Unix print default uses Bash for search. Decide after
+        // policy filtering, on the same pool used for the system body, wire
+        // declarations, SDK listing and dispatch. Never change the registry.
+        if cfg!(unix)
+            && !has_main_agent
+            && self.config.print
+            && !self.config.bare
+            && !self.side_chat
+            && self.tools.uses_default_builtin_selection()
+            && tools
+                .iter()
+                .any(|t| t.name() == "Bash" && self.tools.is_registered_builtin(t))
+            && self.native_plan_mode_hybrid_search()
+            && self.uses_headless_agent_catalog().await
+        {
+            tools.retain(|t| {
+                !matches!(t.name(), "Glob" | "Grep") || !self.tools.is_registered_builtin(t)
+            });
         }
         tools
     }

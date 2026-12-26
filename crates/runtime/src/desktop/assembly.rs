@@ -3753,15 +3753,18 @@ pub async fn build_with_credential_stack(
                 cfg.cli_mcp_permission_rules
                     .iter()
                     .filter(|rule| {
+                        let name = rule.value.tool_name.as_str();
+                        let deny = rule.behavior == permission::PermissionBehavior::Deny;
+                        let deny_search = deny
+                            && rule.value.rule_content.is_none()
+                            && matches!(name, "Bash" | "Glob" | "Grep");
+                        let print_rule = headless
+                            && (name.starts_with("mcp__")
+                                || matches!(name, "Agent" | "SendMessage")
+                                || deny_search);
                         rule.source == permission::PermissionRuleSource::CliArg
-                            && (rule.value.tool_name == "Read"
-                                || (headless
-                                    && (rule.value.tool_name.starts_with("mcp__")
-                                        || matches!(
-                                            rule.value.tool_name.as_str(),
-                                            "Agent" | "SendMessage"
-                                        ))))
-                            && (allow_cli || rule.behavior == permission::PermissionBehavior::Deny)
+                            && (name == "Read" || print_rule)
+                            && (allow_cli || deny)
                     })
                     .cloned(),
             );
@@ -6226,6 +6229,12 @@ pub async fn build_with_credential_stack(
             &["Bash", "Read", "Edit"]
         });
     }
+    if cfg.disable_slash_commands
+        && session_composition == super::DesktopSessionComposition::HeadlessCli
+    {
+        // The command registry will be empty, even if --tools named Skill.
+        tools_inner.omit_optional_builtin("Skill");
+    }
     if native_defaults && !coordinator_mode.is_enabled() {
         tools_inner.set_native_headless_defaults();
     }
@@ -6293,17 +6302,6 @@ pub async fn build_with_credential_stack(
             }
         }
     };
-    // Oracle `kq` — publish the read-auto-allow probe now that BOTH inputs
-    // exist: the policy, and the FINAL tool list. Earlier means an unknown tool
-    // list (which the probe answers `false` for); later means after the file
-    // tools can already run. With no policy there is nothing to evaluate, so
-    // the probe stays unpublished and `read_auto_allowed` keeps answering
-    // `false` — the fail-safe answer.
-    if let Some(policy) = boot_permission_policy.clone() {
-        lingxi_core::host::read_auto_allow::set_read_auto_allow_probe(std::sync::Arc::new(
-            permission::read_auto_allow::PolicyReadAutoAllow::new(policy, tools.all_names()),
-        ));
-    }
     // The SAME registry the orchestrator dispatches through, kept for
     // `DesktopRuntime::tools` (the orchestrator takes ownership below).
     let runtime_tools = tools.clone();

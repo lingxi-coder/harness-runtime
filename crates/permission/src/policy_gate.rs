@@ -3405,6 +3405,20 @@ impl PermissionGate for PolicyPermissionGate {
         })
     }
 
+    fn allows_unprompted_read(&self, path: &std::path::Path) -> bool {
+        let Some(path) = path.to_str() else {
+            return false;
+        };
+        let empty = Utf16JsonProjection::parse("{}").expect("empty Read input");
+        let Some(input) =
+            crate::source_input::with_generated_string_field(&empty, "file_path", path)
+        else {
+            return false;
+        };
+        let (mode, result) = self.effective_authorize("Read", &input);
+        crate::read_auto_allow::decision_permits_read(&result, mode)
+    }
+
     fn read_path_policy_snapshot(
         &self,
     ) -> std::sync::Arc<dyn core_permission::ReadPathPolicySnapshot> {

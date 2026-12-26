@@ -991,7 +991,11 @@ pub(crate) fn verbose_with_budget(
     let mut lines: Vec<String> = vec![
         "Executes a given bash command and returns its output.".into(),
         String::new(),
-        format!("{} Shell state does not persist. The shell environment is initialized from the user's profile (bash or zsh).", working_directory_guidance()),
+        format!("{} Shell state does not persist. {}", working_directory_guidance(), if headless_git.is_some() {
+            "Commands run in bash or zsh, with the aliases and functions of the user's profile."
+        } else {
+            "The shell environment is initialized from the user's profile (bash or zsh)."
+        }),
         String::new(),
         format!("IMPORTANT: Avoid using this tool to run {avoid_commands} commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user:"),
         String::new(),
@@ -1200,7 +1204,11 @@ pub(crate) fn concise_with_budget(
         "Executes a bash command and returns its output.".into(),
         // `i=hXa()` is null on posix ⇒ no leading advisory; first real line is "".
         String::new(),
-        format!("- {} Prefer absolute paths \u{2014} `cd` in a compound command can trigger a permission prompt. Shell state (env vars, functions) does not persist; the shell is initialized from the user's profile.", working_directory_guidance()),
+        format!("- {} Prefer absolute paths \u{2014} `cd` in a compound command can trigger a permission prompt. Shell state (env vars, functions) does not persist; {}", working_directory_guidance(), if headless_git.is_some() {
+            "aliases and functions from the user's profile are loaded."
+        } else {
+            "the shell is initialized from the user's profile."
+        }),
         format!("- IMPORTANT: Avoid using this tool to run {avoid_commands} commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user."),
     ];
     // UNCONDITIONAL in 2.1.238: `hcT` emits this as a bare array element and no

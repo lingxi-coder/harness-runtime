@@ -29,6 +29,10 @@ impl OrchestratorApiClient for RoutingApi {
         profile == Some("native-print")
     }
 
+    fn supports_native_mid_conversation_system(&self, _: &str, profile: Option<&str>) -> bool {
+        profile == Some("system-turns")
+    }
+
     fn prompt_target(
         &self,
         model: &str,
@@ -150,12 +154,108 @@ async fn default_print_prompt_reaches_live_tools_without_changing_the_selected_c
         assert_eq!(actual.input_schema, explicit.input_schema);
         let text = actual.description.string_at("").unwrap();
         assert_eq!(text.matches(example).count(), 1);
-        assert_eq!(text.replacen(example, "", 1), original);
+        let (head, appendix) = text.split_once(example).unwrap();
+        assert!(head.contains("// One verifier per reviewer"));
+        assert!(head.contains("return results.filter(Boolean)"));
+        assert!(!head.contains("review.findings.map("));
+        assert_eq!(
+            appendix,
+            original.split_once("No wasted wall-clock.\n").unwrap().1
+        );
     }
     for (bare, profile) in [(true, "native-print"), (false, "openai")] {
         let actual = workflow(None, bare, profile).await;
         assert!(!actual.description.string_at("").unwrap().contains(example));
     }
+}
+
+#[tokio::test]
+async fn native_prompt_reminder_wording_follows_transport_in_embedded_and_side_chat() {
+    for (model, profile, system_turns) in [
+        ("claude-opus-5-6", "system-turns", true),
+        ("claude-opus-5-6", "tagged", false),
+        ("claude-opus-4-8", "system-turns", false),
+        ("gpt-test", "system-turns", false),
+    ] {
+        for side_chat in [false, true] {
+            let mut registry = tool_api::registry::ToolRegistry::new();
+            registry.register_builtin(Arc::new(tool_workflow::WorkflowTool::new(None)));
+            let mut orch = orchestrator_with_registry(
+                Arc::new(RoutingApi::new()),
+                OrchestratorConfig {
+                    model: model.into(),
+                    print: false,
+                    ..Default::default()
+                },
+                registry,
+            );
+            orch.side_chat = side_chat;
+            orch.session.lock().await.model_profile = Some(profile.into());
+            crate::request_context::scope_if_missing(&orch, async {
+                let (_, _, all, _) = orch.build_wire_tools_with_complete().await?;
+                let workflow = all.iter().find(|t| t.name == "Workflow").unwrap();
+                let prompt = workflow.description.string_at("").unwrap();
+                assert_eq!(
+                    prompt.contains("a message from the system confirming it"),
+                    system_turns,
+                    "{model} {profile} {side_chat}"
+                );
+                assert_eq!(
+                    prompt.contains("a system-reminder confirming it"),
+                    !system_turns
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn finishing_work_prompt_uses_the_owning_session_gate() {
+    fn session(denied: bool) -> ConversationOrchestrator {
+        let context = tool_api::test_support::ctx_for_file_tools(
+            tool_api::test_support::make_dummy_fs(),
+            Arc::new(telemetry::AnalyticsBus::new()),
+            Vec::new(),
+        );
+        let mut registry = tool_api::registry::ToolRegistry::new();
+        registry.register_builtin(Arc::new(tool_file::FileReadTool::new(context.clone())));
+        registry.register_builtin(Arc::new(tool_file::FileEditTool::new(context)));
+        let mut rule = permission::PermissionRule::allow_tool_session("Read");
+        if denied {
+            rule.behavior = permission::PermissionBehavior::Deny;
+        }
+        let policy =
+            permission::PermissionPolicy::from_rules(permission::PermissionMode::Default, [rule]);
+        let gate =
+            permission::PolicyPermissionGate::new(Arc::new(policy), Arc::new(NoOpPermissionGate));
+        ConversationOrchestrator::new(
+            OrchestratorConfig {
+                model: "claude-fable-5-2".into(),
+                ..Default::default()
+            },
+            Arc::new(RoutingApi::new()),
+            Arc::new(registry),
+            noop_hook_executor(),
+            Arc::new(gate),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            std::env::temp_dir(),
+        )
+    }
+    let allowed = session(false);
+    let denied = session(true);
+    let (a, b) = tokio::join!(
+        allowed.assemble_system_prompt_preview(),
+        denied.assemble_system_prompt_preview()
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert!(a.contains("Edit works there without a prior Read"));
+    assert!(a.contains("notebooks or files with Read restrictions"));
+    assert!(b.contains("# Finishing work"));
+    assert!(!b.contains("Edit works there without a prior Read"));
 }
 
 struct OnceTaskNotifications {

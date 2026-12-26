@@ -2541,8 +2541,13 @@ impl ConversationOrchestrator {
         } else {
             false
         };
-        let mut sections =
-            crate::prompt::named_prompt_sections_for_route(ctx, style, mode, headless);
+        let mut sections = crate::prompt::named_prompt_sections_with_read_access(
+            ctx,
+            style,
+            mode,
+            headless,
+            |path| self.perms.allows_unprompted_read(path),
+        );
         let epoch = self.profile_epoch().await;
         if epoch > 0 {
             sections.push(crate::prompt::PromptSection::new(

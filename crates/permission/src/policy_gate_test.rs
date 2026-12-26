@@ -607,6 +607,39 @@ mod tests {
         )
     }
 
+    #[test]
+    fn edit_read_waiver_obeys_each_sessions_path_and_tool_restrictions() {
+        use lingxi_core::host::read_auto_allow::read_auto_allowed;
+        let gate = |settings| {
+            PolicyPermissionGate::new(
+                policy_with_roots(settings, PermissionMode::Default),
+                RecordingInner::new(PermissionDecision::Allow),
+            )
+        };
+        let open = gate(r#"{"permissions":{"allow":["Read"]}}"#);
+        let restricted = gate(
+            r#"{"permissions":{"allow":["Read"],"deny":["Read(*.secret)"],"ask":["Read(*.ask)"]}}"#,
+        );
+        let names = [
+            Utf16JsonProjection::from("Edit"),
+            Utf16JsonProjection::from("Read"),
+        ];
+        let plain = std::path::Path::new("/proj/file.txt");
+        let private = std::path::Path::new("/proj/file.secret");
+        assert!(read_auto_allowed(Some(&open), Some(&names), private));
+        assert!(read_auto_allowed(Some(&restricted), Some(&names), plain));
+        assert!(!read_auto_allowed(Some(&restricted), Some(&names), private));
+        assert!(!read_auto_allowed(
+            Some(&restricted),
+            Some(&names),
+            std::path::Path::new("/proj/file.ask")
+        ));
+        assert!(!read_auto_allowed(None, Some(&names), plain));
+        assert!(!read_auto_allowed(Some(&open), None, plain));
+        assert!(!read_auto_allowed(Some(&open), Some(&names[..1]), plain));
+        assert!(read_auto_allowed(Some(&open), Some(&names), private));
+    }
+
     #[tokio::test]
     async fn allow_rule_short_circuits_without_prompting() {
         let policy = policy_with(
