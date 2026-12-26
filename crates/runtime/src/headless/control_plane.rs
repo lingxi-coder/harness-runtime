@@ -398,12 +398,26 @@ impl StdioControlPlane {
         if let Some(rt) = decision_reason_type {
             fields.push(("decision_reason_type".to_owned(), rt.into()));
         }
+        if decision_reason_type == Some("classifier")
+            && decision_reason.and_then(|reason| reason.string_at(""))
+                == Some(permission::loop_llm::UNAVAILABLE_REASON)
+            && super::stream_json::no_auto_check_in_session(message)
+        {
+            fields.push((
+                "decision_reason_code".to_owned(),
+                "auto_mode_no_check_in_session".into(),
+            ));
+        }
         if let Some(reason) = decision_reason {
             fields.push(("decision_reason".to_owned(), reason.clone()));
         }
         fields.push(("message".to_owned(), message.clone()));
         fields.push(("uuid".to_owned(), Uuid::new_v4().to_string().into()));
         fields.push(("session_id".to_owned(), session_id.into()));
+        fields.push((
+            "written_at".to_owned(),
+            format!("{:.3}", jiff::Timestamp::now()).into(),
+        ));
         let frame = Utf16JsonProjection::object(fields)
             .expect("permission denied frame has unique generated members");
         let _ = self.outbound_tx.send(OutboundMsg::Line(
@@ -1525,6 +1539,41 @@ impl PermissionGate for StdioControlPermissionGate {
     }
 }
 
+/// Print mode can publish decisions even when no client can answer a prompt.
+/// Keep the same fail-closed transport as plain text and never request input.
+pub(super) struct PrintPermissionGate(pub Arc<StdioControlPlane>);
+
+#[async_trait]
+impl PermissionGate for PrintPermissionGate {
+    fn has_approval_surface(&self) -> bool {
+        false
+    }
+
+    async fn check(&self, name: &str, input: &Utf16JsonProjection) -> PermissionDecision {
+        permission::DenyOnAskGate.check(name, input).await
+    }
+
+    async fn on_permission_denied(
+        &self,
+        name: &str,
+        ctx: &PermissionCheckContext,
+        decision_reason_type: Option<&str>,
+        decision_reason: Option<&Utf16JsonProjection>,
+        message: &Utf16JsonProjection,
+    ) {
+        self.0
+            .emit_permission_denied(
+                name,
+                ctx.tool_use_id.as_deref(),
+                ctx.worker.as_ref().map(|worker| worker.name.as_str()),
+                decision_reason_type,
+                decision_reason,
+                message,
+            )
+            .await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1688,6 +1737,7 @@ mod tests {
                 "message",
                 "uuid",
                 "session_id",
+                "written_at",
             ]
         );
         let f: Value = serde_json::from_str(&line).unwrap();

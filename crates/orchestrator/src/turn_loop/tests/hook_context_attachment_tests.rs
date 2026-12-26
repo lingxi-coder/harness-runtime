@@ -2074,6 +2074,7 @@ async fn streaming_w1_defer_commits_after_accepted_assistant_journal_publication
         query_history: vec![prompt.clone()].into(),
         assistant_message: assistant.clone(),
         same_turn_tool_uses: Vec::new(),
+        native_auto_classifier_verdict: None,
         refusal_call_boundary: None,
     };
     let prepared_tool = orch

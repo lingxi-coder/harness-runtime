@@ -1814,17 +1814,23 @@ impl NativeAutoClassifierReviews {
 
     fn verdict(&self, id: &str) -> Option<NativeAutoClassifierVerdict> {
         use NativeAutoClassifierVerdict as Verdict;
+        let auto = self.attempt.as_ref().is_some_and(|attempt| attempt.auto);
         if self.available.is_empty() {
-            // A response-level missing or unavailable classifier falls back
-            // to the session's side classifier.
-            return None;
+            // A requested Auto review with no results is distinct from a
+            // route that never requested server review. Only the latter
+            // can fall back to the local classifier.
+            return auto.then_some(Verdict::MissingReview);
         }
         let path = format!(
             "/status/tool_uses/{}",
             id.replace('~', "~0").replace('/', "~1")
         );
-        let mut verdict = Verdict::NoVerdict {
-            reason: "the server returned none for this action".to_owned(),
+        let mut verdict = if auto {
+            Verdict::MissingCall
+        } else {
+            Verdict::NoVerdict {
+                reason: "the server returned none for this action".to_owned(),
+            }
         };
         for record in &self.available {
             let Some(call) = record.payload_at(&path) else {
@@ -1843,9 +1849,16 @@ impl NativeAutoClassifierReviews {
                 (Some("skipped"), _) if !matches!(verdict, Verdict::Allow) => {
                     verdict = Verdict::Skipped
                 }
-                (Some("unavailable"), _) if matches!(verdict, Verdict::NoVerdict { .. }) => {
+                (Some("unavailable"), _)
+                    if matches!(verdict, Verdict::MissingCall | Verdict::NoVerdict { .. }) =>
+                {
                     verdict = Verdict::NoVerdict {
-                        reason: "the server could not evaluate this action".to_owned(),
+                        reason: if auto {
+                            "the server returned none"
+                        } else {
+                            "the server could not evaluate this action"
+                        }
+                        .to_owned(),
                     };
                 }
                 _ => {}
@@ -1860,6 +1873,44 @@ type PendingNativeReview = (
     MessageId,
     crate::turn_loop::ToolUseDispatchFacts,
 );
+
+#[cfg(test)]
+#[test]
+fn auto_reviews_are_bound_to_the_requested_call_and_attempt() {
+    use crate::conversation::native_classifier_context::AutoClassifierAttempt;
+    use NativeAutoClassifierVerdict as Verdict;
+    let payload = JsonPayload::parse(
+        r#"{"v":1,"permission_mode":"auto","platform":"macos","live_cwd":"/example","git_state":{}}"#
+    ).unwrap();
+    let mut reviews = NativeAutoClassifierReviews {
+        attempt: Some(Arc::new(
+            AutoClassifierAttempt::from_wire(&payload).unwrap(),
+        )),
+        ..Default::default()
+    };
+    assert_eq!(reviews.verdict("x"), Some(Verdict::MissingReview));
+    reviews.observe(&JsonPayload::parse(
+        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"a/b~":{"type":"evaluated","outcome":"not_flagged"},"z":{"type":"skipped"},"error":{"type":"unavailable"}}}}]"#
+    ).unwrap());
+    assert_eq!(reviews.verdict("x"), Some(Verdict::MissingCall));
+    assert_eq!(reviews.verdict("a/b~"), Some(Verdict::Allow));
+    assert_eq!(reviews.verdict("z"), Some(Verdict::Skipped));
+    assert_eq!(
+        reviews.verdict("error"),
+        Some(Verdict::NoVerdict {
+            reason: "the server returned none".into()
+        })
+    );
+    reviews.observe(&JsonPayload::parse(
+        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"a/b~":{"type":"evaluated","outcome":"flagged","explanation":"Fixture verdict."}}}}]"#
+    ).unwrap());
+    assert_eq!(
+        reviews.verdict("a/b~"),
+        Some(Verdict::Flagged {
+            explanation: Some("Fixture verdict.".into())
+        })
+    );
+}
 
 #[cfg(test)]
 #[test]
@@ -1910,7 +1961,7 @@ async fn dispatch_native_reviewed_tools(
         }
     }
     let refused = turn.stop_reason.as_deref() == Some("refusal");
-    for (call, row, facts) in pending {
+    for (call, row, mut facts) in pending {
         if !turn
             .tool_uses
             .iter()
@@ -1950,6 +2001,7 @@ async fn dispatch_native_reviewed_tools(
                 },
             );
         }
+        facts.native_auto_classifier_verdict = verdict;
         if refused {
             pump.executor
                 .add_refused_tool_with_context_owned(
@@ -3237,6 +3289,7 @@ async fn pump_stream_inner(
                         // same assistantMessage; a recovered/full response row
                         // builds that list in the driver's full-row path.
                         same_turn_tool_uses: Vec::new(),
+                        native_auto_classifier_verdict: None,
                         refusal_call_boundary: None,
                     };
                     if native_classifier_reviews.is_some() {

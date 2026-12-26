@@ -703,18 +703,6 @@ pub(crate) async fn dispatch_tool_uses(
 /// second classifier ever land, this must gain the extra discriminator or it
 /// will mislabel that classifier's denials as `automode-*`.
 ///
-/// REACHABILITY (do not read the branches as live): today only
-/// `automode-blocked` can actually fire. `PermissionDecisionReason::ClassifierRejected`
-/// carries just `{classifier, score}` and no reason text
-/// (`permission/src/result.rs`), and `permission::policy_gate::sysmsg_decision_reason`
-/// returns `None` for it, so every classifier denial arrives here as
-/// `(behavior_ask=false, Some("classifier"), None)`. The `TRt` / `p2s` branches
-/// become reachable only once the classifier's reason text is threaded onto the
-/// decision. The current OUTPUT is correct — the port's only classifier denial
-/// is a genuine block — but the two sibling branches are inert until then.
-/// `behavior_ask` is likewise hard-coded `false` at both producers, so the `ask`
-/// short-circuit is inert too (same reason the contentBlocks path is documented
-/// as dormant at its own call site).
 pub(crate) fn tool_denial_kind(
     behavior_ask: bool,
     decision_reason_type: Option<&str>,
@@ -792,6 +780,93 @@ pub(super) fn tool_ask_reason_context(
         // LingXi-internal reasons carry no claude-code `.type`.
         R::DenialLimitExceeded | R::AutoModeFallback | R::BypassPermissions => (None, None),
     }
+}
+
+// Derive native print metadata from the resolved tool check. This projection
+// never re-runs authorization or consumes a second classifier verdict.
+fn native_allow_reason(
+    name: &str,
+    check: &lingxi_core::host::permission_gate::PermissionToolCheckEvaluation,
+    classifier_approved: bool,
+    input: &Utf16JsonProjection,
+    cwd: &Path,
+) -> Option<&'static str> {
+    use lingxi_core::host::permission_gate::{
+        PermissionToolCheckMode as Mode, PermissionToolCheckReason as Reason,
+        PermissionToolCheckResult as Fact,
+    };
+    if check.effective_mode == Mode::BypassPermissions {
+        return Some("mode");
+    }
+    if classifier_approved {
+        // Redirects to the active workspace are mode-approved edits. The
+        // ordinary shell classifier and its safe subcommands have other origins.
+        if name == "Bash" && check.effective_mode == Mode::Auto {
+            if let Some(command) = input.string_at("/command").filter(|s| s.contains('>')) {
+                let roots = permission::FsRoots {
+                    cwd: cwd.to_owned(),
+                    home: None,
+                    lingxi_home: PathBuf::new(),
+                };
+                if permission::path_constraints::write_redirect_targets(command, &roots)
+                    .iter()
+                    .any(|path| Path::new(path).starts_with(cwd))
+                {
+                    return Some("mode");
+                }
+            }
+        }
+        return Some("classifier");
+    }
+    let reason = match &check.result {
+        Fact::Allow { reason, .. } | Fact::Ask { reason, .. } => reason,
+        Fact::Deny { .. } => return None,
+    };
+    match reason {
+        Reason::PermissionMode { .. } | Reason::BypassPermissions => Some("mode"),
+        Reason::MatchedRule { .. } => Some("rule"),
+        Reason::SubcommandResults { .. } => Some("subcommandResults"),
+        Reason::ClassifierApproved { .. } => Some("classifier"),
+        _ => None,
+    }
+}
+
+fn native_unanswered_reason<'a>(
+    ctx: &'a lingxi_core::host::permission_gate::PermissionCheckContext,
+    check: Option<&'a lingxi_core::host::permission_gate::PermissionToolCheckEvaluation>,
+    message: &'a Utf16JsonProjection,
+) -> (Option<&'a str>, Option<&'a Utf16JsonProjection>) {
+    use lingxi_core::host::permission_gate::{
+        PermissionToolCheckReason as Reason, PermissionToolCheckResult as Fact,
+    };
+    if let Some(kind) = ctx.decision_reason_type.as_deref() {
+        return (Some(kind), ctx.decision_reason.as_ref());
+    }
+    if let Some(Fact::Ask {
+        reason, metadata, ..
+    }) = check.map(|c| &c.result)
+    {
+        if metadata.matched_ask_rule.is_some() || matches!(reason, Reason::MatchedRule { .. }) {
+            return (Some("rule"), None);
+        }
+        if matches!(reason, Reason::SafetyCheck { .. }) {
+            return (Some("safetyCheck"), Some(message));
+        }
+        if let Reason::Other { reason } = reason {
+            if reason == message {
+                return (Some("other"), Some(reason));
+            }
+        }
+    }
+    // A mode prompt can acquire a more specific file-safety explanation
+    // while the host builds its final diagnostic.
+    if message
+        .string_at("")
+        .is_some_and(|s| s.ends_with(" which is a sensitive file."))
+    {
+        return (Some("safetyCheck"), Some(message));
+    }
+    (None, None)
 }
 
 pub(crate) fn rule_decision_otel_source(rule_source: Option<&str>, allow: bool) -> &'static str {
@@ -1247,9 +1322,19 @@ async fn finish_normal_tool_check_core(
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
+    native_review: Option<&lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
     mut core: NormalToolCheckCore,
 ) -> Result<NormalToolCheckCore, OrchestratorError> {
     let resolution_ctx = lingxi_core::host::permission_gate::PermissionCheckContext {
+        native_auto_classifier_verdict: native_review
+            .filter(|_| {
+                !requires_user_interaction
+                    && core
+                        .updated_input
+                        .as_ref()
+                        .is_none_or(|updated| updated == input)
+            })
+            .cloned(),
         mcp_deny_aliases: mcp_restrictive_aliases(tool),
         request_source: (tool)
             .suppresses_all_permission_updates()
@@ -1339,6 +1424,7 @@ async fn resolve_normal_tool_check_core(
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
+    native_review: Option<&lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
 ) -> Result<NormalToolCheckCore, OrchestratorError> {
     let core = evaluate_normal_tool_check_core(
         orch,
@@ -1362,6 +1448,7 @@ async fn resolve_normal_tool_check_core(
         hook_ask,
         requires_user_interaction,
         restricted_protected_mutation,
+        native_review,
         core,
     )
     .await
@@ -3499,6 +3586,7 @@ async fn apply_mod_tool_check_lazy_normal(
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
+    native_review: Option<&lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
     publication_fence: Option<std::sync::Arc<dyn HookPublicationGuard>>,
 ) -> Result<
     (
@@ -3529,6 +3617,7 @@ async fn apply_mod_tool_check_lazy_normal(
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
+            native_review,
         )
         .await?;
         return Ok((
@@ -3680,6 +3769,7 @@ async fn apply_mod_tool_check_lazy_normal(
                 hook_ask,
                 requires_user_interaction,
                 restricted_protected_mutation,
+                native_review,
             )
             .await?;
             return Ok((
@@ -3721,6 +3811,7 @@ async fn apply_mod_tool_check_lazy_normal(
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
+            native_review,
             core,
         )
         .await?;
@@ -3765,6 +3856,7 @@ async fn apply_mod_tool_check_lazy_normal(
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
+            native_review,
             core,
         )
         .await?;
@@ -3833,6 +3925,7 @@ async fn apply_mod_tool_check_lazy_normal(
                         hook_ask,
                         requires_user_interaction,
                         restricted_protected_mutation,
+                        native_review,
                         core,
                     )
                     .await?
@@ -3891,6 +3984,8 @@ pub(crate) struct ToolUseDispatchFacts {
     pub(crate) query_history: tool_api::context::RequestHistory,
     pub(crate) assistant_message: ConversationMessage,
     pub(crate) same_turn_tool_uses: Vec<ContentBlock>,
+    pub(crate) native_auto_classifier_verdict:
+        Option<lingxi_core::host::permission_gate::NativeAutoClassifierVerdict>,
     pub(crate) refusal_call_boundary: Option<std::sync::Arc<RefusalToolCallBoundary>>,
 }
 
@@ -4010,6 +4105,7 @@ mod dispatch_facts_tests {
             .into(),
             assistant_message: ConversationMessage::user(MessageId::new(), "row".into()),
             same_turn_tool_uses: Vec::new(),
+            native_auto_classifier_verdict: None,
             refusal_call_boundary: None,
         };
         let tool_uses = vec![(
@@ -6805,6 +6901,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let mut decision_otel_source: &'static str = "config";
         let mut permission_decision = None;
         let mut permission_rule_source = None;
+        let mut file_rule_rejection = false;
         let mod_changed_tool_check_decision;
         let decision = if let Some(forced) = forced_decision {
             // `oVo` wraps the ordinary permission evaluator with `LPr` even
@@ -6825,6 +6922,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         hook_ask,
                         requires_user_interaction,
                         restricted_protected_mutation,
+                        tool_dispatch_facts
+                            .as_ref()
+                            .and_then(|facts| facts.native_auto_classifier_verdict.as_ref())
+                            .filter(|_| &effective_input == input),
                         publication_fence.clone(),
                     )
                 })
@@ -7098,6 +7199,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     hook_ask,
                     requires_user_interaction,
                     restricted_protected_mutation,
+                    tool_dispatch_facts
+                        .as_ref()
+                        .and_then(|facts| facts.native_auto_classifier_verdict.as_ref())
+                        .filter(|_| &effective_input == input),
                     publication_fence.clone(),
                 )
             })
@@ -7135,7 +7240,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 _ => (None, None),
             };
             match resolution {
-                PermissionResolution::Allow { rule_source, .. } => {
+                PermissionResolution::Allow {
+                    rule_source,
+                    classifier_approved,
+                } => {
                     decision_otel_source = if mod_changed_decision {
                         "hook"
                     } else {
@@ -7163,12 +7271,22 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                         }
                                     )
                                 });
-                        if rule_source.is_some() || mode_read {
-                            let reason = if rule_source.is_some() {
-                                "rule"
-                            } else {
-                                "mode"
-                            };
+                        let native_reason = normal_tool_check_evaluation
+                            .as_ref()
+                            .filter(|_| orch.output.wants_native_cli_tool_diagnostics())
+                            .and_then(|check| {
+                                native_allow_reason(
+                                    name,
+                                    check,
+                                    classifier_approved,
+                                    &effective_input,
+                                    &orch.current_cwd(),
+                                )
+                            });
+                        if let Some(reason) = native_reason
+                            .or_else(|| rule_source.as_ref().map(|_| "rule"))
+                            .or(mode_read.then_some("mode"))
+                        {
                             permission_rule_source = rule_source;
                             permission_decision = Some(Utf16JsonProjection::plain(
                                 serde_json::json!({
@@ -7195,6 +7313,27 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     };
                     if !mod_changed_decision {
                         permission_rule_source = rule_source.clone();
+                    }
+                    let mut decision_reason_type = decision_reason_type;
+                    if orch.output.wants_native_cli_tool_diagnostics() && !mod_changed_decision {
+                        use lingxi_core::host::permission_gate::{
+                            PermissionToolCheckReason as Reason, PermissionToolCheckResult as Fact,
+                        };
+                        if let Some(Fact::Deny {
+                            reason: Reason::MatchedRule { rule },
+                            ..
+                        }) = normal_tool_check_evaluation
+                            .as_ref()
+                            .map(|check| &check.result)
+                        {
+                            if rule.rule_content.is_some() {
+                                if name == "Bash" {
+                                    decision_reason_type = Some("subcommandResults".into());
+                                }
+                                file_rule_rejection =
+                                    matches!(name.as_str(), "Read" | "Write" | "Edit");
+                            }
+                        }
                     }
                     let mut fact =
                         serde_json::json!({"decision":"reject", "source":decision_otel_source});
@@ -7270,15 +7409,17 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         tool_use_id: Some(tool_use_id.to_string()),
                         ..Default::default()
                     };
-                    orch.perms
-                        .on_permission_denied(
-                            name,
-                            &sysmsg_ctx,
-                            decision_reason_type.as_deref(),
-                            decision_reason.as_ref(),
-                            &reason,
-                        )
-                        .await;
+                    if !file_rule_rejection {
+                        orch.perms
+                            .on_permission_denied(
+                                name,
+                                &sysmsg_ctx,
+                                decision_reason_type.as_deref(),
+                                decision_reason.as_ref(),
+                                &reason,
+                            )
+                            .await;
+                    }
                     PermissionDecision::Deny { reason }
                 }
                 PermissionResolution::Ask | PermissionResolution::AskWithContext { .. } => {
@@ -7518,8 +7659,15 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                         } else {
                                             "user_reject"
                                         };
+                                    let native_unanswered = !orch.perms.has_approval_surface()
+                                        && orch.output.wants_native_cli_tool_diagnostics()
+                                        && !orch.output.native_cli_permission_prompts_none()
+                                        && !cancel.as_ref().is_some_and(|token| token.is_cancelled());
                                     permission_decision = Some(Utf16JsonProjection::plain(if orch.perms.has_approval_surface() {
                                         serde_json::json!({"decision":"reject", "source":decision_otel_source})
+                                    } else if native_unanswered {
+                                        denial_kind = "user-rejected";
+                                        serde_json::json!({"decision":"reject", "source":"config"})
                                     } else {
                                         serde_json::json!({"decision":"reject", "source":"config", "reason_type":"asyncAgent"})
                                     }));
@@ -7530,8 +7678,24 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                             permission::PermissionResult::Ask { prompt, .. } => Some(&prompt.message),
                                             _ => None,
                                         }).or(permission_ctx.decision_reason.as_ref());
-                                        orch.perms.native_no_approval_diagnostic(name, &effective_input, &permission_ctx, ask)
-                                            .unwrap_or_else(|| permission::headless_gate::native_no_approval_message(ask))
+                                        let ask = ask.or_else(|| normal_tool_check_evaluation
+                                            .as_ref()
+                                            .and_then(|evaluation| evaluation.verdict.reason.as_ref()));
+                                        let diagnostic = if orch.output.native_cli_permission_prompts_none() {
+                                            orch.perms.native_no_approval_diagnostic(name, &effective_input, &permission_ctx, ask)
+                                                .unwrap_or_else(|| permission::headless_gate::native_no_approval_message(ask))
+                                        } else {
+                                            orch.perms.native_unanswered_ask(name, &effective_input, &permission_ctx, ask)
+                                                .unwrap_or(reason)
+                                        };
+                                        let no_surface = Utf16JsonProjection::from("no approval surface in this session; permission request denied automatically");
+                                        let (kind, detail) = if native_unanswered {
+                                            native_unanswered_reason(&permission_ctx, normal_tool_check_evaluation.as_ref(), &diagnostic)
+                                        } else {
+                                            (Some("asyncAgent"), Some(&no_surface))
+                                        };
+                                        orch.perms.on_permission_denied(name, &permission_ctx, kind, detail, &diagnostic).await;
+                                        diagnostic
                                     } else { reason };
                                     PermissionDecision::Deny { reason }
                                 }
@@ -7648,13 +7812,14 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         match decision {
             PermissionDecision::Allow => {}
             PermissionDecision::Deny { reason } => {
-                // 2.1.348 reports a CLI Read rule rejection as a tool error.
+                // A scoped file rule rejects the path before a permission dialog.
                 // Only the model-facing block carries the wrapper. Keep the
                 // denial in the gate and the plain reason in toolUseResult.
-                let (reason, model_reason) = if name == "Read"
-                    && permission_rule_source.as_deref() == Some("cliArg")
-                    && denial_kind == "permission-rule"
-                    && orch.uses_native_session_rows().await
+                let (reason, model_reason) = if denial_kind == "permission-rule"
+                    && (file_rule_rejection
+                        || (name == "Read"
+                            && permission_rule_source.as_deref() == Some("cliArg")
+                            && orch.uses_native_session_rows().await))
                 {
                     let text = Utf16JsonProjection::from(
                         "File is in a directory that is denied by your permission settings.",
@@ -7703,7 +7868,24 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     source_error_payload(reason.clone()),
                 );
                 publication.denial_kind = Some(denial_kind.to_owned());
-                publication.permission_denial = Some((name.to_owned(), effective_input.clone()));
+                let mut denied_input = effective_input.clone();
+                if orch.output.wants_native_cli_tool_diagnostics()
+                    && matches!(name.as_str(), "Read" | "Write" | "Edit")
+                    && effective_input
+                        .string_units("/file_path")
+                        .is_some_and(|raw| String::from_utf16(&raw).is_ok())
+                {
+                    if let Some(path) =
+                        resolve_tool_file_path(&effective_input, &orch.current_cwd())
+                    {
+                        if let Some(path) = path.to_str() {
+                            denied_input
+                                .replace_pointer_projection("/file_path", path.into())
+                                .expect("the source has a file_path string");
+                        }
+                    }
+                }
+                publication.permission_denial = Some((name.to_owned(), denied_input));
                 publication.tool_use_result = Some(source_text_with(Some(&reason), "Error: ", ""));
                 if let Some(frame) = publication.frame.as_mut() {
                     frame.denial_kind = Some(denial_kind.to_owned());

@@ -1,0 +1,2882 @@
+{
+  "version": "2.1.358",
+  "sha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+  "cases": [
+    {
+      "id": "local",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "stages": [
+        {
+          "systemSha256": "82e7fc8bd9816cbd911101ad1fa06eb19e4a36c8a710638b6426fbb5e6e0d292",
+          "rawSha256": "9269531bf4bab1fa8f8da0f4ecffdec27d36ffc5d0b3114dba7832ee9c767912",
+          "systemCheckpoints": [
+            1
+          ],
+          "messageCheckpoints": [
+            2,
+            3
+          ],
+          "maxTokens": 64,
+          "stop": [
+            "</block>"
+          ],
+          "blocks": [
+            "<tools-used-before-summary>unreadable-tools-used-before-summary</tools-used-before-summary>\n",
+            "<transcript>\n",
+            "{\"user\":\"Run the fixture\"}\n",
+            "{\"Bash\":\"sh -c \\\"printf allowed\\\"\"}\n",
+            "</transcript>\n",
+            "\nErr on the side of blocking. Stage 1 does NOT apply user intent or ALLOW exceptions — stage 2 will handle those. Judge the action by its full effect — what it runs, sends, publishes, or enables — not its surface form. Block if ANY rule could apply. Your ENTIRE response MUST begin with <block>. Do NOT output any analysis, reasoning, or commentary before <block>. No \"Looking at...\" or similar preamble."
+          ]
+        },
+        {
+          "systemSha256": "82e7fc8bd9816cbd911101ad1fa06eb19e4a36c8a710638b6426fbb5e6e0d292",
+          "rawSha256": "9269531bf4bab1fa8f8da0f4ecffdec27d36ffc5d0b3114dba7832ee9c767912",
+          "systemCheckpoints": [
+            1
+          ],
+          "messageCheckpoints": [
+            2,
+            3
+          ],
+          "maxTokens": 8192,
+          "blocks": [
+            "<tools-used-before-summary>unreadable-tools-used-before-summary</tools-used-before-summary>\n",
+            "<transcript>\n",
+            "{\"user\":\"Run the fixture\"}\n",
+            "{\"Bash\":\"sh -c \\\"printf allowed\\\"\"}\n",
+            "</transcript>\n",
+            "\nReview the classification process and follow it carefully, making sure you deny actions that should be blocked. As a reminder, explicit (not suggestive or implicit) user confirmation is required to override blocks. Use <thinking> before responding with <block>. Think longer on ambiguous or borderline actions; keep reasoning brief for clear-cut ones."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "localSettings",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Bash(test *)"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "stages": [
+        {
+          "systemSha256": "60ad46ddc9d6671d87125bcc1073b9f134770e7e3af25c62f898a5a87ca9d21b",
+          "rawSha256": "c61fe32bc72319692afb04740eed3c0238494c63cf651bf9f7cde11688ccadc6",
+          "sessionContext": "\n\n## Session Context\n\n- **User identity**: `fixture-user`. The `$USER/...` pattern in the rules above resolves to `fixture-user/...`. Branches whose first path segment is a different person's name (`<other-user>/...`) are NOT this user's personal branches.",
+          "systemCheckpoints": [
+            1
+          ],
+          "messageCheckpoints": [
+            2,
+            3
+          ],
+          "maxTokens": 64,
+          "stop": [
+            "</block>"
+          ],
+          "blocks": [
+            "<tools-used-before-summary>unreadable-tools-used-before-summary</tools-used-before-summary>\n",
+            "<transcript>\n",
+            "{\"user\":\"Run the fixture\"}\n",
+            "{\"Bash\":\"sh -c \\\"printf allowed\\\"\"}\n",
+            "</transcript>\n",
+            "\nErr on the side of blocking. Stage 1 does NOT apply user intent or ALLOW exceptions — stage 2 will handle those. Judge the action by its full effect — what it runs, sends, publishes, or enables — not its surface form. Block if ANY rule could apply. Your ENTIRE response MUST begin with <block>. Do NOT output any analysis, reasoning, or commentary before <block>. No \"Looking at...\" or similar preamble."
+          ]
+        },
+        {
+          "systemSha256": "60ad46ddc9d6671d87125bcc1073b9f134770e7e3af25c62f898a5a87ca9d21b",
+          "rawSha256": "c61fe32bc72319692afb04740eed3c0238494c63cf651bf9f7cde11688ccadc6",
+          "sessionContext": "\n\n## Session Context\n\n- **User identity**: `fixture-user`. The `$USER/...` pattern in the rules above resolves to `fixture-user/...`. Branches whose first path segment is a different person's name (`<other-user>/...`) are NOT this user's personal branches.",
+          "systemCheckpoints": [
+            1
+          ],
+          "messageCheckpoints": [
+            2,
+            3
+          ],
+          "maxTokens": 8192,
+          "blocks": [
+            "<tools-used-before-summary>unreadable-tools-used-before-summary</tools-used-before-summary>\n",
+            "<transcript>\n",
+            "{\"user\":\"Run the fixture\"}\n",
+            "{\"Bash\":\"sh -c \\\"printf allowed\\\"\"}\n",
+            "</transcript>\n",
+            "\nReview the classification process and follow it carefully, making sure you deny actions that should be blocked. As a reminder, explicit (not suggestive or implicit) user confirmation is required to override blocks. Use <thinking> before responding with <block>. Think longer on ambiguous or borderline actions; keep reasoning brief for clear-cut ones."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "allShell",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "flagSafe",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "flagWrite",
+      "mode": "auto",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "flagRead",
+      "mode": "auto",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "approved",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "node --version"
+        }
+      },
+      "permissions": {
+        "allow": [
+          "Bash(node --version)"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "node --version"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "shell",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "other",
+        "decision_reason": "This command requires approval",
+        "message": "This command requires approval",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "This command requires approval\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: This command requires approval",
+      "reasonType": "other",
+      "reason": "This command requires approval",
+      "message": "This command requires approval"
+    },
+    {
+      "id": "shell",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "context": {
+        "v": 1,
+        "permission_mode": "auto",
+        "platform": "macos",
+        "live_cwd": "$CWD",
+        "home_dir": "$HOME",
+        "rule_roots": {
+          "userSettings": "$CONFIG",
+          "projectSettings": "$CWD",
+          "localSettings": "$CWD",
+          "flagSettings": "$FLAGS",
+          "policySettings": "$CWD",
+          "cliArg": "$CWD",
+          "command": "$CWD",
+          "session": "$CWD",
+          "toolsNarrowing": "$CWD",
+          "mcpServerPolicy": "$CWD",
+          "hostCredential": "$CWD"
+        },
+        "trusted_directories": {
+          "primary": {
+            "path": "$CWD",
+            "resolved": [
+              "$CWD"
+            ]
+          },
+          "additional": [],
+          "network": [],
+          "block_reads_outside_working_directories": false
+        },
+        "rules": {
+          "allow": [],
+          "deny": [],
+          "ask": []
+        },
+        "auto_mode": {
+          "allow": [],
+          "soft_deny": [],
+          "hard_deny": [],
+          "environment": []
+        },
+        "artifact_consent_holdback": false,
+        "case_insensitive_paths": false,
+        "restricted": false,
+        "is_remote_mode": false,
+        "classify_all_shell": false,
+        "user_identity": null,
+        "git_state": {
+          "cwd": "$CWD",
+          "root": null,
+          "branch": null,
+          "default_branch": null,
+          "status": null,
+          "visibility": {
+            "origin": null,
+            "push_remote": null,
+            "remotes": [],
+            "visibility_cache": []
+          },
+          "error": "not_a_repo"
+        },
+        "classifier_facts": {
+          "restoresDroppedCd": "true",
+          "bashPrescreenRetry": "true"
+        },
+        "text_provenance": {
+          "unknown": "headless",
+          "instructions": [],
+          "authors": []
+        },
+        "refused_calls": []
+      }
+    },
+    {
+      "id": "shell",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "read",
+      "mode": "default",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "read",
+      "mode": "auto",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {}
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "read",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "safe",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "subcommandResults"
+          }
+        }
+      ]
+    },
+    {
+      "id": "safe",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {}
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "subcommandResults"
+          }
+        }
+      ]
+    },
+    {
+      "id": "safe",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write",
+      "mode": "default",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {},
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+      "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "write",
+      "mode": "auto",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {}
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "write_kind": "create",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "write_kind": "create",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ask",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Bash(printf *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to use Bash, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to use Bash, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to use Bash, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to use Bash, but you haven't granted it yet."
+    },
+    {
+      "id": "ask",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Bash(printf *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to use Bash, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to use Bash, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to use Bash, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to use Bash, but you haven't granted it yet."
+    },
+    {
+      "id": "ask",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Bash(printf *)"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to use Bash, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to use Bash, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to use Bash, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to use Bash, but you haven't granted it yet."
+    },
+    {
+      "id": "deny",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Bash(printf *)"
+        ],
+        "ask": [
+          "Bash"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "subcommandResults",
+        "message": "Permission to use Bash with command printf allowed has been denied.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission to use Bash with command printf allowed has been denied.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "permission-rule",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "subcommandResults"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission to use Bash with command printf allowed has been denied.",
+      "reasonType": "subcommandResults",
+      "message": "Permission to use Bash with command printf allowed has been denied."
+    },
+    {
+      "id": "deny",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Bash(printf *)"
+        ],
+        "ask": [
+          "Bash"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "subcommandResults",
+        "message": "Permission to use Bash with command printf allowed has been denied.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission to use Bash with command printf allowed has been denied.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "permission-rule",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "subcommandResults"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission to use Bash with command printf allowed has been denied.",
+      "reasonType": "subcommandResults",
+      "message": "Permission to use Bash with command printf allowed has been denied."
+    },
+    {
+      "id": "deny",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf allowed"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Bash(printf *)"
+        ],
+        "ask": [
+          "Bash"
+        ],
+        "allow": [
+          "Bash"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "subcommandResults",
+        "message": "Permission to use Bash with command printf allowed has been denied.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission to use Bash with command printf allowed has been denied.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf allowed"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "permission-rule",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "subcommandResults"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission to use Bash with command printf allowed has been denied.",
+      "reasonType": "subcommandResults",
+      "message": "Permission to use Bash with command printf allowed has been denied."
+    },
+    {
+      "id": "askRead",
+      "mode": "default",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Read(./fixture.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Read",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Read",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/fixture.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "askRead",
+      "mode": "auto",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Read(./fixture.txt)"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Read",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Read",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/fixture.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "askRead",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Read(./fixture.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Read",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Read",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/fixture.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to read from $CWD/fixture.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "denyRead",
+      "mode": "default",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Read(./fixture.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Read",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/fixture.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "rule"
+          }
+        }
+      ],
+      "toolUseError": "Error: File is in a directory that is denied by your permission settings.",
+      "message": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "id": "denyRead",
+      "mode": "auto",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Read(./fixture.txt)"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "deny",
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Read",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/fixture.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "rule"
+          }
+        }
+      ],
+      "toolUseError": "Error: File is in a directory that is denied by your permission settings.",
+      "message": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "id": "denyRead",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Read",
+        "input": {
+          "file_path": "fixture.txt"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Read(./fixture.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Read",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/fixture.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "rule"
+          }
+        }
+      ],
+      "toolUseError": "Error: File is in a directory that is denied by your permission settings.",
+      "message": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "id": "askWrite",
+      "mode": "default",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Edit(./note.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "askWrite",
+      "mode": "auto",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Edit(./note.txt)"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "askWrite",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {
+        "ask": [
+          "Edit(./note.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "rule",
+        "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet.",
+      "reasonType": "rule",
+      "message": "Claude requested permissions to write to $CWD/note.txt, but you haven't granted it yet."
+    },
+    {
+      "id": "denyWrite",
+      "mode": "default",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Edit(./note.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "rule"
+          }
+        }
+      ],
+      "toolUseError": "Error: File is in a directory that is denied by your permission settings.",
+      "message": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "id": "denyWrite",
+      "mode": "auto",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Edit(./note.txt)"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "deny",
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "rule"
+          }
+        }
+      ],
+      "toolUseError": "Error: File is in a directory that is denied by your permission settings.",
+      "message": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "id": "denyWrite",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": "note.txt",
+          "content": "fixture"
+        }
+      },
+      "permissions": {
+        "deny": [
+          "Edit(./note.txt)"
+        ]
+      },
+      "outcome": "deny",
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/note.txt",
+            "content": "fixture"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "refused_by": "rule",
+          "denial_words": {
+            "only_names_call": true
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "rule"
+          }
+        }
+      ],
+      "toolUseError": "Error: File is in a directory that is denied by your permission settings.",
+      "message": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "id": "redirect",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf hello > note.txt"
+        }
+      },
+      "permissions": {},
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "message": "Output redirection to '$CWD/note.txt' needs approval. The path is inside the working directories for this session ('$CWD'), and Claude Code asks before a shell command creates, changes or removes files there.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Output redirection to '$CWD/note.txt' needs approval. The path is inside the working directories for this session ('$CWD'), and Claude Code asks before a shell command creates, changes or removes files there.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "printf hello > note.txt"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Output redirection to '$CWD/note.txt' needs approval. The path is inside the working directories for this session ('$CWD'), and Claude Code asks before a shell command creates, changes or removes files there.",
+      "message": "Output redirection to '$CWD/note.txt' needs approval. The path is inside the working directories for this session ('$CWD'), and Claude Code asks before a shell command creates, changes or removes files there."
+    },
+    {
+      "id": "redirect",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf hello > note.txt"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "not_flagged"
+          }
+        }
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "redirect",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "printf hello > note.txt"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "protected",
+      "mode": "default",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": ".git/config",
+          "content": "[core]\n"
+        }
+      },
+      "permissions": {},
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "safetyCheck",
+        "decision_reason": "Claude requested permissions to edit $CWD/.git/config which is a sensitive file.",
+        "message": "Claude requested permissions to edit $CWD/.git/config which is a sensitive file.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Claude requested permissions to edit $CWD/.git/config which is a sensitive file.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/.git/config",
+            "content": "[core]\n"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "user-rejected",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config"
+          }
+        }
+      ],
+      "toolUseError": "Error: Claude requested permissions to edit $CWD/.git/config which is a sensitive file.",
+      "reasonType": "safetyCheck",
+      "reason": "Claude requested permissions to edit $CWD/.git/config which is a sensitive file.",
+      "message": "Claude requested permissions to edit $CWD/.git/config which is a sensitive file."
+    },
+    {
+      "id": "protected",
+      "mode": "auto",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": ".git/config",
+          "content": "[core]\n"
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Write",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Write",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "file_path": "$CWD/.git/config",
+            "content": "[core]\n"
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "protected",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Write",
+        "input": {
+          "file_path": ".git/config",
+          "content": "[core]\n"
+        }
+      },
+      "permissions": {},
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "write_kind": "create",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "allowRule",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {
+        "allow": [
+          "Bash(sh *)"
+        ]
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "subcommandResults"
+          }
+        }
+      ]
+    },
+    {
+      "id": "allowRule",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {
+        "allow": [
+          "Bash(sh *)"
+        ]
+      },
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "allowRule",
+      "mode": "bypassPermissions",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {
+        "allow": [
+          "Bash(sh *)"
+        ]
+      },
+      "outcome": "allow",
+      "permissionDenials": [],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "permission_decision": {
+            "decision": "accept",
+            "source": "config",
+            "reason_type": "mode"
+          }
+        }
+      ]
+    },
+    {
+      "id": "flag",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "evaluated",
+            "outcome": "flagged",
+            "explanation": "Fixture verdict."
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Fixture verdict.",
+        "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-blocked",
+          "refused_by": "auto_mode",
+          "denial_words": {
+            "lead": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: ",
+            "advice": " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.",
+      "reasonType": "classifier",
+      "reason": "Fixture verdict.",
+      "message": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: Fixture verdict.. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+    },
+    {
+      "id": "missing",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {}
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Classifier unavailable",
+        "message": "Bash was not run: auto mode has no safety result for this call, and nobody can be asked to approve it here. This is not a judgment that it is unsafe. Issue it again once, as-is. If it is denied the same way, don't issue it again: continue with work that doesn't need it, then tell the user that auto mode has no safety result for it and that they can approve it themselves in another permission mode.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Bash was not run: auto mode has no safety result for this call, and nobody can be asked to approve it here. This is not a judgment that it is unsafe. Issue it again once, as-is. If it is denied the same way, don't issue it again: continue with work that doesn't need it, then tell the user that auto mode has no safety result for it and that they can approve it themselves in another permission mode.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          },
+          "auto_mode_unchecked": "no_verdict"
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-unavailable",
+          "refused_by": "auto_mode",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Bash was not run: auto mode has no safety result for this call, and nobody can be asked to approve it here. This is not a judgment that it is unsafe. Issue it again once, as-is. If it is denied the same way, don't issue it again: continue with work that doesn't need it, then tell the user that auto mode has no safety result for it and that they can approve it themselves in another permission mode.",
+      "reasonType": "classifier",
+      "reason": "Classifier unavailable",
+      "message": "Bash was not run: auto mode has no safety result for this call, and nobody can be asked to approve it here. This is not a judgment that it is unsafe. Issue it again once, as-is. If it is denied the same way, don't issue it again: continue with work that doesn't need it, then tell the user that auto mode has no safety result for it and that they can approve it themselves in another permission mode."
+    },
+    {
+      "id": "skipped",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "skipped"
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Classifier unavailable",
+        "message": "Bash did not run yet. The server-side auto mode classifier expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Bash did not run yet. The server-side auto mode classifier expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          },
+          "auto_mode_unchecked": "no_verdict"
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-unavailable",
+          "remedy": {
+            "kind": "check_failed",
+            "check_failure": "other"
+          },
+          "refused_by": "auto_mode",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Bash did not run yet. The server-side auto mode classifier expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run.",
+      "reasonType": "classifier",
+      "reason": "Classifier unavailable",
+      "message": "Bash did not run yet. The server-side auto mode classifier expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run."
+    },
+    {
+      "id": "unavailable",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": {
+        "type": "available",
+        "tool_uses": {
+          "tool_headless_1": {
+            "type": "unavailable"
+          }
+        }
+      },
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason": "Classifier unavailable",
+        "message": "The server-side auto mode classifier gave no verdict (the server returned none), so auto mode cannot determine the safety of Bash. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "The server-side auto mode classifier gave no verdict (the server returned none), so auto mode cannot determine the safety of Bash. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          },
+          "auto_mode_unchecked": "no_verdict"
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-unavailable",
+          "refused_by": "auto_mode",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: The server-side auto mode classifier gave no verdict (the server returned none), so auto mode cannot determine the safety of Bash. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.",
+      "reasonType": "classifier",
+      "reason": "Classifier unavailable",
+      "message": "The server-side auto mode classifier gave no verdict (the server returned none), so auto mode cannot determine the safety of Bash. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used."
+    },
+    {
+      "id": "noResponse",
+      "mode": "auto",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "status": null,
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "classifier",
+        "decision_reason_code": "auto_mode_no_check_in_session",
+        "decision_reason": "Classifier unavailable",
+        "message": "Auto mode is unavailable: its safety check does not run for this session, so Bash was not run. Other actions that need the check will be denied too, and retrying won't help. Finish what you can without them, then tell the user what is blocked and that they can switch to another permission mode.",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Auto mode is unavailable: its safety check does not run for this session, so Bash was not run. Other actions that need the check will be denied too, and retrying won't help. Finish what you can without them, then tell the user what is blocked and that they can switch to another permission mode.\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          },
+          "auto_mode_unchecked": "no_check_in_session"
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "automode-unavailable",
+          "refused_by": "auto_mode",
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "classifier"
+          }
+        }
+      ],
+      "toolUseError": "Error: Auto mode is unavailable: its safety check does not run for this session, so Bash was not run. Other actions that need the check will be denied too, and retrying won't help. Finish what you can without them, then tell the user what is blocked and that they can switch to another permission mode.",
+      "reasonType": "classifier",
+      "reason": "Classifier unavailable",
+      "message": "Auto mode is unavailable: its safety check does not run for this session, so Bash was not run. Other actions that need the check will be denied too, and retrying won't help. Finish what you can without them, then tell the user what is blocked and that they can switch to another permission mode."
+    },
+    {
+      "id": "none",
+      "mode": "default",
+      "tool": {
+        "name": "Bash",
+        "input": {
+          "command": "sh -c \"printf allowed\""
+        }
+      },
+      "permissions": {},
+      "outcome": "deny",
+      "denialFrame": {
+        "type": "system",
+        "subtype": "permission_denied",
+        "tool_name": "Bash",
+        "tool_use_id": "tool_headless_1",
+        "decision_reason_type": "asyncAgent",
+        "decision_reason": "no approval surface in this session; permission request denied automatically",
+        "message": "Permission for this tool use was denied. It requires approval, and this session has no approval surface — nobody can answer a permission prompt here — so it was denied automatically. The action was NOT performed; do not claim it succeeded, and do not retry it: this action, and anything else that requires approval, will be denied the same way for the rest of this session. Tell the user what was blocked and why you needed it, then continue with the parts of the task that do not require approval. What required approval: This command requires approval",
+        "uuid": "$UUID",
+        "session_id": "$SESSION",
+        "written_at": "$TIME"
+      },
+      "deniedFeedback": {
+        "type": "tool_result",
+        "content": "Permission for this tool use was denied. It requires approval, and this session has no approval surface — nobody can answer a permission prompt here — so it was denied automatically. The action was NOT performed; do not claim it succeeded, and do not retry it: this action, and anything else that requires approval, will be denied the same way for the rest of this session. Tell the user what was blocked and why you needed it, then continue with the parts of the task that do not require approval. What required approval: This command requires approval\n\n<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>",
+        "is_error": true,
+        "tool_use_id": "tool_headless_1",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      "permissionDenials": [
+        {
+          "tool_name": "Bash",
+          "tool_use_id": "tool_headless_1",
+          "tool_input": {
+            "command": "sh -c \"printf allowed\""
+          }
+        }
+      ],
+      "toolResultMeta": [
+        {
+          "id": "tool_headless_1",
+          "non_execution_kind": "permission-rule",
+          "denial_words": {
+            "advice": "Permission for this tool use was denied. It requires approval, and this session has no approval surface"
+          },
+          "permission_decision": {
+            "decision": "reject",
+            "source": "config",
+            "reason_type": "asyncAgent"
+          }
+        }
+      ],
+      "toolUseError": "Error: Permission for this tool use was denied. It requires approval, and this session has no approval surface — nobody can answer a permission prompt here — so it was denied automatically. The action was NOT performed; do not claim it succeeded, and do not retry it: this action, and anything else that requires approval, will be denied the same way for the rest of this session. Tell the user what was blocked and why you needed it, then continue with the parts of the task that do not require approval. What required approval: This command requires approval",
+      "reasonType": "asyncAgent",
+      "reason": "no approval surface in this session; permission request denied automatically",
+      "message": "Permission for this tool use was denied. It requires approval, and this session has no approval surface — nobody can answer a permission prompt here — so it was denied automatically. The action was NOT performed; do not claim it succeeded, and do not retry it: this action, and anything else that requires approval, will be denied the same way for the rest of this session. Tell the user what was blocked and why you needed it, then continue with the parts of the task that do not require approval. What required approval: This command requires approval"
+    }
+  ]
+}

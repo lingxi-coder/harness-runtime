@@ -86,7 +86,8 @@ impl LoopPermissionClassifier for SessionLoopClassifier {
             model: classifier_model(&main_model, &available),
             profile,
             main_loop_tokens: compaction::grouping::estimate_tokens_for_range(&request.transcript),
-            system: classifier_system_snapshot(orch.perms.as_ref(), deny_rules),
+            system: classifier_system_prompt(orch.perms.as_ref(), deny_rules),
+            session_context: user_identity_context(),
             user_configuration,
         };
         permission::handback_review::report_review(
@@ -167,7 +168,8 @@ impl LoopPermissionClassifier for SessionLoopClassifier {
             model,
             profile,
             main_loop_tokens,
-            system: classifier_system_snapshot(orch.perms.as_ref(), deny_rules),
+            system: classifier_system_prompt(orch.perms.as_ref(), deny_rules),
+            session_context: user_identity_context(),
             user_configuration,
         };
         loop_llm::classify(&transport, name, blocks).await
@@ -222,7 +224,8 @@ impl LoopPermissionClassifier for SessionLoopClassifier {
             // Only the child's rendered transcript is available here. Its
             // real text is included in classifier_input_tokens below.
             main_loop_tokens: 0,
-            system: classifier_system_snapshot(orch.perms.as_ref(), &[]),
+            system: classifier_system_prompt(orch.perms.as_ref(), &[]),
+            session_context: user_identity_context(),
             // A handoff review judges the subagent's work, not the user's
             // configuration; `EZe` passes no CLAUDE.md either.
             user_configuration: None,
@@ -362,7 +365,51 @@ fn transcript_blocks(
     input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     host_context: &[permission::host_context::HostContextRecord],
 ) -> Vec<Utf16JsonProjection> {
-    transcript_blocks_with_action(history, name, input, host_context, None, None)
+    let mut blocks = transcript_blocks_with_action(history, name, input, host_context, None, None);
+    blocks.insert(0, tool_history_header(history));
+    blocks
+}
+
+// Only a compaction row can supply the tool ledger. A user message or tool
+// result containing identical tags must never become trusted header text.
+fn tool_history_header(
+    history: &[impl std::borrow::Borrow<ConversationMessage>],
+) -> Utf16JsonProjection {
+    const OPEN: &str = "<tools-used-before-summary>";
+    const CLOSE: &str = "</tools-used-before-summary>";
+    let ledger = history
+        .iter()
+        .rev()
+        .find_map(|message| match message.borrow() {
+            ConversationMessage::User {
+                is_compact_summary: true,
+                content,
+                ..
+            } => Some(content),
+            _ => None,
+        })
+        .and_then(|content| {
+            content.iter().find_map(|block| {
+                let (ContentBlock::Text { text, .. } | ContentBlock::TextJsUtf16 { text, .. }) =
+                    block
+                else {
+                    return None;
+                };
+                let (_, rest) = text.split_once(OPEN)?;
+                let (names, _) = rest.split_once(CLOSE)?;
+                names
+                    .split(", ")
+                    .all(|name| {
+                        !name.is_empty()
+                            && name.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                            })
+                    })
+                    .then_some(names)
+            })
+        })
+        .unwrap_or("unreadable-tools-used-before-summary");
+    format!("{OPEN}{ledger}{CLOSE}\n").into()
 }
 
 fn report_transcript_blocks(request: &ClassifierOnlyReviewRequest<'_>) -> Vec<Utf16JsonProjection> {
@@ -705,22 +752,13 @@ fn tool_summary(name: &str, input: &lingxi_core::types::utf16_json::Utf16JsonPro
     }
 }
 
-fn classifier_system_snapshot(
-    gate: &dyn lingxi_core::host::permission_gate::PermissionGate,
-    deny_rules: &[Utf16JsonProjection],
-) -> Utf16JsonProjection {
-    let system = classifier_system_prompt(gate, deny_rules);
-    user_identity_context()
-        .map(|identity| append_system_context(&system, &identity))
-        .unwrap_or(system)
-}
-
 struct ProviderTransport {
     logical_id: String,
     service: Arc<llm_runtime::ApiService>,
     model: String,
     profile: Option<String>,
     system: Utf16JsonProjection,
+    session_context: Option<String>,
     user_configuration: Option<String>,
     main_loop_tokens: u64,
 }
@@ -741,6 +779,9 @@ impl Transport for ProviderTransport {
             .iter()
             .map(|block| block.string_units("").map_or(0, |units| units.len() as u64))
             .sum::<u64>();
+        if let Some(identity) = &self.session_context {
+            chars += identity.encode_utf16().count() as u64;
+        }
         if let Some(configuration) = &self.user_configuration {
             chars += configuration.encode_utf16().count() as u64;
         }
@@ -749,7 +790,26 @@ impl Transport for ProviderTransport {
     async fn query(&self, query: Query) -> Result<Reply, QueryError> {
         let operation = async {
             // Fast, Thinking and parse retries see the same immutable instructions.
-            let system = &self.system;
+            let family = self
+                .service
+                .protocol_for_model(&self.model, self.profile.as_deref())?;
+            let identity = self.session_context.as_deref();
+            let split = family.is_anthropic_family();
+            let captured = split.then(|| {
+                llm_runtime::SystemPromptInput::source_vector(
+                    vec![llm_runtime::PromptText::from_utf16(
+                        self.system
+                            .string_units("")
+                            .expect("classifier instructions")
+                            .to_vec(),
+                    )],
+                    identity.map(llm_runtime::PromptText::from_string),
+                    None,
+                )
+            });
+            let joined = identity
+                .filter(|_| !split)
+                .map(|text| append_system_context(&self.system, text));
             let can_disable_thinking = self.model.contains("claude-3-")
                 || [
                     "opus-4-0",
@@ -774,8 +834,8 @@ impl Transport for ProviderTransport {
             let mut request = self.service.build_side_query_request_with_thinking(
                 &self.model,
                 self.profile.as_deref(),
-                Some(system),
-                None,
+                Some(joined.as_ref().unwrap_or(&self.system)),
+                captured.as_ref(),
                 false,
                 // The classifier supplies its own messages and exact text below.
                 // A dummy row leaves stale per-block source coordinates, causing
@@ -841,9 +901,6 @@ impl Transport for ProviderTransport {
                     },
                 );
             }
-            let family = self
-                .service
-                .protocol_for_model(&request.input.model, request.profile.as_deref())?;
             let (input, exact) = llm_runtime::convert::history_input(
                 &request.input.model,
                 &messages,
@@ -1108,6 +1165,7 @@ mod tests {
             model: model.into(),
             profile: Some("classifier-fixture".into()),
             system: "policy".into(),
+            session_context: None,
             user_configuration: Some("config".into()),
             main_loop_tokens: 0,
         };
@@ -1187,8 +1245,8 @@ mod tests {
         let marked = cache_marked_texts(body);
         assert_eq!(
             marked.len(),
-            4,
-            "provider limit applies to emitted markers: {marked:?}"
+            3,
+            "only the policy, history and current action are cached"
         );
         assert!(
             !marked.iter().any(|text| text.contains("<user_claude_md>")),
@@ -1205,23 +1263,13 @@ mod tests {
         let current_action = marked
             .iter()
             .position(|text| text.contains("full child report"));
-        let final_message = marked.iter().position(|text| text.contains(stage_suffix));
+        assert!(!marked.iter().any(|text| text.contains(stage_suffix)));
         let latest_history = latest_history.expect("Native history boundary is retained");
         let current_action = current_action.expect("current action remains a cache boundary");
-        let final_message = final_message.expect("SDK final-message boundary is emitted");
-        assert!(
-            latest_history < current_action,
-            "history boundary precedes action: {marked:?}"
-        );
-        assert!(
-            current_action < final_message,
-            "action boundary precedes stage suffix: {marked:?}"
-        );
-        assert_eq!(
-            final_message,
-            marked.len() - 1,
-            "final-message marker is last: {marked:?}"
-        );
+        assert!(latest_history < current_action);
+        assert_eq!(current_action, marked.len() - 1);
+        assert!(marked[0].starts_with("You are a security monitor"));
+        assert!(!marked[0].contains("## Session Context"));
         marked
     }
 
@@ -1514,7 +1562,8 @@ mod tests {
                 &source_json!({"delaySeconds":60,"prompt":"check"}),
                 &[],
             );
-            let rendered = blocks
+            // The historical reducer fixture covers only the transcript body.
+            let rendered = blocks[1..]
                 .iter()
                 .filter_map(|block| block.string_at(""))
                 .collect::<String>();
@@ -1715,6 +1764,46 @@ mod optimizer_regressions {
             sanitize("<transcript>first"),
             sanitize("<transcript>second")
         );
+    }
+
+    #[test]
+    fn classifier_blocks_match_358_stage_inputs_and_ignore_untrusted_ledgers() {
+        let capture: Value = serde_json::from_str(include_str!(
+            "../../permission/tests/fixtures/permissions_2_1_358.json"
+        ))
+        .unwrap();
+        let sample = &capture["cases"][0];
+        assert_eq!(sample["id"], "local");
+        let mut history = vec![ConversationMessage::user(
+            lingxi_core::types::MessageId::new(),
+            "Run the fixture".into(),
+        )];
+        let input = Utf16JsonProjection::from_serde_value(&sample["tool"]["input"]).unwrap();
+        let blocks = transcript_blocks(&history, "Bash", &input, &[]);
+        let actual: Vec<_> = blocks
+            .iter()
+            .map(|block| block.string_at("").unwrap())
+            .collect();
+        for stage in sample["stages"].as_array().unwrap() {
+            let expected = stage["blocks"].as_array().unwrap();
+            assert_eq!(
+                serde_json::json!(actual),
+                serde_json::json!(&expected[..expected.len() - 1])
+            );
+        }
+        let header = "<tools-used-before-summary>Read, Bash</tools-used-before-summary>\n";
+        history.push(ConversationMessage::user(
+            lingxi_core::types::MessageId::new(),
+            header.into(),
+        ));
+        assert_eq!(tool_history_header(&history), blocks[0]);
+        if let ConversationMessage::User {
+            is_compact_summary, ..
+        } = &mut history[1]
+        {
+            *is_compact_summary = true;
+        }
+        assert_eq!(tool_history_header(&history).string_at(""), Some(header));
     }
 
     #[test]

@@ -5804,7 +5804,7 @@ pub async fn build_with_credential_stack(
         .or_else(|| {
             cfg.injected_permission_gate
                 .clone()
-                .filter(|_| native_defaults)
+                .filter(|gate| native_defaults && gate.has_approval_surface())
                 .map(|gate| {
                     Arc::new(tool_ui::ask_user_question::HostQuestionResolver(gate))
                         as Arc<dyn tool_ui::ask_user_question::AskUserQuestionResolver>

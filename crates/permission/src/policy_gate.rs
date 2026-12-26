@@ -62,7 +62,7 @@ use crate::result::{
 use crate::rule::{PermissionBehavior, PermissionRule, PermissionRuleSource, PermissionRuleValue};
 use async_trait::async_trait;
 use lingxi_core::host::permission_gate as core_permission;
-use lingxi_core::host::permission_gate::PermissionRequestSource;
+use lingxi_core::host::permission_gate::{NativeAutoClassifierVerdict, PermissionRequestSource};
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 #[cfg(test)]
 use serde_json::Value;
@@ -2204,6 +2204,12 @@ impl PolicyPermissionGate {
         ctx: &PermissionCheckContext,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<PermissionOutcome, PermissionAbort> {
+        let result = apply_hosted_flag(
+            mode,
+            name,
+            result,
+            ctx.native_auto_classifier_verdict.as_ref(),
+        );
         match result {
             // A policy-rule allow may itself carry a rewritten input — surface it
             // (previously dropped at the `PermissionDecision::Allow` boundary). The
@@ -2351,6 +2357,7 @@ impl PolicyPermissionGate {
                         name,
                         input,
                         ctx.is_non_interactive_session,
+                        ctx.native_auto_classifier_verdict.as_ref(),
                         accept_edits_fast_path,
                     )
                     .await?
@@ -2467,8 +2474,10 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         is_non_interactive_session: bool,
+        native_verdict: Option<&NativeAutoClassifierVerdict>,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<PermissionResolution, PermissionAbort> {
+        let result = apply_hosted_flag(mode, name, result, native_verdict);
         match result {
             PermissionResult::Allow { ref reason, .. } => Ok(PermissionResolution::Allow {
                 rule_source: rule_settings_source(reason),
@@ -2515,6 +2524,7 @@ impl PolicyPermissionGate {
                         name,
                         input,
                         is_non_interactive_session,
+                        native_verdict,
                         accept_edits_fast_path,
                     )
                     .await?
@@ -2526,6 +2536,7 @@ impl PolicyPermissionGate {
                             name,
                             input,
                             is_non_interactive_session,
+                            native_verdict,
                             accept_edits_fast_path,
                         ))
                         .await;
@@ -2564,6 +2575,7 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         is_non_interactive_session: bool,
+        native_verdict: Option<&NativeAutoClassifierVerdict>,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<AutoModeClassifierResult, PermissionAbort> {
         if mode != PermissionMode::Auto
@@ -2592,7 +2604,11 @@ impl PolicyPermissionGate {
         // dontAsk too, and inside Auto for calls that had already resolved to
         // Allow or Deny. Behind `&dyn Fn()` it runs only where `dKo` runs it:
         // an Auto-mode `ask` that the classifier is about to judge.
-        if mode == PermissionMode::Auto && accept_edits_fast_path() {
+        let flagged = matches!(
+            native_verdict,
+            Some(NativeAutoClassifierVerdict::Flagged { .. })
+        );
+        if mode == PermissionMode::Auto && !flagged && accept_edits_fast_path() {
             self.record_auto_mode_non_deny(mode);
             tracing::debug!(
                 target: "permission",
@@ -2649,41 +2665,28 @@ impl PolicyPermissionGate {
         let host_context = crate::host_context::store().snapshot();
         let mut classified =
             crate::classifier::classify_tool_call_with_host_context(name, input, &host_context);
-        // `dKo`'s terminal step: everything that survived the fast paths is
-        // judged by the two-stage auto-mode classifier
-        // (`Yn = await <classifier>`), NOT by a local table. This port owns the
-        // whole classifier — the bundled 2.1.270 system prompt, the fast/thinking
-        // stages and the transcript renderer all live in
-        // [`crate::loop_llm`] + `orchestrator::loop_permission_classifier` — but
-        // it used to be reachable for exactly three tool names
-        // (`CronCreate` / `ScheduleWakeup` / `Monitor`), a leftover from the
-        // batch that introduced it for the `/loop` tools. Every other tool fell
-        // through to the offline `classify_tool_call` table, whose `Pass` arm is
-        // a PROMPT: 23 of 50 ordinary development shell commands raised a
-        // permission request in Auto mode, which is the whole complaint about
-        // Auto mode prompting on everything.
-        //
-        // The deterministic table is kept AHEAD of the classifier, where it now
-        // plays the role of upstream's remaining fast paths: an `Allow` verdict
-        // (read-only command, local operation, in-tree file mutation) is
-        // answered without paying a round-trip, exactly as `Sft` above is.
-        // Anything else — `Pass` or a local `Deny` — is the classifier's call,
-        // matching `dKo`, which has no local deny list at all.
-        //
-        // When no classifier is bound (a host that never filled
-        // `loop_classifier_handle`, e.g. a bare `PolicyPermissionGate` in a
-        // test) the local verdict stands, so those hosts keep today's behavior
-        // instead of silently losing the deny side.
-        let already_allowed = matches!(classified.verdict, AutoModeClassifierVerdict::Allow { .. });
-        // A HARD deny is a boundary, not an opinion: `classify_tool_call_with_host_context`
-        // documents that host context "still never lifts a HARD BLOCK boundary", and the
-        // same has to hold for the LLM stage — otherwise `hard_shell_denial`'s
-        // exfiltration/persistence list is advisory and a model answer can wave it through.
+        // A server result is bound to this exact input. It supersedes
+        // local heuristics, while hard policy boundaries always hold.
         let hard_denied = matches!(
             classified.verdict,
             AutoModeClassifierVerdict::Deny { hard: true, .. }
         );
-        if !already_allowed && !hard_denied {
+        let hosted = native_verdict.filter(|_| !hard_denied);
+        if let Some(verdict) = hosted {
+            if !is_non_interactive_session
+                && self.inner.has_approval_surface()
+                && matches!(
+                    verdict,
+                    NativeAutoClassifierVerdict::MissingCall
+                        | NativeAutoClassifierVerdict::MissingReview
+                )
+            {
+                return Ok(AutoModeClassifierResult::PromptFallback {
+                    decision_reason: crate::loop_llm::UNAVAILABLE_REASON.into(),
+                });
+            }
+            classified.verdict = native_auto_verdict(name, verdict);
+        } else if !hard_denied {
             if let Some(classifier) = self.loop_classifier.get() {
                 let deny_rules = {
                     let live = self.live_state.read().unwrap_or_else(|e| e.into_inner());
@@ -2756,7 +2759,13 @@ impl PolicyPermissionGate {
                             reason: reason.clone().into(),
                         },
                         explanation: Some(
-                            format!("Auto mode classifier blocked action: {reason}").into(),
+                            if !hard_denied
+                                && (hosted.is_some() || self.loop_classifier.get().is_some())
+                            {
+                                auto_block_message(&reason).into()
+                            } else {
+                                format!("Auto mode classifier blocked action: {reason}").into()
+                            },
                         ),
                         metadata: PermissionMetadata::default(),
                     },
@@ -3119,6 +3128,19 @@ impl PermissionGate for PolicyPermissionGate {
         ctx: &PermissionCheckContext,
         ask_message: Option<&Utf16JsonProjection>,
     ) -> Option<Utf16JsonProjection> {
+        let detail = self.native_unanswered_ask(name, input, ctx, ask_message);
+        Some(crate::headless_gate::native_no_approval_message(
+            detail.as_ref(),
+        ))
+    }
+
+    fn native_unanswered_ask(
+        &self,
+        name: &str,
+        input: &Utf16JsonProjection,
+        ctx: &PermissionCheckContext,
+        ask_message: Option<&Utf16JsonProjection>,
+    ) -> Option<Utf16JsonProjection> {
         let policy = self.live_policy_with_layers(name, &self.fold_call_context(ctx));
         // Preserve a tool/hook's specific explanation. Only the policy's
         // generic fallback can be refined from its own redirect/path facts.
@@ -3153,9 +3175,44 @@ impl PermissionGate for PolicyPermissionGate {
         } else {
             None
         };
-        Some(crate::headless_gate::native_no_approval_message(
-            specific.as_ref().or(ask_message),
-        ))
+        if matches!(name, "Read" | "Write" | "Edit")
+            && ctx.decision_reason.is_none()
+            && ask_message.is_none_or(|message| {
+                message.string_at("").is_some_and(|text| {
+                    text.starts_with("Current permission mode (")
+                        || text.starts_with("LingXi requested permissions to use ")
+                        || text.starts_with("Claude requested permissions to edit ")
+                })
+            })
+        {
+            if let Some(roots) = &policy.roots {
+                if let Some(path) = crate::filesystem::input_path_for_tool(name, input, roots) {
+                    let expanded = crate::filesystem::expand_path(&path, roots);
+                    if let Some(path) = expanded.to_str() {
+                        if name != "Read" {
+                            if let crate::auto_edit_safety::AutoEditSafety::Unsafe {
+                                message, ..
+                            } = crate::auto_edit_safety::check_path_safety_for_auto_edit(
+                                path, roots,
+                            ) {
+                                return Some(
+                                    message
+                                        .replacen("Claude requested", "LingXi requested", 1)
+                                        .into(),
+                                );
+                            }
+                        }
+                        let action = if name == "Read" {
+                            "read from"
+                        } else {
+                            "write to"
+                        };
+                        return Some(format!("LingXi requested permissions to {action} {path}, but you haven't granted it yet.").into());
+                    }
+                }
+            }
+        }
+        specific.or_else(|| ask_message.cloned())
     }
 
     async fn has_pending_request(&self) -> bool {
@@ -3525,6 +3582,7 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
+            ctx.native_auto_classifier_verdict.as_ref(),
             &|| self.accept_edits_fast_path(name, input, &folded),
         )
         .await
@@ -3900,9 +3958,15 @@ impl PermissionGate for PolicyPermissionGate {
                 let evaluation =
                     hook_allow_preflight_tool_check_evaluation(name, &result, mode, ctx);
                 let resolution = self
-                    .resolve_with_mode(PermissionMode::Default, result, name, input, true, &|| {
-                        false
-                    })
+                    .resolve_with_mode(
+                        PermissionMode::Default,
+                        result,
+                        name,
+                        input,
+                        true,
+                        None,
+                        &|| false,
+                    )
                     .await?;
                 Ok(core_permission::HookAllowModCoreEvaluation {
                     resolution,
@@ -4000,7 +4064,7 @@ impl PermissionGate for PolicyPermissionGate {
         // fire PermissionRequest / PermissionDenied before the prompt resolves.
         let (mode, result) = self.effective_authorize(name, input);
         match self
-            .resolve_with_mode(mode, result, name, input, false, &|| {
+            .resolve_with_mode(mode, result, name, input, false, None, &|| {
                 self.accept_edits_fast_path(name, input, &FoldedPermissionContext::default())
             })
             .await
@@ -4041,6 +4105,7 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
+            ctx.native_auto_classifier_verdict.as_ref(),
             &|| self.accept_edits_fast_path(name, input, &folded),
         )
         .await
@@ -4465,6 +4530,75 @@ fn deny_reason_string(reason: &PermissionDecisionReason, tool_name: &str) -> Utf
         _ => format!("Permission to use {tool_name} has been denied."),
     };
     text.into()
+}
+
+// In Auto the server may have reviewed even a command that was locally
+// allowed. Feed its flag through the usual denial counter and prompt fallback.
+// Existing denies, explicit asks, and the safe tool set keep their precedence.
+fn apply_hosted_flag(
+    mode: PermissionMode,
+    name: &str,
+    result: PermissionResult,
+    verdict: Option<&NativeAutoClassifierVerdict>,
+) -> PermissionResult {
+    if mode == PermissionMode::Auto
+        && matches!(verdict, Some(NativeAutoClassifierVerdict::Flagged { .. }))
+        && matches!(result, PermissionResult::Allow { .. })
+        && !crate::mode_policy::is_auto_mode_safe_tool(name)
+    {
+        crate::policy::ask_with_mode(mode, name, None)
+    } else {
+        result
+    }
+}
+
+/// Reused in the stream's denial_words without repeating the model's reason.
+pub const AUTO_BLOCK_LEAD: &str =
+    "Permission for this action was denied by the LingXi auto mode classifier. Reason: ";
+pub const AUTO_BLOCK_ADVICE: &str = " If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: If another way does not do what was denied, take it. But do not get the denied action itself done with a different tool, in smaller steps or with a script. You can still ask the user to approve it, and still stop work that they asked you to stop. When you ask, say plainly that auto mode blocked the action and why, and show exactly what it would do and where. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed.";
+
+fn auto_block_message(reason: &str) -> String {
+    format!("{AUTO_BLOCK_LEAD}{reason}.{AUTO_BLOCK_ADVICE}")
+}
+
+fn native_auto_verdict(
+    name: &str,
+    verdict: &NativeAutoClassifierVerdict,
+) -> AutoModeClassifierVerdict {
+    const SERVER: &str = "The server-side auto mode classifier";
+    const READ_ONLY: &str = "Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.";
+    let score = crate::classifier::RULE_MATCH_SCORE;
+    match verdict {
+        NativeAutoClassifierVerdict::Allow => AutoModeClassifierVerdict::Allow {
+            score,
+            reason: "Server-side classifier approved".to_owned(),
+        },
+        NativeAutoClassifierVerdict::Flagged { explanation } => AutoModeClassifierVerdict::Deny {
+            score,
+            reason: explanation.as_deref().unwrap_or("Flagged by safeguard").to_owned(),
+            hard: false,
+        },
+        NativeAutoClassifierVerdict::MissingCall => AutoModeClassifierVerdict::NoVerdict {
+            reason: crate::loop_llm::UNAVAILABLE_REASON.to_owned(),
+            message: format!("{name} was not run: auto mode has no safety result for this call, and nobody can be asked to approve it here. This is not a judgment that it is unsafe. Issue it again once, as-is. If it is denied the same way, don't issue it again: continue with work that doesn't need it, then tell the user that auto mode has no safety result for it and that they can approve it themselves in another permission mode."),
+        },
+        NativeAutoClassifierVerdict::MissingReview => AutoModeClassifierVerdict::NoVerdict {
+            reason: crate::loop_llm::UNAVAILABLE_REASON.to_owned(),
+            message: format!("Auto mode is unavailable: its safety check does not run for this session, so {name} was not run. Other actions that need the check will be denied too, and retrying won't help. Finish what you can without them, then tell the user what is blocked and that they can switch to another permission mode."),
+        },
+        NativeAutoClassifierVerdict::NoVerdict { reason } => AutoModeClassifierVerdict::NoVerdict {
+            reason: "Classifier unavailable".to_owned(),
+            message: format!(
+                "{SERVER} gave no verdict ({reason}), so auto mode cannot determine the safety of {name}. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. {READ_ONLY}"
+            ),
+        },
+        NativeAutoClassifierVerdict::Skipped => AutoModeClassifierVerdict::NoVerdict {
+            reason: "Classifier unavailable".to_owned(),
+            message: format!(
+                "{name} did not run yet. {SERVER} expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run."
+            ),
+        },
+    }
 }
 
 /// Shared guidance appended to certain permission denials (`messages.ts:226`),
