@@ -1240,6 +1240,11 @@ impl ConversationOrchestrator {
         let mut entries = listing_snapshot.entries.clone();
         if self.tools.native_headless_defaults() {
             native_catalog::project_skills(&mut entries);
+        } else {
+            let (model, profile) = self.current_prompt_route().await;
+            if self.native_desktop_prompt(&model, profile.as_deref()) {
+                native_catalog::project_desktop_skills(&mut entries);
+            }
         }
 
         // Build a candidate without acknowledging it. Initial ingress can still
@@ -2540,7 +2545,8 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
         // `agent.offer` filters only this model-facing projection. The
         // catalog itself remains untouched for explicit Agent dispatch.
         let mut candidates = agent::agent_listing_candidates(&defs);
-        if self.uses_headless_agent_catalog().await {
+        let headless = self.uses_headless_agent_catalog().await;
+        if headless {
             let mut denied = self.perms.agent_deny_content_types().await;
             let context = self.perms.native_mcp_deny_context().await;
             if permission::native_deny_context_matches_tool_name(&context, "Agent") {
@@ -2552,6 +2558,9 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
                 Some(self.tools.as_ref()),
             ));
             candidates.retain(|entry| !denied.contains(&entry.listing.agent_type));
+        }
+        let (model, profile) = self.current_prompt_route().await;
+        if headless || self.native_desktop_prompt(&model, profile.as_deref()) {
             agent::order_headless_candidates(&mut candidates);
         }
         let mod_host = if let Some(registry) = &self.lifecycle_runtime.hook_registry {

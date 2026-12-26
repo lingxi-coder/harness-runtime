@@ -63,7 +63,11 @@ pub(crate) fn context_attachment_projection(
 
 /// The typed sidecar, never the spelling of a user's message, authorizes
 /// removing a reminder envelope. Keep the exact text after Mod screening.
-fn announcement_body(row: &ConversationMessage, attachment: &Source) -> Option<Vec<u16>> {
+fn announcement_body(
+    row: &ConversationMessage,
+    attachment: &Source,
+    desktop: bool,
+) -> Option<Vec<u16>> {
     let ConversationMessage::User {
         is_meta: true,
         content,
@@ -85,6 +89,7 @@ fn announcement_body(row: &ConversationMessage, attachment: &Source) -> Option<V
         | "agent_listing_delta"
         | "mcp_instructions_delta"
         | "skill_listing" => {}
+        "auto_mode" | "total_tokens_reminder" | "side_catalog" if desktop => {}
         "hook_success" if attachment.string_at("/hookEvent") == Some("SessionStart") => {}
         _ => return None,
     }
@@ -112,7 +117,7 @@ fn headless_announcement_requires_a_typed_meta_row_and_preserves_code_units() {
     let unknown = Source::parse(r#"{"type":"other"}"#).unwrap();
     let text = "<system-reminder>\nexample\n</system-reminder>";
     let user = ConversationMessage::user(MessageId::new(), text.into());
-    assert!(announcement_body(&user, &date).is_none());
+    assert!(announcement_body(&user, &date, true).is_none());
     let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
     units.push(0xd800);
     units.extend("\n</system-reminder>".encode_utf16());
@@ -121,8 +126,8 @@ fn headless_announcement_requires_a_typed_meta_row_and_preserves_code_units() {
         String::from_utf16_lossy(&units),
         units,
     );
-    assert!(announcement_body(&meta, &unknown).is_none());
-    assert_eq!(announcement_body(&meta, &date), Some(vec![0xd800]));
+    assert!(announcement_body(&meta, &unknown, true).is_none());
+    assert_eq!(announcement_body(&meta, &date, false), Some(vec![0xd800]));
 }
 
 /// Native stores the two attribution strings separately from the rendered
@@ -204,6 +209,17 @@ fn headless_git_uses_typed_values_for_resume_customization_and_clearing() {
     );
     assert!(git_attribution_row(&settings, model, Some(&payload)).is_none());
     assert!(git_attribution_row(&settings, "claude-haiku-4-5", Some(&payload)).is_some());
+    for (id, byline) in [
+        ("claude-3-5-haiku", "Haiku 3.5"),
+        ("claude-3-5-sonnet", "Sonnet 3.5"),
+        ("claude-3-7-sonnet", "Sonnet 3.7"),
+    ] {
+        let (_, git) = git_attribution_row(&settings, id, None).unwrap();
+        assert_eq!(
+            git.string_at("/commit").unwrap(),
+            format!("Co-Authored-By: Claude {byline} <noreply@anthropic.com>")
+        );
+    }
     settings.include_co_authored_by = Some(false);
     assert!(git_attribution_row(&settings, model, None).is_none());
     let (clear, empty) = git_attribution_row(&settings, model, Some(&payload)).unwrap();
@@ -260,8 +276,14 @@ impl ConversationOrchestrator {
         profile: Option<&str>,
         tools: &[lingxi_core::host::SourceToolWireDefinition],
     ) {
+        let desktop = self.native_desktop_prompt(model, profile);
+        // A child inherits the parent's attribution with its frozen history.
+        // Its foreground-only shell does not publish a new Git policy.
+        if desktop && self.side_chat {
+            return;
+        }
         let admitted = !self.config.bare
-            && self.use_headless_tools_for(model, profile)
+            && (desktop || self.use_headless_tools_for(model, profile))
             && tools.iter().any(|tool| tool.name == "Bash")
             && self.config.headless_git.instructions_enabled();
         let mut prior = None;
@@ -335,20 +357,35 @@ impl ConversationOrchestrator {
 
     /// Group the initial announcements on the outgoing copy. The stored
     /// source rows and their UUIDs remain available for resume and retries.
-    pub(crate) fn project_headless_announcements(
+    pub(crate) fn project_request_announcements(
         &self,
         messages: &mut Vec<ConversationMessage>,
         staged: &[(ConversationMessage, Source)],
         model: &str,
         profile: Option<&str>,
+        policy: &lingxi_core::host::prompt_policy::ResolvedPromptPolicy,
     ) {
-        if self.config.bare || !self.config.print {
+        let desktop = self.native_desktop_prompt(model, profile) && policy.reminders.is_native();
+        if self.config.bare || !(self.config.print || desktop) {
             return;
         }
-        let grouped = self.api.uses_headless_announcement_row(model, profile);
-        if !grouped && !self.use_headless_tools_for(model, profile) {
+        let grouped = if desktop {
+            // Text announcements do not require per-turn effort controls.
+            !llm_runtime::model::thinking_binding_controls::native_disable_experimental_betas(
+                std::env::var_os("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS").as_deref(),
+            ) && self
+                .api
+                .supports_native_mid_conversation_system(model, profile)
+                && lingxi_llm_client::providers::anthropic::supports_system_text(
+                    &policy.target.request_model,
+                )
+        } else {
+            self.api.uses_headless_announcement_row(model, profile)
+        };
+        if !grouped && !desktop && !self.use_headless_tools_for(model, profile) {
             return;
         }
+        let tagged = desktop && policy.target.canonical_model == "claude-sonnet-5";
         let end = messages
             .iter()
             .position(|m| matches!(m, ConversationMessage::Assistant { .. }))
@@ -385,7 +422,8 @@ impl ConversationOrchestrator {
                     .find(|(msg, _)| msg.id() == id)
                     .map(|(_, payload)| payload)
             });
-            let Some(body) = source.and_then(|payload| announcement_body(row, payload)) else {
+            let Some(body) = source.and_then(|payload| announcement_body(row, payload, desktop))
+            else {
                 continue;
             };
             if !grouped {
@@ -411,11 +449,13 @@ impl ConversationOrchestrator {
             // Native groups the initial catalog with the environment. Its
             // order is independent of discovery and attachment commit order.
             let order = match source.and_then(|s| s.string_at("/type")) {
-                Some("deferred_tools_delta") => 1,
+                Some("deferred_tools_delta" | "side_catalog") => 1,
                 Some("agent_listing_delta") => 2,
                 Some("mcp_instructions_delta") => 3,
                 Some("skill_listing") => 4,
-                Some("date") => 5,
+                Some("auto_mode") => 5,
+                Some("total_tokens_reminder") => 6,
+                Some("date") => 7,
                 _ => 0,
             };
             first.get_or_insert(id);
@@ -429,15 +469,32 @@ impl ConversationOrchestrator {
             if !text.is_empty() {
                 text.extend("\n\n".encode_utf16());
             }
+            if tagged {
+                text.extend("<system-reminder>\n".encode_utf16());
+            }
             text.extend(body);
+            if tagged {
+                text.extend("\n</system-reminder>".encode_utf16());
+            }
         }
         messages.retain(|row| !ids.contains(&row.id()));
-        let index = messages
-            .iter()
-            .position(|row| row.id() == user)
-            .expect("retained user");
+        // Announcements must immediately precede the first assistant turn.
+        // A restored Desktop prefix can include older, untyped meta rows
+        // after the original user. Leave their contents and order intact.
+        let index = if desktop {
+            messages
+                .iter()
+                .position(|row| matches!(row, ConversationMessage::Assistant { .. }))
+                .unwrap_or(messages.len())
+        } else {
+            messages
+                .iter()
+                .position(|row| row.id() == user)
+                .expect("retained user")
+                + 1
+        };
         messages.insert(
-            index + 1,
+            index,
             ConversationMessage::api_system(
                 id,
                 lingxi_core::types::ApiSystemMessage {

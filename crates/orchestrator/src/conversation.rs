@@ -1734,6 +1734,7 @@ pub(crate) struct MainThreadAgentState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct WireToolSchemaCacheKey {
+    native_descriptions: bool,
     prompt_policy_fingerprint: String,
     tool_names: Vec<String>,
     dynamic_schema_revisions: Vec<(String, String)>,

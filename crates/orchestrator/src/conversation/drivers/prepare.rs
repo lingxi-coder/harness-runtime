@@ -281,9 +281,9 @@ impl ConversationOrchestrator {
                             }
                             deferred_context_announcement_rows.push((row.message, row.payload));
                         }
-                        self.project_headless_announcements(
+                        self.project_request_announcements(
                             &mut snapshot, &deferred_context_announcement_rows,
-                            &call.model, call.model_profile.as_deref(),
+                            &call.model, call.model_profile.as_deref(), &prompt_policy,
                         );
                         self.project_headless_git(
                             &mut snapshot, &mut deferred_context_announcement_rows,
@@ -1192,9 +1192,9 @@ impl ConversationOrchestrator {
             deferred_context_announcement_rows.push((row.message, row.payload));
         }
         self.project_dynamic_memory_context(&mut snapshot).await;
-        self.project_headless_announcements(
+        self.project_request_announcements(
             &mut snapshot, &deferred_context_announcement_rows,
-            &prepared_call.model, prepared_call.model_profile.as_deref(),
+            &prepared_call.model, prepared_call.model_profile.as_deref(), &prompt_policy,
         );
         self.project_headless_git(
             &mut snapshot, &mut deferred_context_announcement_rows,

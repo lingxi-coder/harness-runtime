@@ -25,6 +25,10 @@ impl RoutingApi {
 
 #[async_trait]
 impl OrchestratorApiClient for RoutingApi {
+    fn is_first_party_route(&self, _: &str, profile: Option<&str>) -> bool {
+        matches!(profile, Some("system-turns" | "desktop-inline"))
+    }
+
     fn uses_headless_system_prompt(&self, _model: &str, profile: Option<&str>) -> bool {
         profile == Some("native-print")
     }
@@ -103,6 +107,132 @@ fn task_registry() -> tool_api::registry::ToolRegistry {
     registry.register_builtin(Arc::new(tool_task::TaskCreateTool::new(context.clone())));
     registry.register_builtin(Arc::new(tool_task::TaskUpdateTool::new(context)));
     registry
+}
+
+#[tokio::test]
+async fn desktop_announcements_respect_route_model_and_typed_source_boundaries() {
+    let orch = orchestrator(
+        Arc::new(RoutingApi::new()),
+        OrchestratorConfig {
+            mod_render_surface: Some(crate::config::ModRenderSurface::Desktop),
+            ..Default::default()
+        },
+    );
+    let text = "<system-reminder>\n# Environment\n</system-reminder>";
+    let meta = ConversationMessage::user_meta(MessageId::new(), text.into());
+    let user = ConversationMessage::user(MessageId::new(), text.into());
+    let payload = Source::parse(r#"{"type":"environment"}"#).unwrap();
+    let source = [(meta.clone(), payload)];
+    for (model, profile, grouped, tagged) in [
+        ("claude-sonnet-4-6", "system-turns", false, true),
+        ("claude-sonnet-5", "system-turns", true, true),
+        ("claude-opus-4-8", "system-turns", true, false),
+        ("claude-sonnet-5-6", "system-turns", true, false),
+        ("claude-sonnet-5-6", "desktop-inline", false, true),
+        ("claude-sonnet-5-6", "claude-channel", false, true),
+    ] {
+        for mode in [ConversationMode::Code, ConversationMode::Chat] {
+            let policy = orch
+                .prompt_policy_for_mode_route(model, Some(profile), mode)
+                .await
+                .unwrap();
+            let mut rows = vec![meta.clone(), user.clone()];
+            orch.project_request_announcements(&mut rows, &source, model, Some(profile), &policy);
+            assert_eq!(rows.len(), 2);
+            let (prompt, user_index) = if grouped {
+                let ConversationMessage::System {
+                    api_system: Some(row),
+                    ..
+                } = &rows[1]
+                else {
+                    panic!("missing system row for {model}");
+                };
+                (
+                    crate::streaming_loop::visible_text_projection(&row.content[0])
+                        .unwrap()
+                        .string_at("")
+                        .unwrap()
+                        .to_owned(),
+                    0,
+                )
+            } else {
+                (rows[0].text_content().to_string(), 1)
+            };
+            assert_eq!(rows[user_index].id(), user.id());
+            assert_eq!(rows[user_index].text_content(), text);
+            assert_eq!(prompt.starts_with("<system-reminder>"), tagged);
+            assert_eq!(
+                prompt.contains("--form-string"),
+                profile != "claude-channel"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn desktop_side_catalog_keeps_the_parent_user_and_system_turn_in_order() {
+    let orch = orchestrator(
+        Arc::new(RoutingApi::new()),
+        OrchestratorConfig {
+            mod_render_surface: Some(crate::config::ModRenderSurface::Desktop),
+            ..Default::default()
+        },
+    );
+    let user = ConversationMessage::user(MessageId::new(), "parent".into());
+    let catalog = ConversationMessage::user_meta(
+        MessageId::new(),
+        "<system-reminder>\nlist\n</system-reminder>".into(),
+    );
+    let assistant = ConversationMessage::Assistant {
+        per_turn_effort: None,
+        id: MessageId::new(),
+        content: vec![lingxi_core::types::ContentBlock::Text {
+            text: "done".into(),
+            citations: None,
+        }],
+        stop_reason: Some("end_turn".into()),
+        resumable: None,
+    };
+    orch.transcript
+        .model_reminder_attachments
+        .lock()
+        .unwrap()
+        .insert(
+            catalog.id(),
+            Source::parse(r#"{"type":"side_catalog"}"#).unwrap(),
+        );
+    for (model, grouped) in [("claude-opus-5-6", true), ("claude-sonnet-4-6", false)] {
+        let profile = Some("system-turns");
+        let policy = orch
+            .prompt_policy_for_mode_route(model, profile, ConversationMode::Code)
+            .await
+            .unwrap();
+        let mut rows = vec![user.clone(), catalog.clone(), assistant.clone()];
+        orch.project_typed_attachment_order(&mut rows, &[], &[], grouped)
+            .await;
+        orch.project_request_announcements(&mut rows, &[], model, profile, &policy);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], assistant);
+        if grouped {
+            assert_eq!(rows[0], user);
+            let ConversationMessage::System {
+                api_system: Some(row),
+                ..
+            } = &rows[1]
+            else {
+                panic!("expected grouped catalog before assistant")
+            };
+            assert_eq!(
+                crate::streaming_loop::visible_text_projection(&row.content[0])
+                    .unwrap()
+                    .string_at(""),
+                Some("list")
+            );
+        } else {
+            assert_eq!(rows[0], catalog);
+            assert_eq!(rows[1], user);
+        }
+    }
 }
 
 #[tokio::test]

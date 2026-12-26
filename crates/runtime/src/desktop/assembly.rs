@@ -2023,7 +2023,9 @@ pub async fn build_with_credential_stack(
     };
     let mut orch_cfg = OrchestratorConfig::default();
     orch_cfg.bare = cfg.customization_gates.bare;
-    if cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli) {
+    if cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli)
+        || cfg.mod_render_surface == Some(orchestrator::config::ModRenderSurface::Desktop)
+    {
         let settings = &effective_settings.settings;
         orch_cfg.headless_git.attribution = settings.attribution.clone();
         orch_cfg.headless_git.include_co_authored_by = settings.include_co_authored_by;

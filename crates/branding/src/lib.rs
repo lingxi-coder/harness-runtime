@@ -400,6 +400,11 @@ pub fn native_git_attribution_preamble(clear: bool) -> &'static str {
 pub fn native_git_attribution_defaults(model_name: Option<&str>) -> (String, &'static str) {
     let name = match model_name {
         None => "Claude".to_owned(),
+        // The 3.x identity lines put the version first, the Git bylines
+        // consistently put the family first.
+        Some("Claude 3.5 Haiku") => "Claude Haiku 3.5".to_owned(),
+        Some("Claude 3.5 Sonnet") => "Claude Sonnet 3.5".to_owned(),
+        Some("Claude 3.7 Sonnet") => "Claude Sonnet 3.7".to_owned(),
         Some(name) if name.starts_with("Claude") => name.to_owned(),
         Some(name) => format!("Claude {name}"),
     };

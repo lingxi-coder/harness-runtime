@@ -780,6 +780,7 @@ fn env_is_js_truthy(name: &str) -> bool {
 fn auto_mode_payload(
     permission_mode: Option<&str>,
     simple_prompt_model: bool,
+    desktop: bool,
     tools: &[String],
     previous: Option<&Source>,
     facts: &NativePolicyHostFacts,
@@ -794,7 +795,9 @@ fn auto_mode_payload(
     let steer_only = bypass || simple_prompt_model;
     let bash_first = bash_first_value(tools, facts);
     let bash_first_enabled = truthy(&bash_first);
-    if steer_only && !bash_first_enabled {
+    // The compact 2.1.358 Auto reminder retains the process ownership rule
+    // even when this model does not opt in to Bash-first guidance.
+    if steer_only && !bash_first_enabled && (!desktop || bypass) {
         return None;
     }
     if previous.is_some_and(|previous| !(truthy_field(previous, "/steerOnly") && !steer_only)) {
@@ -991,7 +994,7 @@ fn render_proactivity_active(level: &str, tools: &ProactivityState) -> String {
     }
 }
 
-fn render_auto_mode(payload: &Source) -> String {
+fn render_auto_mode(payload: &Source, desktop: bool) -> String {
     let bash_first = truthy_field(payload, "/bashFirst");
     let consent_flow = truthy_field(payload, "/autoModeConsentFlow");
     let steer_only = truthy_field(payload, "/steerOnly");
@@ -1016,9 +1019,14 @@ fn render_auto_mode(payload: &Source) -> String {
     if bypass {
         return format!("While bypass permissions mode is active:\n\n{shell_guidance}");
     }
-    if steer_only {
+    if steer_only && !desktop {
         return format!("While auto mode is active:\n\n{shell_guidance}");
     }
+    let heading = if steer_only {
+        "While auto mode is active:"
+    } else {
+        &heading
+    };
     let mut body = format!("{heading}\n\nStop only the programs that you started, by their task or process id, unless the user asks you to stop another.{consent}");
     if bash_first {
         body.push_str("\n\n");
@@ -1217,6 +1225,30 @@ impl ConversationOrchestrator {
         })
     }
 
+    fn native_policy_facts_for_model(&self, model: Option<&str>) -> NativePolicyHostFacts {
+        let mut facts = self
+            .native_policy_host_facts_provider
+            .as_ref()
+            .map(|provider| provider())
+            .unwrap_or_default();
+        let overrides = std::env::var(MODEL_CAPABILITIES_ENV).ok();
+        let disabled = native_bash_first_model_capability_gate_disabled();
+        facts.bash_first_assignment = facts.bash_first_assignment.or_else(|| {
+            native_bash_first_assignment_for_model(model, overrides.as_deref(), disabled)
+        });
+        facts.model_is_simple = facts
+            .model_is_simple
+            .or_else(|| native_bash_first_model_is_simple(model, overrides.as_deref(), disabled));
+        facts
+    }
+
+    pub(super) fn desktop_bash_first(&self, model: &str, tools: &[String]) -> bool {
+        truthy(&bash_first_value(
+            tools,
+            &self.native_policy_facts_for_model(Some(model)),
+        ))
+    }
+
     /// Return Native's live primary-model Auto Mode announcement and any
     /// required withdrawal of an earlier proactivity announcement.
     pub(crate) async fn native_policy_prompt_ingress_attachments(
@@ -1239,6 +1271,9 @@ impl ConversationOrchestrator {
             .as_ref()
             .map(|policy| crate::prompt::prompt_policy_is_lean(policy))
             .unwrap_or(true);
+        let (model, profile) = self.current_prompt_route().await;
+        let desktop = policy.as_ref().is_some_and(|p| p.reminders.is_native())
+            && self.native_desktop_prompt(&model, profile.as_deref());
         let tools: Vec<String> = self
             .filtered_available_tools()
             .await
@@ -1251,27 +1286,7 @@ impl ConversationOrchestrator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut facts = self
-            .native_policy_host_facts_provider
-            .as_ref()
-            .map(|provider| provider())
-            .unwrap_or_default();
-        let model_capabilities = std::env::var(MODEL_CAPABILITIES_ENV).ok();
-        let model_capability_gate_disabled = native_bash_first_model_capability_gate_disabled();
-        facts.bash_first_assignment = facts.bash_first_assignment.or_else(|| {
-            native_bash_first_assignment_for_model(
-                main_loop_model.as_deref(),
-                model_capabilities.as_deref(),
-                model_capability_gate_disabled,
-            )
-        });
-        facts.model_is_simple = facts.model_is_simple.or_else(|| {
-            native_bash_first_model_is_simple(
-                main_loop_model.as_deref(),
-                model_capabilities.as_deref(),
-                model_capability_gate_disabled,
-            )
-        });
+        let mut facts = self.native_policy_facts_for_model(main_loop_model.as_deref());
         facts.attachments_enabled = Some(proactivity.attachments_enabled);
         facts.proactivity_selector_gate = Some(proactivity.selector_gate);
         facts.proactivity_level = Some(proactivity.level);
@@ -1295,12 +1310,13 @@ impl ConversationOrchestrator {
         let auto_mode = auto_mode_payload(
             permission_mode.as_deref(),
             simple_system_prompt,
+            desktop,
             &tools,
             previous_auto_mode,
             &facts,
         );
         if let Some(payload) = auto_mode {
-            let body = render_auto_mode(&payload);
+            let body = render_auto_mode(&payload, desktop);
             if let Some(row) = model_attachment(payload, body) {
                 rows.push(row);
             }
@@ -1422,11 +1438,22 @@ mod tests {
     fn auto_mode_requires_native_mode_tools_and_main_model_gates() {
         let tools = vec!["Bash".to_owned(), "Edit".to_owned()];
         let facts = NativePolicyHostFacts::default();
-        assert!(auto_mode_payload(Some("default"), false, &tools, None, &facts).is_none());
-        assert!(auto_mode_payload(Some("auto"), true, &["Edit".into()], None, &facts).is_none());
-        assert!(auto_mode_payload(Some("auto"), true, &tools, None, &facts).is_none());
+        assert!(auto_mode_payload(Some("default"), false, false, &tools, None, &facts).is_none());
+        assert!(
+            auto_mode_payload(Some("auto"), true, false, &["Edit".into()], None, &facts).is_none()
+        );
+        assert!(auto_mode_payload(Some("auto"), true, false, &tools, None, &facts).is_none());
+        let desktop = auto_mode_payload(Some("auto"), true, true, &tools, None, &facts).unwrap();
+        assert_eq!(render_auto_mode(&desktop, true), "While auto mode is active:\n\nStop only the programs that you started, by their task or process id, unless the user asks you to stop another.");
+        assert!(
+            auto_mode_payload(Some("auto"), true, true, &tools, Some(&desktop), &facts).is_none()
+        );
+        assert!(
+            auto_mode_payload(Some("bypassPermissions"), true, true, &tools, None, &facts)
+                .is_none()
+        );
 
-        let payload = auto_mode_payload(Some("auto"), false, &tools, None, &facts)
+        let payload = auto_mode_payload(Some("auto"), false, false, &tools, None, &facts)
             .expect("full model gets the primary Auto Mode announcement");
         assert_eq!(payload.string_at("/type"), Some("auto_mode"));
         assert_eq!(
@@ -1461,9 +1488,12 @@ mod tests {
         let previous = json(
             r#"{"type":"auto_mode","steerOnly":true,"bashFirst":true,"bashFirstSteer":"relaxed"}"#,
         );
-        assert!(auto_mode_payload(Some("auto"), true, &tools, Some(&previous), &facts).is_none());
-        let changed = auto_mode_payload(Some("auto"), false, &tools, Some(&previous), &facts)
-            .expect("leaving steer-only mode refreshes the full main-model guidance");
+        assert!(
+            auto_mode_payload(Some("auto"), true, false, &tools, Some(&previous), &facts).is_none()
+        );
+        let changed =
+            auto_mode_payload(Some("auto"), false, false, &tools, Some(&previous), &facts)
+                .expect("leaving steer-only mode refreshes the full main-model guidance");
         assert_eq!(changed.string_at("/bashFirstSteer"), Some("relaxed"));
         assert_eq!(
             changed.at_pointer("/steerOnly").unwrap().as_bool(),
@@ -1656,12 +1686,13 @@ mod tests {
         let payload = auto_mode_payload(
             Some("auto"),
             false,
+            false,
             &tools,
             None,
             &NativePolicyHostFacts::default(),
         )
         .unwrap();
-        let body = render_auto_mode(&payload);
+        let body = render_auto_mode(&payload, false);
         assert!(body.starts_with("## Auto Mode Active\n"));
         assert!(body.contains("AskUserQuestion or otherwise"));
         assert!(!body.contains("with ask or otherwise"));

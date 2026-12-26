@@ -61,7 +61,27 @@ pub(super) fn project_builtin(definition: &mut SourceToolWireDefinition, lean: b
     }
 }
 
-/// Update only shared instructions on a live print request. The tool already
+/// Desktop supplies its own interactive question schema. The extra decision
+/// paragraph is present only in the native lean description.
+pub(super) fn project_question_prompt(definition: &mut SourceToolWireDefinition, lean: bool) {
+    let Some(text) = TOOLS
+        .get("AskUserQuestion")
+        .and_then(|item| item.description.as_deref())
+    else {
+        return;
+    };
+    if !lean {
+        if let Some((head, tail)) = text.split_once("\n\nReserve this for decisions") {
+            if let Some((_, end)) = tail.split_once("\n\n") {
+                definition.description = format!("{head}\n\n{end}").into();
+                return;
+            }
+        }
+    }
+    definition.description = text.into();
+}
+
+/// Update only shared instructions on a live request. The tool already
 /// rendered the current permissions, shell budget, skill references and schema.
 pub(super) fn project_live_prompt(
     definition: &mut SourceToolWireDefinition,
@@ -150,6 +170,21 @@ pub(super) fn project_live_prompt(
     if updated != text {
         definition.description = updated.into();
     }
+}
+
+/// The compact Bash-first prompt omits the conflicting dedicated-tool rule.
+/// Leave the working-directory guidance, budgets and Git safety rules intact.
+pub(super) fn project_bash_first(definition: &mut SourceToolWireDefinition) {
+    let Some(text) = editable_description(&definition.description) else {
+        return;
+    };
+    let Some(line) = text.split_inclusive('\n').find(|line| {
+        line.starts_with("- IMPORTANT: Avoid using this tool to run ")
+            && line.ends_with("this will provide a much better experience for the user.\n")
+    }) else {
+        return;
+    };
+    definition.description = text.replacen(line, "", 1).into();
 }
 
 // Preserve the actual working-directory rule, timeout, sandbox and git
@@ -293,6 +328,50 @@ pub(super) fn project_agents(defs: &mut Vec<agent::AgentDefinition>) {
     }
 }
 
+/// Keep the Desktop Settings UI and the reviewer's real flags. The reference
+/// client's saved-effort, stack and findings-limit switches are not available.
+pub(super) fn project_desktop_skills(
+    entries: &mut [crate::prompt::skill_listing::SkillListingEntry],
+) {
+    for entry in entries {
+        if entry.is_name_only
+            || entry.is_synced_skill
+            || entry.plugin_name.is_some()
+            || (!entry.is_bundled_prompt
+                && entry.source.as_ref().and_then(|s| s.string_at("")) != Some("built-in"))
+        {
+            continue;
+        }
+        match entry.name.string_at("") {
+            // Protect the same built-in descriptions as the native catalog
+            // when a small context budget also has to fit Desktop-only skills.
+            Some("init" | "security-review") => entry.is_bundled_prompt = true,
+            Some("update-config") => {
+                let Some(description) = editable_description(&entry.description) else {
+                    continue;
+                };
+                entry.description = description
+                    .replacen(
+                        "\"move permission to\"), env vars (",
+                        "\"move permission to\"), auto mode (\"where do I manage approvals\"), env vars (",
+                        1,
+                    )
+                    .replacen(
+                        "any changes to settings.json/settings.local.json files.",
+                        "any change to settings.json/settings.local.json.",
+                        1,
+                    )
+                    .replacen("\"move permission to user settings\", ", "", 1)
+                    .into();
+            }
+            Some("code-review") => {
+                entry.description = "Review the current diff, or a PR number/branch/path target, for correctness bugs and reuse/simplification/efficiency cleanups at the effort level given first, before any target (low|medium|high|xhigh|max: from few high-confidence findings to many, some uncertain). Pass --comment to post findings as inline PR comments, or --fix to apply them to the working tree after the review. - Use the max level only when the user, or instructions such as LINGXI.md or a skill, explicitly ask for it, never on your own judgment: it is the costliest level and starts many reviewer subagents.".into();
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn project_skills(entries: &mut Vec<crate::prompt::skill_listing::SkillListingEntry>) {
     static DESCRIPTIONS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("skills.json")).expect("valid built-in skills")
@@ -346,6 +425,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desktop_question_descriptions_match_358_without_changing_the_schema() {
+        use sha2::{Digest, Sha256};
+        // SHA-256 of the interactive 2.1.358 Messages description, captured
+        // with Sonnet 4.6 (standard) and Opus 5.6 (lean).
+        for (lean, expected) in [
+            (
+                false,
+                "516e0428672df4dde6f99735558af9808179a69115e323fe38d38f90ba92fc69",
+            ),
+            (
+                true,
+                "ae8cde52bf6cbe016e94880c07b04c3ac32fffbe89e508611eab637a45dc2ecf",
+            ),
+        ] {
+            let mut def = live_definition("AskUserQuestion", "old".into());
+            let schema = def.input_schema.clone();
+            project_question_prompt(&mut def, lean);
+            let text = def.description.string_at("").unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())), expected);
+            assert_eq!(def.input_schema, schema);
+        }
+    }
+
     #[tokio::test]
     async fn live_monitor_prompt_keeps_the_actual_watch_options_and_schema() {
         use tool_api::Tool;
@@ -374,6 +477,18 @@ mod tests {
             original.split_once("\n    sleep 30\n  done").unwrap().1
         );
         assert_eq!(&def.input_schema, monitor.input_schema());
+    }
+
+    #[test]
+    fn desktop_bash_first_only_removes_the_conflicting_lean_guidance() {
+        let original = "Host timeout\n- IMPORTANT: Avoid using this tool to run test commands, as this will provide a much better experience for the user.\n- Keep Git policy.";
+        let mut def = live_definition("Bash", original.into());
+        project_bash_first(&mut def);
+        project_bash_first(&mut def);
+        assert_eq!(
+            def.description.string_at(""),
+            Some("Host timeout\n- Keep Git policy.")
+        );
     }
 
     #[test]
@@ -497,6 +612,18 @@ mod tests {
             is_name_only: false,
             priority: 0.0,
         };
+        let mut desktop = vec![
+            entry("code-review", "mcp"),
+            entry("code-review", "projectSettings"),
+            entry("code-review", "built-in"),
+        ];
+        project_desktop_skills(&mut desktop);
+        assert!(desktop[..2]
+            .iter()
+            .all(|item| item.description.string_at("") == Some("custom")));
+        let review = desktop[2].description.string_at("").unwrap();
+        assert!(review.contains("PR number/branch/path target"));
+        assert!(!review.contains("--max-findings"));
         let mut entries = vec![
             entry("init", "mcp"),
             entry("statusline", "projectSettings"),

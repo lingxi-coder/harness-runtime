@@ -10,6 +10,10 @@ pub struct SideChatParentSnapshot {
     pub config: OrchestratorConfig,
     /// Longest legal committed model-context prefix.
     pub history: Vec<ConversationMessage>,
+    /// Only typed presentation rows from the committed prefix. Their original
+    /// IDs let a child recognize the last announced model after a round trip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    announcements: Vec<(MessageId, String)>,
     /// Provider profile paired with the acknowledged model.
     pub model_profile: Option<String>,
     /// Parent's admitted auto-compaction policy; independent after capture.
@@ -54,6 +58,21 @@ pub(super) struct ChildSkills {
     #[serde(default)]
     pub(super) compact_names: std::collections::HashSet<Vec<u16>>,
     compact: Vec<(MessageId, Vec<String>)>,
+}
+
+fn is_announcement(source: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
+    matches!(
+        source.string_at("/type"),
+        Some(
+            "environment"
+                | "model"
+                | "date"
+                | "remote_session_change"
+                | "auto_mode"
+                | "total_tokens_reminder"
+                | "side_catalog"
+        )
+    )
 }
 
 /// Keep the longest prefix containing complete tool-use/result groups. An
@@ -147,7 +166,46 @@ impl ConversationOrchestrator {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let history = legal_prefix(&session.model_context_history());
+        let announcements =
+            if self.native_desktop_prompt(&session.model, session.model_profile.as_deref()) {
+                let sources = self
+                    .transcript
+                    .model_reminder_attachments
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                history
+                    .iter()
+                    .filter(|row| row.is_meta())
+                    .filter_map(|row| {
+                        let source = sources.get(&row.id())?;
+                        // Keep the original rows in their attachment positions.
+                        // Carry no parent advertisement, invocation or tool
+                        // metadata into the child's live discovery state.
+                        if matches!(
+                            source.string_at("/type"),
+                            Some(
+                                "deferred_tools_delta"
+                                    | "agent_listing_delta"
+                                    | "mcp_instructions_delta"
+                                    | "skill_listing"
+                            )
+                        ) {
+                            return Some((row.id(), r#"{"type":"side_catalog"}"#.to_owned()));
+                        }
+                        if !is_announcement(source) {
+                            return None;
+                        }
+                        Some((
+                            row.id(),
+                            source.to_json_string().expect("typed reminder source"),
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         let mut snapshot = SideChatParentSnapshot {
+            announcements,
             auto_compact: self
                 .model_runtime
                 .native_model_settings
@@ -248,6 +306,30 @@ impl ConversationOrchestrator {
         if !session.history.is_empty() {
             return Err("side context is already seeded".into());
         }
+        // Never recover an announcement by recognizing prose in a user message.
+        // In particular, do not transfer parent skill, hook or tool authority.
+        let visible: HashSet<_> = snapshot
+            .history
+            .iter()
+            .filter(|row| row.is_meta())
+            .map(ConversationMessage::id)
+            .collect();
+        let mut announcements = std::collections::HashMap::new();
+        for (id, raw) in &snapshot.announcements {
+            let payload = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(raw)
+                .map_err(|err| err.to_string())?;
+            if !visible.contains(id)
+                || !is_announcement(&payload)
+                || announcements.insert(*id, payload).is_some()
+            {
+                return Err("invalid side context announcement".into());
+            }
+        }
+        self.transcript
+            .model_reminder_attachments
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(announcements);
         session.history = snapshot.history.clone();
         if !snapshot.restored {
             session.history.push(ConversationMessage::user_meta(MessageId::new(),
@@ -317,6 +399,60 @@ mod tests {
     struct NativeSourceRouteApi;
 
     #[tokio::test]
+    async fn desktop_side_chat_preserves_typed_model_rows_and_rejects_untrusted_origins() {
+        let mut parent = new_orchestrator(false);
+        parent.config.mod_render_surface = Some(crate::config::ModRenderSurface::Desktop);
+        let meta = MessageId::new();
+        let user = MessageId::new();
+        let skill = MessageId::new();
+        let text = "<system-reminder>\nmodel\n</system-reminder>";
+        parent.session.lock().await.history.extend([
+            ConversationMessage::user_meta(meta, text.into()),
+            ConversationMessage::user_meta(skill, "skill".into()),
+            ConversationMessage::user(user, text.into()),
+        ]);
+        let model =
+            Utf16JsonProjection::parse(r#"{"type":"model","model":"claude-sonnet-4-6"}"#).unwrap();
+        let listing = Utf16JsonProjection::parse(r#"{"type":"skill_listing"}"#).unwrap();
+        parent
+            .transcript
+            .model_reminder_attachments
+            .lock()
+            .unwrap()
+            .extend([
+                (meta, model.clone()),
+                (skill, listing.clone()),
+                (user, model.clone()),
+            ]);
+        let saved = parent.side_chat_parent_snapshot().await;
+        let mut recovered: SideChatParentSnapshot =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(recovered.announcements.len(), 2);
+        assert_eq!(
+            recovered.announcements[1],
+            (skill, r#"{"type":"side_catalog"}"#.to_owned())
+        );
+        let child = new_orchestrator(true);
+        child.seed_side_chat(&recovered).await.unwrap();
+        assert_eq!(
+            child
+                .transcript
+                .model_reminder_attachments
+                .lock()
+                .unwrap()
+                .get(&meta),
+            Some(&model)
+        );
+        for invalid in [(user, model.clone()), (meta, listing)] {
+            recovered.announcements = vec![(invalid.0, invalid.1.to_json_string().unwrap())];
+            assert!(new_orchestrator(true)
+                .seed_side_chat(&recovered)
+                .await
+                .is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn side_chat_preserves_auto_compact_policy_across_capture_and_recovery() {
         let parent = new_orchestrator(false);
         let policy = lingxi_core::host::auto_compact::AutoCompactSettings {
@@ -359,6 +495,10 @@ mod tests {
 
     #[async_trait]
     impl OrchestratorApiClient for NativeSourceRouteApi {
+        fn is_first_party_route(&self, _: &str, _: Option<&str>) -> bool {
+            true
+        }
+
         async fn messages_create(
             &self,
             _request: OrchestratorApiRequest,

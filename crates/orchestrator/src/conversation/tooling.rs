@@ -849,6 +849,11 @@ impl ConversationOrchestrator {
         let plan_mode_hybrid_search = self.native_plan_mode_hybrid_search();
         let headless = self.use_headless_tools_for(&model, model_profile.as_deref())
             && prompt_policy.tools.is_native();
+        // The Electron bridge owns its interactive schemas and tool set. Share
+        // the native descriptions without opting into the CLI parser or flags.
+        let desktop = self.native_desktop_prompt(&model, model_profile.as_deref())
+            && prompt_policy.tools.is_native();
+        let native_descriptions = headless || (desktop && !self.side_chat);
         let resumed_bash_domains = if self.prompt_snapshot_resume()
             && self.prompt_snapshot_eligible()
             && prompt_policy.tools.is_native()
@@ -879,12 +884,13 @@ impl ConversationOrchestrator {
             workflow_authoring_available,
             bash_precommit_skills,
             bash_precommit_session_generation,
-            headless_agent_can_continue: headless
+            headless_agent_can_continue: native_descriptions
                 .then(|| tools.iter().any(|tool| tool.name() == "SendMessage")),
-            headless_git_instructions: (headless && !self.config.bare)
+            headless_git_instructions: (native_descriptions && !self.config.bare)
                 .then(|| self.config.headless_git.instructions_enabled()),
         };
         let cache_key = WireToolSchemaCacheKey {
+            native_descriptions,
             prompt_policy_fingerprint: prompt_policy.fingerprint(),
             exact_schema_identities: tools
                 .iter()
@@ -971,8 +977,7 @@ impl ConversationOrchestrator {
         // (even the same model name) or a user-supplied template.
         if prompt_policy.tools.is_native() {
             let lean = tool_api::prompt_uses_lean(&prompt_options);
-            let live_prompts = headless
-                && self.config.print
+            let live_prompts = ((headless && self.config.print) || desktop)
                 && !self.config.bare
                 && !tool_api::prompt_uses_rewrite(&prompt_options);
             let default_selection = self.tools.uses_default_builtin_selection();
@@ -990,15 +995,21 @@ impl ConversationOrchestrator {
             for (tool, definition) in tools.iter().zip(&mut wire) {
                 if headless {
                     tool.project_headless_wire(self.config.bare, &prompt_options, definition);
-                } else if !matches!(tool.name(), "Agent" | "Skill" | "Workflow" | "ToolSearch") {
+                } else if !desktop
+                    && !matches!(tool.name(), "Agent" | "Skill" | "Workflow" | "ToolSearch")
+                {
                     continue;
                 }
                 if self.tools.is_registered_builtin(tool) {
                     if headless && self.tools.native_headless_defaults() {
                         native_catalog::project_builtin(definition, lean);
                     }
+                    if desktop && tool.name() == "AskUserQuestion" {
+                        native_catalog::project_question_prompt(definition, lean);
+                    }
                     if live_prompts
-                        && (default_selection || matches!(tool.name(), "Bash" | "Agent"))
+                        && !self.side_chat
+                        && (desktop || default_selection || matches!(tool.name(), "Bash" | "Agent"))
                     {
                         native_catalog::project_live_prompt(
                             definition,
@@ -1006,6 +1017,16 @@ impl ConversationOrchestrator {
                             monitor_available,
                             shell_search && default_selection,
                         );
+                        if desktop
+                            && lean
+                            && tool.name() == "Bash"
+                            && self.desktop_bash_first(
+                                &prompt_policy.target.canonical_model,
+                                &cache_key.tool_names,
+                            )
+                        {
+                            native_catalog::project_bash_first(definition);
+                        }
                     }
                     native_catalog::project_reminder_format(definition, system_turns);
                 }
@@ -1558,6 +1579,14 @@ impl ConversationOrchestrator {
         if tools.iter().any(|t| t.name() == TOOL_SEARCH) {
             tools.retain(|t| t.name() != WAIT_FOR_MCP_SERVERS);
         }
+    }
+
+    pub(super) fn native_desktop_prompt(&self, model: &str, profile: Option<&str>) -> bool {
+        self.config.mod_render_surface == Some(crate::config::ModRenderSurface::Desktop)
+            && !self.config.bare
+            && !self.config.print
+            && !self.config.interactive_session
+            && self.api.is_first_party_route(model, profile)
     }
 
     pub fn use_headless_tools_for(&self, model: &str, profile: Option<&str>) -> bool {
