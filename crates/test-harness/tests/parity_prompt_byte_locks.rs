@@ -310,6 +310,14 @@ impl tool_api::Tool for PromptAgentTool {
 /// ten models and four styles, removing only that byte after <MEMORY_DIR>
 /// reproduced the previous length and SHA-256. The new locks retain it.
 ///
+/// 2.1.358 adds a pasted-content instruction (+796 bytes) and privacy section
+/// (+426 including its separator), updates the model catalog (same length)
+/// and shortens the host fast-mode line by 10 bytes. Fable 5.1 also has a
+/// shorter identity paragraph (-129). Reversing just those changes recovered
+/// all 15 previous lengths and digests from the production renders, including
+/// the four explicit styles and the live request preview. The independent
+/// native captures are documented in docs/parity/conversation-prompts-2.1.358.md.
+///
 /// Claude emits one extra first block carrying a private
 /// `x-anthropic-billing-header` attestation. LingXi deliberately does not
 /// spoof that private billing identity. This fixture uses no provider route
@@ -323,53 +331,53 @@ fn production_prompt_bodies_match_their_byte_locks() {
     let cases = [
         (
             "claude-fable-5-1",
-            11_674,
-            "b78d18b82185def1adba588678d211c78c4e4581afa2a8d4b77d7cdfb97f1cc4",
+            12_757,
+            "2f521b994bc867e4e0908e44ef29db1a06ff289d53f05adac7cf2afee9cd9b37",
         ),
         (
             "claude-haiku-4-5-20251001",
-            26_992,
-            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
+            28_204,
+            "e3a357cf4947396d1d21d7bdffb056fda48bf551ba6cea7ff064137af69e78b1",
         ),
         (
             "claude-mythos-5-1",
-            10_987,
-            "e444b70355d7ee1885a94cdc87620d4615d8c7f2685e1bed8a7ac9fd2f071e34",
+            12_199,
+            "6e37bb6eefe7475969e279c099ce973fb671001d3bcb702b6aa116fe2ca42426",
         ),
         (
             "claude-opus-4-5",
-            26_992,
-            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
+            28_204,
+            "e3a357cf4947396d1d21d7bdffb056fda48bf551ba6cea7ff064137af69e78b1",
         ),
         (
             "claude-opus-4-6",
-            26_992,
-            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
+            28_204,
+            "e3a357cf4947396d1d21d7bdffb056fda48bf551ba6cea7ff064137af69e78b1",
         ),
         (
             "claude-opus-4-7",
-            26_992,
-            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
+            28_204,
+            "e3a357cf4947396d1d21d7bdffb056fda48bf551ba6cea7ff064137af69e78b1",
         ),
         (
             "claude-opus-4-8",
-            5_426,
-            "4a6fd382f36b8a91376440630f4f040d0478abc8767b6b205d2ff6b9b80ba116",
+            6_638,
+            "6c51ed94bf16d18404e675f8e46db8603eed5af230ad5806e1b5c8128a54a028",
         ),
         (
             "claude-opus-5",
-            8_876,
-            "a9f6f2309804e7f29b7f3fabb76faeb09346978345b541ccde09d2b56138d429",
+            10_088,
+            "e58102b3b12ef24c5c9b0f6cbdca496226ab1b5454166abeabe3b17197e5a7e0",
         ),
         (
             "claude-sonnet-4-6",
-            26_992,
-            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
+            28_204,
+            "e3a357cf4947396d1d21d7bdffb056fda48bf551ba6cea7ff064137af69e78b1",
         ),
         (
             "claude-sonnet-5",
-            26_992,
-            "be8699926e2ed164e59476a90f14643fff01b3f3302a6833cc6c441d001a9ee4",
+            28_204,
+            "e3a357cf4947396d1d21d7bdffb056fda48bf551ba6cea7ff064137af69e78b1",
         ),
     ];
 
@@ -416,9 +424,8 @@ fn production_prompt_bodies_match_their_byte_locks() {
 }
 
 /// Exercise the live builder and verify typed context on the real request.
-/// The body lock was rebased with the 2.1.319 synchronization documented above;
-/// environment, model identity and project instructions are checked separately
-/// in the captured request rather than assumed to be system-body suffixes.
+/// The 2.1.358 body lock is documented above. The captured request separately
+/// verifies the environment, model identity and project instructions.
 #[tokio::test]
 async fn live_orchestrator_prompt_uses_production_context() {
     use std::sync::Arc;
@@ -547,9 +554,9 @@ async fn live_orchestrator_prompt_uses_production_context() {
 
     let normalized = normalize_live_prompt(&prompt, &cwd);
     let digest = format!("{:x}", Sha256::digest(normalized.as_bytes()));
-    assert_eq!(normalized.len(), 14_274, "live prompt length drifted");
+    assert_eq!(normalized.len(), 15_486, "live prompt length drifted");
     assert_eq!(
-        digest, "c65f40d524d232641e107e8398d6a447450c14d7955507adad85acf5690278b1",
+        digest, "b8ce2359c70bdf41313ef44ccf96371851e922df0a16b18dd6d091bd6db6d62b",
         "live normalized production prompt drifted"
     );
 }
@@ -567,23 +574,23 @@ fn production_output_style_bodies_match_their_byte_locks() {
         // cc2.1.270 built-ins this port had never shipped.
         (
             "Proactive",
-            10_284,
-            "339829e8f043b5e62ada8f3919ad24736dac38195d39deb1a004bc62a27c91a7",
+            11_496,
+            "875d242c34243f23c2b0f3bd82e0f0a9fb19cd28c36766c2f042b4542fa22376",
         ),
         (
             "Concise",
-            10_301,
-            "a094fad76d61f3e71e20f768066e72a7c499365b113b487b6878532877143cb9",
+            11_513,
+            "0ec83679cdea3d2d1cfe364115d1d573b22fba6ef27a3d82499925f707fab72d",
         ),
         (
             "Explanatory",
-            10_141,
-            "e9323275361ba0f2d31075a94acf4b1d13257650e54a9fed849400bc5644168d",
+            11_353,
+            "6bf3ae0ae433531c93c99c9144d1a3980768d85d6ce3d9fffb33a525adc0ef20",
         ),
         (
             "Learning",
-            14_017,
-            "e98ccc48a9aa10c8ce1ccc69d2564c65e3488848d2b787343194a8d0a66bd174",
+            15_229,
+            "f2e58377b3e4a24095116de15a10aa78c2bbae0fe4ef54c39d0d0d98316f4b8d",
         ),
     ];
 
