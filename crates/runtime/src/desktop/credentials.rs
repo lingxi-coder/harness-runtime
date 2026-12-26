@@ -565,6 +565,12 @@ pub(super) async fn resolve_llm_stack_with_credentials(
         )
         .map_err(BuildError::ApiBase)?,
     );
+    if let Some(selection) = credentials.session_account_selection() {
+        account_pool
+            .as_ref()
+            .expect("account pool")
+            .bind_session_account(selection);
+    }
     let account_directory = account_pool.as_ref().expect("account pool").directory();
     for w in &assembled.warnings {
         tracing::warn!(warning = %w, "provider-config assembly");
