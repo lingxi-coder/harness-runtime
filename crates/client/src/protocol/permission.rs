@@ -73,7 +73,7 @@ fn is_false(value: &bool) -> bool {
 pub enum AutoModePromptDto {
     /// Workflow-agent Bash: approve this call and switch to Auto mode.
     WorkflowBash,
-    /// ExitPlanMode: approve the plan and continue in Auto mode.
+    /// Legacy value retained for decoding existing clients and sessions.
     ExitPlanMode,
 }
 

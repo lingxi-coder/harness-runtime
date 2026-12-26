@@ -200,35 +200,11 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct LiveGate(std::sync::atomic::AtomicBool);
-    #[async_trait]
-    impl lingxi_core::host::PermissionGate for LiveGate {
-        async fn check(
-            &self,
-            _: &str,
-            _: &Utf16JsonProjection,
-        ) -> lingxi_core::host::PermissionDecision {
-            lingxi_core::host::PermissionDecision::Allow
-        }
-        fn permission_mode(&self) -> Option<String> {
-            Some(
-                if self.0.load(std::sync::atomic::Ordering::SeqCst) {
-                    "plan"
-                } else {
-                    "default"
-                }
-                .into(),
-            )
-        }
-    }
-
     struct Fixture {
         host: Arc<DesktopGoalProposalHost>,
         owner: Arc<ConversationOrchestrator>,
         queue: Arc<Queue>,
         requests: tokio::sync::mpsc::UnboundedReceiver<Request>,
-        gate: Arc<LiveGate>,
         root: tempfile::TempDir,
     }
 
@@ -250,7 +226,6 @@ mod tests {
         );
         std::fs::create_dir_all(&config.lingxi_home).unwrap();
         let queue = Arc::new(Queue::default());
-        let gate = Arc::new(LiveGate::default());
         let owner = ConversationOrchestrator::into_shared(
             ConversationOrchestrator::new(
                 orchestrator::OrchestratorConfig {
@@ -260,7 +235,7 @@ mod tests {
                 Arc::new(MockApiClient::new(vec![])),
                 Arc::new(tool_api::ToolRegistry::new()),
                 noop_hook_executor(),
-                gate.clone(),
+                Arc::new(orchestrator::test_support::NoOpPermissionGate),
                 Arc::new(MockOutputStream::new()),
                 Arc::new(StaticMemoryProvider::empty()),
                 root.path().to_owned(),
@@ -280,7 +255,6 @@ mod tests {
             owner,
             queue,
             requests,
-            gate,
             root,
         }
     }
@@ -373,7 +347,8 @@ mod tests {
             f.host.submit("goal".into(), true).await.unwrap();
             let (questions, answer) = f.requests.recv().await.unwrap();
             if plan {
-                f.gate.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                f.owner.set_plan_mode(true).await.unwrap();
+                assert!(f.host.state().await.plan_mode);
             } else {
                 std::fs::write(
                     f.host.config.lingxi_home.join("settings.json"),

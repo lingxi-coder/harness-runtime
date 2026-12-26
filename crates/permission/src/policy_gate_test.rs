@@ -171,6 +171,7 @@ mod tests {
             input: &Utf16JsonProjection,
             ctx: &PermissionCheckContext,
         ) -> PermissionOutcome {
+            assert!(ctx.suppress_always_allow_rule);
             self.seen
                 .lock()
                 .unwrap()
@@ -2867,11 +2868,6 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
                 None,
                 "WorkflowBash Auto row must be hidden after {denials} denials"
             );
-            assert_eq!(
-                gate.auto_prompt_for_exit_plan(&PermissionCheckContext::default()),
-                None,
-                "ExitPlanMode Auto row must be hidden after {denials} denials"
-            );
         }
     }
 
@@ -3845,7 +3841,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
     }
 
     #[tokio::test]
-    async fn exit_plan_approval_defers_auto_until_the_saved_plan_is_committed() {
+    async fn stale_auto_plan_response_approves_only_the_plan() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let inner = Arc::new(PlanApprovalInner {
             seen: seen.clone(),
@@ -3860,19 +3856,16 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
             )),
             inner,
         );
-        gate.set_permission_mode("plan").await.unwrap();
         let outcome = gate
             .check_exit_plan_mode("1. Ship it", &PermissionCheckContext::default())
             .await;
-        assert!(matches!(outcome, PermissionOutcome::AllowAuto { .. }));
-        assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
-        gate.exit_plan_mode_after_approval(true).await.unwrap();
-        assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
+        assert!(matches!(outcome, PermissionOutcome::Allow { .. }));
+        assert_eq!(gate.permission_mode().as_deref(), Some("default"));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, "ExitPlanMode");
         assert_eq!(seen[0].1.string_at("/plan"), Some("1. Ship it"));
-        assert_eq!(seen[0].2, Some(AutoModePrompt::ExitPlanMode));
+        assert_eq!(seen[0].2, None);
     }
 
     #[tokio::test]
@@ -4809,7 +4802,7 @@ agent's Bash use is clamped to a fixed set of command forms (per-spawn bashComma
         gate.update_auto_mode_during_plan(false);
         assert!(!gate.permission_policy_snapshot().unwrap().active_auto_mode);
         assert_eq!(gate.permission_mode().as_deref(), Some("plan"));
-        gate.commit_plan_exit(false);
+        gate.commit_plan_exit();
         assert_eq!(gate.permission_mode().as_deref(), Some("auto"));
     }
 

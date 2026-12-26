@@ -2882,15 +2882,7 @@ async fn replay_deferred_tool_after_resume(
             tracestate: None,
         }
     });
-    let live_permission_mode = {
-        let plan_mode = orch.session.lock().await.plan_mode;
-        if plan_mode {
-            "plan".to_string()
-        } else {
-            orch.permission_mode()
-                .unwrap_or_else(|| "default".to_string())
-        }
-    };
+    let live_permission_mode = orch.permission_mode_or_default();
     if deferred
         .permission_mode
         .as_deref()
@@ -3767,6 +3759,14 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
         }) {
             return !newer_non_plan_mode;
         }
+        if let Some(active) = message
+            .extra
+            .at_pointer("/planActive")
+            .and_then(JsonValueView::as_bool)
+        {
+            return active && !newer_non_plan_mode;
+        }
+        // Older transcripts encoded the planning flag as a permission mode.
         match message.extra.string_at("/permissionMode") {
             Some("plan") => return !newer_non_plan_mode,
             Some(_)
@@ -4254,7 +4254,7 @@ impl ConversationOrchestrator {
                 state.model = replayed.model;
                 state.model_profile = replayed.model_profile;
             }
-            state.plan_mode = permission_mode == permission::PermissionMode::Plan;
+            state.set_plan_mode(replayed.plan_mode);
             if state.plan_mode {
                 state.plan_reminder_shown = false;
             }
@@ -4269,7 +4269,11 @@ impl ConversationOrchestrator {
                 });
             }
         }
-        self.set_permission_mode(permission_mode.wire_str()).await?;
+        // The host has already resolved any legacy Plan gate at boot.
+        // Routing that value through the old command would reopen planning.
+        if permission_mode != permission::PermissionMode::Plan {
+            self.set_permission_mode(permission_mode.wire_str()).await?;
+        }
         self.restart_restored_goal_metrics().await;
         self.sync_active_goal_stop_hook_for_current_state().await;
         self.restore_resume_runtime_metadata(messages).await;

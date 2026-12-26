@@ -816,6 +816,37 @@ mod read_file_state_tests {
     }
 
     #[tokio::test]
+    async fn orphaned_plan_response_cannot_select_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = Arc::new(RecordingUpdateGate::default());
+        let tool = Arc::new(StubFileTool {
+            name: "ExitPlanMode",
+            cwd: dir.path().to_path_buf(),
+        });
+        let orch = orch_with_tools_and_gate(dir.path().to_path_buf(), vec![tool], gate.clone());
+        let id = ToolUseId::new();
+        orch.session()
+            .lock()
+            .await
+            .history
+            .push(assistant_with_tool_use(
+                &id,
+                "ExitPlanMode",
+                source_fixture!({"file_path":"plan.md"}),
+            ));
+        assert!(orch
+            .run_orphaned_permission(
+                &id,
+                lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto {
+                    updated_input: None
+                },
+            )
+            .await
+            .unwrap());
+        assert!(gate.mode_sets.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn orphaned_permission_allow_auto_switches_mode_and_executes() {
         let dir = tempfile::tempdir().expect("tempdir");
         tokio::fs::write(dir.path().join("real.txt"), "RECOVERED")
@@ -1766,6 +1797,100 @@ mod read_file_state_tests {
         }
     }
 
+    #[tokio::test]
+    async fn plan_mode_uses_live_chat_policy_for_cross_directory_bash_and_mod_queries() {
+        for side_chat in [false, true] {
+            assert_plan_uses_selected_bash_policy(side_chat).await;
+        }
+    }
+
+    async fn assert_plan_uses_selected_bash_policy(side_chat: bool) {
+        use permission::PermissionMode::{BypassPermissions, Default};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // The Bash probe never runs a shell. The second path belongs to the
+        // session's memory directory outside the project.
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().join("project");
+        let lingxi_home = home.path().join(".lingxi");
+        let memdir = lingxi_home.join("projects/project/memdir");
+        std::fs::create_dir_all(cwd.join("agent")).unwrap();
+        std::fs::create_dir_all(&memdir).unwrap();
+        let input = source_fixture!({
+            "command": format!("ls -la agent; ls -la '{}'", memdir.display())
+        });
+        let policy = PermissionPolicy::from_rules(BypassPermissions, Vec::new())
+            .with_roots(permission::FsRoots {
+                cwd: cwd.clone(),
+                home: Some(home.path().to_path_buf()),
+                lingxi_home,
+            })
+            .with_interactive_session(true)
+            .with_bypass_available(true);
+        let called = Arc::new(AtomicBool::new(false));
+        let mut tools = ToolRegistry::new();
+        tools.register_builtin(Arc::new(BashDispatchProbeTool {
+            called: called.clone(),
+            permission_checks: None,
+        }));
+        let create = if side_chat {
+            ConversationOrchestrator::new_side_chat
+        } else {
+            ConversationOrchestrator::new_with_streaming
+        };
+        let orch = create(
+            OrchestratorConfig {
+                interactive_permissions: true,
+                ..OrchestratorConfig::default()
+            },
+            Arc::new(MockApiClient::new(vec![])),
+            Arc::new(crate::test_support::MockStreamingApiClient::empty()),
+            Arc::new(tools),
+            noop_hook_executor(),
+            Arc::new(PolicyPermissionGate::new(
+                Arc::new(policy),
+                Arc::new(DenyPermissionPrompt),
+            )),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            cwd,
+        );
+        for (planning, selection, expected) in [
+            (false, None, BypassPermissions),
+            (true, None, BypassPermissions),
+            (true, Some(Default), Default),
+            (false, None, Default),
+            (true, None, Default),
+            (true, Some(BypassPermissions), BypassPermissions),
+            (false, None, BypassPermissions),
+        ] {
+            orch.set_plan_mode(planning).await.unwrap();
+            if let Some(mode) = selection {
+                orch.set_chat_permission_mode(mode.wire_str())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(orch.plan_mode().await, planning);
+            assert_eq!(orch.permission_mode().as_deref(), Some(expected.wire_str()));
+            let allowed = expected == BypassPermissions;
+            let verdict = hooks::mods::ModSessionContext::tool_check(&orch, "Bash", input.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                verdict.string_at("/decision"),
+                Some(if allowed { "allow" } else { "ask" })
+            );
+            let uses = [(ToolUseId::new(), "Bash".to_owned(), input.clone(), None)];
+            let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
+            let (content, is_error) = schema_gate_tool_result(&results[0]);
+            assert_eq!(
+                is_error, !allowed,
+                "{expected:?}, planning={planning}: {content}"
+            );
+            assert_eq!(called.swap(false, Ordering::SeqCst), allowed);
+        }
+    }
+
     async fn dispatch_mcp_probe_after_mod_allow(
         tool_name: &'static str,
         facts: hooks::mods::ProjectsConsentFacts,
@@ -1840,8 +1965,7 @@ mod read_file_state_tests {
             cwd,
         )
         .with_hook_registry(Arc::new(tokio::sync::RwLock::new(registry)));
-        // Exercise the non-normal plan path: its post-dispatch tool-Ask guard
-        // used to undo a Mod Allow after `next(e)` returned the core Ask.
+        // Planning must use the same Mod decision as a regular turn.
         orch.session().lock().await.plan_mode = true;
         let uses = vec![(
             ToolUseId::new(),
@@ -7131,10 +7255,17 @@ mod pre_tool_hook_tests {
     fn ctx_capturing_executor(
         seen: Arc<std::sync::Mutex<Option<HookContext>>>,
     ) -> Arc<HookExecutorImpl> {
+        ctx_capturing_executor_for(seen, HookEventType::PreToolUse)
+    }
+
+    fn ctx_capturing_executor_for(
+        seen: Arc<std::sync::Mutex<Option<HookContext>>>,
+        event: HookEventType,
+    ) -> Arc<HookExecutorImpl> {
         let hook = HookDefinition {
             id: HookId::new(),
             name: "ctx-capture".into(),
-            events: vec![HookEventType::PreToolUse],
+            events: vec![event],
             if_condition: None,
             executor: DefHookExecutor::Builtin {
                 handler_id: "ctx-capture".into(),
@@ -7392,37 +7523,30 @@ mod pre_tool_hook_tests {
     }
 
     #[tokio::test]
-    async fn pre_tool_hook_ctx_permission_mode_is_plan_in_plan_mode() {
-        // When the session is in plan mode, `permission_mode` is "plan" — the
-        // faithful approximation of claude-code's permission-mode enum.
-        let seen = Arc::new(std::sync::Mutex::new(None));
-        let mut registry = ToolRegistry::new();
-        registry.register_builtin(Arc::new(EchoTool {
-            permission_checks: None,
-        }) as Arc<dyn Tool>);
-        let orch = ConversationOrchestrator::new(
-            OrchestratorConfig::default(),
-            Arc::new(MockApiClient::new(vec![])),
-            Arc::new(registry),
-            ctx_capturing_executor(seen.clone()),
-            Arc::new(crate::test_support::NoOpPermissionGate),
-            Arc::new(MockOutputStream::new()),
-            Arc::new(StaticMemoryProvider::empty()),
-            PathBuf::from("/tmp"),
-        );
-        orch.session().lock().await.plan_mode = true;
-
-        let uses = vec![(ToolUseId::new(), "Echo".into(), source_fixture!({}), None)];
-        let _ = dispatch_tool_uses_tracked(&orch, &uses, None)
-            .await
-            .unwrap();
-
-        let ctx = seen.lock().unwrap().clone().expect("PreToolUse hook fired");
-        assert_eq!(
-            ctx.permission_mode.as_deref(),
-            Some("plan"),
-            "permission_mode must be 'plan' in plan mode"
-        );
+    async fn plan_mode_tool_hooks_report_the_selected_chat_policy() {
+        for event in [
+            HookEventType::PreToolUse,
+            HookEventType::PostToolUse,
+            HookEventType::PostToolBatch,
+        ] {
+            let seen = Arc::new(std::sync::Mutex::new(None));
+            let policy =
+                permission::PermissionPolicy::new(permission::PermissionMode::BypassPermissions);
+            let orch = orch_with(
+                ctx_capturing_executor_for(seen.clone(), event),
+                Arc::new(permission::PolicyPermissionGate::new(
+                    Arc::new(policy),
+                    Arc::new(DenyAllGate),
+                )),
+                vec![],
+            );
+            orch.session.lock().await.plan_mode = true;
+            dispatch_tool_uses_tracked(&orch, &uses(), None)
+                .await
+                .unwrap();
+            let ctx = seen.lock().unwrap().clone().expect("tool hook fired");
+            assert_eq!(ctx.permission_mode.as_deref(), Some("bypassPermissions"));
+        }
     }
 
     /// Prompt-denying gate with no policy rules. Its captured PreToolUse core
@@ -7492,37 +7616,6 @@ mod pre_tool_hook_tests {
             _i: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         ) -> PermissionDecision {
             PermissionDecision::Allow
-        }
-    }
-
-    struct RouteProbeGate;
-    #[async_trait]
-    impl PermissionGate for RouteProbeGate {
-        async fn check(
-            &self,
-            _t: &str,
-            _i: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> PermissionDecision {
-            PermissionDecision::Deny {
-                reason: "via-check".into(),
-            }
-        }
-        async fn resolve_detailed_in_plan_mode_or_abort(
-            &self,
-            _t: &str,
-            _i: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-            _ctx: &lingxi_core::host::permission_gate::PermissionCheckContext,
-        ) -> Result<PermissionResolution, lingxi_core::host::permission_gate::PermissionAbort>
-        {
-            Ok(PermissionResolution::Deny {
-                reason: "via-plan-mode".into(),
-                source: PermissionDecisionSource::Unspecified,
-                rule_source: None,
-                decision_reason_type: None,
-                decision_reason: None,
-                behavior_ask: false,
-                content_blocks: Vec::new(),
-            })
         }
     }
 
@@ -7603,7 +7696,7 @@ mod pre_tool_hook_tests {
             _t: &str,
             _i: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         ) -> PermissionDecision {
-            panic!("plan-mode path must not call legacy check()")
+            panic!("contextual resolver must not call legacy check()")
         }
 
         async fn check_with_context(
@@ -7617,7 +7710,7 @@ mod pre_tool_hook_tests {
             self.transport_outcome.clone()
         }
 
-        async fn resolve_detailed_in_plan_mode_or_abort(
+        async fn resolve_detailed_or_abort(
             &self,
             _name: &str,
             _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
@@ -10218,64 +10311,39 @@ mod pre_tool_hook_tests {
         );
     }
 
-    // ----- HOOK.4: plan-mode dynamic gate routing --------------------------
+    // ----- Planning is independent of approval and hook routing ------------
 
     #[tokio::test]
-    async fn hook4_plan_mode_routes_to_resolve_detailed_in_plan_mode() {
-        // With the session in plan mode, the gate is consulted via
-        // resolve_detailed_in_plan_mode_or_abort (the dynamic source-first
-        // Plan-mode path) — NOT the boot-mode check — so a runtime
-        // EnterPlanMode activates the mutation backstop without skipping
-        // PermissionRequest ordering.
-        let orch = orch_with(
-            pre_hook_executor(HookResponse::default()),
-            Arc::new(RouteProbeGate),
-            vec![],
-        );
-        orch.session.lock().await.plan_mode = true;
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
-        let (content, is_error) = tool_result(&results[0]);
-        assert!(is_error);
-        assert!(
-            content.contains("via-plan-mode"),
-            "plan mode must route to the source-first plan seam, got: {content}"
-        );
+    async fn plan_mode_preserves_normal_gate_and_pre_tool_hook_routing() {
+        for approved in [false, true] {
+            let resp = HookResponse {
+                decision: approved.then_some(HookDecision::Approve),
+                ..HookResponse::default()
+            };
+            let orch = orch_with(pre_hook_executor(resp), Arc::new(DenyAllGate), vec![]);
+            for planning in [false, true] {
+                orch.session.lock().await.plan_mode = planning;
+                let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
+                    .await
+                    .unwrap();
+                let (content, is_error) = tool_result(&results[0]);
+                assert_eq!(is_error, !approved, "planning={planning}: {content}");
+                assert!(content.contains(if approved {
+                    "ECHOED-OUTPUT"
+                } else {
+                    "denied-by-gate"
+                }));
+            }
+        }
     }
 
     #[tokio::test]
-    async fn hook4_plan_mode_binds_over_a_hook_allow() {
-        // Plan mode binds OVER a PreToolUse hook 'allow': even when a hook
-        // approved the call, an active plan mode still routes through
-        // the source-first plan seam (a hook cannot push a mutation through
-        // during planning before the plan gate has a chance to ask/deny).
-        let resp = HookResponse {
-            decision: Some(HookDecision::Approve),
-            ..HookResponse::default()
-        };
-        let orch = orch_with(pre_hook_executor(resp), Arc::new(RouteProbeGate), vec![]);
-        orch.session.lock().await.plan_mode = true;
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
-        let (content, is_error) = tool_result(&results[0]);
-        assert!(is_error, "plan mode binds over the hook 'allow'");
-        assert!(
-            content.contains("via-plan-mode"),
-            "plan mode must override the hook-allow path, got: {content}"
-        );
-    }
-
-    #[tokio::test]
-    async fn hook4_plan_mode_headless_ask_fails_closed_without_transport() {
+    async fn plan_mode_preserves_the_normal_ask_context_and_transport() {
         let gate = Arc::new(PlanAskProbeGate {
             saw_ctx: std::sync::Mutex::new(None),
             transport_calls: std::sync::atomic::AtomicUsize::new(0),
-            transport_outcome: lingxi_core::host::permission_gate::PermissionOutcome::Allow {
-                updated_input: None,
-                permission_updates: Vec::new(),
-                decision_classification: None,
+            transport_outcome: lingxi_core::host::permission_gate::PermissionOutcome::Deny {
+                reason: "declined by transport".into(),
             },
         });
         let orch = orch_with(
@@ -10283,38 +10351,36 @@ mod pre_tool_hook_tests {
             gate.clone(),
             vec![],
         );
-        orch.session.lock().await.plan_mode = true;
-
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
-        let (content, is_error) = tool_result(&results[0]);
-        assert!(is_error);
-        assert_eq!(
-            content,
-            permission::headless_gate::headless_deny_message("Echo")
-        );
-        let seen = gate
-            .saw_ctx
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("plan seam must receive context");
-        assert!(seen.is_non_interactive_session);
-        assert!(
-            seen.tool_use_id.is_some(),
-            "turn loop must thread the real tool_use_id into the plan seam"
-        );
-        assert_eq!(
-            gate.transport_calls
-                .load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "headless plan ask must fail closed before consulting the prompt transport"
-        );
+        for planning in [false, true] {
+            orch.session.lock().await.plan_mode = planning;
+            let calls = uses();
+            let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &calls, None)
+                .await
+                .unwrap();
+            let (content, is_error) = tool_result(&results[0]);
+            assert!(
+                is_error && content.contains("declined by transport"),
+                "{content}"
+            );
+            let seen = gate
+                .saw_ctx
+                .lock()
+                .unwrap()
+                .take()
+                .expect("resolver context");
+            assert!(seen.is_non_interactive_session);
+            assert_eq!(seen.mode_override, None);
+            assert_eq!(seen.tool_use_id, Some(calls[0].0.to_string()));
+            assert_eq!(
+                gate.transport_calls
+                    .swap(0, std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+        }
     }
 
     #[tokio::test]
-    async fn hook4_plan_mode_permission_request_allow_rescues_headless_ask() {
+    async fn plan_mode_permission_request_allow_rescues_headless_ask() {
         let gate = Arc::new(PlanAskProbeGate {
             saw_ctx: std::sync::Mutex::new(None),
             transport_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -10347,26 +10413,6 @@ mod pre_tool_hook_tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             0,
             "hook rescue should resolve before the prompt transport is consulted"
-        );
-    }
-
-    #[tokio::test]
-    async fn hook4_non_plan_mode_still_routes_to_check() {
-        // The default (non-plan, no-hook) path is unchanged: route to `check`.
-        let orch = orch_with(
-            pre_hook_executor(HookResponse::default()),
-            Arc::new(RouteProbeGate),
-            vec![],
-        );
-        // plan_mode defaults to false.
-        let (results, _, _, _) = dispatch_tool_uses_tracked(&orch, &uses(), None)
-            .await
-            .unwrap();
-        let (content, is_error) = tool_result(&results[0]);
-        assert!(is_error);
-        assert!(
-            content.contains("via-check"),
-            "non-plan mode must route to check, got: {content}"
         );
     }
 

@@ -167,12 +167,15 @@ impl SideChatManager {
             .map(|json| serde_json::from_str::<ClientEvent>(json))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| "Invalid Side Chat recovery replay")?;
-        // A dead process cannot own a pending permission or questionnaire. Never
-        // reinstate grants, execute tools, or replay the interrupted admission.
+        // Discard expired prompts and stale controls. The restored child may
+        // have a different effective permission after current policy checks.
         events.retain(|event| {
             !matches!(
                 event,
-                ClientEvent::SideChatPermission { .. } | ClientEvent::AskUserQuestion { .. }
+                ClientEvent::SideChatPermission { .. }
+                    | ClientEvent::AskUserQuestion { .. }
+                    | ClientEvent::ConversationControlsChanged { .. }
+                    | ClientEvent::PermissionModeChanged { .. }
             )
         });
         let last_started = events
@@ -222,6 +225,9 @@ impl SideChatManager {
                 cancelled_turn_ids,
             }),
         });
+        if let Some(event) = side.controls_event().await {
+            side.replay.events.lock().await.push(event);
+        }
         {
             let mut state = self.state.lock().await;
             for request in checkpoint.creation_ids {

@@ -50,7 +50,6 @@ pub struct PreparedSession {
     messages: Vec<JsonlMessage>,
     entries: Vec<JsonlMessage>,
     preserve_boot_model: bool,
-    explicit_permission_mode: bool,
 }
 
 /// Load and prepare the selected resume/continue session before runtime assembly.
@@ -381,8 +380,6 @@ pub async fn prepare(
         preserve_boot_model: config.default_model_explicit
             || config.default_model_env_pinned
             || config.cli_agent.is_some(),
-        explicit_permission_mode: config.permission_mode_cli_explicit
-            || config.permission_mode_preference.is_some(),
     }))
 }
 
@@ -652,11 +649,12 @@ pub(crate) async fn mount_prepared(
 ) -> Result<(), String> {
     let source = if let Some(prepared) = prepared {
         let replayed = orchestrator::state_from_messages(prepared.session_id, &prepared.messages);
-        let permission_mode = if !prepared.explicit_permission_mode && replayed.plan_mode {
-            permission::PermissionMode::Plan
-        } else {
-            config.permission_mode
-        };
+        let permission_mode = runtime
+            .orchestrator
+            .permission_mode()
+            .as_deref()
+            .map(permission::permission_mode_from_cli_string)
+            .unwrap_or(config.permission_mode);
         let profile = session::JsonlWriter::fixed_session_mode_from_source(
             &prepared.mounted_content,
             &prepared.session_id.to_string(),

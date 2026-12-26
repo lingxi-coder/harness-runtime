@@ -1154,7 +1154,6 @@ async fn evaluate_normal_tool_check_core(
     tool: &dyn tool_api::tool_trait::Tool,
     tool_ctx: &ToolUseContext,
     tool_check_ceiling: Option<lingxi_core::host::McpPermissionCeiling>,
-    plan_mode: bool,
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
@@ -1176,7 +1175,6 @@ async fn evaluate_normal_tool_check_core(
             || tool_check_ceiling == Some(lingxi_core::host::McpPermissionCeiling::Ask),
         hook_ask_floor: hook_ask,
         is_non_interactive_session: !orch.config.interactive_permissions,
-        mode_override: plan_mode.then(|| "plan".to_string()),
         ..Default::default()
     };
     let evaluation = orch.perms.check_mod_query(name, input, &policy_ctx).await;
@@ -1246,7 +1244,6 @@ async fn finish_normal_tool_check_core(
     input: &Utf16JsonProjection,
     tool_use_id: &ToolUseId,
     tool: &dyn tool_api::tool_trait::Tool,
-    plan_mode: bool,
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
@@ -1283,16 +1280,11 @@ async fn finish_normal_tool_check_core(
                 == Some(lingxi_core::host::McpPermissionCeiling::Ask),
         hook_ask_floor: hook_ask,
         is_non_interactive_session: !orch.config.interactive_permissions,
-        mode_override: plan_mode.then(|| "plan".to_string()),
         ..Default::default()
     };
     let resolution = if let Some(evaluation) = &core.evaluation {
         orch.perms
             .resolve_tool_check_execution(name, input, &resolution_ctx, evaluation)
-            .await
-    } else if plan_mode {
-        orch.perms
-            .resolve_detailed_in_plan_mode_or_abort(name, input, &resolution_ctx)
             .await
     } else {
         orch.perms
@@ -1354,7 +1346,6 @@ async fn resolve_normal_tool_check_core(
     tool: &dyn tool_api::tool_trait::Tool,
     tool_ctx: &ToolUseContext,
     tool_check_ceiling: Option<lingxi_core::host::McpPermissionCeiling>,
-    plan_mode: bool,
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
@@ -1368,7 +1359,6 @@ async fn resolve_normal_tool_check_core(
         tool,
         tool_ctx,
         tool_check_ceiling,
-        plan_mode,
         hook_ask,
         requires_user_interaction,
         restricted_protected_mutation,
@@ -1380,7 +1370,6 @@ async fn resolve_normal_tool_check_core(
         input,
         tool_use_id,
         tool,
-        plan_mode,
         hook_ask,
         requires_user_interaction,
         restricted_protected_mutation,
@@ -2408,7 +2397,6 @@ impl hooks::mods::ModSessionContext for ConversationOrchestrator {
         let tool = self.find_tool_for_dispatch(name).ok_or_else(|| {
             hooks::mods::ModError::Hook(format!("No such tool available: {name}"))
         })?;
-        let plan_mode = self.session.lock().await.plan_mode;
         let tool_check_ceiling = tool.tool_check_permission_ceiling(&input).await;
         let policy_ctx = PermissionCheckContext {
             mcp_deny_aliases: mcp_restrictive_aliases(tool.as_ref()),
@@ -2419,7 +2407,6 @@ impl hooks::mods::ModSessionContext for ConversationOrchestrator {
             requires_user_interaction: tool.requires_user_interaction(),
             suppress_always_allow_rule: (tool.as_ref()).suppresses_always_allow_rule()
                 || tool.requires_user_interaction(),
-            mode_override: plan_mode.then(|| "plan".to_string()),
             ..Default::default()
         };
         let evaluation = self
@@ -3521,7 +3508,6 @@ async fn apply_mod_tool_check_lazy_normal(
     tool: &dyn tool_api::tool_trait::Tool,
     tool_ctx: &ToolUseContext,
     tool_check_ceiling: Option<lingxi_core::host::McpPermissionCeiling>,
-    plan_mode: bool,
     hook_ask: bool,
     requires_user_interaction: bool,
     restricted_protected_mutation: bool,
@@ -3553,7 +3539,6 @@ async fn apply_mod_tool_check_lazy_normal(
             tool,
             tool_ctx,
             tool_check_ceiling,
-            plan_mode,
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
@@ -3629,7 +3614,6 @@ async fn apply_mod_tool_check_lazy_normal(
                             tool,
                             tool_ctx,
                             tool_check_ceiling,
-                            plan_mode,
                             hook_ask,
                             requires_user_interaction,
                             restricted_protected_mutation,
@@ -3707,7 +3691,6 @@ async fn apply_mod_tool_check_lazy_normal(
                 tool,
                 tool_ctx,
                 tool_check_ceiling,
-                plan_mode,
                 hook_ask,
                 requires_user_interaction,
                 restricted_protected_mutation,
@@ -3738,7 +3721,6 @@ async fn apply_mod_tool_check_lazy_normal(
                 tool,
                 tool_ctx,
                 tool_check_ceiling,
-                plan_mode,
                 hook_ask,
                 requires_user_interaction,
                 restricted_protected_mutation,
@@ -3751,7 +3733,6 @@ async fn apply_mod_tool_check_lazy_normal(
             input,
             tool_use_id,
             tool,
-            plan_mode,
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
@@ -3772,7 +3753,7 @@ async fn apply_mod_tool_check_lazy_normal(
     if projects_hard_hold && decision != "deny" {
         // Native evaluates the normal core lazily for this exact subset after
         // any non-deny Mod verdict. Finish execution before deciding whether
-        // that verdict may replace the core, preserving classifier/plan/ceiling
+        // that verdict may replace the core, preserving classifier/ceiling
         // provenance and the original permission message.
         let core = if let Some(core) = evaluated.take() {
             core
@@ -3785,7 +3766,6 @@ async fn apply_mod_tool_check_lazy_normal(
                 tool,
                 tool_ctx,
                 tool_check_ceiling,
-                plan_mode,
                 hook_ask,
                 requires_user_interaction,
                 restricted_protected_mutation,
@@ -3798,7 +3778,6 @@ async fn apply_mod_tool_check_lazy_normal(
             input,
             tool_use_id,
             tool,
-            plan_mode,
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
@@ -3828,7 +3807,6 @@ async fn apply_mod_tool_check_lazy_normal(
             tool,
             tool_ctx,
             tool_check_ceiling,
-            plan_mode,
             hook_ask,
             requires_user_interaction,
             restricted_protected_mutation,
@@ -3869,7 +3847,6 @@ async fn apply_mod_tool_check_lazy_normal(
                         input,
                         tool_use_id,
                         tool,
-                        plan_mode,
                         hook_ask,
                         requires_user_interaction,
                         restricted_protected_mutation,
@@ -6277,30 +6254,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // `transcript_path: getTranscriptPathForSession(...)`, utils/hooks.ts:322)
         // plus PreToolUse/PostToolUse's `permission_mode =
         // appState.toolPermissionContext.mode` (toolHooks.ts:471). The hook reads
-        // the enforcing gate's live wire mode; session `plan_mode` remains the
-        // explicit override used while the plan workflow is active.
+        // the enforcing gate's live wire mode, including while planning.
         //
         // FIX A: the transcript path is the live JSONL writer's path when one is
         // wired (preserves the writer-backed tests) ELSE the deterministically-
         // computed `<config_home>/projects/<sanitize(cwd)>/<uuid>.jsonl`. In
         // PRODUCTION no writer is wired, so the prior `unwrap_or_default()` made
         // EVERY PreToolUse/PostToolUse hook carry an empty `transcript_path`.
-        let (session_id, plan_mode) = {
-            let s = orch.session.lock().await;
-            (s.session_id, s.plan_mode)
-        };
+        let session_id = orch.session.lock().await.session_id;
         let transcript_path = orch
             .transcript
             .jsonl_writer
             .as_ref()
             .map(|w| w.path().to_path_buf())
             .unwrap_or_else(|| orch.computed_transcript_path(&session_id));
-        let permission_mode = Some(if plan_mode {
-            "plan".to_string()
-        } else {
-            orch.permission_mode()
-                .unwrap_or_else(|| "default".to_string())
-        });
+        let permission_mode = Some(orch.permission_mode_or_default());
         // `prompt_id` on the shared hook-input base (oracle `createBaseHookInput`
         // / minified `c_`: `prompt_id:Vut()??void 0`) — the process-wide current
         // prompt id, shared with the JSONL `user` lines and the OTel `prompt.id`
@@ -6712,8 +6680,8 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 // R-D3: a `permissionDecision:"ask"` parses to `HookDecision::Ask`
                 // and forces the interactive prompt even over a configured allow
                 // rule — routed in the normal-gate branch below (an Allow
-                // resolution is upgraded to Ask when `hook_ask`). Deny rules and
-                // plan mode still bind (deny > ask > allow).
+                // resolution is upgraded to Ask when `hook_ask`). Deny rules
+                // still bind (deny > ask > allow).
                 Some(HookDecision::Ask) => "ask",
                 None => "none",
             },
@@ -6746,11 +6714,8 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // prompt even over a configured allow rule (the resolution upgrade in the
         // normal-gate branch below). Mutually exclusive with `hook_allowed`.
         let hook_ask = matches!(pre_agg.decision, Some(HookDecision::Ask));
-        // HOOK.4 — plan-mode dynamic gate (claude's live `mode='plan'`): authorize
-        // under `PermissionMode::Plan` so the mutation backstop activates on a
-        // runtime `EnterPlanMode` (`check_in_plan_mode`), binding OVER a hook 'allow'
-        // (HOOK.3 issue 1). Lock read-and-dropped here. Deny-arm carry-overs from the
-        // SOURCED resolution (`toolExecution.ts:1040`), since `Deny` carries only
+        // Carry these values over from the sourced resolution
+        // (`toolExecution.ts:1040`), since `Deny` carries only
         // `reason`: `reject_content_blocks` (top-level deny blocks, `ask` only) +
         // `deny_hook_says_retry` (classifier `{retry:true}`, `toolExecution.ts:1090`).
         // Both inert on normal denies.
@@ -6762,9 +6727,8 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // `decision_reason`) must be classified in the SOURCED arm and carried
         // out to the emit site. "permission-rule" is the oracle's own fallthrough
         // and stays correct for every arm that carries no classifier reason
-        // (hook Block, plan-mode, unknown).
+        // (hook Block, unknown).
         let mut denial_kind: &'static str = "permission-rule";
-        let plan_mode = orch.session.lock().await.plan_mode;
         // ORPHAN RECOVERY: a re-dispatched orphaned tool carries a forced
         // permission decision (its recovered `control_response`) that REPLACES the
         // interactive gate — twin of claude-code's forced `canUseTool` in
@@ -6784,7 +6748,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let tool_check_ceiling = tool_handle
             .tool_check_permission_ceiling(&effective_input)
             .await;
-        let hook_preflight = if hook_allowed && !plan_mode {
+        let hook_preflight = if hook_allowed {
             let policy_ctx = lingxi_core::host::permission_gate::PermissionCheckContext {
                 mcp_deny_aliases: mcp_restrictive_aliases(tool_handle.as_ref()),
                 request_source: (tool_handle.as_ref())
@@ -6816,7 +6780,6 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // resolver branches below. Ordinary calls defer the tool-owned check
         // along with policy resolution until a Mod invokes core via `next(e)`.
         let eager_tool_check = hook_allowed
-            && !plan_mode
             && !hook_preflight.as_ref().is_some_and(|preflight| {
                 matches!(&preflight.resolution, PermissionResolution::Deny { .. })
             });
@@ -6833,7 +6796,6 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // lazy ToolCheck pipeline. A clean/deny preflight instead uses `nue`
         // with that captured decision as the Mod core.
         let hook_allow_needs_full_permission_pipeline = hook_allowed
-            && !plan_mode
             && (hook_preflight.as_ref().is_some_and(|preflight| {
                 matches!(
                     &preflight.resolution,
@@ -6843,7 +6805,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 && tool_permission_result.as_ref().is_some_and(|result| {
                     matches!(result, permission::PermissionResult::Ask { .. })
                 })));
-        let non_normal_permission_path = forced_decision.is_some() || plan_mode || hook_allowed;
+        let non_normal_permission_path = forced_decision.is_some() || hook_allowed;
         // OTEL `code_edit_tool.decision` / `tool_decision` source label,
         // threaded out of the decision branches below.
         //
@@ -6881,7 +6843,6 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         tool_handle.as_ref(),
                         &ctx,
                         tool_check_ceiling,
-                        plan_mode,
                         hook_ask,
                         requires_user_interaction,
                         restricted_protected_mutation,
@@ -6923,7 +6884,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 | PermissionResolution::Ask
                 | PermissionResolution::AskWithContext { .. } => forced,
             }
-        } else if hook_allowed && !plan_mode && !hook_allow_needs_full_permission_pipeline {
+        } else if hook_allowed && !hook_allow_needs_full_permission_pipeline {
             let tool_permission_result = tool_permission_result.as_ref();
             // Carry the REAL tool_use_id so a hook-allow→ask-rule re-check emits a
             // byte-faithful stdio `can_use_tool` (correlatable id + decision_reason).
@@ -7159,7 +7120,6 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     tool_handle.as_ref(),
                     &ctx,
                     tool_check_ceiling,
-                    plan_mode,
                     hook_ask,
                     requires_user_interaction,
                     restricted_protected_mutation,
@@ -7294,7 +7254,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     // `executePermissionDeniedHooks`, fired from
                     // `toolExecution.ts:1075`) fires ONLY on an auto-mode CLASSIFIER
                     // deny (`decisionReason.type === 'classifier'`), NOT on a
-                    // rule/mode/plan deny. LingXi now wires a deterministic
+                    // rule/mode deny. LingXi now wires a deterministic
                     // auto-mode classifier, so classifier-source denies can
                     // reach this path in normal builds.
                     if matches!(source, PermissionDecisionSource::Classifier) {
@@ -7449,169 +7409,160 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                             }
                         }
                         _ => {
-                            if plan_mode && !orch.config.interactive_permissions {
-                                PermissionDecision::Deny {
-                                    reason: permission::headless_gate::headless_deny_message(name)
-                                        .into(),
-                                }
-                            } else {
-                                // Delegate to the inner prompt transport, carrying the
-                                // REAL tool_use_id (so a stdio `can_use_tool` request is
-                                // byte-faithful) and applying the host's `updatedInput`
-                                // rewrite to the input the tool actually runs with.
-                                let permission_ctx =
-                                    lingxi_core::host::permission_gate::PermissionCheckContext {
-                                        mcp_deny_aliases: mcp_restrictive_aliases(tool_handle.as_ref()),
-                                        request_source: (tool_handle.as_ref()).suppresses_all_permission_updates().then_some(lingxi_core::host::permission_gate::PermissionRequestSource::DirectMcp),
-                                        tool_use_id: Some(tool_use_id.to_string()),
-                                        requires_user_interaction,
-                                        suppress_always_allow_rule,
-                                        // HOOK-ASKFLOOR-03: a PreToolUse hook `ask` sets the
-                                        // floor so the Auto classifier can't re-allow past it
-                                        // (policy_gate Ask arm gates the classifier on this).
-                                        hook_ask_floor: hook_ask,
-                                        is_non_interactive_session: !orch
-                                            .config
-                                            .interactive_permissions,
-                                        decision_reason_type: ask_reason_context.0.clone(),
-                                        decision_reason: ask_reason_context.1.clone(),
-                                        ..Default::default()
-                                    };
-                                // BASH-10: an ask that the TOOL raised must NOT be
-                                // re-derived from the rule/mode layer — `PolicyPermissionGate`
-                                // would recompute the very allow the tool escalated
-                                // and silently defeat it. `ask_via_transport` hands
-                                // the call straight to the prompt transport (the
-                                // same `self.inner.check_with_context` the gate's own
-                                // Ask arm reaches after it has decided to prompt).
-                                // Unreachable unless a tool returned `Ask` above, so
-                                // every policy-originated ask keeps the old call.
-                                let outcome = if tool_ask_reason.is_some()
-                                    || ask_reason_context.0.as_deref() == Some("hook")
-                                {
-                                    orch.perms
-                                        .ask_via_transport(name, &effective_input, &permission_ctx)
-                                        .await
-                                } else if let Some(evaluation) =
-                                    normal_tool_check_evaluation.as_ref()
-                                {
-                                    orch.perms
-                                        .ask_tool_check_via_transport(
-                                            name,
-                                            &effective_input,
-                                            &permission_ctx,
-                                            evaluation,
-                                            &resolution,
-                                        )
-                                        .await
-                                } else {
-                                    orch.perms
-                                        .check_with_context(name, &effective_input, &permission_ctx)
-                                        .await
+                            // Delegate to the inner prompt transport, carrying the
+                            // REAL tool_use_id (so a stdio `can_use_tool` request is
+                            // byte-faithful) and applying the host's `updatedInput`
+                            // rewrite to the input the tool actually runs with.
+                            let permission_ctx =
+                                lingxi_core::host::permission_gate::PermissionCheckContext {
+                                    mcp_deny_aliases: mcp_restrictive_aliases(tool_handle.as_ref()),
+                                    request_source: (tool_handle.as_ref()).suppresses_all_permission_updates().then_some(lingxi_core::host::permission_gate::PermissionRequestSource::DirectMcp),
+                                    tool_use_id: Some(tool_use_id.to_string()),
+                                    requires_user_interaction,
+                                    suppress_always_allow_rule,
+                                    // HOOK-ASKFLOOR-03: a PreToolUse hook `ask` sets the
+                                    // floor so the Auto classifier can't re-allow past it
+                                    // (policy_gate Ask arm gates the classifier on this).
+                                    hook_ask_floor: hook_ask,
+                                    is_non_interactive_session: !orch
+                                        .config
+                                        .interactive_permissions,
+                                    decision_reason_type: ask_reason_context.0.clone(),
+                                    decision_reason: ask_reason_context.1.clone(),
+                                    ..Default::default()
                                 };
-                                match outcome {
-                                    lingxi_core::host::permission_gate::PermissionOutcome::Allow {
-                                        updated_input,
-                                        // `permission_updates` (the host's
-                                        // `updatedPermissions`) are applied + persisted
-                                        // inside the stdio gate itself, which holds the
-                                        // settings paths.
-                                        permission_updates: _,
-                                        decision_classification,
-                                    } => {
-                                        // The host's explicit classification wins when
-                                        // valid; absent/unknown values were normalized to
-                                        // `None` by the transport and use Claude's
-                                        // temporary-allow fallback.
-                                        decision_otel_source = decision_classification.map_or(
+                            // BASH-10: an ask that the TOOL raised must NOT be
+                            // re-derived from the rule/mode layer — `PolicyPermissionGate`
+                            // would recompute the very allow the tool escalated
+                            // and silently defeat it. `ask_via_transport` hands
+                            // the call straight to the prompt transport (the
+                            // same `self.inner.check_with_context` the gate's own
+                            // Ask arm reaches after it has decided to prompt).
+                            // Unreachable unless a tool returned `Ask` above, so
+                            // every policy-originated ask keeps the old call.
+                            let outcome = if tool_ask_reason.is_some()
+                                || ask_reason_context.0.as_deref() == Some("hook")
+                            {
+                                orch.perms
+                                    .ask_via_transport(name, &effective_input, &permission_ctx)
+                                    .await
+                            } else if let Some(evaluation) = normal_tool_check_evaluation.as_ref() {
+                                orch.perms
+                                    .ask_tool_check_via_transport(
+                                        name,
+                                        &effective_input,
+                                        &permission_ctx,
+                                        evaluation,
+                                        &resolution,
+                                    )
+                                    .await
+                            } else {
+                                orch.perms
+                                    .check_with_context(name, &effective_input, &permission_ctx)
+                                    .await
+                            };
+                            match outcome {
+                                lingxi_core::host::permission_gate::PermissionOutcome::Allow {
+                                    updated_input,
+                                    // `permission_updates` (the host's
+                                    // `updatedPermissions`) are applied + persisted
+                                    // inside the stdio gate itself, which holds the
+                                    // settings paths.
+                                    permission_updates: _,
+                                    decision_classification,
+                                } => {
+                                    // The host's explicit classification wins when
+                                    // valid; absent/unknown values were normalized to
+                                    // `None` by the transport and use Claude's
+                                    // temporary-allow fallback.
+                                    decision_otel_source = decision_classification.map_or(
                                         "user_temporary",
                                         lingxi_core::host::permission_gate::ToolDecisionClassification::as_str,
                                     );
-                                        permission_decision = Some(Utf16JsonProjection::plain(serde_json::json!({
-                                            "decision":"accept", "source":decision_otel_source
-                                        })));
-                                        if let Some(u) = updated_input {
-                                            effective_input = u;
-                                        }
-                                        PermissionDecision::Allow
+                                    permission_decision = Some(Utf16JsonProjection::plain(serde_json::json!({
+                                        "decision":"accept", "source":decision_otel_source
+                                    })));
+                                    if let Some(u) = updated_input {
+                                        effective_input = u;
                                     }
-                                    lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto {
-                                        updated_input,
-                                    } => {
-                                        if let Some(u) = updated_input {
-                                            effective_input = u;
-                                        }
-                                        if let Err(error) =
-                                            orch.perms.set_permission_mode("auto").await
-                                        {
-                                            tracing::warn!(
-                                                %error,
-                                                "permission prompt approved Auto mode but mode switch failed"
-                                            );
+                                    PermissionDecision::Allow
+                                }
+                                lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto {
+                                    updated_input,
+                                } => {
+                                    if let Some(u) = updated_input {
+                                        effective_input = u;
+                                    }
+                                    if let Err(error) =
+                                        orch.perms.set_permission_mode("auto").await
+                                    {
+                                        tracing::warn!(
+                                            %error,
+                                            "permission prompt approved Auto mode but mode switch failed"
+                                        );
+                                    } else {
+                                        decision_otel_source = "user_temporary";
+                                    }
+                                    PermissionDecision::Allow
+                                }
+                                lingxi_core::host::permission_gate::PermissionOutcome::Deny { reason } => {
+                                    // An ABORTED prompt is a distinct label: claude-code
+                                    // denies with `decisionReason: iYt` ("tool permission
+                                    // request aborted") when `signal.aborted`, and `eQ_`
+                                    // maps that `other` reason to "user_abort" (the
+                                    // interactive twin is the prompt's `case "cancelled"`
+                                    // → `source:{type:"user_abort"}`). The gate folds both
+                                    // into `Deny`, so the turn's cancel token — the same
+                                    // signal the stdio gate raced to produce this deny —
+                                    // is what separates them.
+                                    // Denial provenance: this arm keeps the
+                                    // `permission-rule` fallthrough, and that is
+                                    // CORRECT for the transport that can observe it.
+                                    // claude-code's `JMn` (binary offset 246277535)
+                                    // wraps a stdio `can_use_tool` result as
+                                    // `{...hostResult, decisionReason:{type:
+                                    // "permissionPromptTool", …}}`, PRESERVING the
+                                    // host's `behavior`. So a host deny reaches the
+                                    // kind classifier as `behavior === "deny"` with a
+                                    // `permissionPromptTool` reason — neither the
+                                    // `ask` branch nor the classifier branch — and
+                                    // falls through to `permission-rule`.
+                                    //
+                                    // `user-rejected` means `behavior === "ask"`,
+                                    // which is what the INTERACTIVE CLI prompt
+                                    // returns (hence `userFeedback: behavior==="ask"
+                                    // ? … : void 0` at offset 235412899). Real
+                                    // transcripts from an interactive session are
+                                    // therefore full of `user-rejected` — but
+                                    // `tool_result_meta` is emitted only by the
+                                    // stream-json transport, whose permission
+                                    // transport is the stdio gate. Do NOT stamp
+                                    // `user-rejected` here: this arm also covers
+                                    // transport failure and a dropped response
+                                    // channel, which claude-code maps to
+                                    // `{type:"other"}` ⇒ `permission-rule` too.
+                                    decision_otel_source =
+                                        if cancel.as_ref().is_some_and(|t| t.is_cancelled()) {
+                                            "user_abort"
                                         } else {
-                                            decision_otel_source = "user_temporary";
-                                        }
-                                        PermissionDecision::Allow
-                                    }
-                                    lingxi_core::host::permission_gate::PermissionOutcome::Deny { reason } => {
-                                        // An ABORTED prompt is a distinct label: claude-code
-                                        // denies with `decisionReason: iYt` ("tool permission
-                                        // request aborted") when `signal.aborted`, and `eQ_`
-                                        // maps that `other` reason to "user_abort" (the
-                                        // interactive twin is the prompt's `case "cancelled"`
-                                        // → `source:{type:"user_abort"}`). The gate folds both
-                                        // into `Deny`, so the turn's cancel token — the same
-                                        // signal the stdio gate raced to produce this deny —
-                                        // is what separates them.
-                                        // Denial provenance: this arm keeps the
-                                        // `permission-rule` fallthrough, and that is
-                                        // CORRECT for the transport that can observe it.
-                                        // claude-code's `JMn` (binary offset 246277535)
-                                        // wraps a stdio `can_use_tool` result as
-                                        // `{...hostResult, decisionReason:{type:
-                                        // "permissionPromptTool", …}}`, PRESERVING the
-                                        // host's `behavior`. So a host deny reaches the
-                                        // kind classifier as `behavior === "deny"` with a
-                                        // `permissionPromptTool` reason — neither the
-                                        // `ask` branch nor the classifier branch — and
-                                        // falls through to `permission-rule`.
-                                        //
-                                        // `user-rejected` means `behavior === "ask"`,
-                                        // which is what the INTERACTIVE CLI prompt
-                                        // returns (hence `userFeedback: behavior==="ask"
-                                        // ? … : void 0` at offset 235412899). Real
-                                        // transcripts from an interactive session are
-                                        // therefore full of `user-rejected` — but
-                                        // `tool_result_meta` is emitted only by the
-                                        // stream-json transport, whose permission
-                                        // transport is the stdio gate. Do NOT stamp
-                                        // `user-rejected` here: this arm also covers
-                                        // transport failure and a dropped response
-                                        // channel, which claude-code maps to
-                                        // `{type:"other"}` ⇒ `permission-rule` too.
-                                        decision_otel_source =
-                                            if cancel.as_ref().is_some_and(|t| t.is_cancelled()) {
-                                                "user_abort"
-                                            } else {
-                                                "user_reject"
-                                            };
-                                        permission_decision = Some(Utf16JsonProjection::plain(if orch.perms.has_approval_surface() {
-                                            serde_json::json!({"decision":"reject", "source":decision_otel_source})
-                                        } else {
-                                            serde_json::json!({"decision":"reject", "source":"config", "reason_type":"asyncAgent"})
-                                        }));
-                                        let reason = if !orch.perms.has_approval_surface()
-                                            && orch.output.wants_native_cli_tool_diagnostics()
-                                            && !cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
-                                            let ask = tool_permission_result.as_ref().and_then(|result| match result {
-                                                permission::PermissionResult::Ask { prompt, .. } => Some(&prompt.message),
-                                                _ => None,
-                                            }).or(permission_ctx.decision_reason.as_ref());
-                                            orch.perms.native_no_approval_diagnostic(name, &effective_input, &permission_ctx, ask)
-                                                .unwrap_or_else(|| permission::headless_gate::native_no_approval_message(ask))
-                                        } else { reason };
-                                        PermissionDecision::Deny { reason }
-                                    }
+                                            "user_reject"
+                                        };
+                                    permission_decision = Some(Utf16JsonProjection::plain(if orch.perms.has_approval_surface() {
+                                        serde_json::json!({"decision":"reject", "source":decision_otel_source})
+                                    } else {
+                                        serde_json::json!({"decision":"reject", "source":"config", "reason_type":"asyncAgent"})
+                                    }));
+                                    let reason = if !orch.perms.has_approval_surface()
+                                        && orch.output.wants_native_cli_tool_diagnostics()
+                                        && !cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
+                                        let ask = tool_permission_result.as_ref().and_then(|result| match result {
+                                            permission::PermissionResult::Ask { prompt, .. } => Some(&prompt.message),
+                                            _ => None,
+                                        }).or(permission_ctx.decision_reason.as_ref());
+                                        orch.perms.native_no_approval_diagnostic(name, &effective_input, &permission_ctx, ask)
+                                            .unwrap_or_else(|| permission::headless_gate::native_no_approval_message(ask))
+                                    } else { reason };
+                                    PermissionDecision::Deny { reason }
                                 }
                             }
                         }
@@ -7619,7 +7570,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 }
             }
         };
-        // The plan / hook / forced branches above intentionally use their
+        // The hook / forced branches above intentionally use their
         // existing gate entrypoints. A tool-local DENY still binds. Keep an
         // unchanged tool-owned ASK on its normal prompt path, while a changed
         // Mod verdict follows Native's separate exact hard-hold predicate in
@@ -7746,7 +7697,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 // Push the deny error `tool_result`. The PermissionDenied hook,
                 // when applicable, already fired on the classifier-deny branch
                 // above — claude-code fires it only for auto-mode classifier
-                // denials, not for the rule/mode/plan denials that also reach here.
+                // denials, not for the rule/mode denials that also reach here.
                 // claude-code sends the permission deny message VERBATIM as the
                 // tool_result content (e.g. "Permission to use Bash has been
                 // denied." — built by the gate via `deny_reason_string`, or the

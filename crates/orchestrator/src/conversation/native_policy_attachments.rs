@@ -1176,6 +1176,11 @@ impl ConversationOrchestrator {
     ) -> Result<NativeProactivityResponse, String> {
         let transition = self.session.lock().await.plan_mode_transition.clone();
         let _guard = transition.lock().await;
+        // An indirect policy change must not overwrite the user's selection
+        // while they plan. The permission menu remains independently usable.
+        if self.session.lock().await.plan_mode {
+            return Err("Exit Plan before changing proactivity".into());
+        }
         self.validate_native_proactivity_level_change()?;
         let level = NativeProactivityLevel::parse_wire(level).ok_or_else(|| {
             format!(

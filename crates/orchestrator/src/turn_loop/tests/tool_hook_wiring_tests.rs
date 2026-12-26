@@ -174,19 +174,23 @@ async fn monitor_websocket_classifier_allow_does_not_ask_again() {
         Arc::new(StaticMemoryProvider::empty()),
         PathBuf::from("/tmp"),
     );
-    let uses = vec![(
-        ToolUseId::new(),
-        "Monitor".into(),
-        tool_api::tool_trait::generated_builtin_result(
-            &json!({"ws":{"url":"wss://events.example.com"}}),
-        ),
-        None,
-    )];
-    dispatch_tool_uses_tracked(&orch, &uses, None)
-        .await
-        .unwrap();
-    assert_eq!(classifier.0.load(Ordering::SeqCst), 1);
-    assert_eq!(called.load(Ordering::SeqCst), 1);
+    for planning in [false, true, false] {
+        orch.set_session_plan_mode(planning).await;
+        let uses = vec![(
+            ToolUseId::new(),
+            "Monitor".into(),
+            tool_api::tool_trait::generated_builtin_result(
+                &json!({"ws":{"url":"wss://events.example.com"}}),
+            ),
+            None,
+        )];
+        dispatch_tool_uses_tracked(&orch, &uses, None)
+            .await
+            .unwrap();
+        assert_eq!(orch.permission_mode().as_deref(), Some("auto"));
+        assert_eq!(classifier.0.swap(0, Ordering::SeqCst), 1);
+        assert_eq!(called.swap(0, Ordering::SeqCst), 1);
+    }
 }
 
 #[async_trait]

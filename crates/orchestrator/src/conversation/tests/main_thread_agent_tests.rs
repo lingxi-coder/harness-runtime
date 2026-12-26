@@ -499,8 +499,8 @@ async fn lifecycle_hook_ctx_reports_live_permission_mode() {
     orch.session.lock().await.plan_mode = true;
     assert_eq!(
         orch.expansion_hook_context().await.permission_mode,
-        Some("plan".to_string()),
-        "explicit /plan state takes precedence over the gate's last mode"
+        Some("acceptEdits".to_string()),
+        "planning must not overwrite the live mode reported to hooks"
     );
 }
 

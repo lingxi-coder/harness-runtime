@@ -594,6 +594,9 @@ pub struct MobileRuntime {
     pub permission_policy_gate: Arc<permission::PolicyPermissionGate>,
     /// User-requested permission mode before model/provider auto resolution.
     pub requested_permission_mode: Arc<StdMutex<String>>,
+    /// Older native clients only have a combined selector. Once a client uses
+    /// SetPlanMode it can display and change the two controls independently.
+    independent_plan_controls: AtomicBool,
     /// Mode assigned to a newly-created session when it has no transcript
     /// metadata of its own. Existing sessions always restore their own value.
     pub session_default_permission_mode: String,
@@ -709,6 +712,7 @@ pub struct MobileRuntime {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SlashAuthoritySnapshot {
     session_id: String,
+    plan_active: bool,
     model: String,
     model_source: Option<ClientTextDto>,
     permission_mode: String,
@@ -719,13 +723,13 @@ struct SlashAuthoritySnapshot {
 fn lower_controls(
     controls: lingxi_core::host::ConversationControls,
     requested_permission: String,
+    independent_plan_controls: bool,
     proactivity: lingxi_core::host::NativeProactivityStatusSnapshot,
 ) -> ConversationControlsDto {
     let mut controls = lower_conversation_controls(controls, proactivity);
     controls.permission.requested = requested_permission;
-    // Mobile still uses a single selector. Keep its existing Plan indication
-    // and exit action until it adopts the separate desktop controls.
-    if controls.plan_active {
+    // This legacy display value never goes to the enforcing gate.
+    if controls.plan_active && !independent_plan_controls {
         controls.permission.effective = "plan".into();
     }
     for option in &mut controls.reasoning.spec.options {
@@ -5026,6 +5030,7 @@ impl MobileEngineHandle {
                 controls: lower_controls(
                     controls,
                     requested_permission,
+                    self.inner.independent_plan_controls.load(Ordering::Acquire),
                     handle.native_proactivity_snapshot(),
                 ),
             })
@@ -5387,6 +5392,7 @@ impl MobileEngineHandle {
             .interactive_launch
             .then(|| permission_preference::load(&self.lingxi_home))
             .flatten()
+            .filter(|mode| *mode != PermissionMode::Plan)
         {
             match self
                 .restore_session_permission_mode(preference.wire_str())
@@ -5446,6 +5452,29 @@ impl MobileEngineHandle {
         }
     }
 
+    async fn select_plan_mode(&self, active: bool, independent: bool) -> Result<(), ClientError> {
+        if !self.inner.interactive_launch
+            || self.firer_cfg.app_agent_host
+            || self.active_cancel.lock().await.is_some()
+        {
+            return Err(ClientError::Rejected {
+                message: "Plan controls require an idle interactive conversation.".into(),
+            });
+        }
+        self.inner
+            .orchestrator
+            .set_plan_mode(active)
+            .await
+            .map_err(|error| ClientError::Rejected {
+                message: error.to_string(),
+            })?;
+        self.inner
+            .independent_plan_controls
+            .store(independent, Ordering::Release);
+        self.emit_controls_snapshot().await;
+        Ok(())
+    }
+
     async fn restore_session_permission_mode(&self, mode: &str) -> Result<String, ClientError> {
         let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
         let result = if mode == "bypassPermissions" {
@@ -5466,12 +5495,6 @@ impl MobileEngineHandle {
             .permission_mode()
             .await
             .unwrap_or_else(|| mode.to_string());
-        handle
-            .set_plan_mode(active == "plan")
-            .await
-            .map_err(|error| ClientError::Internal {
-                message: format!("restore plan state failed: {error}"),
-            })?;
         if let Ok(mut requested) = self.inner.requested_permission_mode.lock() {
             *requested = active.clone();
         }
@@ -5774,6 +5797,10 @@ impl MobileEngineHandle {
             .ok()
             .and_then(|(_, _, loaded)| loaded.permission_modes.get(&uuid.to_string()).cloned());
         let mut restored_project_root = None;
+        let fallback_permission_mode = recorded_permission_mode
+            .as_deref()
+            .filter(|mode| *mode != "plan")
+            .unwrap_or(&self.inner.session_default_permission_mode);
         let replay_result = captured
             .map_err(orchestrator::resume::ResumeError::from)
             .and_then(|(path, source, loaded)| {
@@ -5815,15 +5842,7 @@ impl MobileEngineHandle {
                     .permission_mode()
                     .await
                     .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                let fallback_permission_mode = if resume_plan_mode {
-                    "plan".to_string()
-                } else {
-                    recorded_permission_mode
-                        .clone()
-                        .unwrap_or_else(|| self.inner.session_default_permission_mode.clone())
-                };
-                let target_permission_mode = self
-                    .restore_preferred_permission_mode(&fallback_permission_mode)
+                self.restore_preferred_permission_mode(fallback_permission_mode)
                     .await?;
                 let mut resume_runtime = self
                     .resume_runtime_with_model_preference(replayed.handle_runtime_snapshot())
@@ -5862,8 +5881,7 @@ impl MobileEngineHandle {
                 self.restore_preferred_reasoning_selection().await;
                 self.restore_preferred_fast_mode().await;
                 {
-                    if let Err(error) = handle.set_plan_mode(target_permission_mode == "plan").await
-                    {
+                    if let Err(error) = handle.set_plan_mode(resume_plan_mode).await {
                         let _ = self
                             .restore_session_permission_mode(&previous_permission_mode)
                             .await;
@@ -5923,11 +5941,7 @@ impl MobileEngineHandle {
                     .permission_mode()
                     .await
                     .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                let fallback_permission_mode = recorded_permission_mode
-                    .clone()
-                    .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                let target_permission_mode = self
-                    .restore_preferred_permission_mode(&fallback_permission_mode)
+                self.restore_preferred_permission_mode(fallback_permission_mode)
                     .await?;
                 if let Err(resume_error) = handle
                     .resume_session(
@@ -5966,7 +5980,7 @@ impl MobileEngineHandle {
                 self.restore_preferred_reasoning_selection().await;
                 self.restore_preferred_fast_mode().await;
                 handle
-                    .set_plan_mode(target_permission_mode == "plan")
+                    .set_plan_mode(recorded_permission_mode.as_deref() == Some("plan"))
                     .await
                     .map_err(|error| ClientError::Internal {
                         message: format!("resume empty session plan mode failed: {error}"),
@@ -9384,10 +9398,11 @@ impl MobileEngineHandle {
                 Ok(())
             }
 
-            ClientCommand::SetPlanMode { .. } => {
-                return Err(ClientError::Rejected {
-                    message: "Independent planning is not supported by this host".into(),
-                });
+            ClientCommand::SetPlanMode { enabled } => self.select_plan_mode(enabled, true).await,
+            // Legacy selectors send "plan" as a permission choice. Apply the
+            // same admission checks without writing a permission preference.
+            ClientCommand::SetPermissionMode { mode } if mode == "plan" => {
+                self.select_plan_mode(true, false).await
             }
             ClientCommand::SetPermissionMode { mode } => {
                 let requested_mode = mode.clone();
@@ -9435,6 +9450,19 @@ impl MobileEngineHandle {
                     return Err(ClientError::Internal {
                         message: format!("save permission preference failed: {error}"),
                     });
+                }
+                // Selecting a regular entry is the only way to leave Plan on
+                // clients with one selector. A failed permission change above
+                // leaves planning and its pending approval untouched.
+                if !self.inner.independent_plan_controls.load(Ordering::Acquire)
+                    && handle.plan_mode().await
+                {
+                    handle
+                        .set_plan_mode(false)
+                        .await
+                        .map_err(|error| ClientError::Internal {
+                            message: error.to_string(),
+                        })?;
                 }
                 if let Ok(mut requested) = self.inner.requested_permission_mode.lock() {
                     *requested = requested_mode;
@@ -10076,7 +10104,7 @@ impl MobileEngineHandle {
                     });
                 }
                 handle
-                    .set_plan_mode(new_session_permission_mode == "plan")
+                    .set_plan_mode(false)
                     .await
                     .map_err(|error| ClientError::Internal {
                         message: error.to_string(),
@@ -11333,6 +11361,7 @@ impl MobileEngineHandle {
     async fn capture_slash_authority(&self) -> SlashAuthoritySnapshot {
         let snapshot = self.inner.orchestrator.get_status_snapshot().await;
         SlashAuthoritySnapshot {
+            plan_active: self.inner.orchestrator.plan_mode().await,
             session_id: self
                 .inner
                 .orchestrator
@@ -11387,6 +11416,9 @@ impl MobileEngineHandle {
                     mode: after.permission_mode.clone(),
                 })
                 .await;
+        }
+        if before.plan_active != after.plan_active {
+            self.emit_controls_snapshot().await;
         }
         if before.catalog != after.catalog {
             self.event_sink

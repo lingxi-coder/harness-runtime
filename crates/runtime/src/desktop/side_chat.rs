@@ -94,8 +94,10 @@ impl SideChatFactory for DesktopSideChatFactory {
             snapshot.cwd.clone(),
         ));
         ctx.process = Arc::new(super::platform::DesktopProcess::new());
-        ctx.permission_mode =
-            permission::permission_mode_from_cli_string(&snapshot.permission_mode);
+        ctx.permission_mode = crate::side_chat::composition::initial_permission_mode(
+            &snapshot,
+            &self.context.permission_policy,
+        );
         ctx.sandbox_enabled_override =
             self.context.sandbox_enabled_override.as_ref().map(|value| {
                 Arc::new(std::sync::atomic::AtomicBool::new(

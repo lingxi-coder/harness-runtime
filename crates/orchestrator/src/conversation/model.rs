@@ -4303,16 +4303,13 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         &self,
         model: &str,
         provider_id: Option<&str>,
+        plan_active: bool,
     ) -> lingxi_core::host::ConversationControls {
         let reasoning_spec = self.reasoning_spec_for_model(model, provider_id);
         let requested_reasoning = self.current_reasoning_selection();
         let effective_reasoning =
             self.validate_reasoning_selection(&requested_reasoning, model, provider_id);
-        let (live, origin) = self.perms.permission_mode_with_plan_origin();
-        let plan_active = live.as_deref() == Some("plan");
-        let requested_permission = if plan_active { origin } else { live }
-            .filter(|mode| mode != "plan")
-            .unwrap_or_else(|| "default".to_string());
+        let requested_permission = self.permission_mode_or_default();
         let effective_permission = requested_permission.clone();
         let permission_modes = [
             "default",
@@ -4496,34 +4493,20 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
             .map_err(|error| error.to_string())
     }
 
-    /// Apply a LIVE session permission-mode change (stream-json
-    /// `set_permission_mode` control_request). Delegates to the gate's
-    /// [`lingxi_core::host::PermissionGate::set_permission_mode`]; only the enforcing
-    /// `PolicyPermissionGate` actually mutates (other gates no-op). Returns the
-    /// gate's validation error string on an invalid / disallowed mode.
-    pub async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
+    pub(crate) async fn set_session_plan_mode(&self, active: bool) {
         let transition = self.session.lock().await.plan_mode_transition.clone();
         let _transition_guard = transition.lock().await;
-        self.perms.set_permission_mode(mode).await?;
-        // Tool dispatch and plan reminders also consult session.plan_mode.
-        // Synchronize it with the accepted live gate mode so a user can leave
-        // a plan entered by EnterPlanMode without retaining its write block.
-        let mut session = self.session.lock().await;
-        if let Some(live_mode) = self.perms.permission_mode() {
-            let plan_mode = live_mode == "plan";
-            if session.plan_mode != plan_mode {
-                session.plan_mode = plan_mode;
-                if plan_mode {
-                    session.plan_mode_generation = session.plan_mode_generation.wrapping_add(1);
-                    session.plan_reminder_shown = false;
-                    session.plan_mode_exit_pending = false;
-                } else {
-                    session.plan_mode_exited = true;
-                    session.plan_mode_exit_pending = true;
-                }
-            }
+        self.session.lock().await.set_plan_mode(active);
+    }
+
+    /// Older controllers sent "plan" as a permission choice. Treat that as
+    /// a request to enter the workflow, preserving the live authorization.
+    pub async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
+        if mode == "plan" {
+            self.set_session_plan_mode(true).await;
+            return Ok(());
         }
-        Ok(())
+        self.perms.set_permission_mode(mode).await
     }
 
     /// Replace the live Native `initialize.toolAliases` source projection.
@@ -4563,6 +4546,12 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         self.perms
             .set_mcp_permission_mode_override(server_name, mode)
             .await
+    }
+
+    /// Transport-only gates need not expose a mode. Never substitute the
+    /// session's planning flag for the live policy.
+    pub(crate) fn permission_mode_or_default(&self) -> String {
+        self.permission_mode().unwrap_or_else(|| "default".into())
     }
 
     /// Return the enforcing gate's live permission-mode wire id.

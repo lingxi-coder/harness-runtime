@@ -1427,26 +1427,6 @@ impl PolicyPermissionGate {
         matches!(classifier_approvable(reason), Some(true)).then_some(AutoModePrompt::WorkflowBash)
     }
 
-    /// Compute the engine-owned Auto action for an ExitPlanMode approval.
-    ///
-    /// ExitPlanMode is a tool-owned approval flow rather than a policy `Ask`,
-    /// so it never reaches [`Self::auto_prompt_for_ask`].  Keep the same
-    /// fail-closed availability inputs here and explicitly reject contexts
-    /// that cannot safely transition the owning session.
-    fn auto_prompt_for_exit_plan(&self, ctx: &PermissionCheckContext) -> Option<AutoModePrompt> {
-        if !self.can_request_auto_mode()
-            || self.policy.restricted
-            || ctx.is_agent_context
-            || ctx.is_non_interactive_session
-            || ctx.suppress_always_allow_rule
-            || ctx.request_source.is_some()
-            || self.effective_mode_for_tool("ExitPlanMode") == PermissionMode::BypassPermissions
-        {
-            return None;
-        }
-        Some(AutoModePrompt::ExitPlanMode)
-    }
-
     /// Consume an engine-authorized Auto response at the policy boundary.
     ///
     /// The prompt transport only reports the user's selection; this gate owns
@@ -1563,7 +1543,7 @@ impl PolicyPermissionGate {
         Ok(())
     }
 
-    fn commit_plan_exit(&self, auto_requested: bool) {
+    fn commit_plan_exit(&self) {
         let mut mode_override = self
             .mode_override
             .write()
@@ -1571,14 +1551,11 @@ impl PolicyPermissionGate {
         if mode_override.unwrap_or(self.policy.mode) != PermissionMode::Plan {
             return;
         }
-        let mut target = if auto_requested {
-            PermissionMode::Auto
-        } else {
-            self.pre_plan_mode
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .unwrap_or(PermissionMode::Default)
-        };
+        let mut target = self
+            .pre_plan_mode
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or(PermissionMode::Default);
         if target == PermissionMode::Auto
             && (self.auto_mode_denial_reason().is_some()
                 || self
@@ -3901,36 +3878,24 @@ impl PermissionGate for PolicyPermissionGate {
         )])
         .expect("one unique plan field is a valid object");
         let mut ctx2 = ctx.clone();
-        ctx2.auto_mode_prompt = self.auto_prompt_for_exit_plan(ctx);
-        let outcome = self
+        // Plan approval never authorizes a change to the Chat policy, even
+        // when an older client replies with its previous combined action.
+        ctx2.auto_mode_prompt = None;
+        ctx2.suppress_always_allow_rule = true;
+        match self
             .inner
             .check_with_context("ExitPlanMode", &input, &ctx2)
-            .await;
-        let PermissionOutcome::AllowAuto { updated_input } = outcome else {
-            return outcome;
-        };
-        if ctx2.auto_mode_prompt.is_none() || ctx2.suppress_always_allow_rule {
-            return PermissionOutcome::Allow {
+            .await
+        {
+            PermissionOutcome::AllowAuto { updated_input } => PermissionOutcome::Allow {
                 updated_input,
                 permission_updates: Vec::new(),
                 decision_classification: Some(
                     core_permission::ToolDecisionClassification::UserTemporary,
                 ),
-            };
+            },
+            outcome => outcome,
         }
-        // Only validate here. Retain the selection in the returned outcome,
-        // not prePlanMode: an old approval may belong to an earlier Plan entry.
-        // The tool saves and verifies its generation before committing Auto.
-        let _mode = self
-            .mode_override
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(reason) = self.auto_mode_denial_reason() {
-            return PermissionOutcome::Deny {
-                reason: crate::auto_gate::cannot_set_auto_message(reason).into(),
-            };
-        }
-        PermissionOutcome::AllowAuto { updated_input }
     }
 
     /// BASH-10 substrate — resolve a TOOL-originated ask straight through the
@@ -4455,12 +4420,7 @@ impl PermissionGate for PolicyPermissionGate {
     }
 
     async fn exit_plan_mode(&self) -> Result<(), String> {
-        self.commit_plan_exit(false);
-        Ok(())
-    }
-
-    async fn exit_plan_mode_after_approval(&self, auto_requested: bool) -> Result<(), String> {
-        self.commit_plan_exit(auto_requested);
+        self.commit_plan_exit();
         Ok(())
     }
 

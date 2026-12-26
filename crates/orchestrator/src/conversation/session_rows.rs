@@ -727,6 +727,11 @@ impl ConversationOrchestrator {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 position.plan_path_used |= row.extra.string_at("/subtype")
                     == Some("compact_boundary")
+                    || row
+                        .extra
+                        .at_pointer("/planActive")
+                        .and_then(|value| value.as_bool())
+                        == Some(true)
                     || row.extra.string_at("/permissionMode") == Some("plan");
                 position.plan_path_used
             };

@@ -5324,12 +5324,20 @@ impl ConversationOrchestrator {
                     }
                 }
             }
-            let permission_mode = if plan_mode {
-                "plan".to_string()
-            } else {
-                self.permission_mode()
-                    .unwrap_or_else(|| "default".to_string())
-            };
+            // Keep the policy wire id usable by hooks and session readers. A
+            // separate marker restores planning without granting any permissions.
+            let permission_mode = self.permission_mode_or_default();
+            // Explicit legacy policies can still be named "plan". Record
+            // false as well so replay won't reopen a closed workflow.
+            if plan_mode || permission_mode == "plan" {
+                jmsg.extra
+                    .set_field(
+                        "planActive",
+                        Source::from_serde_value(&serde_json::Value::Bool(plan_mode))
+                            .expect("generated transcript metadata is valid JSON"),
+                    )
+                    .expect("extra metadata is an object");
+            }
             jmsg.extra
                 .set_field(
                     "permissionMode",

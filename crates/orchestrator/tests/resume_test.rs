@@ -426,6 +426,28 @@ fn resume_restores_effort_compaction_counters_and_rapid_refill_tracking() {
 }
 
 #[test]
+fn resume_plan_marker_is_independent_of_the_current_policy() {
+    let sid = Uuid::new_v4();
+    let row = |mode: &str, active: bool| {
+        let mut value = json!({
+            "type":"user", "uuid":Uuid::new_v4().to_string(), "parentUuid":null,
+            "sessionId":sid.to_string(), "timestamp":"2026-08-25T00:00:00.000Z",
+            "cwd":"/tmp", "version":"0.12.0", "isSidechain":false,
+            "permissionMode":mode,
+            "message":{"role":"user","content":"next"}
+        });
+        if active || mode == "plan" {
+            value["planActive"] = json!(active);
+        }
+        serde_json::from_value(value).unwrap()
+    };
+    for mode in ["default", "auto", "bypassPermissions", "plan"] {
+        assert!(state_from_messages(sid, &[row(mode, true)]).plan_mode);
+        assert!(!state_from_messages(sid, &[row(mode, true), row(mode, false)]).plan_mode);
+    }
+}
+
+#[test]
 fn resume_detects_an_open_plan_segment_from_the_latest_user_permission_mode() {
     let sid = Uuid::new_v4();
     let messages = vec![serde_json::from_value(json!({

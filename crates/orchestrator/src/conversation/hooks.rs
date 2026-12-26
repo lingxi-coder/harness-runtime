@@ -1932,11 +1932,10 @@ impl ConversationOrchestrator {
         // `transcript_path` EMPTY for every lifecycle hook. `computed_transcript_path`
         // is itself `""` only when neither a writer nor a `config_home` is present
         // (library/test builds), preserving the old behavior there.
-        let (session_id, plan_mode, last_assistant_message, model_selection) = {
+        let (session_id, last_assistant_message, model_selection) = {
             let s = self.session.lock().await;
             (
                 s.session_id,
-                s.plan_mode,
                 Self::last_assistant_message_for_hooks(&s.history),
                 hooks::HookModelSelection {
                     model: s.model.clone(),
@@ -1950,16 +1949,7 @@ impl ConversationOrchestrator {
             .as_ref()
             .map(|w| w.active_path())
             .unwrap_or_else(|| self.computed_transcript_path(&session_id));
-        // LingXi keeps `/plan` as session state, while Shift+Tab/control
-        // requests mutate the enforcing permission gate. Prefer the explicit
-        // plan state when active; otherwise report the gate's authoritative
-        // live wire id instead of collapsing every non-plan mode to `default`.
-        let permission_mode = if plan_mode {
-            "plan".to_string()
-        } else {
-            self.permission_mode()
-                .unwrap_or_else(|| "default".to_string())
-        };
+        let permission_mode = self.permission_mode_or_default();
         // Main-thread lifecycle hooks (SessionStart / UserPromptSubmit / Stop /
         // expansion) carry the adopted `--agent`'s `agentType` — claude-code's
         // base hook-input builder `wf` uses `r?.agentType ?? MB()`, and these
