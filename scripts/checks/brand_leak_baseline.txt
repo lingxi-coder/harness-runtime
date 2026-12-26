@@ -384,12 +384,12 @@ G1	crates/permission/src/auto_mode_propose.rs	LINGXI
 G1	crates/permission/src/auto_mode_propose.rs	\.lingxi
 G1	crates/permission/src/auto_mode_sections.rs	\.lingxi
 G1	crates/permission/src/auto_mode_setup.rs	\.claude(?![A-Za-z0-9_.\-])
-G1	crates/permission/src/bundled/auto_mode_318_system.txt	CLAUDE\.local\.md
-G1	crates/permission/src/bundled/auto_mode_318_system.txt	CLAUDE\.md
-G1	crates/permission/src/bundled/auto_mode_318_system.txt	\.lingxi
-G1	crates/permission/src/bundled/auto_mode_318_template.txt	CLAUDE\.local\.md
-G1	crates/permission/src/bundled/auto_mode_318_template.txt	CLAUDE\.md
-G1	crates/permission/src/bundled/auto_mode_318_template.txt	\.lingxi
+G1	crates/permission/src/bundled/auto_mode_358_system.txt	CLAUDE\.local\.md
+G1	crates/permission/src/bundled/auto_mode_358_system.txt	CLAUDE\.md
+G1	crates/permission/src/bundled/auto_mode_358_system.txt	\.lingxi
+G1	crates/permission/src/bundled/auto_mode_358_template.txt	CLAUDE\.local\.md
+G1	crates/permission/src/bundled/auto_mode_358_template.txt	CLAUDE\.md
+G1	crates/permission/src/bundled/auto_mode_358_template.txt	\.lingxi
 G1	crates/permission/src/bypass_guard.rs	LINGXI
 G1	crates/permission/src/classifier.rs	\.lingxi
 G1	crates/permission/src/cli_mode.rs	LINGXI
@@ -876,9 +876,9 @@ G1	scripts/tests/nested_memory_287_oracle.mjs	LINGXI
 G1	scripts/tests/nested_memory_287_oracle.mjs	LingXi
 G1	scripts/tests/output_format_322_captures.py	LingXi
 G1	scripts/tests/output_format_322_shared.py	LingXi
-G1	scripts/tests/permission_318_classifier_oracle.mjs	LingXi
-G1	scripts/tests/permission_318_classifier_oracle.mjs	\.claude(?![A-Za-z0-9_.\-])
-G1	scripts/tests/permission_318_classifier_oracle.mjs	\.lingxi
+G1	scripts/tests/permission_classifier_brand.mjs	LingXi
+G1	scripts/tests/permission_classifier_brand.mjs	\.claude(?![A-Za-z0-9_.\-])
+G1	scripts/tests/permission_classifier_brand.mjs	\.lingxi
 G1	scripts/tests/plan_319_byte_check.py	LINGXI
 G1	scripts/tests/prompt_session_319_fixture.py	CLAUDE\.md
 G1	scripts/tests/prompt_session_319_fixture.py	LINGXI
@@ -1166,10 +1166,10 @@ G3	crates/permission/src/auto_mode_producers.rs	LINGXI.md
 G3	crates/permission/src/auto_mode_propose.rs	.lingxi
 G3	crates/permission/src/auto_mode_propose.rs	LINGXI.md
 G3	crates/permission/src/auto_mode_sections.rs	.lingxi
-G3	crates/permission/src/bundled/auto_mode_318_system.txt	.lingxi
-G3	crates/permission/src/bundled/auto_mode_318_system.txt	.lingxi.json
-G3	crates/permission/src/bundled/auto_mode_318_template.txt	.lingxi
-G3	crates/permission/src/bundled/auto_mode_318_template.txt	.lingxi.json
+G3	crates/permission/src/bundled/auto_mode_358_system.txt	.lingxi
+G3	crates/permission/src/bundled/auto_mode_358_system.txt	.lingxi.json
+G3	crates/permission/src/bundled/auto_mode_358_template.txt	.lingxi
+G3	crates/permission/src/bundled/auto_mode_358_template.txt	.lingxi.json
 G3	crates/permission/src/classifier.rs	.lingxi
 G3	crates/permission/src/classifier.rs	LINGXI.local.md (case)
 G3	crates/permission/src/classifier.rs	LINGXI.md (case)
@@ -1346,7 +1346,7 @@ G3	scripts/tests/memory_prompts_319_oracle.mjs	LINGXI.md
 G3	scripts/tests/memory_workers_347_oracle.mjs	LINGXI.md
 G3	scripts/tests/nested_compact_restore_287_oracle.mjs	LINGXI.md
 G3	scripts/tests/nested_memory_287_oracle.mjs	LINGXI.md
-G3	scripts/tests/permission_318_classifier_oracle.mjs	.lingxi
+G3	scripts/tests/permission_classifier_brand.mjs	.lingxi
 G3	scripts/tests/prompt_session_319_fixture.py	LINGXI.md
 G3	scripts/tests/prompt_session_319_standalone.py	.lingxi
 G3	scripts/tests/sandbox_347_oracle.mjs	LINGXI_CONFIG_DIR

@@ -1223,6 +1223,7 @@ pub struct StreamJsonStream {
     structured_output: Mutex<Option<Utf16JsonProjection>>,
     result_metadata: Mutex<StreamJsonResultMetadata>,
     native_agent_sdk: AtomicBool,
+    pub(super) permission_prompts_none: AtomicBool,
     native_agent_events: StdMutex<agent_events::AgentEvents>,
     sdk_sandbox: AtomicBool,
     sdk_served_by_anthropic: AtomicBool,
@@ -1263,8 +1264,23 @@ pub struct StreamJsonStream {
     /// `Mutex` pattern as `session_id`), because the run path owns the
     /// orchestrator and the builders only see `self`.
     permission_denials: std::sync::OnceLock<Arc<Mutex<Vec<lingxi_core::host::PermissionDenial>>>>,
+    // Keyed like permission_denials, so concurrent calls cannot assign a
+    // missing review to a different tool. Also populated for final JSON only.
+    unchecked_reviews: StdMutex<std::collections::HashMap<String, &'static str>>,
     /// Prevent a late print result from being enqueued after a terminal policy refusal.
     policy_helper_refusal: std::sync::OnceLock<crate::desktop::PolicyHelperRefusalProbe>,
+}
+
+/// The unavailable classifier has a single denial kind. The wire protocol
+/// additionally distinguishes a session with no safety check from a call
+/// without a verdict. Only inspect a trusted unavailable diagnostic, never
+/// arbitrary tool output or the text of a classifier rejection.
+pub(super) fn no_auto_check_in_session(message: &Utf16JsonProjection) -> bool {
+    message.string_at("").is_some_and(|text| {
+        text.starts_with(
+            "Auto mode is unavailable: its safety check does not run for this session,",
+        )
+    })
 }
 
 enum LocalCommandResult {
@@ -1315,6 +1331,7 @@ impl StreamJsonStream {
             structured_output: Mutex::new(None),
             result_metadata: Mutex::new(StreamJsonResultMetadata::default()),
             native_agent_sdk: AtomicBool::new(false),
+            permission_prompts_none: AtomicBool::new(false),
             native_agent_events: StdMutex::new(agent_events::AgentEvents::default()),
             sdk_sandbox: AtomicBool::new(false),
             sdk_served_by_anthropic: AtomicBool::new(false),
@@ -1326,6 +1343,7 @@ impl StreamJsonStream {
             response_timing: StdMutex::new(QueryResponseTiming::default()),
             request_markers: StdMutex::new(RequestMarkers::default()),
             permission_denials: std::sync::OnceLock::new(),
+            unchecked_reviews: StdMutex::default(),
             policy_helper_refusal: std::sync::OnceLock::new(),
             include_partial_messages: AtomicBool::new(false),
             include_hook_events: AtomicBool::new(false),
@@ -2764,13 +2782,17 @@ impl StreamJsonStream {
             // before a runtime exists). Nothing ran, so nothing was denied.
             return Value::Array(Vec::new());
         };
+        let denials = cell.lock().await;
+        let unchecked = self
+            .unchecked_reviews
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Value::Array(
-            cell.lock()
-                .await
+            denials
                 .iter()
                 .filter(|d| self.is_sdk_tool_denial(&d.tool_use_id))
                 .map(|d| {
-                    json!({
+                    let mut entry = json!({
                         "tool_name": d.tool_name,
                         "tool_use_id": d.tool_use_id,
                         // The result builder retains a JSON placeholder here;
@@ -2778,7 +2800,11 @@ impl StreamJsonStream {
                         // source projection before serialization.
                         "tool_input": json_value_from_projection(&d.tool_input)
                             .unwrap_or(Value::Null),
-                    })
+                    });
+                    if let Some(kind) = unchecked.get(&d.tool_use_id) {
+                        entry["auto_mode_unchecked"] = json!(kind);
+                    }
+                    entry
                 })
                 .collect(),
         )
@@ -4016,6 +4042,10 @@ impl OutputStream for StreamJsonStream {
         true
     }
 
+    fn native_cli_permission_prompts_none(&self) -> bool {
+        self.permission_prompts_none.load(Ordering::Acquire)
+    }
+
     fn set_result_usage_source(
         &self,
         source: Arc<dyn lingxi_core::host::result_usage::ResultUsageSource>,
@@ -4584,6 +4614,17 @@ impl OutputStream for StreamJsonStream {
         denial_kind: Option<&str>,
         metadata: &lingxi_core::host::orchestrator::ToolResultFrameMetadata,
     ) {
+        if denial_kind == Some("automode-unavailable") && metadata.native_agent_grant.is_none() {
+            let kind = if no_auto_check_in_session(model_text) {
+                "no_check_in_session"
+            } else {
+                "no_verdict"
+            };
+            self.unchecked_reviews
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.to_string(), kind);
+        }
         if self.suppress_frames {
             return;
         }
@@ -4630,8 +4671,9 @@ impl OutputStream for StreamJsonStream {
         }
         if let Some(decision) = grant.or(metadata.permission_decision.as_ref()) {
             let meta = (|| {
-                if tool == "Read"
-                    && decision.string_at("/decision") == Some("accept")
+                let accepted = decision.string_at("/decision") == Some("accept");
+                if matches!(tool, "Read" | "Write" | "Edit")
+                    && accepted
                     && denial_kind.is_none()
                     && !result.contains_property("error")
                 {
@@ -4642,13 +4684,58 @@ impl OutputStream for StreamJsonStream {
                 let mut entry = frame
                     .subprojection("/tool_result_meta/0")
                     .unwrap_or_else(|_| project_json_value(&json!({"id":id.as_str()})));
-                if tool == "Read"
-                    && decision.string_at("/decision") == Some("reject")
-                    && decision.string_at("/reason_type") == Some("rule")
-                    && denial_kind == Some("permission-rule")
-                {
-                    entry.remove_field("non_execution_kind")?;
-                    entry.set_field("refused_by", "rule".into())?;
+                if accepted && tool == "Write" {
+                    if let Some(kind @ ("create" | "update")) = result.string_at("/type") {
+                        entry.set_field("write_kind", kind.into())?;
+                    }
+                } else if decision.string_at("/decision") == Some("reject") {
+                    let reason = decision.string_at("/reason_type");
+                    let message = model_text.string_at("").unwrap_or_default();
+                    match (denial_kind, reason) {
+                        (Some("permission-rule"), Some("rule" | "subcommandResults")) => {
+                            if matches!(tool, "Read" | "Write" | "Edit") && reason == Some("rule") {
+                                entry.remove_field("non_execution_kind")?;
+                            }
+                            entry.set_field("refused_by", "rule".into())?;
+                            entry.set_field(
+                                "denial_words",
+                                project_json_value(&json!({"only_names_call":true})),
+                            )?;
+                        }
+                        (Some("permission-rule"), Some("asyncAgent")) => {
+                            if let Some((advice, _)) = message.split_once(" — ") {
+                                entry.set_field(
+                                    "denial_words",
+                                    project_json_value(&json!({"advice":advice})),
+                                )?;
+                            }
+                        }
+                        (
+                            Some(
+                                "automode-blocked"
+                                | "automode-unavailable"
+                                | "automode-parsing-error",
+                            ),
+                            Some("classifier"),
+                        ) => {
+                            use permission::policy_gate::{AUTO_BLOCK_ADVICE, AUTO_BLOCK_LEAD};
+                            if message.contains("The server-side auto mode classifier expected this call not to need a review") {
+                                entry.set_field("remedy", project_json_value(&json!({"kind":"check_failed","check_failure":"other"})))?;
+                            }
+                            entry.set_field("refused_by", "auto_mode".into())?;
+                            if message.starts_with(AUTO_BLOCK_LEAD)
+                                && message.ends_with(AUTO_BLOCK_ADVICE)
+                            {
+                                entry.set_field(
+                                    "denial_words",
+                                    project_json_value(
+                                        &json!({"lead":AUTO_BLOCK_LEAD,"advice":AUTO_BLOCK_ADVICE}),
+                                    ),
+                                )?;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 entry.set_field("permission_decision", decision.clone())?;
                 frame.set_field("tool_result_meta", Utf16JsonProjection::array(vec![entry])?)
@@ -7552,6 +7639,47 @@ mod tests {
             .build_result_error_frame("error_during_execution", vec![], &cost, "off", None, &[])
             .await;
         assert_eq!(err["permission_denials"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn permission_denials_keep_unchecked_reviews_per_call_in_final_json() {
+        let stream = StreamJsonStream::new_json_mode_placeholder(Output::new(tokio::io::sink()));
+        let cell = Arc::new(Mutex::new(Vec::new()));
+        stream.share_permission_denials(Arc::clone(&cell));
+        for (id, kind, message) in [
+            (
+                "session",
+                "automode-unavailable",
+                "Auto mode is unavailable: its safety check does not run for this session, so Bash was not run.",
+            ),
+            ("rule", "permission-rule", "denied"),
+            (
+                "call",
+                "automode-unavailable",
+                "The server-side auto mode classifier gave no verdict",
+            ),
+        ] {
+            cell.lock().await.push(lingxi_core::host::PermissionDenial {
+                tool_name: "Bash".into(),
+                tool_use_id: id.into(),
+                tool_input: project_json_value(&json!({"command":"printf ok"})),
+            });
+            stream
+                .emit_tool_result_with_metadata(
+                    &lingxi_core::types::ToolUseId::from(id),
+                    "Bash",
+                    &message.into(),
+                    &project_json_value(&json!({"error":message})),
+                    None,
+                    Some(kind),
+                    &Default::default(),
+                )
+                .await;
+        }
+        let denials = stream.permission_denials_value().await;
+        assert_eq!(denials[0]["auto_mode_unchecked"], "no_check_in_session");
+        assert!(denials[1].get("auto_mode_unchecked").is_none());
+        assert_eq!(denials[2]["auto_mode_unchecked"], "no_verdict");
     }
 
     /// A stream with no orchestrator wired reports `[]` — which is also what the

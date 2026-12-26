@@ -2795,6 +2795,10 @@ impl ModelRuntime {
                     caching_enabled,
                 );
             } else if !request.execution.classifier_system_blocks
+                // The two-stage permission classifier owns its history and
+                // action checkpoints. Its per-stage suffix is never cached.
+                && !(effective_protocol.is_anthropic_family()
+                    && request.execution.classifier_cache_layout.is_some())
                 && !(headless_messages
                     && caching_enabled
                     && cache_headless_announcement(request_for_encoding))

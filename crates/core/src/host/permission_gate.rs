@@ -147,7 +147,11 @@ pub enum NativeAutoClassifierVerdict {
     Allow,
     /// The server flagged this input.
     Flagged { explanation: Option<String> },
-    /// The server responded for the message but omitted or could not judge the call.
+    /// The server reviewed the message but returned no result for this tool ID.
+    MissingCall,
+    /// A requested Auto review was absent for the entire response.
+    MissingReview,
+    /// The server explicitly could not judge the call.
     NoVerdict { reason: String },
     /// The server expected the call to be covered by a permission fast path.
     Skipped,
@@ -1122,6 +1126,17 @@ pub trait PermissionGate: Send + Sync {
     /// authorize a tool or bypass a rule/classifier decision.
     fn has_approval_surface(&self) -> bool {
         true
+    }
+
+    /// Describe an unanswered host prompt, without the explicit no-prompts wrapper.
+    fn native_unanswered_ask(
+        &self,
+        _name: &str,
+        _input: &Utf16JsonProjection,
+        _ctx: &PermissionCheckContext,
+        ask_message: Option<&Utf16JsonProjection>,
+    ) -> Option<Utf16JsonProjection> {
+        ask_message.cloned()
     }
 
     /// Describe an already-denied no-approval request for the Native CLI

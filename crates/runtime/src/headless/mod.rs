@@ -631,6 +631,10 @@ async fn run_owned(
         _ => None,
     };
     let adapter: Arc<dyn OutputStream> = if let Some(stream) = &stream {
+        stream.permission_prompts_none.store(
+            options.permission_prompts_none,
+            std::sync::atomic::Ordering::Release,
+        );
         stream.set_flags(
             options.include_partial_messages,
             options.include_hook_events,
@@ -670,6 +674,18 @@ async fn run_owned(
     } else {
         None
     };
+    if options.output_format == OutputFormat::StreamJson
+        && config.desktop.injected_permission_gate.is_none()
+    {
+        let stream = stream.as_ref().expect("stream-json output");
+        let output = plane.clone().unwrap_or_else(|| {
+            let output = control_plane::StdioControlPlane::new(stream.outbound_tx());
+            output.set_session_id(stream.session_id_handle());
+            output
+        });
+        config.desktop.injected_permission_gate =
+            Some(Arc::new(control_plane::PrintPermissionGate(output)));
+    }
     let mut prepared_stdio = if let (Some(stream), Some(plane)) = (&stream, &plane) {
         // SDK initialize and resource controls can arrive while CLI servers
         // are connecting. The input loop joins discovery before model use.

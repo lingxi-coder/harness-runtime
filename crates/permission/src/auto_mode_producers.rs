@@ -5635,9 +5635,9 @@ mod tests {
 
     #[test]
     fn shipped_default_slots_match_the_oracle_counts() {
-        assert_eq!(crate::auto_mode_defaults::DEFAULT_ENVIRONMENT.len(), 20);
-        assert_eq!(DEFAULT_ALLOW_LABELS.len(), 17);
-        assert_eq!(DEFAULT_SOFT_DENY_LABELS.len(), 68);
+        assert_eq!(crate::auto_mode_defaults::DEFAULT_ENVIRONMENT.len(), 21);
+        assert_eq!(DEFAULT_ALLOW_LABELS.len(), 16);
+        assert_eq!(DEFAULT_SOFT_DENY_LABELS.len(), 72);
         assert_eq!(crate::auto_mode_defaults::DEFAULT_HARD_DENY_LABELS.len(), 1);
         assert_eq!(
             crate::auto_mode_defaults::DEFAULT_HARD_DENY_LABELS[0],
@@ -5657,21 +5657,21 @@ mod tests {
         );
         assert_eq!(default_rule_label("Bare Label"), "Bare Label");
         // Already-reduced labels are unchanged, so applying it twice is safe.
-        for label in DEFAULT_ALLOW_LABELS {
+        for &label in DEFAULT_ALLOW_LABELS.iter() {
             assert_eq!(default_rule_label(label), label);
         }
     }
 
     #[test]
     fn the_environment_slot_is_verbatim() {
-        let env = crate::auto_mode_defaults::DEFAULT_ENVIRONMENT;
+        let env = crate::auto_mode_defaults::DEFAULT_ENVIRONMENT.as_slice();
         assert_eq!(env[0], "**Organization**: None configured");
         // The `—` escapes in the bundle decoded to real em-dashes.
-        assert!(env[4].contains('\u{2014}'));
+        assert!(env[3].contains('\u{2014}'));
         // NOTE the classifier template uses STRAIGHT apostrophes, unlike the
         // UI messages elsewhere in this subsystem which use U+2019.
-        assert!(env[11].contains("repo's public/private visibility"));
-        assert!(!env[11].contains('\u{2019}'));
+        assert!(env[12].contains("repo's public/private visibility"));
+        assert!(!env[12].contains('\u{2019}'));
         // Every entry is a bolded label bullet.
         for e in env {
             assert!(e.starts_with("**"), "{e:?}");

@@ -620,7 +620,7 @@ impl ApiService {
                     == crate::ProviderId::AnthropicFirstParty;
             let foundry_messages = prepared.route.protocol == crate::ProtocolFamily::FoundryClaude
                 && prepared.route.resolved_route.provider_id == crate::ProviderId::FoundryClaude;
-            let hosted_plan_classifier = (first_party_messages || foundry_messages)
+            let hosted_classifier = (first_party_messages || foundry_messages)
                 && prepared
                     .native_anthropic_request_context
                     .as_ref()
@@ -631,13 +631,15 @@ impl ApiService {
                     .string_at("/safeguards/0/type")
                     .as_deref()
                     == Some("dangerous_tool_use")
-                && prepared
-                    .provider_request
-                    .body_json
-                    .string_at("/safeguards/0/classifier_context/permission_mode")
-                    .as_deref()
-                    == Some("plan");
-            let native_plan_classifier = if hosted_plan_classifier {
+                && matches!(
+                    prepared
+                        .provider_request
+                        .body_json
+                        .string_at("/safeguards/0/classifier_context/permission_mode")
+                        .as_deref(),
+                    Some("plan" | "auto")
+                );
+            let native_plan_classifier = if hosted_classifier {
                 prepared
                     .provider_request
                     .body_json

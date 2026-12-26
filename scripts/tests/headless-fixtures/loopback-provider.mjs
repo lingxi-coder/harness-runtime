@@ -23,7 +23,7 @@ export function providerBody(body, response, index) {
   else for (const text of response.chunks ?? [block.text]) events.push(sse('content_block_delta', {type: 'content_block_delta', index: 0, delta: {type: 'text_delta', text}}));
   const firstDeltaEnd = response.holdAfterFirstDelta ? Buffer.byteLength(events.slice(0, 3).join('')) : undefined;
   events.push(sse('content_block_stop', {type: 'content_block_stop', index: 0}));
-  events.push(sse('message_delta', {type: 'message_delta', delta: {stop_reason: stop, stop_sequence: null}, usage: {output_tokens: usage.output_tokens}}));
+  events.push(sse('message_delta', {type: 'message_delta', delta: {stop_reason: stop, stop_sequence: null, safeguard_results: response.safeguardResults}, usage: {output_tokens: usage.output_tokens}}));
   events.push(sse('message_stop', {type: 'message_stop'}));
   return {contentType: 'text/event-stream', bytes: Buffer.from(events.join('')), firstDeltaEnd};
 }
