@@ -2719,6 +2719,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         .with_agent_catalog(plugin_agent_catalog.clone())
         .with_mods_enabled(false)
         .with_workspace_trusted(cfg.workspace_trusted)
+        .with_local_apps_enabled(cfg.local_apps)
         .with_plugin_configs(plugin_configs)
         .with_blocked_marketplaces(
             plugin_settings

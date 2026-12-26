@@ -99,6 +99,7 @@ fn request(
         addressed: false,
         shared_list: None,
         shared_data: Vec::new(),
+        team_dataset: false,
         local_apps: Vec::new(),
         schedule_management: None,
         scheduled_occurrence: None,

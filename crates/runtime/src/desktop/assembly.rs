@@ -6031,6 +6031,18 @@ pub async fn build_with_credential_stack(
         .filter(|_| cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
     {
         permission::install_tool_default_extension(tool_data::permission_rows());
+        // Personal Bot hosts opt in only when they present native confirmation
+        // for each schema. The host revalidates the account and active session.
+        if cfg.session_skill_search
+            && cfg.session_skill_filter.is_some()
+            && std::env::var_os("LINGXI_PERSONAL_DATASET_CREATE").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            tools_inner.register_builtin(tool_data::personal_create_tool(
+                host.clone(),
+                main_session_uuid.clone(),
+            ));
+        }
         for tool in tool_data::tools(host, tool_data::Principal::Owner, main_session_uuid.clone()) {
             tools_inner.register_builtin(tool);
         }
@@ -7890,6 +7902,7 @@ pub async fn build_with_credential_stack(
             )
             .with_agent_catalog(plugin_agent_catalog.clone())
             .with_analytics_bus(analytics_bus.clone())
+            .with_local_apps_enabled(cfg.local_apps)
             .with_plugin_configs(plugin_configs)
             .with_blocked_marketplaces(blocked_marketplaces)
             .with_managed_plugin_names(managed_plugin_names)

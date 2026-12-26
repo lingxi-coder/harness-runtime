@@ -48,6 +48,8 @@ pub(super) struct Bootstrap {
     pub shared_list: Option<super::TeamSharedList>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_data: Vec<super::TeamDatasetOffer>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team_dataset: bool,
     /// Register the Local App tools for this process: the apps the host lets this run use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_apps: Vec<super::TeamLocalAppOffer>,

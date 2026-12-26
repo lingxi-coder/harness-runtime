@@ -318,6 +318,10 @@ struct Call {
 impl Call {
     fn is_read_only(&self) -> bool {
         let action = match self.name.as_str() {
+            tool_data::team_dataset::NAME => {
+                return serde_json::from_str::<serde_json::Value>(&self.input_json)
+                    .is_ok_and(|args| tool_data::team_dataset::validate(&args) == Ok(true));
+            }
             super::schedule_tool::NAME => super::schedule_tool::LIST_ACTION,
             super::schedule_files::NAME => "read",
             name => return READ_ONLY_TOOLS.contains(&name),
@@ -552,6 +556,7 @@ pub(super) fn evaluate(input: &Inputs<'_>) -> Result<TaskState, TeamProcessError
                         LIST_WRITE_TOOL,
                         LIST_PROPOSE_TOOL,
                         tool_data::WRITE,
+                        tool_data::team_dataset::NAME,
                         super::data_tools::HANDOFF,
                         super::local_app_tools::CALL,
                         super::delegate_tool::DELEGATE,
@@ -775,6 +780,35 @@ mod tests {
         .unwrap()
     }
     const CHAT: ProtocolFamily = ProtocolFamily::OpenAiChat;
+
+    #[test]
+    fn conversation_reads_and_proposals_preserve_step_identity_on_replay() {
+        for (input, read_only) in [
+            (json!({"action":"list"}), true),
+            (
+                json!({"action":"query","dataset":"orders","query":{}}),
+                true,
+            ),
+            (
+                json!({"action":"insert","dataset":"orders","value":{"a":1}}),
+                false,
+            ),
+        ] {
+            let mut call = call_row("m1", &[("r1", tool_data::team_dataset::NAME)], "tool_use");
+            call["message"]["content"][0]["input"] = input;
+            let transcript = lines(vec![batch_row(), prompt_row(), call]);
+            let state = eval(&transcript, true, CHAT);
+            assert!(state.checkpoint.continuable);
+            assert!(state.checkpoint.wait.is_none());
+            let pending = &state.checkpoint.pending_tool_calls[0];
+            assert_eq!(pending.read_only, read_only);
+            assert_eq!(pending.logical_step_id, format!("{TASK}/t0/c0"));
+            assert_eq!(
+                pending_step(&scope(), TASK, BATCH, &transcript, "r1"),
+                Some(pending.logical_step_id.clone())
+            );
+        }
+    }
 
     #[test]
     fn unfinished_read_only_call_is_pending_with_a_provider_independent_step_id() {

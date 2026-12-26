@@ -86,12 +86,15 @@ fn valid_field(key: &str, value: &str) -> bool {
 pub(super) fn validate_context(
     management: Option<&TeamScheduleManagement>,
     occurrence: Option<&TeamScheduledOccurrence>,
+    team_dataset: bool,
     batch: &ChatInputBatch,
     private: bool,
     may_decline: bool,
     addressed: bool,
 ) -> Result<(), TeamProcessError> {
-    if let Some(offer) = management {
+    // Both interactive capabilities require an original human turn. Neither an
+    // automated occurrence nor another Bot may originate a proposal.
+    if management.is_some() || team_dataset {
         let human = batch.messages.last().is_some_and(|m| {
             matches!(m.author, ChatAuthor::User { .. })
                 && m.recalled != Some(true)
@@ -102,7 +105,9 @@ pub(super) fn validate_context(
             || private
             || occurrence.is_some()
             || (may_decline && !addressed)
-            || offer.time_zone.as_deref().is_some_and(|z| !valid_zone(z))
+            || management
+                .and_then(|o| o.time_zone.as_deref())
+                .is_some_and(|z| !valid_zone(z))
         {
             return Err(TeamProcessError::Protocol);
         }

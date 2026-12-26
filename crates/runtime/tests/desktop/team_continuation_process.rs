@@ -139,6 +139,7 @@ impl Task {
             addressed: self.addressed,
             shared_list: self.list.clone(),
             shared_data: self.data.clone(),
+            team_dataset: false,
             local_apps: self.apps.clone(),
             schedule_management: None,
             scheduled_occurrence: None,
@@ -3377,4 +3378,70 @@ fn chat_schedule_operations_validate_read_filters_and_exact_mutation_steps() {
         .validate("task_1", TeamListApproval::None)
         .is_err());
     }
+}
+
+#[tokio::test]
+async fn empty_conversation_can_propose_a_table_and_retry_the_same_pending_step() {
+    let (_temp, root) = root();
+    let task = Task::new();
+    let args = json!({"action":"create","title":"Expenses",
+        "fields":[{"id":"cost","type":"number","label":"Cost"}],"value":{"cost":32}});
+    let server = Server::new(vec![
+        Reply::Tool("TeamDataset", args.clone()),
+        Reply::Text("Awaiting review.".into()),
+    ])
+    .await;
+    let request = || {
+        let mut request = task.request(&root, task.chat_model(&server.endpoint));
+        assert!(request.shared_data.is_empty());
+        request.team_dataset = true;
+        request
+    };
+    let interrupted = list_broker(&root, vec![]);
+    let (handle, cancel) = launch(
+        TeamProcessStart::prepare(&root, request()).unwrap(),
+        interrupted.clone(),
+    );
+    wait_operations(&interrupted, 1).await;
+    kill(handle, cancel).await;
+    let first = interrupted.operations.lock().unwrap()[0].clone();
+    assert!(first.1);
+    assert_eq!(first.0.tool, TeamOperationTool::TeamDataset);
+    assert_eq!(first.0.arguments, args);
+    assert!(first.0.approval_ref.is_none());
+    let state = checkpoint(&root, &task);
+    assert!(state.continuable);
+    assert!(!state.pending_tool_calls[0].read_only);
+    let resumed = TeamProcessStart::prepare_continuation(
+        &root,
+        request(),
+        TeamContinuation {
+            epoch: 2,
+            expected_checkpoint_digest: state.checkpoint_digest,
+            answer: None,
+        },
+    )
+    .unwrap();
+    let broker = list_broker(
+        &root,
+        vec![Some(TeamOperationResult {
+            succeeded: true,
+            result: json!({"status":"pending","id":"proposal_1"}),
+        })],
+    );
+    let result = run_to_end(resumed, broker.clone()).await.unwrap();
+    assert_eq!(result.outcome, TeamProcessOutcome::Completed);
+    let ops = broker.operations.lock().unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(
+        ops[0].0.logical_step_id,
+        Some(format!("{}/t0/c0", task.task_id))
+    );
+    assert_eq!(ops[0].0.logical_step_id, first.0.logical_step_id);
+    assert_eq!(ops[0].0.arguments, first.0.arguments);
+    let requests = server.requests.lock().unwrap();
+    let names = tool_names(&requests[0].body);
+    assert!(names.contains(&"TeamDataset".to_owned()));
+    assert!(!names.contains(&"DataWrite".to_owned()));
+    assert!(result_text(&tool_results(&requests[1].body)[0]).contains("pending"));
 }

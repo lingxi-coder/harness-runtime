@@ -193,8 +193,9 @@ For shared cards, load the bundled Dataset guide once with `Skill` using
 `{"skill":"visualize","args":"datasets"}` if the guide is absent. Personal
 previews use labeled synthetic data. Keep records and credentials out of
 shareable packages and confirm the audience and authorized aliases. Only
-the sharing host supplies `lingxi.data`. Bot bindings are read-only. Preserve
-live subscriptions and require confirmation for every authorized edit.
+the sharing host supplies `lingxi.data`. Preserve live subscriptions. A Bot
+submits proposals for human approval. Card forms defer the single Save
+action to the trusted host and require an explicit current edit grant.
 
 <!-- dataset-reference -->
 ## Dataset-backed widgets in Channel and DM
@@ -206,12 +207,22 @@ live subscriptions and require confirmation for every authorized edit.
   labeled synthetic samples. Keep live records, private files and credentials
   out of its package. Review the code, assets, audience, fields, partitions and
   permitted actions with the user through the host before sharing. Consult
-  `lingxi-api datasets` when available.
+  `lingxi-api datasets` when available. If the host offers `dataset_create`,
+  use it for a requested personal table and wait for confirmation before
+  proposing a separate initial record with `DataWrite`.
+- In Bot DMs and channels, use `TeamDataset` only when offered. List cloud
+  tables authorized for this conversation. Query the exact ID and check the
+  current row before a patch. A new table may include a proposed first row.
+  A pending response means the designated person still needs to approve.
+  Never claim a save, substitute a maintainer account or attach a pending
+  table. Use the approved publication flow for the first bound card.
+  These workflows need no Local App, local provider or management page.
 - Bind each Remote Dataset by an approved alias in the target conversation.
   For `TeamVisualization`, find the source with `TeamChatHistory`. Supply up
   to four unique `bindings` entries with `alias` and `messageId`. Include
   `sourceAlias` when reusing a card binding. Use exact identifiers from the
-  source. Bot-prepared bindings are read-only. A shared stored collection
+  source. Treat Bot-prepared bindings as read-only unless the host explicitly
+  supplies an editable authorized page. A shared stored collection
   can follow the latest data. A fixed record, snapshot or report stays pinned.
   Follow the actual grant, even when the user requests editing. Sharing to
   another audience requires its own authorized binding.
@@ -236,31 +247,45 @@ live subscriptions and require confirmation for every authorized edit.
   Catch an unknown alias at subscription time. The host handles reconnection and can close
   the card on access loss. Clear inaccessible rows on revocation. Never
   bypass the host by querying a provider directly.
-- Only for an approved edit binding, let an explicit Save action call
-  `await lingxi.data.patch(alias, { record, changes })` with the existing
-  record ID and changed fields. Select one source row before editing a
-  grouped result. Wait for host confirmation and success, then
-  reconcile with a fresh read or watch update. On cancellation, conflict or
-  failure keep the draft and show the outcome. Never write automatically.
-  Accepted edits advance Dataset record revisions. Data changes reuse the
-  card and HTML version.
-
-For an editable card only, wire Save to the selected row. Let the existing
-watch update the display. The host obtains the current revision and asks
-the viewer to confirm. Keep the draft intact until the write succeeds.
+- Keep the host's edit controls hidden until the current page grants edit
+  access. Render an add form only when `page.access === "edit"`,
+  `page.canInsert === true` and `typeof lingxi.data.insert === "function"`.
+  For existing rows check the edit grant and the patch function. Keep older
+  clients and read-only pages usable for viewing. Recheck on every snapshot.
+- Let the user review a draft of one new row or one selected existing row.
+  Show the table, values and destination before staging. Use field IDs and
+  typed values. If multiple partitions are offered, let the user choose an
+  authorized partition and pass it as `partition` alongside `changes`.
+  For a patch send only changed fields and the original reference revision.
+  Do not retarget an old draft when a new snapshot arrives.
+- Stage the draft only on an explicit Review gesture. The trusted host shows
+  the single Save action. Do not add a second Save or confirmation dialog.
+  Never stage on load, input, watch updates, timers or automatic retries.
+  Preserve the draft on cancellation, conflict, offline or uncertain outcome.
+  Show the current record and ask the user to reconcile a conflict. Refresh
+  from a confirmed read or watch replacement after success. Keep the card
+  and its HTML version unchanged.
 
 ```js
-async function saveEdit(button, notice, alias, record, changes) {
-  if (button.disabled) return;
+async function reviewDraft(button, notice, page, alias, original, changes) {
+  if (button.disabled || page.access !== "edit" || !lingxi.data) return;
+  if (original && typeof lingxi.data.patch !== "function") return;
+  if (!original && !(page.canInsert === true && typeof lingxi.data.insert === "function")) return;
   button.disabled = true;
-  notice.textContent = "Awaiting confirmation…";
+  notice.textContent = "Review the draft in the host";
   try {
-    await lingxi.data.patch(alias, { record, changes });
+    if (original) {
+      await lingxi.data.patch(alias, {
+        record: original.record, expectedRevision: original.revision, changes
+      });
+    } else {
+      await lingxi.data.insert(alias, { changes });
+    }
     notice.textContent = "Saved";
   } catch (error) {
     notice.textContent = error.message === "DATA_CANCELLED" ? "Cancelled"
       : error.message === "DATA_CONFLICT" ? "Review the latest record before retrying"
-      : "Save failed";
+      : "Save unconfirmed. Check the latest data.";
   } finally {
     button.disabled = false;
   }

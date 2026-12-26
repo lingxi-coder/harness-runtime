@@ -62,6 +62,8 @@ pub enum TeamOperationTool {
     DataRead,
     DataWrite,
     DataHandoff,
+    /// Conversation read or a durable proposal requiring human approval.
+    TeamDataset,
     /// Read: the tools of one offered Local App.
     LocalAppTools,
     /// Write: one tool of one offered Local App, run once by the host.
@@ -126,6 +128,17 @@ impl TeamOperationRequest {
                         .as_deref()
                         .is_none_or(|step| valid_step(task_id, step))
                     && super::local_app_tools::request_app(self.tool, &self.arguments).is_some()
+            }
+            (TeamOperationTool::TeamDataset, step) => {
+                self.approval_ref.is_none()
+                    && tool_data::team_dataset::validate(&self.arguments).is_ok_and(|read| {
+                        if read {
+                            step.is_none()
+                        } else {
+                            step.as_deref()
+                                .is_some_and(|step| valid_step(task_id, step))
+                        }
+                    })
             }
             (TeamOperationTool::ChatSchedule, step) => {
                 let read = self

@@ -58,6 +58,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
             || bootstrap.ask_requester
             || bootstrap.shared_list.is_some()
             || !bootstrap.shared_data.is_empty()
+            || bootstrap.team_dataset
             || !bootstrap.local_apps.is_empty()
             || !bootstrap.delegates.is_empty()
             || bootstrap.visualizations
@@ -81,6 +82,7 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
     super::schedule_tool::validate_context(
         bootstrap.schedule_management.as_ref(),
         bootstrap.scheduled_occurrence.as_ref(),
+        bootstrap.team_dataset,
         &batch,
         bootstrap.private_data,
         bootstrap.may_decline,
@@ -184,10 +186,11 @@ pub(super) fn main() -> Result<(), TeamProcessError> {
         .may_decline
         .then(|| Arc::new(super::decline_tool::NoReply::new(bootstrap.addressed)));
     super::data_tools::validate_offers(&bootstrap.shared_data)?;
-    let data = (!bootstrap.shared_data.is_empty()).then(|| {
+    let data = (bootstrap.team_dataset || !bootstrap.shared_data.is_empty()).then(|| {
         Arc::new(super::data_tools::TeamDataTools {
             bridge: bridge.clone(),
             offers: bootstrap.shared_data.clone(),
+            team_dataset: bootstrap.team_dataset,
             task_id: bootstrap.task_id.clone(),
             source: Default::default(),
         })

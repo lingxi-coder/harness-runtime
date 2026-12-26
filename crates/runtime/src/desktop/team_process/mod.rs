@@ -138,6 +138,8 @@ pub struct TeamProcessRequest {
     /// continuation support, where an interrupted write could not be finished.
     pub shared_list: Option<TeamSharedList>,
     pub shared_data: Vec<TeamDatasetOffer>,
+    /// Scope reads and proposals to the current human request, independently of report offers.
+    pub team_dataset: bool,
     /// Offer the Bot the Local Apps the host lets this run use: one tool lists
     /// the tools of an offered app and one calls them, through the Team
     /// operation ledger. At most 16 apps. Ignored on routes without
@@ -436,6 +438,7 @@ impl TeamProcessStart {
             || request.ask_requester
             || request.shared_list.is_some()
             || !request.shared_data.is_empty()
+            || request.team_dataset
             || !request.local_apps.is_empty()
             || !request.delegates.is_empty()
             || request.visualizations
@@ -516,6 +519,7 @@ impl TeamProcessStart {
         schedule_tool::validate_context(
             request.schedule_management.as_ref(),
             request.scheduled_occurrence.as_ref(),
+            request.team_dataset,
             &batch,
             private_data,
             request.may_decline,
@@ -566,6 +570,9 @@ impl TeamProcessStart {
                 }
                 _ => None,
             },
+            // A proposal cannot itself mutate records. The host stores the
+            // approval separately even on routes without automatic continuation.
+            team_dataset: request.team_dataset,
             shared_data: {
                 data_tools::validate_offers(&request.shared_data)?;
                 request
@@ -723,6 +730,7 @@ impl TeamProcessStart {
                 &self.bootstrap.task_id,
                 self.bootstrap.private_data,
                 &self.bootstrap.shared_data,
+                self.bootstrap.team_dataset,
                 &self.bootstrap.local_apps,
                 &self.bootstrap.delegates,
                 self.bootstrap.schedule_management.as_ref(),
@@ -782,6 +790,7 @@ async fn broker_exchange(
     task_id: &str,
     private_data: bool,
     shared_data: &[TeamDatasetOffer],
+    team_dataset: bool,
     local_apps: &[TeamLocalAppOffer],
     delegates: &[TeamDelegateOffer],
     schedule_management: Option<&TeamScheduleManagement>,
@@ -840,6 +849,9 @@ async fn broker_exchange(
                     return Err(TeamProcessError::Protocol);
                 }
                 request.validate(task_id, approval)?;
+                if request.tool == TeamOperationTool::TeamDataset && !team_dataset {
+                    return Err(TeamProcessError::Protocol);
+                }
                 if matches!(
                     request.tool,
                     TeamOperationTool::DataRead
@@ -974,8 +986,8 @@ impl Drop for WorkerGroupGuard {
     }
 }
 
-/// Both packaged binaries advertise the current Mac schedule contract.
-pub(crate) fn chat_schedules_capability_probe() -> bool {
+/// Both packaged binaries advertise the optional host capabilities they implement.
+pub(crate) fn team_capability_probe() -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
@@ -986,6 +998,7 @@ pub(crate) fn chat_schedules_capability_probe() -> bool {
         args.next(),
     ) {
         (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v3"),
+        (Some("--team-dataset-capability"), None) => println!("team-dataset-v3"),
         _ => return false,
     }
     true
@@ -994,7 +1007,7 @@ pub(crate) fn chat_schedules_capability_probe() -> bool {
 /// Entry point of the private binary. Errors return a fixed exit code; provider
 /// bodies, credentials and arbitrary diagnostics are never written to stdio.
 pub fn worker_main() -> i32 {
-    if chat_schedules_capability_probe() {
+    if team_capability_probe() {
         return 0;
     }
     match worker::main() {
@@ -1220,6 +1233,7 @@ mod local_app_broker_tests {
             "task_1",
             private_data,
             &[],
+            false,
             apps,
             delegates,
             None,
