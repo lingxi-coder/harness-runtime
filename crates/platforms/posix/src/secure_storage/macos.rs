@@ -602,27 +602,15 @@ mod tests {
     fn gated_broker() -> (tempfile::TempDir, Arc<MacOsKeychainStorage>) {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("broker");
-        let program = r#"#!/usr/bin/env python3
-import json, pathlib, sys, time
-root = pathlib.Path(ROOT)
-req = json.load(sys.stdin)
-op = req['op']
-with (root / 'calls').open('a') as f: f.write(op + '\n')
-if (root / (op + '-block')).exists():
-    (root / (op + '-entered')).touch()
-    while not (root / (op + '-release')).exists(): time.sleep(.005)
-state = root / req.get('account', 'key')
-reply = {'ok': True, 'protocol_version': 1}
-if (root / 'fail').exists(): reply = {'ok': False, 'protocol_version': 1, 'error_kind': 'unavailable', 'error': 'fixture offline'}
-elif op == 'store': state.write_text(req['payload'])
-elif op == 'delete': state.unlink(missing_ok=True)
-elif op == 'retrieve' and state.exists(): reply['payload'] = state.read_text()
-json.dump(reply, sys.stdout)
-"#.replace("ROOT", &serde_json::to_string(root.path().to_str().unwrap()).unwrap());
-        fs::write(&script, program).unwrap();
-        let mut permissions = fs::metadata(&script).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&script, permissions).unwrap();
+        // A concurrent fork can briefly retain a newly written executable's
+        // writable fd on Linux. Keep the program immutable and isolate only
+        // the state, which the fixture locates relative to its invocation.
+        std::os::unix::fs::symlink(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/credential_broker.py"),
+            &script,
+        )
+        .unwrap();
         let storage = Arc::new(MacOsKeychainStorage::with_broker_for_test(
             root.path().to_owned(),
             root.path().to_owned(),
@@ -631,14 +619,29 @@ json.dump(reply, sys.stdout)
         (root, storage)
     }
 
-    async fn broker_entered(root: &std::path::Path, operation: &str) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !root.join(format!("{operation}-entered")).exists() {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    async fn broker_entered<T>(
+        root: &std::path::Path,
+        operation: &str,
+        task: &mut tokio::task::JoinHandle<Result<T, SecureStorageError>>,
+    ) {
+        use std::time::Duration;
+        let marker = root.join(format!("{operation}-entered"));
+        // Await the actual operation too. A launch error must not disappear
+        // behind a polling timeout. The broker bounds its own lifetime.
+        tokio::select! {
+            result = task => match result.expect("broker task panicked") {
+                Ok(_) => panic!("{operation} completed without waiting for release"),
+                Err(error) => panic!("{operation} failed before reaching the gate: {error:?}"),
+            },
+            _ = tokio::time::sleep(BROKER_COMMAND_TIMEOUT + Duration::from_secs(1)) => {
+                panic!("{operation} did not reach the broker or finish within its deadline");
             }
-        })
-        .await
-        .unwrap();
+            _ = async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
     }
 
     #[tokio::test]
@@ -707,11 +710,7 @@ json.dump(reply, sys.stdout)
 
         let (root, storage) = gated_broker();
         let marker = root.path().join("store-entered");
-        fs::write(
-            &storage.broker_client,
-            format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", marker.display()),
-        )
-        .unwrap();
+        fs::write(root.path().join("block-stdin"), "").unwrap();
 
         // A blocking task inhibits Tokio's automatic clock advance while the
         // real subprocess starts. Only the readiness watchdog uses wall time.
@@ -760,8 +759,8 @@ json.dump(reply, sys.stdout)
             .unwrap();
         fs::write(root.path().join("delete-block"), "").unwrap();
         let clone = storage.clone();
-        let deletion = tokio::spawn(async move { clone.delete("fixture", "key").await });
-        broker_entered(root.path(), "delete").await;
+        let mut deletion = tokio::spawn(async move { clone.delete("fixture", "key").await });
+        broker_entered(root.path(), "delete", &mut deletion).await;
         deletion.abort();
         let _ = deletion.await;
         let mut reading = Box::pin(storage.retrieve("fixture", "key"));
@@ -785,9 +784,9 @@ json.dump(reply, sys.stdout)
         let (root, storage) = gated_broker();
         fs::write(root.path().join("store-block"), "").unwrap();
         let clone = storage.clone();
-        let first =
+        let mut first =
             tokio::spawn(async move { clone.store("fixture", "key", sample_data(b"first")).await });
-        broker_entered(root.path(), "store").await;
+        broker_entered(root.path(), "store", &mut first).await;
         let mut second = Box::pin(storage.store("fixture", "key", sample_data(b"second")));
         std::future::poll_fn(|cx| {
             assert!(std::future::Future::poll(second.as_mut(), cx).is_pending());
@@ -809,8 +808,8 @@ json.dump(reply, sys.stdout)
         let (root, storage) = gated_broker();
         fs::write(root.path().join("retrieve-block"), "").unwrap();
         let first_storage = storage.clone();
-        let first = tokio::spawn(async move { first_storage.retrieve("fixture", "key").await });
-        broker_entered(root.path(), "retrieve").await;
+        let mut first = tokio::spawn(async move { first_storage.retrieve("fixture", "key").await });
+        broker_entered(root.path(), "retrieve", &mut first).await;
         let follower_storage = storage.clone();
         let follower =
             tokio::spawn(async move { follower_storage.retrieve("fixture", "key").await });
@@ -840,9 +839,9 @@ json.dump(reply, sys.stdout)
                 fs::write(root.path().join("fail"), "").unwrap();
             }
             let leader_storage = storage.clone();
-            let leader =
+            let mut leader =
                 tokio::spawn(async move { leader_storage.retrieve("fixture", "key").await });
-            broker_entered(root.path(), "retrieve").await;
+            broker_entered(root.path(), "retrieve", &mut leader).await;
             let mut follower = Box::pin(storage.retrieve("fixture", "key"));
             std::future::poll_fn(|cx| {
                 assert!(std::future::Future::poll(follower.as_mut(), cx).is_pending());
@@ -883,9 +882,9 @@ json.dump(reply, sys.stdout)
         let (root, storage) = gated_broker();
         fs::write(root.path().join("store-block"), "").unwrap();
         let storing = storage.clone();
-        let first =
+        let mut first =
             tokio::spawn(async move { storing.store("fixture", "key", sample_data(b"new")).await });
-        broker_entered(root.path(), "store").await;
+        broker_entered(root.path(), "store", &mut first).await;
         first.abort();
         let _ = first.await;
         let mut later = Box::pin(storage.retrieve("fixture", "key"));
@@ -918,8 +917,8 @@ json.dump(reply, sys.stdout)
         .unwrap();
         fs::write(root.path().join("retrieve-block"), "").unwrap();
         let reading = storage.clone();
-        let old = tokio::spawn(async move { reading.retrieve("fixture", "key").await });
-        broker_entered(root.path(), "retrieve").await;
+        let mut old = tokio::spawn(async move { reading.retrieve("fixture", "key").await });
+        broker_entered(root.path(), "retrieve", &mut old).await;
         let mut deletion = Box::pin(storage.delete("fixture", "key"));
         std::future::poll_fn(|cx| {
             assert!(std::future::Future::poll(deletion.as_mut(), cx).is_pending());
@@ -941,6 +940,12 @@ json.dump(reply, sys.stdout)
         assert!(old.await.unwrap().unwrap().is_some());
         deletion.await.unwrap();
         assert!(new_read.await.unwrap().is_none());
+        let other = storage
+            .retrieve_uncached("fixture", "other")
+            .await
+            .unwrap()
+            .expect("deleting key must leave the independent broker entry intact");
+        assert_eq!(other.expose_secret_bytes(), b"other");
     }
 
     #[tokio::test]
