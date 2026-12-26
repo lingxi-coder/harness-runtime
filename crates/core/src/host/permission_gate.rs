@@ -358,7 +358,7 @@ pub struct MatchedAskRule {
 pub enum AutoModePrompt {
     /// A workflow-agent Bash call may approve this call and enter Auto mode.
     WorkflowBash,
-    /// ExitPlanMode may approve the plan and continue in Auto mode.
+    /// Legacy wire value. Plan approval no longer changes the Chat policy.
     ExitPlanMode,
 }
 
@@ -1421,10 +1421,8 @@ pub trait PermissionGate: Send + Sync {
     /// Request approval for an `ExitPlanMode` call while preserving the plan
     /// payload for transports that render a plan-specific dialog.  This is a
     /// dedicated seam because a generic permission check would lose the plan
-    /// body and incorrectly construct a `ToolUseConfirm` request.  The default
-    /// keeps prompt-only gates source-compatible; a policy-backed gate
-    /// overrides it to compute the engine-owned Auto eligibility and consume a
-    /// selected `AllowAuto` response.
+    /// body and incorrectly construct a `ToolUseConfirm` request. Approval
+    /// authorizes the plan only and leaves the selected tool policy unchanged.
     async fn check_exit_plan_mode(
         &self,
         plan: &str,
@@ -1817,24 +1815,13 @@ pub trait PermissionGate: Send + Sync {
         Ok(())
     }
 
-    /// Complete an approved plan after its edited contents have been saved.
-    /// Policy-backed gates restore the mode retained on entry. A mode selected
-    /// explicitly by the approval transport takes precedence over that return.
-    /// Prompt-only gates have no mode state and keep their existing behavior.
+    /// Leave an explicit legacy permission mode. The Chat planning workflow
+    /// lives in SessionState and does not call this method.
     async fn exit_plan_mode(&self) -> Result<(), String> {
         if self.permission_mode().as_deref() == Some("plan") {
             self.set_permission_mode("default").await?;
         }
         Ok(())
-    }
-
-    /// Commit an approval's optional Auto selection after its plan has been
-    /// saved and its entry generation has been checked by the owning session.
-    async fn exit_plan_mode_after_approval(&self, auto_requested: bool) -> Result<(), String> {
-        if auto_requested && self.permission_mode().as_deref() == Some("plan") {
-            self.set_permission_mode("auto").await?;
-        }
-        self.exit_plan_mode().await
     }
 
     /// Apply Native's proactivity-level permission-mode selection against this

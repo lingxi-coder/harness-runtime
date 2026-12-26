@@ -3,41 +3,79 @@ mod permission_preference_tests {
     use super::*;
 
     #[test]
-    fn permission_preference_success_survives_engine_restart_and_new_session() {
+    fn independent_plan_controls_keep_the_selected_policy_across_transitions() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = test_config(tmp.path());
         let (handle, listener) = build_submit_handle(tmp.path());
         handle.runtime().block_on(async {
+            let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                handle.inner().orchestrator.clone();
             handle
                 .submit(ClientCommand::SetPermissionMode {
-                    mode: "plan".into(),
+                    mode: "default".into(),
                 })
                 .await
                 .unwrap();
+            listener.received.lock().await.clear();
+            handle
+                .submit(ClientCommand::SetPlanMode { enabled: true })
+                .await
+                .unwrap();
+            assert_eq!(
+                orchestrator.permission_mode().await.as_deref(),
+                Some("default")
+            );
+            assert!(orchestrator.plan_mode().await);
+            let events = drained(&listener).await;
+            assert!(!events
+                .iter()
+                .any(|e| matches!(e, Ev::PermissionModeChanged { .. })));
+            assert!(events
+                .iter()
+                .any(|e| matches!(e, Ev::ConversationControlsChanged { controls }
+                if controls.plan_active && controls.permission.effective == "default")));
+            handle
+                .submit(ClientCommand::SetPermissionMode {
+                    mode: "acceptEdits".into(),
+                })
+                .await
+                .unwrap();
+            assert!(orchestrator.plan_mode().await);
+            handle
+                .submit(ClientCommand::SetPlanMode { enabled: false })
+                .await
+                .unwrap();
+            assert_eq!(
+                orchestrator.permission_mode().await.as_deref(),
+                Some("acceptEdits")
+            );
+            assert!(!orchestrator.plan_mode().await);
             assert_eq!(
                 permission_preference::load(&cfg.lingxi_home),
-                Some(permission::PermissionMode::Plan)
+                Some(permission::PermissionMode::AcceptEdits)
             );
-            assert!(drained(&listener).await.iter().any(|event| matches!(event,
-                Ev::PermissionModeChanged { mode } if mode == "plan")));
         });
         drop(handle);
-
         let (restarted, _) = build_submit_handle(tmp.path());
         restarted.runtime().block_on(async {
             let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
                 restarted.inner().orchestrator.clone();
             assert_eq!(
                 orchestrator.permission_mode().await.as_deref(),
-                Some("plan")
+                Some("acceptEdits")
             );
-            assert!(orchestrator.plan_mode().await);
+            assert!(!orchestrator.plan_mode().await);
             restarted
                 .submit(ClientCommand::SetPermissionMode {
-                    mode: "acceptEdits".into(),
+                    mode: "plan".into(),
                 })
                 .await
                 .unwrap();
+            assert!(orchestrator.plan_mode().await);
+            assert_eq!(
+                orchestrator.permission_mode().await.as_deref(),
+                Some("acceptEdits")
+            );
             restarted
                 .submit(ClientCommand::NewSession {
                     cwd: None,
@@ -51,9 +89,33 @@ mod permission_preference_tests {
                 Some("acceptEdits")
             );
             assert!(!orchestrator.plan_mode().await);
+        });
+    }
+
+    #[test]
+    fn legacy_plan_preference_is_only_a_workflow_and_the_old_selector_can_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path());
+        permission_preference::save(&cfg.lingxi_home, "plan").unwrap();
+        let (handle, _) = build_submit_handle(tmp.path());
+        handle.runtime().block_on(async {
+            let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                handle.inner().orchestrator.clone();
+            assert!(orchestrator.plan_mode().await);
+            assert_ne!(
+                orchestrator.permission_mode().await.as_deref(),
+                Some("plan")
+            );
+            handle
+                .submit(ClientCommand::SetPermissionMode {
+                    mode: "default".into(),
+                })
+                .await
+                .unwrap();
+            assert!(!orchestrator.plan_mode().await);
             assert_eq!(
-                permission_preference::load(&cfg.lingxi_home),
-                Some(permission::PermissionMode::AcceptEdits)
+                orchestrator.permission_mode().await.as_deref(),
+                Some("default")
             );
         });
     }
@@ -97,6 +159,54 @@ mod permission_preference_tests {
     }
 
     #[test]
+    fn resuming_plan_does_not_overwrite_the_selected_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (session_id, _) = seed_replay_valid_session(tmp.path());
+        let cfg = test_config(tmp.path());
+        let path =
+            session::jsonl::session_path(&cfg.lingxi_home, &cfg.cwd.to_string_lossy(), &session_id);
+        let transcript = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+                if row["type"] == "user" {
+                    row["planActive"] = true.into();
+                    row["permissionMode"] = "bypassPermissions".into();
+                }
+                format!("{row}\n")
+            })
+            .collect::<String>();
+        std::fs::write(&path, transcript).unwrap();
+        let (handle, _) = build_submit_handle(tmp.path());
+        handle.runtime().block_on(async {
+            let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                handle.inner().orchestrator.clone();
+            handle
+                .submit(ClientCommand::SetPermissionMode {
+                    mode: "default".into(),
+                })
+                .await
+                .unwrap();
+            handle.resume_seeded_test_session(session_id).await.unwrap();
+            assert!(orchestrator.plan_mode().await);
+            assert_eq!(
+                orchestrator.permission_mode().await.as_deref(),
+                Some("default")
+            );
+            handle
+                .submit(ClientCommand::SetPlanMode { enabled: false })
+                .await
+                .unwrap();
+            assert!(!orchestrator.plan_mode().await);
+            assert_eq!(
+                orchestrator.permission_mode().await.as_deref(),
+                Some("default")
+            );
+        });
+    }
+
+    #[test]
     fn permission_preference_rejected_selection_keeps_previous_saved_choice() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = test_config(tmp.path());
@@ -108,6 +218,12 @@ mod permission_preference_tests {
         .unwrap();
         let (handle, listener) = build_submit_handle(tmp.path());
         handle.runtime().block_on(async {
+            handle
+                .submit(ClientCommand::SetPermissionMode {
+                    mode: "default".into(),
+                })
+                .await
+                .unwrap();
             handle
                 .submit(ClientCommand::SetPermissionMode {
                     mode: "plan".into(),
@@ -123,13 +239,13 @@ mod permission_preference_tests {
                 .is_err());
             assert_eq!(
                 permission_preference::load(&cfg.lingxi_home),
-                Some(permission::PermissionMode::Plan)
+                Some(permission::PermissionMode::Default)
             );
             let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
                 handle.inner().orchestrator.clone();
             assert_eq!(
                 orchestrator.permission_mode().await.as_deref(),
-                Some("plan")
+                Some("default")
             );
             assert!(orchestrator.plan_mode().await);
             assert!(!drained(&listener)
@@ -145,6 +261,12 @@ mod permission_preference_tests {
         let cfg = test_config(tmp.path());
         let (handle, listener) = build_submit_handle(tmp.path());
         handle.runtime().block_on(async {
+            handle
+                .submit(ClientCommand::SetPermissionMode {
+                    mode: "default".into(),
+                })
+                .await
+                .unwrap();
             handle
                 .submit(ClientCommand::SetPermissionMode {
                     mode: "plan".into(),
@@ -165,7 +287,7 @@ mod permission_preference_tests {
                 handle.inner().orchestrator.clone();
             assert_eq!(
                 orchestrator.permission_mode().await.as_deref(),
-                Some("plan")
+                Some("default")
             );
             assert!(orchestrator.plan_mode().await);
             assert!(!drained(&listener)
@@ -255,6 +377,17 @@ mod permission_preference_tests {
                 Some("plan")
             );
             assert!(!orchestrator.plan_mode().await);
+            assert!(handle
+                .submit(ClientCommand::SetPlanMode { enabled: true })
+                .await
+                .is_err());
+            assert!(handle
+                .submit(ClientCommand::SetPermissionMode {
+                    mode: "plan".into()
+                })
+                .await
+                .is_err());
+            assert!(!orchestrator.plan_mode().await);
             handle
                 .submit(ClientCommand::SetPermissionMode {
                     mode: "acceptEdits".into(),
@@ -315,7 +448,7 @@ mod permission_preference_tests {
             std::fs::create_dir_all(cfg.lingxi_home.join("last-permission-mode.json")).unwrap();
             assert!(handle
                 .submit(ClientCommand::SetPermissionMode {
-                    mode: "plan".into()
+                    mode: "acceptEdits".into()
                 })
                 .await
                 .is_err());

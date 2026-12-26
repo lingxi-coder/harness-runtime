@@ -1064,7 +1064,10 @@ pub(super) async fn dispatch_control_request(
                 .unwrap_or("default");
             match orchestrator.set_permission_mode(mode).await {
                 Ok(()) => {
-                    host.remember_permission_mode(mode);
+                    // Legacy "plan" selects a workflow, never a saved permission.
+                    if mode != "plan" {
+                        host.remember_permission_mode(mode);
+                    }
                     writer.reply_success(request_id, Some(json!({"mode": mode})));
                 }
                 Err(e) => writer.reply_error(request_id, &e),

@@ -121,7 +121,7 @@ impl SessionGoalProposalHost {
         GoalProposalState {
             interactive_local: self.policy.is_interactive_local(),
             evaluator_gate_error,
-            plan_mode: owner.permission_mode().as_deref() == Some("plan"),
+            plan_mode: owner.plan_mode().await,
             setting: live_setting(&self.policy, owner).await,
             dialog_available: self.resolver.is_some() && owner.goal_proposal_queue_available(),
         }
@@ -277,7 +277,7 @@ impl GoalProposalHost for SessionGoalProposalHost {
                         let refusal = if setting == ModelProposedGoals::Disabled {
                             decision = "approved_disabled";
                             Some("Goal not set · Claude-proposed goals are now off")
-                        } else if owner.permission_mode().as_deref() == Some("plan") {
+                        } else if owner.plan_mode().await {
                             decision = "approved_plan_mode";
                             Some("Goal not set · plan mode is on")
                         } else if owner.hooks_restricted().await {

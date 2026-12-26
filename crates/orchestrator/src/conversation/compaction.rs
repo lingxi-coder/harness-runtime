@@ -1001,7 +1001,7 @@ impl ConversationOrchestrator {
     }
 
     /// Resolve Native's Plan-mode main-loop model from the raw configured
-    /// setting, current permission mode, route facts, and latest assistant
+    /// setting, planning state, route facts, and latest assistant
     /// usage. The stored usage is accepted only when its assistant identity is
     /// still the last assistant in this exact model-request context.
     pub(crate) async fn effective_main_loop_selection_for(
@@ -1016,6 +1016,9 @@ impl ConversationOrchestrator {
         }
         let raw_model_setting = {
             let session = self.session.lock().await;
+            if !session.plan_mode {
+                return (main_loop_model.to_owned(), model_profile.map(str::to_owned));
+            }
             session.user_model_setting.as_ref().and_then(|binding| {
                 let source = &binding.source;
                 source
@@ -1037,11 +1040,9 @@ impl ConversationOrchestrator {
                 return (main_loop_model.to_owned(), model_profile.map(str::to_owned));
             }
         };
-        let permission_mode = self
-            .permission_mode()
-            .as_deref()
-            .map(permission::permission_mode_from_cli_string)
-            .unwrap_or(permission::PermissionMode::Default);
+        // The legacy resolver uses this enum only to select a planning model.
+        // Do not consult or change the tool permission gate for routing.
+        let model_mode = permission::PermissionMode::Plan;
         let latest_request_assistant_id = history.iter().rev().find_map(|message| match message {
             ConversationMessage::Assistant { id, .. } => Some(*id),
             _ => None,
@@ -1071,7 +1072,7 @@ impl ConversationOrchestrator {
                 catalog,
             };
             agent::model_resolution::resolve_main_loop_model_restricted_with_context(
-                permission_mode,
+                model_mode,
                 main_loop_model,
                 exceeds_200k_tokens,
                 Some(&raw_model_setting),
@@ -1081,7 +1082,7 @@ impl ConversationOrchestrator {
             )
         } else {
             agent::model_resolution::resolve_main_loop_model_restricted_with_context(
-                permission_mode,
+                model_mode,
                 main_loop_model,
                 exceeds_200k_tokens,
                 Some(&raw_model_setting),
@@ -5924,23 +5925,6 @@ mod session_compact_mod_tests {
     use super::*;
     use std::sync::Arc;
 
-    struct PlanPermissionGate;
-
-    #[async_trait::async_trait]
-    impl lingxi_core::host::PermissionGate for PlanPermissionGate {
-        async fn check(
-            &self,
-            _name: &str,
-            _input: &lingxi_core::types::utf16_json::Utf16JsonProjection,
-        ) -> lingxi_core::host::PermissionDecision {
-            lingxi_core::host::PermissionDecision::Allow
-        }
-
-        fn permission_mode(&self) -> Option<String> {
-            Some("plan".into())
-        }
-    }
-
     fn main_model_selection_context(
         model: &str,
         profile: Option<&str>,
@@ -6001,7 +5985,7 @@ mod session_compact_mod_tests {
             Arc::new(crate::test_support::MockApiClient::new(Vec::new())),
             Arc::new(tool_api::registry::ToolRegistry::new()),
             crate::test_support::noop_hook_executor(),
-            Arc::new(PlanPermissionGate),
+            Arc::new(crate::test_support::NoOpPermissionGate),
             Arc::new(crate::test_support::MockOutputStream::new()),
             Arc::new(crate::test_support::StaticMemoryProvider::empty()),
             std::env::temp_dir(),
@@ -6015,6 +5999,7 @@ mod session_compact_mod_tests {
                 None,
             )
             .await;
+        orch.set_session_plan_mode(true).await;
         let assistant_id = lingxi_core::types::MessageId::new();
         let request_history = vec![main_model_selection_assistant(assistant_id)];
         orch.restore_main_loop_latest_assistant_usage(Some(
@@ -6120,7 +6105,7 @@ mod session_compact_mod_tests {
             Arc::new(crate::test_support::MockApiClient::new(Vec::new())),
             Arc::new(tool_api::registry::ToolRegistry::new()),
             crate::test_support::noop_hook_executor(),
-            Arc::new(PlanPermissionGate),
+            Arc::new(crate::test_support::NoOpPermissionGate),
             Arc::new(crate::test_support::MockOutputStream::new()),
             Arc::new(crate::test_support::StaticMemoryProvider::empty()),
             std::env::temp_dir(),
@@ -6133,6 +6118,7 @@ mod session_compact_mod_tests {
             None,
         )
         .await;
+        orch.set_session_plan_mode(true).await;
         orch.restore_main_loop_latest_assistant_usage(Some(cold.clone()));
         let request_history = vec![main_model_selection_assistant(cold.message_id)];
         let (model, profile) = orch

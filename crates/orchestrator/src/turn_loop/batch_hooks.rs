@@ -93,11 +93,10 @@ pub(super) async fn run_post_tool_batch_hooks_inner(
     }
     // Populate `transcript_path` + `permission_mode` from the same live
     // sources as the per-tool hook contexts.
-    let (session_id, plan_mode, model_selection) = {
+    let (session_id, model_selection) = {
         let s = orch.session.lock().await;
         (
             s.session_id,
-            s.plan_mode,
             hooks::HookModelSelection {
                 model: s.model.clone(),
                 model_profile: s.model_profile.clone(),
@@ -118,12 +117,7 @@ pub(super) async fn run_post_tool_batch_hooks_inner(
         session_id,
         cwd: orch.current_cwd(),
         transcript_path,
-        permission_mode: Some(if plan_mode {
-            "plan".to_string()
-        } else {
-            orch.permission_mode()
-                .unwrap_or_else(|| "default".to_string())
-        }),
+        permission_mode: Some(orch.permission_mode_or_default()),
         publication_guard: Some(Arc::clone(&publication_guard)),
         ..Default::default()
     };

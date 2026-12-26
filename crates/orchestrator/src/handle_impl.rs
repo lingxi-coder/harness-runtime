@@ -3396,25 +3396,7 @@ impl OrchestratorHandle for ConversationOrchestrator {
     }
 
     async fn set_plan_mode(&self, on: bool) -> Result<(), HandleError> {
-        let transition = self.session.lock().await.plan_mode_transition.clone();
-        let _transition_guard = transition.lock().await;
-        if on {
-            self.perms.set_permission_mode("plan").await
-        } else {
-            self.perms.exit_plan_mode().await
-        }
-        .map_err(HandleError::ActionFailed)?;
-        let mut s = self.session.lock().await;
-        let changed = s.plan_mode != on;
-        s.plan_mode = on;
-        if changed && on {
-            s.plan_mode_generation = s.plan_mode_generation.wrapping_add(1);
-            s.plan_reminder_shown = false;
-            s.plan_mode_exit_pending = false;
-        } else if changed {
-            s.plan_mode_exited = true;
-            s.plan_mode_exit_pending = true;
-        }
+        self.set_session_plan_mode(on).await;
         Ok(())
     }
 
@@ -3648,7 +3630,11 @@ impl OrchestratorHandle for ConversationOrchestrator {
 
     async fn conversation_controls(&self) -> Option<lingxi_core::host::ConversationControls> {
         let state = self.session.lock().await;
-        Some(self.conversation_controls_for_model(&state.model, state.model_profile.as_deref()))
+        Some(self.conversation_controls_for_model(
+            &state.model,
+            state.model_profile.as_deref(),
+            state.plan_mode,
+        ))
     }
 
     async fn set_reasoning_selection(
@@ -3670,27 +3656,6 @@ impl OrchestratorHandle for ConversationOrchestrator {
 
     async fn set_permission_mode(&self, mode: &str) -> Result<(), HandleError> {
         ConversationOrchestrator::set_permission_mode(self, mode)
-            .await
-            .map_err(HandleError::ActionFailed)
-    }
-
-    async fn chat_permission_mode(&self) -> Option<String> {
-        let (live, origin) = self.perms.permission_mode_with_plan_origin();
-        if live.as_deref() == Some("plan") {
-            Some(origin.unwrap_or_else(|| "default".into()))
-        } else {
-            live
-        }
-    }
-
-    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), HandleError> {
-        if mode == "plan" {
-            return self.set_plan_mode(true).await;
-        }
-        let transition = self.session.lock().await.plan_mode_transition.clone();
-        let _guard = transition.lock().await;
-        self.perms
-            .set_chat_permission_mode(mode)
             .await
             .map_err(HandleError::ActionFailed)
     }

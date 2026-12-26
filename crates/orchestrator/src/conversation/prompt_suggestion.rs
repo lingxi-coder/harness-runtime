@@ -570,9 +570,13 @@ impl ConversationOrchestrator {
         } else {
             self.initialize_prompt_suggestions().await
         };
-        let (session_id, history) = {
+        let (session_id, history, plan_mode) = {
             let session = self.session.lock().await;
-            (session.session_id, session.model_context_history())
+            (
+                session.session_id,
+                session.model_context_history(),
+                session.plan_mode,
+            )
         };
         let context = self.suggestion_state().context.clone();
         let pending_permission =
@@ -599,7 +603,7 @@ impl ConversationOrchestrator {
                 enabled,
                 pending_permission,
                 elicitation_active,
-                plan_mode: self.permission_mode().as_deref() == Some("plan"),
+                plan_mode,
                 rate_limit_status: limit
                     .as_ref()
                     .and_then(|l| l.status.as_deref())

@@ -46,8 +46,10 @@ impl SideChatFactory for MobileSideChatFactory {
             tool_api::SessionCwd::new(snapshot.cwd.clone(), self.context.trusted_dirs());
         ctx.read_file_state = tool_api::read_file_state::new_read_file_state_map();
         ctx.worktree_session = tool_api::worktree_session::new_worktree_session_cell();
-        ctx.permission_mode =
-            permission::permission_mode_from_cli_string(&snapshot.permission_mode);
+        ctx.permission_mode = crate::side_chat::composition::initial_permission_mode(
+            &snapshot,
+            &self.context.permission_policy,
+        );
         ctx.permission_policy = Arc::new(
             self.context
                 .permission_policy

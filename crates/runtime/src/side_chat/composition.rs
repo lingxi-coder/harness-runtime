@@ -3,6 +3,24 @@ use command_api::{CommandRegistry, CommandSource, SlashCommandKind};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
+/// Old checkpoints encoded Plan in place of the selection. Boot those
+/// conservatively and let seed_side_chat validate the recorded selection.
+pub(crate) fn initial_permission_mode(
+    snapshot: &orchestrator::SideChatParentSnapshot,
+    policy: &permission::PermissionPolicy,
+) -> permission::PermissionMode {
+    use permission::PermissionMode;
+    match permission::permission_mode_from_cli_string(&snapshot.permission_mode) {
+        PermissionMode::Plan if snapshot.plan_mode.is_none() => PermissionMode::Default,
+        PermissionMode::BypassPermissions
+            if policy.restricted || policy.bypass_killswitch_active =>
+        {
+            PermissionMode::Default
+        }
+        mode => mode,
+    }
+}
+
 /// Bind the classifier to the child's transcript, account scope and model.
 /// Only copy settings from the parent, never its classifier or denial counters.
 pub(crate) fn bind_permission_classifier(
@@ -11,12 +29,10 @@ pub(crate) fn bind_permission_classifier(
     orch: &Arc<orchestrator::ConversationOrchestrator>,
     api: Arc<llm_runtime::ApiService>,
 ) {
-    use lingxi_core::host::PermissionGate;
     let Some(parent) = parent else { return };
     let Some(settings) = parent.permission_policy_snapshot() else {
         return;
     };
-    gate.update_auto_mode_during_plan(parent.auto_mode_during_plan_enabled());
     gate.update_auto_mode_disabled(
         settings.auto_mode_disabled || settings.native_auto_mode_circuit_broken,
     );
@@ -397,8 +413,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn side_plan_has_its_own_classifier_and_restores_auto() {
-        use lingxi_core::host::PermissionGate;
+    async fn side_plan_keeps_its_own_classifier_and_auto_policy() {
+        use lingxi_core::host::{OrchestratorHandle, PermissionGate};
         use orchestrator::{test_support::*, ConversationOrchestrator};
         use permission::{PermissionMode, PermissionPolicy, PolicyPermissionGate};
         let (api, transport) = api();
@@ -433,24 +449,23 @@ mod tests {
             super::bind_permission_classifier(&child, Some(parent.as_ref()), &orch, api.clone());
             assert!(child.loop_classifier_handle().get().is_some());
             assert!(parent.loop_classifier_handle().get().is_none());
-            child.set_permission_mode("plan").await.unwrap();
-            child.set_permission_mode("plan").await.unwrap();
+            orch.set_plan_mode(true).await.unwrap();
+            orch.set_plan_mode(true).await.unwrap();
             let snapshot = orch.side_chat_parent_snapshot().await;
-            assert_eq!(snapshot.permission_mode, "plan");
-            assert_eq!(snapshot.pre_plan_mode.as_deref(), Some("auto"));
-            assert_eq!(
-                child.permission_policy_snapshot().unwrap().active_auto_mode,
-                enabled
-            );
-            child.exit_plan_mode().await.unwrap();
+            assert_eq!(snapshot.permission_mode, "auto");
+            assert_eq!(snapshot.plan_mode, Some(true));
+            assert_eq!(snapshot.pre_plan_mode, None);
+            assert!(child.permission_policy_snapshot().unwrap().active_auto_mode);
+            orch.set_plan_mode(false).await.unwrap();
             assert_eq!(child.permission_mode().as_deref(), Some("auto"));
-            // Recovery must synchronize the tool dispatch flag as well as
-            // the policy gate. No model request is needed to restore Plan.
             orch.seed_side_chat(&snapshot).await.unwrap();
             assert!(orch.session().lock().await.plan_mode);
-            assert_eq!(child.permission_mode().as_deref(), Some("plan"));
-            child.exit_plan_mode().await.unwrap();
             assert_eq!(child.permission_mode().as_deref(), Some("auto"));
+            assert!(child.permission_policy_snapshot().unwrap().active_auto_mode);
+            orch.set_chat_permission_mode("default").await.unwrap();
+            assert!(orch.plan_mode().await);
+            orch.set_plan_mode(false).await.unwrap();
+            assert_eq!(child.permission_mode().as_deref(), Some("default"));
             assert_eq!(parent.permission_mode().as_deref(), Some("auto"));
         }
         assert_eq!(transport.0.load(Ordering::SeqCst), 0);

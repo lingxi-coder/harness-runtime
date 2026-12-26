@@ -530,7 +530,10 @@ impl ConversationOrchestrator {
         // 4. Apply `updatedInput` on an allow (queryHelpers.ts:262-276): an allow
         //    carries the host's possibly-rewritten input; a deny keeps the
         //    original (it will not run anyway).
-        let (forced, final_input, permission_updates) = match decision {
+        // Old clients could combine plan approval with a mode change.
+        // Recovery must respect the same boundary as a live plan decision.
+        let plan_tool = matches!(name.as_str(), "EnterPlanMode" | "ExitPlanMode");
+        let (forced, final_input, mut permission_updates) = match decision {
             lingxi_core::host::permission_gate::PermissionOutcome::Allow {
                 updated_input,
                 permission_updates,
@@ -541,14 +544,16 @@ impl ConversationOrchestrator {
                 permission_updates,
             ),
             lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto { updated_input } => {
-                if let Err(error) = self.perms.set_permission_mode("auto").await {
-                    // The current call was explicitly approved. Keep the one-shot
-                    // allow, but never claim the live mode switched when the
-                    // session-owned transition failed.
-                    tracing::warn!(
-                        %error,
-                        "orphaned permission approved Auto mode but mode switch failed"
-                    );
+                if !plan_tool {
+                    if let Err(error) = self.perms.set_permission_mode("auto").await {
+                        // The current call was explicitly approved. Keep the one-shot
+                        // allow, but never claim the live mode switched when the
+                        // session-owned transition failed.
+                        tracing::warn!(
+                            %error,
+                            "orphaned permission approved Auto mode but mode switch failed"
+                        );
+                    }
                 }
                 (
                     crate::test_support::PermissionDecision::Allow,
@@ -562,6 +567,9 @@ impl ConversationOrchestrator {
                 Vec::new(),
             ),
         };
+        if plan_tool {
+            permission_updates.retain(|update| update.string_at("/type") != Some("setMode"));
+        }
         if !permission_updates.is_empty() {
             self.perms.apply_permission_updates(&permission_updates);
             self.perms

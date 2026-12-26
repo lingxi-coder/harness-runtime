@@ -3289,10 +3289,7 @@ pub trait OrchestratorHandle: Send + Sync {
         0
     }
 
-    /// Read the session's plan-mode flag (`/plan`). When set, the turn loop
-    /// routes tool-permission checks through `check_in_plan_mode` and sends
-    /// `permission_mode: "plan"` in the request body. DEFAULT is `false` so
-    /// existing impls/mocks compile unchanged.
+    /// Read the planning workflow flag independently of the live tool policy.
     async fn plan_mode(&self) -> bool {
         false
     }

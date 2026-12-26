@@ -217,12 +217,7 @@ impl PhysicalStepResponse {
                             &orch.config.query_source,
                         )
                         .to_string(),
-                        permission_mode: if orch.session.lock().await.plan_mode {
-                            "plan"
-                        } else {
-                            "default"
-                        }
-                        .to_string(),
+                        permission_mode: orch.permission_mode_or_default(),
                         ttft_ms: None,
                         fast_mode: response.usage.inference.service_tier
                             == Some(llm_runtime::services::sdk::protocol::ServiceTier::Fast),

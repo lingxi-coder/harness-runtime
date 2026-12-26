@@ -1464,6 +1464,7 @@ pub(super) async fn build_mobile_inner_with_ask(
     // value is reused by subagent/workflow composition and the tool context
     // so every surface reports the same effective mode.
     let resolved_permission_mode;
+    let legacy_plan_default;
     // (2.1.263 `bs(Rn)`) Spawn-time bypass clamps for subagent definitions,
     // published from the settings fold below like `resolved_permission_mode`.
     // `restricted` is always false on mobile: there is no `--restricted` flag.
@@ -1756,6 +1757,12 @@ pub(super) async fn build_mobile_inner_with_ask(
             },
             lingxi_home: cfg.lingxi_home.clone(),
         };
+        // A legacy defaultMode of plan requests the workflow only. It
+        // contains no grant, so use the ordinary approval policy underneath.
+        legacy_plan_default = interactive_launch && mode == PermissionMode::Plan;
+        if legacy_plan_default {
+            mode = PermissionMode::Default;
+        }
         requested_permission_mode = mode.wire_str().to_string();
         // Auto-mode availability gate — claude-code `xms` mode-load downgrade:
         // a resolved `auto` mode downgrades to `default` when unavailable (the
@@ -3390,15 +3397,12 @@ pub(super) async fn build_mobile_inner_with_ask(
         retirement_receipt,
     );
     if let Some(initial) = &initial_session {
-        let permission = if initial.replayed.state.plan_mode {
-            PermissionMode::Plan
-        } else {
-            initial
-                .permission_mode
-                .as_deref()
-                .map(permission::permission_mode_from_cli_string)
-                .unwrap_or(resolved_permission_mode)
-        };
+        let permission = initial
+            .permission_mode
+            .as_deref()
+            .filter(|mode| *mode != "plan")
+            .map(permission::permission_mode_from_cli_string)
+            .unwrap_or(resolved_permission_mode);
         orch.restore_captured_session_history_with_goal(
             initial.id,
             &initial.messages,
@@ -3777,19 +3781,21 @@ pub(super) async fn build_mobile_inner_with_ask(
     let dispatcher = dispatcher.with_permission_gate(permission_policy_gate.clone());
 
     if interactive_launch {
-        if let Some(preference) = permission_preference::load(&cfg.lingxi_home) {
+        let preference = permission_preference::load(&cfg.lingxi_home);
+        if initial_session.is_none()
+            && (preference == Some(PermissionMode::Plan)
+                || (preference.is_none() && legacy_plan_default))
+        {
+            orch.set_plan_mode(true).await.map_err(|error| {
+                MobileBuildError::Orchestrator(format!("restore plan state: {error}"))
+            })?;
+        }
+        if let Some(mode) = preference.filter(|mode| *mode != PermissionMode::Plan) {
             match permission_policy_gate
-                .restore_session_permission_mode(preference.wire_str())
+                .restore_session_permission_mode(mode.wire_str())
                 .await
             {
-                Ok(()) => {
-                    let _ = lingxi_core::host::OrchestratorHandle::set_plan_mode(
-                        orch.as_ref(),
-                        preference == PermissionMode::Plan,
-                    )
-                    .await;
-                    requested_permission_mode = preference.wire_str().to_string();
-                }
+                Ok(()) => requested_permission_mode = mode.wire_str().to_string(),
                 Err(error) => {
                     tracing::warn!(%error, "saved mobile permission mode rejected by current policy")
                 }
@@ -4039,6 +4045,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         permission_gate: adapter_gate,
         permission_policy_gate,
         requested_permission_mode: Arc::new(StdMutex::new(requested_permission_mode)),
+        independent_plan_controls: AtomicBool::new(false),
         session_default_permission_mode: initial_permission_mode,
         listener,
         event_sink,

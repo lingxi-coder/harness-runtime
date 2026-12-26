@@ -273,9 +273,8 @@ pub struct SessionState {
     /// `ExitPlanModeTool`. Defaults to `false` on deserialize.
     #[serde(default)]
     pub plan_mode: bool,
-    /// Serialize the gate transition with its session flag, without holding the
-    /// session mutex while a live Auto availability check reads the model.
-    /// This is runtime coordination only and is never written to a transcript.
+    /// Serialize manual Plan transitions with saving an approved plan.
+    /// Permission selection has its own synchronization.
     #[serde(skip)]
     pub plan_mode_transition: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// An approval belongs to the Plan entry in which it was requested.
@@ -366,6 +365,23 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    /// Change the planning workflow without touching the permission gate.
+    /// Repeating a control must not invalidate a pending approval or rearm reminders.
+    pub fn set_plan_mode(&mut self, active: bool) {
+        if self.plan_mode == active {
+            return;
+        }
+        self.plan_mode = active;
+        if active {
+            self.plan_mode_generation = self.plan_mode_generation.wrapping_add(1);
+            self.plan_reminder_shown = false;
+            self.plan_mode_exit_pending = false;
+        } else {
+            self.plan_mode_exited = true;
+            self.plan_mode_exit_pending = true;
+        }
+    }
+
     /// Construct a fresh session with no history.
     #[must_use]
     pub fn empty(session_id: SessionId, model: String) -> Self {

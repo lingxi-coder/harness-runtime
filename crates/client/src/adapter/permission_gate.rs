@@ -558,7 +558,10 @@ impl AdapterPermissionGate {
             || (ctx.mode_override.as_deref() == Some("plan")
                 && (matches!(name, "Bash" | "Shell")
                     || file_tool_kind(name) == FileToolKind::Editor));
-        let suppress_always_allow_rule = ctx.suppress_always_allow_rule
+        // Plans require a decision on this specific document, including when
+        // a previous client cached an AllowAlways for ExitPlanMode.
+        let suppress_always_allow_rule = name == "ExitPlanMode"
+            || ctx.suppress_always_allow_rule
             || (requires_suggestion
                 && (suggested_rule_set.is_none()
                     || !self.persistence_enabled.load(Ordering::Acquire)));
@@ -616,13 +619,11 @@ impl AdapterPermissionGate {
         // this transport boundary as a second line of defense against a stale
         // caller pairing the wrong action with the request kind.
         let (kind, auto_mode_prompt) = if name == "ExitPlanMode" {
-            let auto_mode_prompt = matches!(auto_mode_prompt, Some(AutoModePrompt::ExitPlanMode))
-                .then_some(AutoModePrompt::ExitPlanMode);
             (
                 PermissionKindDto::ExitPlanMode {
                     plan: input.string_at("/plan").unwrap_or_default().to_owned(),
                 },
-                auto_mode_prompt,
+                None,
             )
         } else {
             let auto_mode_prompt = matches!(auto_mode_prompt, Some(AutoModePrompt::WorkflowBash))
@@ -1031,7 +1032,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exit_plan_approval_uses_plan_kind_and_preserves_auto_action() {
+    async fn exit_plan_approval_ignores_legacy_auto_prompt() {
         let sink = MockRequestSink::arc();
         let gate = Arc::new(AdapterPermissionGate::new(sink.clone()));
         let ctx = PermissionCheckContext {
@@ -1047,10 +1048,7 @@ mod tests {
             PermissionKindDto::ExitPlanMode { plan } => assert_eq!(plan, "1. Ship it"),
             other => panic!("unexpected kind: {other:?}"),
         }
-        assert_eq!(
-            request.auto_mode_prompt,
-            Some(AutoModePromptDto::ExitPlanMode)
-        );
+        assert_eq!(request.auto_mode_prompt, None);
         assert!(
             gate.resolve(
                 request.request_id,
@@ -1063,6 +1061,44 @@ mod tests {
             task.await.unwrap(),
             PermissionOutcome::Allow { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn exit_plan_approval_neither_uses_nor_creates_persistent_grants() {
+        let sink = MockRequestSink::arc();
+        let rules = Arc::new(Mutex::new(vec![PermissionRule::allow_tool_session(
+            "ExitPlanMode",
+        )]));
+        let gate = Arc::new(AdapterPermissionGate::with_rules(
+            sink.clone(),
+            rules.clone(),
+        ));
+        for (index, reply) in [
+            PermissionResponseDto::AllowAlways,
+            PermissionResponseDto::AllowOnce,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let g = gate.clone();
+            let task = tokio::spawn(async move {
+                g.check_exit_plan_mode(&format!("Plan {index}"), &PermissionCheckContext::default())
+                    .await
+            });
+            wait_for_pending(&gate, 1).await;
+            let request = sink.last().await;
+            assert!(request.suppress_always_allow_rule);
+            assert_eq!(request.auto_mode_prompt, None);
+            assert!(
+                gate.resolve(request.request_id, reply, "ExitPlanMode")
+                    .await
+            );
+            assert!(
+                matches!(task.await.unwrap(), PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty())
+            );
+            assert_eq!(rules.lock().await.len(), 1);
+        }
+        assert_eq!(sink.requests().await.len(), 2);
     }
 
     /// `gate_skips_dialog_when_session_rule_matches` — a pre-seeded rule
