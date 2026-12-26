@@ -247,11 +247,9 @@ action to the trusted host and require an explicit current edit grant.
   Catch an unknown alias at subscription time. The host handles reconnection and can close
   the card on access loss. Clear inaccessible rows on revocation. Never
   bypass the host by querying a provider directly.
-- Keep the host's edit controls hidden until the current page grants edit
-  access. Render an add form only when `page.access === "edit"`,
-  `page.canInsert === true` and `typeof lingxi.data.insert === "function"`.
-  For existing rows check the edit grant and the patch function. Keep older
-  clients and read-only pages usable for viewing. Recheck on every snapshot.
+- Recheck the current grant on every snapshot. Require `page.access === "edit"`
+  to edit a row and also `page.canInsert === true` to add one. Read-only
+  bindings only display records. The built-in table opens the host form.
 - Let the user review a draft of one new row or one selected existing row.
   Show the table, values and destination before staging. Use field IDs and
   typed values. If multiple partitions are offered, let the user choose an
@@ -269,8 +267,7 @@ action to the trusted host and require an explicit current edit grant.
 ```js
 async function reviewDraft(button, notice, page, alias, original, changes) {
   if (button.disabled || page.access !== "edit" || !lingxi.data) return;
-  if (original && typeof lingxi.data.patch !== "function") return;
-  if (!original && !(page.canInsert === true && typeof lingxi.data.insert === "function")) return;
+  if (!original && page.canInsert !== true) return;
   button.disabled = true;
   notice.textContent = "Review the draft in the host";
   try {

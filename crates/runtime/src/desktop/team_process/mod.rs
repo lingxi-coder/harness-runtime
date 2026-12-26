@@ -986,8 +986,8 @@ impl Drop for WorkerGroupGuard {
     }
 }
 
-/// Both packaged binaries advertise the optional host capabilities they implement.
-pub(crate) fn team_capability_probe() -> bool {
+/// Both packaged binaries advertise the current Mac schedule contract.
+pub(crate) fn chat_schedules_capability_probe() -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
@@ -998,7 +998,6 @@ pub(crate) fn team_capability_probe() -> bool {
         args.next(),
     ) {
         (Some("--chat-schedules-capability"), None) => println!("chat-schedules-v3"),
-        (Some("--team-dataset-capability"), None) => println!("team-dataset-v3"),
         _ => return false,
     }
     true
@@ -1007,7 +1006,7 @@ pub(crate) fn team_capability_probe() -> bool {
 /// Entry point of the private binary. Errors return a fixed exit code; provider
 /// bodies, credentials and arbitrary diagnostics are never written to stdio.
 pub fn worker_main() -> i32 {
-    if team_capability_probe() {
+    if chat_schedules_capability_probe() {
         return 0;
     }
     match worker::main() {

@@ -665,7 +665,7 @@ fn save_result(root: &Path, task_id: &str, value: &Value) -> Result<(), Error> {
     Ok(())
 }
 pub fn host_main() -> i32 {
-    if team_process::team_capability_probe() {
+    if team_process::chat_schedules_capability_probe() {
         return 0;
     }
     let mut args = std::env::args_os().skip(1);
