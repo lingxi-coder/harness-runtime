@@ -15,7 +15,19 @@ fn restored_and_fresh_envelopes_match_348_row_bytes() {
     assert_eq!(ROWS.lines().count(), 17);
     let interactive = include_str!("fixtures/interactive_rows_2_1_348.jsonl");
     assert_eq!(interactive.lines().count(), 10);
-    for (index, line) in ROWS.lines().chain(interactive.lines()).enumerate() {
+    check_envelopes(ROWS.lines().chain(interactive.lines()));
+}
+
+#[test]
+fn task_agent_and_resume_envelopes_match_358_row_bytes() {
+    let rows = include_str!("../../../scripts/tests/fixtures/lifecycle_358.jsonl");
+    assert_eq!(rows.lines().count(), 32);
+    let foreground = include_str!("../../../scripts/tests/fixtures/foreground_358.jsonl");
+    check_envelopes(rows.lines().chain(foreground.lines()));
+}
+
+fn check_envelopes<'a>(lines: impl Iterator<Item = &'a str>) {
+    for (index, line) in lines.enumerate() {
         let source = Utf16JsonProjection::parse(line).unwrap();
         let mut row = JsonlMessage::from_projection(&source).unwrap();
         assert_eq!(native_message_bytes(&row).unwrap(), line.as_bytes());

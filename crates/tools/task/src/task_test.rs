@@ -172,36 +172,107 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn native_319_task_contract_matches_data_and_model_bytes() {
-        use telemetry::AnalyticsBus;
-        use tool_api::test_support::{ctx_for_file_tools, fresh_ctx, fresh_tx, make_dummy_fs};
-
-        struct Guard {
-            directory: std::path::PathBuf,
-            previous_swarms: Option<std::ffi::OsString>,
-            _lock: std::sync::MutexGuard<'static, ()>,
-        }
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                match &self.previous_swarms {
-                    Some(value) => std::env::set_var("LINGXI_EXPERIMENTAL_AGENT_TEAMS", value),
-                    None => std::env::remove_var("LINGXI_EXPERIMENTAL_AGENT_TEAMS"),
-                }
-                let _ = std::fs::remove_dir_all(&self.directory);
+    struct ContractGuard {
+        directory: std::path::PathBuf,
+        previous_swarms: Option<std::ffi::OsString>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+    impl Drop for ContractGuard {
+        fn drop(&mut self) {
+            match &self.previous_swarms {
+                Some(value) => std::env::set_var("LINGXI_EXPERIMENTAL_AGENT_TEAMS", value),
+                None => std::env::remove_var("LINGXI_EXPERIMENTAL_AGENT_TEAMS"),
             }
+            let _ = std::fs::remove_dir_all(&self.directory);
         }
-        let guard = Guard {
+    }
+
+    fn contract_directory() -> ContractGuard {
+        ContractGuard {
             _lock: ENV_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             directory: std::env::temp_dir().join(format!(
-                "lingxi-task-contract-319-{}-{}",
+                "lingxi-task-contract-{}-{}",
                 std::process::id(),
                 fresh_invocation_id()
             )),
             previous_swarms: std::env::var_os("LINGXI_EXPERIMENTAL_AGENT_TEAMS"),
-        };
+        }
+    }
+
+    fn contract_tool(name: &str, home: std::path::PathBuf) -> Box<dyn Tool> {
+        use telemetry::AnalyticsBus;
+        use tool_api::test_support::{ctx_for_file_tools, make_dummy_fs};
+        let builtin = ctx_for_file_tools(
+            make_dummy_fs(),
+            Arc::new(AnalyticsBus::new()),
+            vec![home.clone()],
+        );
+        match name {
+            "TaskCreate" => Box::new(TaskCreateTool::new(builtin).with_config_home(home)),
+            "TaskGet" => Box::new(TaskGetTool::new(builtin).with_config_home(home)),
+            "TaskList" => Box::new(TaskListTool::new(builtin).with_config_home(home)),
+            "TaskUpdate" => Box::new(TaskUpdateTool::new(builtin).with_config_home(home)),
+            other => panic!("unexpected fixture tool {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn native_358_task_sequence_matches_structured_and_model_bytes() {
+        use tool_api::test_support::{fresh_ctx, fresh_tx};
+        let guard = contract_directory();
+        std::env::set_var("LINGXI_EXPERIMENTAL_AGENT_TEAMS", "0");
+        let context = fresh_ctx();
+        let rows = include_str!("../../../../scripts/tests/fixtures/lifecycle_358.jsonl")
+            .lines()
+            .map(|line| Utf16JsonProjection::parse(line).unwrap())
+            .collect::<Vec<_>>();
+        let mut count = 0;
+        for pair in rows.windows(2) {
+            let Ok(call) = pair[0].subprojection("/message/content/0") else {
+                continue;
+            };
+            let Some(name) = call.string_at("/name").filter(|n| n.starts_with("Task")) else {
+                continue;
+            };
+            let expected = &pair[1];
+            assert_eq!(
+                call.string_at("/id"),
+                expected.string_at("/message/content/0/tool_use_id")
+            );
+            let result = contract_tool(name, guard.directory.clone())
+                .call(
+                    call.subprojection("/input").unwrap(),
+                    context.clone(),
+                    fresh_tx(),
+                )
+                .await
+                .unwrap();
+            assert!(!result.is_error);
+            assert_eq!(
+                result.data.to_json_string().unwrap(),
+                expected
+                    .subprojection("/toolUseResult")
+                    .unwrap()
+                    .to_json_string()
+                    .unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                result.model_content.unwrap().string_units(""),
+                expected.string_units("/message/content/0/content"),
+                "{name}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 11);
+    }
+
+    #[tokio::test]
+    async fn native_319_task_contract_matches_data_and_model_bytes() {
+        use tool_api::test_support::{fresh_ctx, fresh_tx};
+        let guard = contract_directory();
         let fixture = native_task_contract_319();
         for case in fixture["executionCases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
@@ -223,18 +294,7 @@ mod tests {
             for task in seed {
                 store.create(task).await.unwrap();
             }
-            let builtin = ctx_for_file_tools(
-                make_dummy_fs(),
-                Arc::new(AnalyticsBus::new()),
-                vec![home.clone()],
-            );
-            let tool: Box<dyn Tool> = match case["tool"].as_str().unwrap() {
-                "TaskCreate" => Box::new(TaskCreateTool::new(builtin).with_config_home(home)),
-                "TaskGet" => Box::new(TaskGetTool::new(builtin).with_config_home(home)),
-                "TaskList" => Box::new(TaskListTool::new(builtin).with_config_home(home)),
-                "TaskUpdate" => Box::new(TaskUpdateTool::new(builtin).with_config_home(home)),
-                other => panic!("unexpected fixture tool {other}"),
-            };
+            let tool = contract_tool(case["tool"].as_str().unwrap(), home);
             let input = Utf16JsonProjection::parse(case["inputJson"].as_str().unwrap()).unwrap();
             let result = tool
                 .call(input, context, fresh_tx())

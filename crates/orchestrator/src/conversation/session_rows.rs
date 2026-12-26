@@ -132,10 +132,11 @@ impl SdkPosition {
                 .get_property("isCompactSummary")
                 .and_then(|value| value.as_bool())
                 == Some(true);
-            if summary || sdk || typed {
+            let task = crate::resume::is_session_task_turn(row);
+            if summary || sdk || typed || task {
                 position.compact_checkpoint = summary;
             }
-            if !sdk && !typed && !summary {
+            if !sdk && !typed && !summary && !task {
                 if row.prompt_id.is_none()
                     && !row.extra.contains_property("sourceToolAssistantUUID")
                     && !row.extra.contains_property("isMeta")
@@ -157,7 +158,7 @@ impl SdkPosition {
                 position.last_uuid = Some(row.uuid.clone());
             } else if typed {
                 position.legacy_position = true;
-            } else if sdk {
+            } else if sdk || task {
                 position.admit(&row.uuid);
             }
         }
@@ -223,6 +224,39 @@ impl SdkPosition {
             self.last_uuid = Some(uuid.to_owned());
         }
     }
+}
+
+// 2.1.358 stores UTF-16 spans beside a framed foreground report. Require
+// the actual output to match the structured report before assigning spans.
+// Hook replacements, note-only results and one-shot agents can lack a trailer.
+fn agent_report_parts(result: &Source, model_text: &Source) -> Option<Source> {
+    use lingxi_core::host::handback::{handback_frame, HANDBACK_FRAME};
+    if result.string_at("/status") != Some("completed")
+        || result.number_at("/harnessNoteCount") != Some(0.0)
+        || result.number_at("/harnessTailCount") != Some(0.0)
+        || result.array_len("/content") != Some(1)
+        || result.string_at("/content/0/type") != Some("text")
+    {
+        return None;
+    }
+    let body = result.string_at("/content/0/text")?;
+    let framed = handback_frame(body);
+    let trailer = model_text
+        .string_at("")?
+        .strip_prefix(&framed)?
+        .strip_prefix('\n')?;
+    let id = result.string_at("/agentId")?;
+    if !trailer.starts_with(&format!("agentId: {id}")) || !trailer.ends_with("</usage>") {
+        return None;
+    }
+    let prefix = HANDBACK_FRAME.encode_utf16().count() + 1;
+    Some(Source::plain(serde_json::json!([
+        {"kind":"note","length":0},
+        {"kind":"wording","length":prefix},
+        {"kind":"report","length":framed.encode_utf16().count()-prefix},
+        {"kind":"other","length":1},
+        {"kind":"wording","length":trailer.encode_utf16().count()}
+    ])))
 }
 
 fn set(row: &mut JsonlMessage, key: &str, value: Source) {
@@ -998,13 +1032,27 @@ impl ConversationOrchestrator {
             }
         }
         let mut fields = Source::plain(serde_json::json!({}));
-        // Direct built-in Read results have no result-screening pass. Never
-        // stamp a denial or substituted result as an accepted direct read.
-        if frame.tool == "Read"
-            && frame.denial_kind.is_none()
-            && fact.string_at("/decision") == Some("accept")
-            && !frame.result.contains_property("error")
-        {
+        // TaskUpdate's missing ID is a structured result with an error
+        // field. A dispatch failure has only an error, no task identity.
+        let direct = match frame.tool.as_str() {
+            "Read" => !frame.result.contains_property("error"),
+            "TaskCreate" | "TaskGet" => frame.result.contains_property("task"),
+            "TaskList" => frame.result.contains_property("tasks"),
+            "TaskUpdate" => frame.result.contains_property("taskId"),
+            "Agent" => matches!(
+                frame.result.string_at("/status"),
+                Some("completed" | "async_launched")
+            ),
+            _ => false,
+        };
+        if direct && frame.denial_kind.is_none() && fact.string_at("/decision") == Some("accept") {
+            if frame.tool == "Agent" {
+                if let Some(parts) = agent_report_parts(&frame.result, &frame.model_text) {
+                    fields
+                        .set_field("toolResultParts", parts)
+                        .expect("agent spans");
+                }
+            }
             fields
                 .set_field(
                     "toolResultScreened",
@@ -1098,7 +1146,8 @@ impl ConversationOrchestrator {
                 .and_then(|value| value.as_bool())
                 != Some(true)
             && !row.extra.contains_property("sourceToolAssistantUUID");
-        if !sdk && !summary {
+        let task = !summary && crate::resume::is_session_task_turn(row);
+        if !sdk && !summary && !task {
             return;
         }
         let mut position = self
@@ -1106,14 +1155,28 @@ impl ConversationOrchestrator {
             .sdk_position
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sdk {
+        if sdk || task {
             position.admit(&row.uuid);
         }
         let turn = position.turn;
         drop(position);
         let time = crate::native_user_message_source::sdk_sent_at().unwrap_or(admitted_at);
         set(row, "sentAtMs", Source::plain(serde_json::json!(time)));
-        set(row, "rowSource", Source::from("local"));
+        set(
+            row,
+            "rowSource",
+            Source::from(if task { "recorded" } else { "local" }),
+        );
+        if task {
+            set(
+                row,
+                "queueSkipAttachments",
+                Source::plain(serde_json::json!(true)),
+            );
+            if let Some(id) = row.prompt_id.clone() {
+                set(row, "turnPromptId", id.into());
+            }
+        }
         set(
             row,
             "turnPosition",
@@ -1295,6 +1358,44 @@ mod tests {
         assert_eq!(rows.all_uuids, rows.uuids);
         position.retain_messages(&HashSet::new());
         assert!(position.assistant_rows.is_empty());
+    }
+
+    #[test]
+    fn native_358_agent_report_parts_count_utf16_and_require_matching_content() {
+        let row = Source::parse(include_str!(
+            "../../../../scripts/tests/fixtures/foreground_358.jsonl"
+        ))
+        .unwrap();
+        let result = row.subprojection("/toolUseResult").unwrap();
+        let text = row
+            .subprojection("/message/content/0/content/0/text")
+            .unwrap();
+        let parts = agent_report_parts(&result, &text).unwrap();
+        assert_eq!(
+            parts.to_json_string().unwrap(),
+            row.subprojection("/toolResultParts")
+                .unwrap()
+                .to_json_string()
+                .unwrap()
+        );
+        assert!(agent_report_parts(&result, &Source::from("changed by hook")).is_none());
+    }
+
+    #[test]
+    fn native_358_cold_resume_counts_standalone_completion_once() {
+        let rows = session::jsonl::route_lines(include_str!(
+            "../../../../scripts/tests/fixtures/lifecycle_358.jsonl"
+        ));
+        let chain = &rows.messages_in_order;
+        let resume = chain
+            .iter()
+            .position(|r| r.message.string_at("/content") == Some("RESUME_PROBE"))
+            .unwrap();
+        let mut cursor = SdkPosition::restore(&chain[..resume]);
+        assert_eq!(cursor.turn, 2);
+        cursor.admit(&chain[resume].uuid);
+        assert_eq!(cursor.turn, 3);
+        assert_eq!(SdkPosition::restore(chain).turn, 3);
     }
 
     #[test]

@@ -524,6 +524,7 @@ const ASSISTANT_REQUEST_FIELDS: &[&str] = &[
     "requestRef",
     "requestedModel",
     "promptCacheRequested",
+    "attributionAgent",
 ];
 
 const USER_HEAD_EXTRA: &[&str] = &[
@@ -532,6 +533,8 @@ const USER_HEAD_EXTRA: &[&str] = &[
     "turnPromptId",
     "turnPosition",
     "turnAttributionKey",
+    "queueSkipAttachments",
+    "brief",
     "isVisibleInTranscriptOnly",
     "isCompactSummary",
     "turnCompanion",
@@ -575,6 +578,7 @@ const USER_HEAD_EXTRA: &[&str] = &[
 /// still round-trips (via the unrecognized-key tail), just not in claude's
 /// head slot.
 const TOOL_RESULT_HEAD_EXTRA: &[&str] = &[
+    "toolResultParts",
     "toolDenialKind",
     "mcpMeta",
     "toolEndsTurn",
@@ -846,6 +850,8 @@ impl Serialize for JsonlMessage {
                 push_extra_projection(&mut fields, &self.extra, "turnPosition");
             }
             push_extra_projection(&mut fields, &self.extra, "turnAttributionKey");
+            push_extra_projection(&mut fields, &self.extra, "queueSkipAttachments");
+            push_extra_projection(&mut fields, &self.extra, "brief");
         }
 
         push_extra_projection(&mut fields, &self.extra, "session_id");
