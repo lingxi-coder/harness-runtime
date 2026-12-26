@@ -642,35 +642,43 @@ impl Tool for FileWriteTool {
             .as_ref()
             .and_then(|snapshot| snapshot.modified)
             .map_or(0, tool_api::read_file_state::mtime_ms_floor);
-        let (is_create, file_exists, prior_decoded, encoding, not_text, write_expectation) =
-            crate::mutation_io::prepare(ctx.cancel.as_ref(), move || match prior_snapshot {
-                Some(snapshot) => {
-                    let expectation =
-                        lingxi_core::host::rooted_fs::RootedWriteExpectation::from_bytes(
-                            &snapshot.bytes,
-                        );
-                    let not_text = crate::file_meta::classify_not_text(&snapshot.bytes);
-                    let (decoded, encoding, _) =
-                        crate::file_meta::read_with_metadata_units(&snapshot.bytes);
-                    (
-                        decoded.is_empty(),
-                        true,
-                        Some(decoded),
-                        encoding,
-                        not_text,
-                        expectation,
-                    )
-                }
-                None => (
+        let (
+            is_create,
+            file_exists,
+            prior_decoded,
+            encoding,
+            not_text,
+            write_expectation,
+            prior_bytes,
+        ) = crate::mutation_io::prepare(ctx.cancel.as_ref(), move || match prior_snapshot {
+            Some(snapshot) => {
+                let expectation = lingxi_core::host::rooted_fs::RootedWriteExpectation::from_bytes(
+                    &snapshot.bytes,
+                );
+                let not_text = crate::file_meta::classify_not_text(&snapshot.bytes);
+                let (decoded, encoding, _) =
+                    crate::file_meta::read_with_metadata_units(&snapshot.bytes);
+                (
+                    decoded.is_empty(),
                     true,
-                    false,
-                    None,
-                    crate::file_meta::Encoding::Utf8,
-                    None,
-                    lingxi_core::host::rooted_fs::RootedWriteExpectation::Missing,
-                ),
-            })
-            .await?;
+                    Some(decoded),
+                    encoding,
+                    not_text,
+                    expectation,
+                    Some(snapshot.bytes),
+                )
+            }
+            None => (
+                true,
+                false,
+                None,
+                crate::file_meta::Encoding::Utf8,
+                None,
+                lingxi_core::host::rooted_fs::RootedWriteExpectation::Missing,
+                None,
+            ),
+        })
+        .await?;
 
         // Read-before-write staleness guard (Batch F): only for an EXISTING
         // file. New-file creation skips it (TS `meta === null` skips the
@@ -770,6 +778,7 @@ impl Tool for FileWriteTool {
         let state =
             tool_api::read_file_state::capture_read_file_state_write(&self.ctx.read_file_state);
         let history = ctx.file_history.clone();
+        let edit_id = ctx.tool_use_id.as_ref().map(ToString::to_string);
         let result = crate::mutation_io::commit(ctx.cancel.as_ref(), move || {
             if let Some(blocked) = state.start_only_write_guard(&commit_requested, &commit_canon) {
                 return Err(ToolError::InvalidInput(blocked.message().into()));
@@ -793,6 +802,9 @@ impl Tool for FileWriteTool {
             };
             let mut result =
                 result.map_err(|error| write_resolution_error(&commit_file_path, error))?;
+            if let (Some(history), Some(id)) = (&history, edit_id) {
+                history.committed_edit(&id, &commit_canon, prior_bytes, bytes, &result);
+            }
             if let (Some(history), Some(parent)) = (history.as_ref(), result.parent.take()) {
                 history.track_completed_write(&commit_canon.to_string_lossy(), parent);
             }

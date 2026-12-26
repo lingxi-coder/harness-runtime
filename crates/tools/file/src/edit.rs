@@ -796,7 +796,7 @@ impl Tool for FileEditTool {
         // ms) and a raw-UTF-8 decode that matches how the `Read` tool stores
         // its content, so the read-before-write staleness guard (Batch F) can
         // compare like with like.
-        let (existing, not_text, write_expectation) =
+        let (existing, not_text, write_expectation, prior_bytes) =
             crate::mutation_io::prepare(ctx.cancel.as_ref(), move || match initial_snapshot {
                 Some(snapshot) => {
                     let bytes = snapshot.bytes;
@@ -813,12 +813,14 @@ impl Tool for FileEditTool {
                         Some((content, enc, ending, mtime_ms, raw_for_cmp)),
                         not_text,
                         expectation,
+                        Some(bytes),
                     )
                 }
                 None => (
                     None,
                     None,
                     lingxi_core::host::rooted_fs::RootedWriteExpectation::Missing,
+                    None,
                 ),
             })
             .await?;
@@ -1121,6 +1123,7 @@ impl Tool for FileEditTool {
         let state =
             tool_api::read_file_state::capture_read_file_state_write(&self.ctx.read_file_state);
         let history = ctx.file_history.clone();
+        let edit_id = ctx.tool_use_id.as_ref().map(ToString::to_string);
         let result = crate::mutation_io::commit(ctx.cancel.as_ref(), move || {
             let result = if let Some(scope) = &commit_scope {
                 scope.write_file_checked(&bytes, &write_expectation)
@@ -1141,6 +1144,9 @@ impl Tool for FileEditTool {
             };
             let mut result =
                 result.map_err(|error| edit_resolution_error(&commit_file_path, error))?;
+            if let (Some(history), Some(id)) = (&history, edit_id) {
+                history.committed_edit(&id, &commit_canon, prior_bytes, bytes, &result);
+            }
             if let (Some(history), Some(parent)) = (history.as_ref(), result.parent.take()) {
                 history.track_completed_write(&commit_canon.to_string_lossy(), parent);
             }
