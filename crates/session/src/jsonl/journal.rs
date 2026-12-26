@@ -423,9 +423,10 @@ impl JournalFileFingerprint {
         }
     }
 
-    /// Both timestamps can stay unchanged across ordinary HFS+ writes in the
-    /// same second. The newly opened descriptor starts at byte zero; the suffix
-    /// above the indexed prefix is checked separately.
+    /// Only a subsecond inode change time permits the metadata fast path.
+    /// A fractional mtime can repeat across adjacent Windows writes, and a
+    /// writer can restore mtime on a filesystem with whole-second ctime.
+    /// Without that change signal, verify only the previously indexed bytes.
     fn matches_validated_prefix(
         &self,
         file: &mut fs::File,
@@ -434,13 +435,6 @@ impl JournalFileFingerprint {
     ) -> Result<bool, JournalError> {
         #[cfg(unix)]
         if self.changed_nanoseconds != 0 {
-            return Ok(true);
-        }
-        if self
-            .modified
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .is_some_and(|elapsed| elapsed.subsec_nanos() != 0)
-        {
             return Ok(true);
         }
         let mut actual = Sha256::new();
@@ -1870,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_second_timestamps_check_prefix_bytes_without_consuming_the_suffix() {
+    fn coarse_change_time_checks_prefix_bytes_without_consuming_the_suffix() {
         let (dir, journal) = journal();
         journal
             .append_once("m1", &json!("a".repeat(24_000)))
@@ -1889,10 +1883,10 @@ mod tests {
         bytes.extend_from_slice(b"pending suffix");
         std::fs::write(&path, &bytes).unwrap();
 
-        let check = || {
+        let check = |modified| {
             let mut file = fs::File::open(&path).unwrap();
             let mut observed = JournalFileFingerprint::from_file(&file).unwrap();
-            observed.modified = Some(std::time::UNIX_EPOCH);
+            observed.modified = Some(modified);
             #[cfg(unix)]
             {
                 observed.changed_nanoseconds = 0;
@@ -1903,10 +1897,14 @@ mod tests {
             assert_eq!(file.stream_position().unwrap(), prefix_len);
             matches
         };
-        assert!(check());
+        let whole = std::time::UNIX_EPOCH;
+        let fractional = whole + std::time::Duration::from_millis(123);
+        assert!(check(whole));
+        assert!(check(fractional));
         bytes[16_000] ^= 1;
         std::fs::write(&path, &bytes).unwrap();
-        assert!(!check());
+        assert!(!check(whole));
+        assert!(!check(fractional));
     }
 
     #[test]
