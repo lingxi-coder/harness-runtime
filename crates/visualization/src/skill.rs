@@ -33,6 +33,7 @@ pub fn dataset_guide(request: &str) -> Option<&'static str> {
         || [
             "数据集",
             "云端表单",
+            "云端数据表",
             "数据权限",
             "会话数据",
             "可视化数据卡片",
@@ -155,6 +156,7 @@ mod tests {
             "频道库存",
             "数据集",
             "云端表单",
+            "云端数据表",
             "会话数据",
             "可视化数据卡片",
             "DM",
@@ -164,7 +166,9 @@ mod tests {
             assert!(guide.contains("lingxi.data.watch("));
             assert!(guide.contains("lingxi.data.form("));
             assert!(guide.contains("lingxi.data.patch("));
-            assert!(guide.contains("lingxi.data.insert("));
+            assert!(guide.contains("lingxi.data.insert(alias, { changes, partition })"));
+            assert!(guide.contains("page.partitions.includes(partition)"));
+            assert!(guide.contains("Only the host-published `records`"));
             assert!(guide.contains("page.canInsert === true"));
             assert!(guide.contains("single Save"));
             assert!(guide.contains("TeamDataset"));

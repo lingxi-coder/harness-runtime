@@ -211,7 +211,9 @@ action to the trusted host and require an explicit current edit grant.
   use it for a requested personal table and wait for confirmation before
   proposing a separate initial record with `DataWrite`.
 - In Bot DMs and channels, use `TeamDataset` only when offered. List cloud
-  tables authorized for this conversation. Query the exact ID and check the
+  table summaries for this conversation, passing `cursor` as `after` until
+  absent. Use `describe` with the returned `dataset` for current fields.
+  Query the exact ID and check the
   current row before a patch. A new table may include a proposed first row.
   A pending response means the designated person still needs to approve.
   Never claim a save, substitute a maintainer account or attach a pending
@@ -253,10 +255,11 @@ action to the trusted host and require an explicit current edit grant.
   bypass the host by querying a provider directly.
 - Recheck the current grant on every snapshot. Require `page.access === "edit"`
   to edit a row and also `page.canInsert === true` to add one. Read-only
-  bindings only display records. The built-in table opens the trusted host
-  form on a user gesture. For a new row use `lingxi.data.form(alias, { partition })`
-  with a permitted partition. For edits pass `{ record, expectedRevision }`
-  from the selected row's reference. Never send the Bot's `TeamDataset` payload
+  bindings only display records. Only the host-published `records` table with
+  approved form fields uses `lingxi.data.form("records", { partition: "default" })`
+  for a new row. Edits use `{ record, expectedRevision }` from the selected
+  reference. Custom cards use `insert` or `patch` to stage a draft.
+  Never send the Bot's `TeamDataset` payload
   through the card API. A row requiring a Local App action stays view-only
   in public builds. Do not substitute a direct write.
 - Let the user review a draft of one new row or one selected existing row.
@@ -274,7 +277,7 @@ action to the trusted host and require an explicit current edit grant.
   and its HTML version unchanged.
 
 ```js
-async function reviewDraft(button, notice, page, alias, original, changes) {
+async function reviewDraft(button, notice, page, alias, original, changes, partition) {
   if (button.disabled || page.access !== "edit" || !lingxi.data) return;
   if (!original && page.canInsert !== true) return;
   button.disabled = true;
@@ -285,7 +288,11 @@ async function reviewDraft(button, notice, page, alias, original, changes) {
         record: original.record, expectedRevision: original.revision, changes
       });
     } else {
-      await lingxi.data.insert(alias, { changes });
+      if (page.partitions?.length > 1 && !page.partitions.includes(partition)) {
+        notice.textContent = "Choose an authorized partition";
+        return;
+      }
+      await lingxi.data.insert(alias, { changes, partition });
     }
     notice.textContent = "Saved";
   } catch (error) {
