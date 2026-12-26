@@ -50,7 +50,7 @@ static CATALOG: Lazy<Catalog> = Lazy::new(|| {
     assert_eq!(fixture.binary_sha256, NATIVE_SHA256);
     fixture
 });
-static MCP_OBJECT_INPUT: Lazy<Utf16JsonProjection> =
+pub(super) static MCP_OBJECT_INPUT: Lazy<Utf16JsonProjection> =
     Lazy::new(|| Utf16JsonProjection::parse(r#"{"type":"object"}"#).expect("literal schema"));
 static OWNER_RESTRICTIVE_ALIASES: Lazy<Vec<String>> = Lazy::new(|| vec!["computer".into()]);
 
