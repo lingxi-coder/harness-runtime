@@ -5922,7 +5922,7 @@ fn ask_with_rule(rule: &PermissionRule, tool_name: &str) -> PermissionResult {
     }
 }
 
-fn ask_with_mode(
+pub(crate) fn ask_with_mode(
     mode: PermissionMode,
     tool_name: &str,
     bash_command: Option<&str>,

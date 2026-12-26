@@ -147,7 +147,11 @@ pub enum NativeAutoClassifierVerdict {
     Allow,
     /// The server flagged this input.
     Flagged { explanation: Option<String> },
-    /// The server responded for the message but omitted or could not judge the call.
+    /// The server reviewed the message but returned no result for this tool ID.
+    MissingCall,
+    /// A requested Auto review was absent for the entire response.
+    MissingReview,
+    /// The server explicitly could not judge the call.
     NoVerdict { reason: String },
     /// The server expected the call to be covered by a permission fast path.
     Skipped,
@@ -177,6 +181,8 @@ pub struct PermissionCheckContext {
     /// The folder of its own in which the calling agent runs commands, such as its
     /// worktree. `None` is the folder of the session's shells.
     pub cwd: Option<std::path::PathBuf>,
+    /// Trusted provider review bound to this exact tool input by the dispatcher.
+    pub native_auto_classifier_verdict: Option<NativeAutoClassifierVerdict>,
     /// The assistant message's `tool_use` block id this check is for — the REAL
     /// id a stdio `can_use_tool` request should carry (claude-code
     /// `createCanUseTool(toolUseID)`), so the host can correlate + dedup. `None`
@@ -1104,6 +1110,17 @@ pub trait PermissionGate: Send + Sync {
     /// authorize a tool or bypass a rule/classifier decision.
     fn has_approval_surface(&self) -> bool {
         true
+    }
+
+    /// Describe an unanswered host prompt, without the explicit no-prompts wrapper.
+    fn native_unanswered_ask(
+        &self,
+        _name: &str,
+        _input: &Utf16JsonProjection,
+        _ctx: &PermissionCheckContext,
+        ask_message: Option<&Utf16JsonProjection>,
+    ) -> Option<Utf16JsonProjection> {
+        ask_message.cloned()
     }
 
     /// Describe an already-denied no-approval request for the Native CLI

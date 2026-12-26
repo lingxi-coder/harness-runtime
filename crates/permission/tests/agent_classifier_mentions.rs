@@ -125,7 +125,17 @@ async fn agent_contextual_verdict_is_preserved_and_pass_still_prompts() {
                     hard: false,
                 },
                 PermissionDecision::Deny {
-                    reason: "Auto mode classifier blocked action: Unsafe delegation".into(),
+                    reason: {
+                        let fixture: serde_json::Value =
+                            serde_json::from_str(include_str!("fixtures/permissions_2_1_358.json"))
+                                .unwrap();
+                        fixture["cases"][0]["message"]
+                            .as_str()
+                            .unwrap()
+                            .replace("Claude Code", branding::PRODUCT_NAME)
+                            .replace("Fixture verdict.", "Unsafe delegation")
+                            .into()
+                    },
                 },
             ),
             (

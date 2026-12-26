@@ -4665,6 +4665,12 @@ pub trait OutputStream: Send + Sync {
         false
     }
 
+    /// True only when the caller explicitly disabled approval prompts.
+    /// An unanswered default host prompt retains its tool-specific reason.
+    fn native_cli_permission_prompts_none(&self) -> bool {
+        false
+    }
+
     /// Only the CLI's selected native stream projects Agent task and error rows.
     fn wants_native_agent_sdk(&self) -> bool {
         false

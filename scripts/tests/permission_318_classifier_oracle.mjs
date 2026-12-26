@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import vm from "node:vm";
 import * as zlib from "node:zlib";
+import { brandClassifier } from "./permission_classifier_brand.mjs";
 import { execFileSync } from "node:child_process";
 
 const binary = readFileSync(process.argv[2]);
@@ -61,17 +62,11 @@ if (createHash("sha256").update(policyBytes).digest("hex") !== "bfb494467ebd7003
 const policy = policyBytes.toString("utf8");
 const wrapPolicySource = range("function zYr(", "class KSn", 270478194);
 const wrappedPolicy = vm.runInContext(wrapPolicySource + ";zYr", promptContext, { timeout: 1000 })(policy);
-const templatePath = new URL("../../crates/permission/src/bundled/auto_mode_318_template.txt", import.meta.url);
-const systemPath = new URL("../../crates/permission/src/bundled/auto_mode_318_system.txt", import.meta.url);
-const template = base.replace("<permissions_template>", () => wrappedPolicy)
-  .replace("<cross_session_messages_rule>", "")
-  .replaceAll("Claude Code", "LingXi").replaceAll(".claude", ".lingxi") + "\n";
+const template = brandClassifier(base.replace("<permissions_template>", () => wrappedPolicy)
+  .replace("<cross_session_messages_rule>", "")) + "\n";
 const slotRenderer = range("function UBn(", "function WIr(", 258073700);
 const system = vm.runInContext(slotRenderer + ";jIr", promptContext, { timeout: 1000 })(template, { settingsDenyBlock: "" }, { collapseEmptySlotLines: false });
-if (process.argv.includes("--write-prompts")) {
-  writeFileSync(templatePath, template);
-  writeFileSync(systemPath, system);
-} else if (readFileSync(templatePath, "utf8") !== template || readFileSync(systemPath, "utf8") !== system) throw Error("Native prompt composition changed");
+// The historical capture is pinned by its fixture digests. The live prompt now tracks 2.1.358.
 const fixture = { version: "2.1.318", sha256, ranges, parseCases, fastCases, stageOneRefusals, timeoutCases,
   framing: { nativeBytes: Buffer.byteLength(base), assetRange, policyBytes: policyBytes.length, policySha256: createHash("sha256").update(policyBytes).digest("hex"), templateSha256: createHash("sha256").update(template).digest("hex"), systemSha256: createHash("sha256").update(system).digest("hex") },
   scope: "Pure XML parsers, non-severity fast-stage allow, and native public/default prompt including its decompressed shipped policy. Brand names are replaced and cross-session host context is absent for the local default host; no provider execution" };

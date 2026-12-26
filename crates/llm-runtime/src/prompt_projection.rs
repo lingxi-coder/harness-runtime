@@ -104,6 +104,37 @@ fn project_system(
             .as_ref()
             .or(context.system.as_ref())
             .map_or_else(Vec::new, |system| {
+                // Auto review puts the stable policy in its own cacheable
+                // block. The session identity is a separate, uncached block.
+                // Split the typed source, never search the user's rule text.
+                if request.execution.classifier_cache_layout.is_some() {
+                    if let wire::SystemPromptInput::SourceVector {
+                        elements,
+                        dynamic_context: Some(identity),
+                        host_branding_identity,
+                    } = system
+                    {
+                        let stable = wire::SystemPromptInput::source_vector(
+                            elements.clone(),
+                            None,
+                            host_branding_identity.clone(),
+                        );
+                        let mut blocks = prompt::project_system_prompt(
+                            &stable,
+                            profile,
+                            &request.input.model,
+                            protocol,
+                            policy,
+                        );
+                        blocks.push(prompt::EncodedSystemBlock {
+                            block: wire::SystemBlock::from_utf16_code_units(
+                                identity.utf16_code_units(),
+                            ),
+                            cache_breakpoint: None,
+                        });
+                        return blocks;
+                    }
+                }
                 prompt::project_system_prompt(
                     system,
                     profile,

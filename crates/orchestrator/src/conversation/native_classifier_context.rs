@@ -35,6 +35,7 @@ pub(crate) struct AutoClassifierAttempt {
     id: MessageId,
     context: Utf16JsonProjection,
     pub(crate) bash_prescreen_retry: bool,
+    pub(crate) auto: bool,
 }
 
 impl AutoClassifierAttempt {
@@ -57,6 +58,7 @@ impl AutoClassifierAttempt {
         Some(Self {
             id: MessageId::new(),
             context,
+            auto: projection.string_at("/permission_mode") == Some("auto"),
             bash_prescreen_retry: payload
                 .string_at("/classifier_facts/bashPrescreenRetry")
                 .as_deref()
@@ -362,18 +364,9 @@ async fn server_classifier_context(
             git.user_email.as_deref(),
         )
     };
-    let mut context = classifier_projection(snapshot, auto_mode, cwd, identity)?;
+    let context = classifier_projection(snapshot, auto_mode, cwd, identity)?;
     let git = git.value.unwrap_or_else(|| pending_git_state_value(cwd));
-    let source = if followup.cli_exclusions.is_some() {
-        context
-            .replace_pointer_projection("/platform", string_projection(std::env::consts::OS))
-            .ok()?;
-        auto_classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?
-    } else {
-        classifier_safeguard_payload(context, git)
-            .to_json_string()
-            .ok()?
-    };
+    let source = classifier_wire_context(context, git, auto_mode.classify_all_shell, followup)?;
     let payload = JsonPayload::parse(&source).ok()?;
     NativeAnthropicServerClassifierContext::new(payload).ok()
 }
@@ -571,7 +564,7 @@ fn classifier_projection_pass(
         ),
         (
             "platform".to_owned(),
-            string_projection(super::node_platform_name(std::env::consts::OS)),
+            string_projection(std::env::consts::OS),
         ),
         (
             "live_cwd".to_owned(),
@@ -930,21 +923,31 @@ fn append_object_field(
     Utf16JsonProjection::parse(&source).expect("appended classifier object field forms valid JSON")
 }
 
-fn auto_classifier_wire_context(
+fn classifier_wire_context(
     context: Utf16JsonProjection,
     git: Utf16JsonProjection,
     classify_all_shell: bool,
     followup: &AutoClassifierFollowup,
 ) -> Option<String> {
+    let auto = context.string_at("/permission_mode") == Some("auto");
     let context = context.to_json_string().ok()?;
     let git = git.to_json_string().ok()?;
     let fields = context.strip_prefix('{')?.strip_suffix('}')?;
     let classifier_facts = if classify_all_shell {
         ""
-    } else if followup.skip_bash_prescreen {
-        r#","classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"}"#
     } else {
-        r#","classifier_facts":{"bashPrescreenRetry":"true"}"#
+        match (auto, followup.skip_bash_prescreen) {
+            (true, false) => {
+                r#","classifier_facts":{"restoresDroppedCd":"true","bashPrescreenRetry":"true"}"#
+            }
+            (true, true) => {
+                r#","classifier_facts":{"restoresDroppedCd":"true","bashPrescreenRetry":"true","skipBashPrescreen":"true"}"#
+            }
+            (false, true) => {
+                r#","classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"}"#
+            }
+            (false, false) => r#","classifier_facts":{"bashPrescreenRetry":"true"}"#,
+        }
     };
     let refused_calls = if followup.refused_calls.len() <= CLI_CLASSIFIER_REFUSED_CALL_LIMIT {
         format!(
@@ -956,7 +959,13 @@ fn auto_classifier_wire_context(
     };
     let separator = if fields.is_empty() { "" } else { "," };
     let prefix = format!(r#"{{"v":1{separator}{fields},"git_state":{git}"#);
-    let (reminders, provenance) = followup.cli_provenance.wire_fields();
+    let (reminders, mut provenance) = followup.cli_provenance.wire_fields();
+    if auto && followup.cli_exclusions.is_none() {
+        // Without CLI-authored rows there is no evidence that unmarked text
+        // was typed by a human. Preserve the SDK's explicit origin.
+        provenance = r#","text_provenance":{"unknown":"headless","instructions":[],"authors":[]}"#
+            .to_owned();
+    }
     let fixed = prefix.len() + classifier_facts.len() + refused_calls.len() + 1;
     // Preserve the classifier and refusal facts even when a long interactive
     // history would exhaust the context budget.
@@ -970,16 +979,6 @@ fn auto_classifier_wire_context(
     Some(format!(
         "{prefix}{prior}{reminders}{classifier_facts}{provenance}{refused_calls}}}"
     ))
-}
-
-fn classifier_safeguard_payload(
-    context: Utf16JsonProjection,
-    git: Utf16JsonProjection,
-) -> Utf16JsonProjection {
-    object_projection(vec![
-        ("context".to_owned(), context),
-        ("git".to_owned(), git),
-    ])
 }
 
 fn path_projection(path: &Path) -> Utf16JsonProjection {
@@ -1588,7 +1587,7 @@ mod tests {
             skip_bash_prescreen: true,
             ..Default::default()
         };
-        let actual = auto_classifier_wire_context(
+        let actual = classifier_wire_context(
             Utf16JsonProjection::parse(r#"{"permission_mode":"auto"}"#).unwrap(),
             Utf16JsonProjection::parse(r#"{"error":"not_a_repo","cwd":"/current"}"#).unwrap(),
             false,
@@ -1597,7 +1596,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             actual,
-            r#"{"v":1,"permission_mode":"auto","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"bashPrescreenRetry":"true","skipBashPrescreen":"true"},"refused_calls":["toolu_second"]}"#,
+            r#"{"v":1,"permission_mode":"auto","git_state":{"error":"not_a_repo","cwd":"/current"},"prior_turn_context":[{"tool_use_ids":["toolu_first","toolu_second"],"context":{"git_state":{"error":"not_a_repo"},"live_cwd":"/previous","platform":"macos"}}],"classifier_facts":{"restoresDroppedCd":"true","bashPrescreenRetry":"true","skipBashPrescreen":"true"},"text_provenance":{"unknown":"headless","instructions":[],"authors":[]},"refused_calls":["toolu_second"]}"#,
         );
     }
 
@@ -1648,8 +1647,83 @@ mod tests {
         assert!(followup.cli_exclusions.unwrap().is_empty());
     }
 
+    #[test]
+    fn auto_context_matches_the_358_safeguard_bytes() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../permission/tests/fixtures/permissions_2_1_358.json"
+        ))
+        .unwrap();
+        let sample = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "shell" && row["mode"] == "auto")
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().canonicalize().unwrap();
+        let home = cwd.join("user");
+        let mut snapshot = admitted_auto_snapshot(&cwd, &home);
+        snapshot.allow_rules.clear();
+        let roots = snapshot.rule_roots.as_mut().unwrap();
+        roots
+            .iter_mut()
+            .find(|root| root.source == "flagSettings")
+            .unwrap()
+            .path = "$FLAGS".into();
+        let context = classifier_projection(&snapshot, &Default::default(), &cwd, None).unwrap();
+        let git = git_state_value(
+            &cwd,
+            None,
+            None,
+            None,
+            None,
+            Some(visibility_value(None, None, Vec::new())),
+            Some("not_a_repo"),
+        );
+        let actual = classifier_wire_context(context, git, false, &Default::default()).unwrap();
+        let mut expected = sample["context"].clone();
+        expected["platform"] = serde_json::json!(std::env::consts::OS);
+        expected["case_insensitive_paths"] = serde_json::json!(cfg!(windows));
+        expected["rule_roots"]["userSettings"] = serde_json::json!(home.join(".lingxi"));
+        let escaped = |path: &Path| {
+            serde_json::to_string(path)
+                .unwrap()
+                .trim_matches('"')
+                .to_owned()
+        };
+        let expected = serde_json::to_string(&expected)
+            .unwrap()
+            .replace("$CWD", &escaped(&cwd))
+            .replace("$HOME", &escaped(&home));
+        assert_eq!(actual, expected);
+    }
+
     #[tokio::test]
-    async fn native_safeguard_wire_payload_wraps_context_with_default_git_sibling() {
+    async fn only_auto_attaches_review_for_the_three_chat_modes() {
+        for mode in ["default", "auto", "bypassPermissions"] {
+            let mut snapshot =
+                admitted_auto_snapshot(Path::new("/workspace"), Path::new("/home/test"));
+            snapshot.permission_mode = mode.to_owned();
+            snapshot.active_auto_mode = mode == "auto";
+            snapshot.classifier_host_capabilities.diskless = true;
+            let ctx = request_context(
+                Some(snapshot),
+                true,
+                false,
+                false,
+                false,
+                "sdk",
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(ctx.afk_mode, mode == "auto");
+            assert_eq!(ctx.server_classifier.is_some(), mode == "auto");
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_safeguard_carries_top_level_mode_git_and_headless_origin() {
         let temp = tempfile::tempdir().unwrap();
         let cwd = temp.path().join("cwd");
         let home = temp.path().join("home");
@@ -1676,36 +1750,17 @@ mod tests {
             .classifier_context()
             .as_json_source();
         let wire = Utf16JsonProjection::parse(serialized).unwrap();
-        let context = wire
-            .get_property("context")
-            .expect("D8o projection is nested under context");
-        let git = wire
-            .get_property("git")
-            .expect("ip() always supplies git state");
-
-        assert!(context.object_entries().is_some());
-        assert!(context.get_property("permission_mode").is_some());
-        assert!(context.get_property("git_state").is_none());
+        assert_eq!(wire.number_at("/v"), Some(1.0));
+        assert_eq!(wire.string_at("/permission_mode"), Some("auto"));
+        assert_eq!(wire.string_at("/git_state/cwd"), cwd.to_str());
+        assert_eq!(wire.string_at("/git_state/error"), Some("error"));
         assert_eq!(
-            git.get_property("cwd").and_then(|value| value.as_str()),
-            Some(cwd.to_str().unwrap())
+            wire.string_at("/classifier_facts/restoresDroppedCd"),
+            Some("true")
         );
-        for field in ["root", "branch", "default_branch", "status", "visibility"] {
-            assert!(git.get_property(field).unwrap().is_null(), "{field}");
-        }
-        assert_eq!(
-            git.get_property("error").and_then(|value| value.as_str()),
-            Some("error")
-        );
-        assert_eq!(wire.object_entries().unwrap().len(), 2);
-        assert!(
-            wire.subprojection("/context")
-                .unwrap()
-                .to_json_string()
-                .unwrap()
-                .len()
-                <= NATIVE_CLASSIFIER_CONTEXT_BUDGET_BYTES
-        );
+        assert_eq!(wire.string_at("/text_provenance/unknown"), Some("headless"));
+        assert_eq!(wire.array_len("/refused_calls"), Some(0));
+        assert!(wire.get_property("context").is_none());
     }
 
     #[test]
@@ -1897,8 +1952,13 @@ mod tests {
             "status_blob".to_owned(),
             string_projection(&"g".repeat(NATIVE_CLASSIFIER_CONTEXT_BUDGET_BYTES)),
         )]);
-        let safeguard = classifier_safeguard_payload(projection.clone(), git);
-        let serialized_safeguard = safeguard.to_json_string().unwrap();
+        let serialized_safeguard = classifier_wire_context(
+            projection.clone(),
+            git,
+            false,
+            &AutoClassifierFollowup::default(),
+        )
+        .unwrap();
         assert!(
             projection.to_json_string().unwrap().len() <= NATIVE_CLASSIFIER_CONTEXT_BUDGET_BYTES,
             "D8o's 128 KB cap applies to context"

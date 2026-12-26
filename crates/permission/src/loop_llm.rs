@@ -4,16 +4,11 @@ use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// Public/default classifier prompt from the released 2.1.318 executable.
-///
-/// `scripts/tests/permission_318_classifier_oracle.mjs` executes hash-pinned
-/// `GYr`, its host-context string, and `jIr`, and decompresses the actual
-/// `permissions_external-2ede28fe.txt.zst` asset referenced by
-/// `/$bunfs/root/chunk-6t34pqw1.js`. Both compressed and decompressed policy
-/// digests are pinned. Only product branding is changed; the cross-session
-/// host-context slot is empty for the local host used here.
-pub const SYSTEM: &str = include_str!("bundled/auto_mode_318_system.txt");
-const TEMPLATE: &str = include_str!("bundled/auto_mode_318_template.txt");
+/// Local Auto classifier instructions captured from the 2.1.358 Messages API
+/// request. The oracle re-inserts the four editable slots from the matching
+/// shipped policy and applies the same product/path substitutions to both.
+pub const SYSTEM: &str = include_str!("bundled/auto_mode_358_system.txt");
+pub(crate) const TEMPLATE: &str = include_str!("bundled/auto_mode_358_template.txt");
 
 /// Render local autoMode slots and explicit deny rules through wft/Ijo semantics.
 pub fn system_prompt(
@@ -960,21 +955,37 @@ mod tests {
     }
 
     #[test]
-    fn bundled_classifier_framing_matches_the_native_318_capture() {
+    fn classifier_instructions_match_both_stages_of_the_358_requests() {
         use sha2::{Digest, Sha256};
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/permission_classifier_2_1_318.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(TEMPLATE.as_bytes())),
-            fixture["framing"]["templateSha256"].as_str().unwrap()
-        );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(SYSTEM.as_bytes())),
-            fixture["framing"]["systemSha256"].as_str().unwrap()
-        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/permissions_2_1_358.json"))
+                .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let (settings, deny) = match case["id"].as_str().unwrap() {
+                "local" => (serde_json::Value::Null, Vec::new()),
+                "localSettings" => (
+                    serde_json::json!({
+                        "allow": ["extra allow", "$defaults"],
+                        "soft_deny": ["block locally"],
+                        "environment": ["sample environment"]
+                    }),
+                    vec![Utf16JsonProjection::from("Bash(test *)")],
+                ),
+                _ => continue,
+            };
+            let prompt = system_prompt(&settings, &deny);
+            let hash = format!(
+                "{:x}",
+                Sha256::digest(prompt.string_at("").unwrap().as_bytes())
+            );
+            for (index, suffix) in [FAST_SUFFIX, THINKING_SUFFIX].iter().enumerate() {
+                let stage = &case["stages"][index];
+                assert_eq!(hash, stage["systemSha256"]);
+                assert_eq!(stage["blocks"].as_array().unwrap().last().unwrap(), suffix);
+            }
+        }
     }
+
     struct Mock {
         replies: Mutex<std::collections::VecDeque<Reply>>,
         requests: Mutex<Vec<Query>>,
