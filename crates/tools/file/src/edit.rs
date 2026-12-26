@@ -1144,12 +1144,14 @@ impl Tool for FileEditTool {
             };
             let mut result =
                 result.map_err(|error| edit_resolution_error(&commit_file_path, error))?;
-            if let (Some(history), Some(id)) = (&history, edit_id) {
-                history.committed_edit(&id, &commit_canon, prior_bytes, bytes, &result);
-            }
-            if let (Some(history), Some(parent)) = (history.as_ref(), result.parent.take()) {
-                history.track_completed_write(&commit_canon.to_string_lossy(), parent);
-            }
+            crate::mutation_io::record_commit(
+                history.as_deref(),
+                edit_id.as_deref(),
+                &commit_canon,
+                prior_bytes,
+                bytes,
+                &mut result,
+            );
             let new_mtime_ms = result
                 .modified
                 .map_or(0, tool_api::read_file_state::mtime_ms_floor);

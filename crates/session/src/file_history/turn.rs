@@ -9,6 +9,38 @@ use uuid::Uuid;
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TURNS: usize = 50;
+const COMPARE_CHUNK: usize = 64 * 1024;
+const MAX_FILES: usize = 1024;
+const MAX_METADATA: usize = 1024 * 1024;
+// Also enforced at the Desktop IPC and bridge boundaries.
+pub const MAX_TOOL_IDS: usize = 4096;
+pub const MAX_ID_BYTES: usize = 512;
+pub const MAX_IDS_BYTES: usize = 256 * 1024;
+
+pub fn valid_tool_ids(ids: &[String]) -> bool {
+    !ids.is_empty()
+        && ids.len() <= MAX_TOOL_IDS
+        && ids
+            .iter()
+            .all(|id| !id.is_empty() && id.len() <= MAX_ID_BYTES)
+        && ids.iter().map(String::len).sum::<usize>() <= MAX_IDS_BYTES
+}
+
+fn compare_bytes(mut reader: impl Read, expected: &[u8], scratch: &mut [u8]) -> Result<(), ()> {
+    for chunk in expected.chunks(scratch.len()) {
+        let buf = &mut scratch[..chunk.len()];
+        reader.read_exact(buf).map_err(|_| ())?;
+        if buf != chunk {
+            return Err(());
+        }
+    }
+    // The file may have grown since metadata() on this same descriptor.
+    if matches!(reader.read(&mut scratch[..1]), Ok(0)) {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
 
 #[derive(Default)]
 pub struct TurnSnapshots(Mutex<Journal>);
@@ -25,6 +57,8 @@ struct Turn {
     ids: BTreeSet<String>,
     files: BTreeMap<PathBuf, Edit>,
     bytes: usize,
+    metadata: usize,
+    id_bytes: usize,
     undone: bool,
     partial: Vec<PathBuf>,
 }
@@ -64,6 +98,8 @@ impl TurnSnapshots {
             ids: BTreeSet::new(),
             files: BTreeMap::new(),
             bytes: 0,
+            metadata: workspace.as_os_str().len(),
+            id_bytes: 0,
             undone: false,
             partial: Vec::new(),
         });
@@ -102,13 +138,21 @@ impl TurnSnapshots {
         }
         journal.history.push_back(turn);
         while journal.history.len() > MAX_TURNS
-            || journal.history.iter().map(|t| t.bytes).sum::<usize>() > MAX_BYTES
+            || journal
+                .history
+                .iter()
+                .map(|t| t.bytes + t.metadata)
+                .sum::<usize>()
+                > MAX_BYTES
         {
             journal.history.pop_front();
         }
     }
 
     pub fn request(&self, token: Uuid, ids: &[String], action: Action) -> Outcome {
+        if !valid_tool_ids(ids) {
+            return Outcome::Unavailable;
+        }
         let mut journal = self.0.lock().unwrap();
         if journal.pending.is_some() && !matches!(action, Action::State) {
             return Outcome::Conflict;
@@ -161,6 +205,13 @@ impl Turn {
         after: Vec<u8>,
         receipt: &fs::RootedWriteResult,
     ) -> Option<()> {
+        if id.is_empty()
+            || id.len() > MAX_ID_BYTES
+            || self.ids.len() >= MAX_TOOL_IDS
+            || self.id_bytes + id.len() > MAX_IDS_BYTES
+        {
+            return None;
+        }
         let relative = path.strip_prefix(&self.workspace).ok()?;
         fs::validate_relative_path(relative).ok()?;
         if relative
@@ -171,15 +222,24 @@ impl Turn {
             return None;
         }
         let parent = receipt.parent.as_ref()?.identity().ok()?;
-        self.bytes += after.len();
+        // Charge owned strings and a conservative allowance for collection
+        // nodes. Independent count caps bound overhead even for empty leaves.
+        self.id_bytes += id.len();
+        self.metadata += id.len() + 64;
+        self.bytes += after.capacity();
         if let Some(edit) = self.files.get_mut(path) {
             if edit.source.root_identity != parent || before.as_ref() != Some(&edit.after) {
                 return None;
             }
-            self.bytes -= edit.after.len();
+            self.bytes -= edit.after.capacity();
             edit.after = after;
         } else {
-            self.bytes += before.as_ref().map_or(0, Vec::len);
+            if self.files.len() >= MAX_FILES {
+                return None;
+            }
+            // Map key, edit path, parent and room for recovery paths.
+            self.metadata += 5 * path.as_os_str().len() + std::mem::size_of::<Edit>() + 128;
+            self.bytes += before.as_ref().map_or(0, Vec::capacity);
             let source = FileHistorySource {
                 root: path.parent()?.to_owned(),
                 root_identity: parent,
@@ -195,12 +255,24 @@ impl Turn {
                 },
             );
         }
-        (self.bytes <= MAX_BYTES).then_some(())
+        (self.metadata <= MAX_METADATA && self.bytes + self.metadata <= MAX_BYTES).then_some(())
     }
 }
 
+// Retain the descriptor until publication or cleanup so an unrelated
+// replacement at the random name cannot be mistaken for this allocation.
+struct OwnedLeaf {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
 impl Edit {
-    fn matches(&self, path: &Path, expected: Option<&[u8]>) -> Result<Option<u32>, ()> {
+    fn matches(
+        &self,
+        path: &Path,
+        expected: Option<&[u8]>,
+        scratch: &mut [u8],
+    ) -> Result<Option<u32>, ()> {
         let file = self.source.open(path).map_err(|_| ())?;
         let (file, bytes) = match (file, expected) {
             (Some(file), Some(bytes)) => (file, bytes),
@@ -211,13 +283,7 @@ impl Edit {
         if metadata.len() != bytes.len() as u64 {
             return Err(());
         }
-        let mut content = Vec::with_capacity(bytes.len());
-        file.take(bytes.len() as u64 + 1)
-            .read_to_end(&mut content)
-            .map_err(|_| ())?;
-        if content != bytes {
-            return Err(());
-        }
+        compare_bytes(file, bytes, scratch)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -248,70 +314,122 @@ impl Edit {
         .map_err(|_| ())
     }
 
-    fn remove(&self, path: &Path) -> Result<(), ()> {
+    fn owns(&self, leaf: &OwnedLeaf) -> Result<bool, fs::FsError> {
         let s = &self.source;
-        fs::remove_file_pinned(&s.root, s.relative(path).map_err(|_| ())?, &s.root_identity)
-            .map_err(|_| ())
+        let named = fs::file_identity_pinned(&s.root, s.relative(&leaf.path)?, &s.root_identity)?;
+        Ok(named == fs::FileIdentity::Existing(fs::opened_file_identity(&leaf.file)?))
     }
 
-    fn stage(&self, bytes: &[u8]) -> Result<PathBuf, ()> {
+    fn move_owned(&self, leaf: &OwnedLeaf) -> Result<(), ()> {
+        if !matches!(self.owns(leaf), Ok(true)) {
+            return Err(());
+        }
+        self.move_leaf(&leaf.path, &self.path)
+    }
+
+    fn hold_original(&self) -> Result<OwnedLeaf, ()> {
+        let file = self.source.open(&self.path).map_err(|_| ())?.ok_or(())?;
+        let path = self
+            .source
+            .root
+            .join(format!(".lingxi-recovery-{}", Uuid::new_v4()));
+        self.move_leaf(&self.path, &path)?;
+        Ok(OwnedLeaf { file, path })
+    }
+
+    fn cleanup(&self, leaf: &OwnedLeaf, phase: &'static str, paths: &mut Vec<PathBuf>) {
+        let s = &self.source;
+        let result = (|| {
+            if !self.owns(leaf)? {
+                return Err(fs::FsError::OutsideWorkspace(
+                    "temporary file identity changed".into(),
+                ));
+            }
+            fs::remove_file_pinned(&s.root, s.relative(&leaf.path)?, &s.root_identity)
+        })();
+        if let Err(error) = result {
+            let category = match error {
+                fs::FsError::PermissionDenied(_) => "permission",
+                fs::FsError::NotFound(_) => "missing",
+                fs::FsError::OutsideWorkspace(_) => "identity",
+                _ => "io",
+            };
+            tracing::warn!(phase, category, "turn snapshot cleanup failed");
+            paths.push(leaf.path.clone());
+        }
+    }
+
+    fn stage(&self, bytes: &[u8]) -> Result<OwnedLeaf, Vec<PathBuf>> {
         let s = &self.source;
         let leaf = PathBuf::from(format!(".lingxi-stage-{}", Uuid::new_v4()));
-        let path = s.root.join(&leaf);
-        let mut f = fs::open_create_new_file_pinned(&s.root, &leaf, Some(&s.root_identity))
-            .map_err(|_| ())?;
+        let file = fs::open_create_new_file_pinned(&s.root, &leaf, Some(&s.root_identity))
+            .map_err(|_| vec![])?;
+        let mut staged = OwnedLeaf {
+            path: s.root.join(&leaf),
+            file,
+        };
         let result = (|| {
-            f.write_all(bytes)?;
+            staged.file.write_all(bytes)?;
             #[cfg(unix)]
             if let Some(mode) = self.mode {
                 use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+                staged
+                    .file
+                    .set_permissions(std::fs::Permissions::from_mode(mode))?;
             }
-            f.sync_all()
+            staged.file.sync_all()
         })();
-        drop(f);
         if result.is_err() {
-            let _ = self.remove(&path);
-            return Err(());
+            let mut paths = Vec::new();
+            self.cleanup(&staged, "stage", &mut paths);
+            return Err(paths);
         }
-        Ok(path)
+        Ok(staged)
     }
 
     // Claim the actual leaf before checking its bytes. All publication and
     // put-back operations are exclusive, including rollback of a new file.
-    fn replace(&self, undo: bool) -> Result<(), Vec<PathBuf>> {
-        let staged = self
-            .image(!undo)
-            .map(|data| self.stage(data))
-            .transpose()
-            .map_err(|_| vec![])?;
-        let held = self
-            .source
-            .root
-            .join(format!(".lingxi-recovery-{}", Uuid::new_v4()));
+    fn replace(&self, undo: bool, scratch: &mut [u8]) -> Result<(), Vec<PathBuf>> {
+        let mut staged = self.image(!undo).map(|data| self.stage(data)).transpose()?;
         let from = self.image(undo);
-        let result = (|| {
-            if from.is_some() {
-                self.move_leaf(&self.path, &held).map_err(|_| vec![])?;
-            }
-            let published = (from.is_none() || self.matches(&held, from).is_ok())
+        let mut result = (|| {
+            let held = from
+                .map(|_| self.hold_original())
+                .transpose()
+                .map_err(|_| vec![])?;
+            let intact = |leaf: &OwnedLeaf, scratch: &mut [u8]| {
+                self.matches(&leaf.path, from, scratch).is_ok()
+                    && matches!(self.owns(leaf), Ok(true))
+            };
+            let published = held.as_ref().is_none_or(|leaf| intact(leaf, scratch))
                 && staged
                     .as_ref()
-                    .is_none_or(|temp| self.move_leaf(temp, &self.path).is_ok());
+                    .is_none_or(|leaf| self.move_owned(leaf).is_ok());
             if !published {
-                if from.is_some() && self.move_leaf(&held, &self.path).is_err() {
-                    return Err(vec![self.path.clone(), held]);
+                if let Some(original) = held {
+                    if self.move_owned(&original).is_err() {
+                        return Err(vec![self.path.clone(), original.path]);
+                    }
                 }
                 return Err(vec![]);
             }
-            if from.is_some() && (self.matches(&held, from).is_err() || self.remove(&held).is_err())
-            {
-                return Err(vec![self.path.clone(), held]);
+            // The stage name is no longer ours, even if recovery cleanup fails.
+            drop(staged.take());
+            if let Some(original) = held {
+                if !intact(&original, scratch) {
+                    return Err(vec![self.path.clone(), original.path]);
+                }
+                let mut paths = Vec::new();
+                self.cleanup(&original, "recovery", &mut paths);
+                if !paths.is_empty() {
+                    paths.push(self.path.clone());
+                    return Err(paths);
+                }
             }
             Ok(())
         })();
-        if let Some(temp) = staged.filter(|_| result.is_err()) {
-            let _ = self.remove(&temp);
+        if let (Some(temp), Err(paths)) = (&staged, &mut result) {
+            self.cleanup(temp, "stage", paths);
         }
         result
     }
@@ -322,9 +440,10 @@ fn restore(
     undo: bool,
     mut before_publish: impl FnMut(usize),
 ) -> Result<(), Vec<PathBuf>> {
+    let mut scratch = vec![0; COMPARE_CHUNK];
     for edit in &mut edits {
         if let Some(mode) = edit
-            .matches(&edit.path, edit.image(undo))
+            .matches(&edit.path, edit.image(undo), &mut scratch)
             .map_err(|_| vec![])?
         {
             edit.mode = Some(mode);
@@ -332,9 +451,9 @@ fn restore(
     }
     for i in 0..edits.len() {
         before_publish(i);
-        if let Err(mut paths) = edits[i].replace(undo) {
+        if let Err(mut paths) = edits[i].replace(undo, &mut scratch) {
             for edit in edits[..i].iter().rev() {
-                if let Err(extra) = edit.replace(!undo) {
+                if let Err(extra) = edit.replace(!undo, &mut scratch) {
                     paths.push(edit.path.clone());
                     paths.extend(extra);
                 }
@@ -370,6 +489,131 @@ mod tests {
         .unwrap();
         store.record(id, &path, before, after.to_vec(), &result);
         store.token_for(id).unwrap()
+    }
+
+    #[test]
+    fn compare_chunks_stops_on_mismatch_and_requires_exact_eof() {
+        let bytes = vec![b'x'; 3 * COMPARE_CHUNK + 1];
+        let mut scratch = vec![0; COMPARE_CHUNK];
+        assert!(compare_bytes(bytes.as_slice(), &bytes, &mut scratch).is_ok());
+        assert!(compare_bytes(&bytes[1..], &bytes, &mut scratch).is_err());
+        assert!(compare_bytes(bytes.as_slice(), &bytes[1..], &mut scratch).is_err());
+        let mut reader = bytes.as_slice();
+        let mut other = bytes.clone();
+        other[0] = b'y';
+        assert!(compare_bytes(&mut reader, &other, &mut scratch).is_err());
+        assert_eq!(reader.len(), bytes.len() - COMPARE_CHUNK);
+    }
+
+    #[test]
+    fn metadata_and_id_limits_invalidate_the_entire_turn() {
+        assert!(!valid_tool_ids(&[]));
+        assert!(!valid_tool_ids(&vec!["a".into(); MAX_TOOL_IDS + 1]));
+        assert!(!valid_tool_ids(&["a".repeat(MAX_ID_BYTES + 1)]));
+        let upper = vec!["x".repeat(MAX_ID_BYTES); MAX_IDS_BYTES / MAX_ID_BYTES];
+        assert!(valid_tool_ids(&upper));
+        assert!(!valid_tool_ids(&[upper, vec!["x".into()]].concat()));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = TurnSnapshots::default();
+        let path = root.join("next");
+        let receipt = fs::write_file_after_permission_checked(
+            &root,
+            Path::new("next"),
+            &path,
+            &path,
+            b"",
+            &fs::RootedWriteExpectation::Missing,
+        )
+        .unwrap();
+        for bad_id in [false, true] {
+            store.begin(&root);
+            let key = commit(&store, &root, "one", "valid", b"");
+            if !bad_id {
+                store.0.lock().unwrap().pending.as_mut().unwrap().metadata = MAX_METADATA;
+            }
+            let id = if bad_id {
+                "x".repeat(MAX_ID_BYTES + 1)
+            } else {
+                "next".into()
+            };
+            store.record(&id, &path, None, Vec::new(), &receipt);
+            assert!(store.token_for("valid").is_none());
+            store.finish();
+            assert_eq!(
+                store.request(key, &["valid".into()], Action::Undo),
+                Outcome::Unavailable
+            );
+        }
+    }
+
+    #[test]
+    fn cleanup_reports_a_replaced_stage_without_deleting_the_new_leaf() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = TurnSnapshots::default();
+        store.begin(&root);
+        commit(&store, &root, "file", "id", b"");
+        store.finish();
+        let journal = store.0.lock().unwrap();
+        let edit = journal.history[0].files.values().next().unwrap();
+        let stage = edit.stage(b"ours").unwrap();
+        let mut paths = Vec::new();
+        disk::rename(&stage.path, root.join("moved")).unwrap();
+        disk::write(&stage.path, b"other").unwrap();
+        edit.cleanup(&stage, "stage", &mut paths);
+        assert_eq!(paths, [stage.path.clone()]);
+        assert_eq!(disk::read(&stage.path).unwrap(), b"other");
+        let good = edit.stage(b"ours").unwrap();
+        edit.cleanup(&good, "stage", &mut paths);
+        drop(good.file);
+        assert!(!good.path.exists());
+        assert_eq!(paths.len(), 1);
+    }
+
+    #[test]
+    fn identical_replacement_of_recovery_file_is_never_restored_or_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = TurnSnapshots::default();
+        store.begin(&root);
+        commit(&store, &root, "file", "id", b"same");
+        store.finish();
+        let journal = store.0.lock().unwrap();
+        let edit = journal.history[0].files.values().next().unwrap();
+        let held = edit.hold_original().unwrap();
+        disk::rename(&held.path, root.join("moved")).unwrap();
+        disk::write(&held.path, b"same").unwrap();
+        assert!(edit.move_owned(&held).is_err());
+        let mut paths = Vec::new();
+        edit.cleanup(&held, "recovery", &mut paths);
+        assert_eq!(paths, [held.path.clone()]);
+        assert_eq!(disk::read(&held.path).unwrap(), b"same");
+        assert_eq!(disk::read(root.join("moved")).unwrap(), b"same");
+        assert!(!edit.path.exists());
+    }
+
+    #[test]
+    fn eviction_invalidates_an_old_token_and_keeps_the_newest() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = TurnSnapshots::default();
+        let keys: Vec<_> = (0..=MAX_TURNS)
+            .map(|_| {
+                store.begin(&root);
+                let token = commit(&store, &root, "file", "same", b"");
+                store.finish();
+                token
+            })
+            .collect();
+        assert_eq!(
+            store.request(keys[0], &["same".into()], Action::State),
+            Outcome::Unavailable
+        );
+        assert_eq!(
+            store.request(keys[MAX_TURNS], &["same".into()], Action::State),
+            Outcome::Undo
+        );
     }
 
     #[test]
