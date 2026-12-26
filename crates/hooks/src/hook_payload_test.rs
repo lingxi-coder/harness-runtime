@@ -556,7 +556,11 @@ mod tests {
             ),
             (
                 r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedPermissions":[{"type":"setMode","mode":"unknown","destination":"session"}]}}}"#,
-                "Hook JSON output validation failed — hookSpecificOutput.decision.updatedPermissions.0.mode: expected \"default\" | \"acceptEdits\" | \"bypassPermissions\" | \"plan\" | \"dontAsk\" | \"auto\", received invalid value",
+                "Hook JSON output validation failed — hookSpecificOutput.decision.updatedPermissions.0.mode: expected \"default\" | \"acceptEdits\" | \"bypassPermissions\" | \"dontAsk\" | \"auto\", received invalid value",
+            ),
+            (
+                r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedPermissions":[{"type":"setMode","mode":"plan","destination":"userSettings"}]}}}"#,
+                "Hook JSON output validation failed — hookSpecificOutput.decision.updatedPermissions.0.mode: expected \"default\" | \"acceptEdits\" | \"bypassPermissions\" | \"dontAsk\" | \"auto\", received invalid value",
             ),
             (
                 r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest"}}"#,

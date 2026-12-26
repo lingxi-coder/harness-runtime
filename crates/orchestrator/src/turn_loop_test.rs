@@ -816,34 +816,67 @@ mod read_file_state_tests {
     }
 
     #[tokio::test]
-    async fn orphaned_plan_response_cannot_select_auto() {
+    async fn orphaned_plan_response_rejects_combined_actions_without_execution() {
+        use lingxi_core::host::permission_gate::{PermissionOutcome, ToolDecisionClassification};
+
         let dir = tempfile::tempdir().unwrap();
-        let gate = Arc::new(RecordingUpdateGate::default());
-        let tool = Arc::new(StubFileTool {
-            name: "ExitPlanMode",
-            cwd: dir.path().to_path_buf(),
-        });
-        let orch = orch_with_tools_and_gate(dir.path().to_path_buf(), vec![tool], gate.clone());
-        let id = ToolUseId::new();
-        orch.session()
-            .lock()
-            .await
-            .history
-            .push(assistant_with_tool_use(
-                &id,
-                "ExitPlanMode",
-                source_fixture!({"file_path":"plan.md"}),
-            ));
-        assert!(orch
-            .run_orphaned_permission(
-                &id,
-                lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto {
-                    updated_input: None
+        std::fs::write(dir.path().join("plan.md"), "SHOULD_NOT_READ").unwrap();
+        let updated_input = Some(source_fixture!({"file_path":"plan.md"}));
+        for name in ["ExitPlanMode", "EnterPlanMode"] {
+            let gate = Arc::new(RecordingUpdateGate::default());
+            let tool = Arc::new(StubFileTool {
+                name,
+                cwd: dir.path().to_path_buf(),
+            });
+            let orch = orch_with_tools_and_gate(dir.path().to_path_buf(), vec![tool], gate.clone());
+            let session = orch.session();
+            let initial_plan = name == "ExitPlanMode";
+            session.lock().await.set_plan_mode(initial_plan);
+            for decision in [
+                PermissionOutcome::AllowAuto {
+                    updated_input: updated_input.clone(),
                 },
-            )
-            .await
-            .unwrap());
-        assert!(gate.mode_sets.lock().unwrap().is_empty());
+                PermissionOutcome::Allow {
+                    updated_input: updated_input.clone(),
+                    permission_updates: vec![],
+                    decision_classification: Some(ToolDecisionClassification::UserPermanent),
+                },
+                PermissionOutcome::Allow {
+                    updated_input: updated_input.clone(),
+                    permission_updates: vec![source_fixture!({
+                        "type":"setMode", "mode":"auto", "destination":"session"
+                    })],
+                    decision_classification: None,
+                },
+                PermissionOutcome::Allow {
+                    updated_input: updated_input.clone(),
+                    permission_updates: vec![source_fixture!({
+                        "type":"addRules", "rules":[{"toolName":"Read"}],
+                        "behavior":"allow", "destination":"localSettings"
+                    })],
+                    decision_classification: None,
+                },
+            ] {
+                let id = ToolUseId::new();
+                session.lock().await.history.push(assistant_with_tool_use(
+                    &id,
+                    name,
+                    source_fixture!({"file_path":"plan.md"}),
+                ));
+                assert!(orch
+                    .run_orphaned_permission(&id, decision.clone())
+                    .await
+                    .unwrap());
+                let (content, is_error) = last_tool_result(&session.lock().await.history);
+                assert!(is_error, "invalid response must never execute {name}");
+                assert_eq!(content, "Invalid response to plan approval");
+                assert_eq!(session.lock().await.plan_mode, initial_plan);
+                assert!(!orch.run_orphaned_permission(&id, decision).await.unwrap());
+            }
+            assert!(gate.mode_sets.lock().unwrap().is_empty());
+            assert!(gate.applied.lock().unwrap().is_empty());
+            assert!(gate.persisted.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
@@ -1816,9 +1849,10 @@ mod read_file_state_tests {
         let memdir = lingxi_home.join("projects/project/memdir");
         std::fs::create_dir_all(cwd.join("agent")).unwrap();
         std::fs::create_dir_all(&memdir).unwrap();
-        let input = source_fixture!({
-            "command": format!("ls -la agent; ls -la '{}'", memdir.display())
-        });
+        let commands = [
+            format!("ls -la agent; ls -la '{}'", memdir.display()),
+            r#"python3 -B -c 'import importlib.util; print([(m, bool(importlib.util.find_spec(m))) for m in ("jsonschema","fastjsonschema","referencing")])'; command -v python; ls -d /opt/anaconda3/lib/python*/site-packages/jsonschema*"#.to_owned(),
+        ];
         let policy = PermissionPolicy::from_rules(BypassPermissions, Vec::new())
             .with_roots(permission::FsRoots {
                 cwd: cwd.clone(),
@@ -1870,21 +1904,25 @@ mod read_file_state_tests {
             assert_eq!(orch.plan_mode().await, planning);
             assert_eq!(orch.permission_mode().as_deref(), Some(expected.wire_str()));
             let allowed = expected == BypassPermissions;
-            let verdict = hooks::mods::ModSessionContext::tool_check(&orch, "Bash", input.clone())
-                .await
-                .unwrap();
-            assert_eq!(
-                verdict.string_at("/decision"),
-                Some(if allowed { "allow" } else { "ask" })
-            );
-            let uses = [(ToolUseId::new(), "Bash".to_owned(), input.clone(), None)];
-            let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
-            let (content, is_error) = schema_gate_tool_result(&results[0]);
-            assert_eq!(
-                is_error, !allowed,
-                "{expected:?}, planning={planning}: {content}"
-            );
-            assert_eq!(called.swap(false, Ordering::SeqCst), allowed);
+            for command in &commands {
+                let input = source_fixture!({"command": command});
+                let verdict =
+                    hooks::mods::ModSessionContext::tool_check(&orch, "Bash", input.clone())
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    verdict.string_at("/decision"),
+                    Some(if allowed { "allow" } else { "ask" })
+                );
+                let uses = [(ToolUseId::new(), "Bash".to_owned(), input.clone(), None)];
+                let results = dispatch_tool_uses(&orch, &uses).await.unwrap();
+                let (content, is_error) = schema_gate_tool_result(&results[0]);
+                assert_eq!(
+                    is_error, !allowed,
+                    "{expected:?}, planning={planning}: {content}"
+                );
+                assert_eq!(called.swap(false, Ordering::SeqCst), allowed);
+            }
         }
     }
 

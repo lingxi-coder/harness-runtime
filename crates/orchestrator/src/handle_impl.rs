@@ -279,6 +279,7 @@ impl ConversationOrchestrator {
                 history: session.history.clone(),
                 model_context_excluded_messages: session.model_context_excluded_messages.clone(),
                 mode: profile.mode,
+                plan_mode: session.plan_mode,
                 instruction_epoch,
                 model_reminder_attachments,
                 native_request_history: session.native_request_history.clone(),
@@ -1498,6 +1499,7 @@ impl ConversationOrchestrator {
                 self.model_runtime.activate_cost_session(prepared_cost);
                 self.install_output_session(prepared_output);
                 s.history.clear();
+                crate::resume::adopt_plan_mode(&mut s, false, false);
                 crate::resume::todo_state::reset(&mut s);
                 if let Some(restore) = self
                     .model_runtime
@@ -1820,6 +1822,11 @@ impl ConversationOrchestrator {
                 self.install_output_session(prepared_output);
                 s.history = history;
                 crate::resume::todo_state::restore(&mut s);
+                crate::resume::adopt_plan_mode(
+                    &mut s,
+                    runtime.plan_mode,
+                    runtime.plan_mode_exit_pending,
+                );
                 s.native_request_history = runtime.native_request_history.clone();
                 s.thinking_signature_stripped = runtime.thinking_signature_stripped;
                 s.thinking_stripped_messages = runtime.thinking_stripped_messages.clone();
@@ -3396,8 +3403,9 @@ impl OrchestratorHandle for ConversationOrchestrator {
     }
 
     async fn set_plan_mode(&self, on: bool) -> Result<(), HandleError> {
-        self.set_session_plan_mode(on).await;
-        Ok(())
+        self.set_session_plan_mode(on)
+            .await
+            .map_err(HandleError::ActionFailed)
     }
 
     async fn current_plan(&self) -> Result<Option<lingxi_core::host::PlanSnapshot>, HandleError> {
@@ -7068,6 +7076,8 @@ mod tests {
                     cache_creation_input_tokens: 300,
                 }),
                 main_loop_latest_assistant_usage: None,
+                plan_mode: true,
+                plan_mode_exit_pending: false,
                 plan_slug: None,
                 model: "claude-opus-4-8".to_string(),
                 model_profile: Some("anthropic".to_string()),
@@ -7116,6 +7126,7 @@ mod tests {
 
         let session = orch.session.lock().await;
         assert_eq!(session.model, "claude-opus-4-8");
+        assert!(session.plan_mode);
         assert_eq!(session.model_profile.as_deref(), Some("anthropic"));
         assert!(session.transcript_only_messages.contains(&transcript_only));
         assert!(session.compact_summary_messages.contains(&compact_summary));

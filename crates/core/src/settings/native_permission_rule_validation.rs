@@ -41,14 +41,11 @@
 //!   this fixed build is `()=>true`. `zo` at 187854099 flattens each enabled
 //!   feature's optional `permissionModes`. The only such provider is
 //!   `autoMode` at 187853083, which returns `HE.filter(e => !fH.includes(e))`.
-//!   In the bound `src_186804723.js`, `fH` is exactly
-//!   `acceptEdits, auto, bypassPermissions, default, dontAsk, plan`, and
-//!   `HE=[...fH]`; therefore the feature-derived extension is empty and the
-//!   exact final `defaultMode` enum is that six-item list in the same order.
-//!   No provider, host, or runtime fact extends it. `oh` maps `manual` to
-//!   `default`. The allow-floor's `En` entry uses the same fixed mode list,
-//!   treats `default`, `dontAsk`, and `plan` as inert, and substitutes
-//!   `default` for a non-inert mode.
+//!   In the bound `src_186804723.js`, `HE=[...fH]` so the feature-derived
+//!   extension is empty. LingXi excludes `plan` from the source enum because
+//!   planning is independent of the session permission. `oh` maps `manual`
+//!   to `default`. The allow-floor treats `default` and `dontAsk` as inert
+//!   and substitutes `default` for a non-inert mode.
 //!
 //! - Imported `Sa` is defined in `src_186231195.js` at byte 186231934 as
 //!   `charAt(0).toUpperCase()+slice(1)`. `fxe` compares only
@@ -59,7 +56,7 @@
 //!   non-ASCII suffixes/content do not enter the case check.
 //! - The permission mode enum is `U([...])` from `src_186578912.js` at
 //!   186665555; `Yi` constructs the input pipe at 186669135. Its Zod enum
-//!   parser records an `invalid_value` issue with the complete six-value list.
+//!   parser records an `invalid_value` issue with the complete allowed list.
 //!   The source locale formatter emits `Invalid option: expected one of `
 //!   followed by `qCo(value)` strings joined with `|`; `qCo` quotes strings.
 //!   `fTr` at 188044910 takes the first three Due issues and formats this
@@ -68,8 +65,7 @@
 //!   The exact issue is retained on `NativePermissionDefaultModeResult` for
 //!   the static-settings adapter.
 //!
-//! `fxe` itself has no platform argument. The default-mode list is fully
-//! closed by the fixed `fH` constant and empty `zo(Hdt())` extension below.
+//! `fxe` itself has no platform argument. The default-mode list is fixed.
 //! ASCII regexes in `fxe` are implemented with UTF-16-unit scanners. For a
 //! non-ASCII first unit the case mapping is table-driven from the isolated
 //! Bun 1.4.3 / Unicode 16.0 pure-JS probe recorded at
@@ -83,14 +79,13 @@ use crate::types::utf16_json::{JsonValueView, Utf16JsonBuilder, Utf16JsonProject
 const PERMISSION_BUCKETS: [&str; 3] = ["allow", "deny", "ask"];
 const PERMISSION_RESTRICTIONS: [&str; 2] = ["deny", "ask"];
 const PERMISSION_GRANTS: [&str; 3] = ["allow", "additionalDirectories", "defaultMode"];
-const INERT_DEFAULT_MODES: [&str; 3] = ["default", "dontAsk", "plan"];
-pub(crate) const NATIVE_PERMISSION_MODES: [&str; 6] = [
+const INERT_DEFAULT_MODES: [&str; 2] = ["default", "dontAsk"];
+pub(crate) const NATIVE_PERMISSION_MODES: [&str; 5] = [
     "acceptEdits",
     "auto",
     "bypassPermissions",
     "default",
     "dontAsk",
-    "plan",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2118,7 +2113,7 @@ mod tests {
     }
 
     #[test]
-    fn default_mode_uses_only_the_source_bound_six_mode_enum() {
+    fn default_mode_uses_only_user_selectable_permissions() {
         assert_eq!(
             NATIVE_PERMISSION_MODES,
             [
@@ -2127,7 +2122,6 @@ mod tests {
                 "bypassPermissions",
                 "default",
                 "dontAsk",
-                "plan",
             ]
         );
         for mode in NATIVE_PERMISSION_MODES {
@@ -2155,7 +2149,7 @@ mod tests {
         assert_eq!(
             issue.message.string_at(""),
             Some(
-                "Invalid option: expected one of \"acceptEdits\"|\"auto\"|\"bypassPermissions\"|\"default\"|\"dontAsk\"|\"plan\""
+                "Invalid option: expected one of \"acceptEdits\"|\"auto\"|\"bypassPermissions\"|\"default\"|\"dontAsk\""
             )
         );
 

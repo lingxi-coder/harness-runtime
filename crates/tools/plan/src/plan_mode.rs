@@ -799,13 +799,14 @@ impl Tool for ExitPlanModeTool {
             suppress_always_allow_rule: true,
             ..Default::default()
         };
-        let outcome = gate.check_exit_plan_mode(plan, &permission_ctx).await;
-        let (updated_input, mut approved_permission_updates) = match outcome {
+        let outcome = gate
+            .check_exit_plan_mode(plan, &permission_ctx)
+            .await
+            .validate_plan_approval();
+        let updated_input = match outcome {
             lingxi_core::host::permission_gate::PermissionOutcome::Allow {
-                updated_input,
-                permission_updates,
-                ..
-            } => (updated_input, permission_updates),
+                updated_input, ..
+            } => updated_input,
             lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto { .. } => {
                 self.emit_failed(
                     &invocation_id,
@@ -827,8 +828,6 @@ impl Tool for ExitPlanModeTool {
         if let Some(updated) = updated_input {
             input = updated;
         }
-        // Only explicit permission controls can change the session mode.
-        approved_permission_updates.retain(|update| update.string_at("/type") != Some("setMode"));
 
         let transition = session.lock().await.plan_mode_transition.clone();
         let transition_guard = transition.lock().await;
@@ -881,11 +880,6 @@ impl Tool for ExitPlanModeTool {
         let plan_text_source = injected_plan_source
             .clone()
             .or_else(|| plan_on_disk.as_deref().map(Utf16JsonProjection::from));
-        if ctx.agent_id.is_none() && !approved_permission_updates.is_empty() {
-            gate.apply_permission_updates(&approved_permission_updates);
-            gate.persist_permission_updates(&approved_permission_updates)
-                .await;
-        }
         {
             let mut guard = session.lock().await;
             if !guard.plan_mode {
@@ -1330,52 +1324,6 @@ mod tests {
         }
     }
 
-    struct PauseDuringPlanSave {
-        persisting: tokio::sync::Notify,
-        continue_exit: tokio::sync::Notify,
-    }
-
-    #[async_trait]
-    impl PermissionGate for PauseDuringPlanSave {
-        async fn check(&self, _: &str, _: &Utf16JsonProjection) -> PermissionDecision {
-            PermissionDecision::Allow
-        }
-
-        async fn check_exit_plan_mode(
-            &self,
-            _: &str,
-            _: &PermissionCheckContext,
-        ) -> PermissionOutcome {
-            PermissionOutcome::Allow {
-                updated_input: None,
-                permission_updates: vec![
-                    source(json!({"type":"setMode", "mode":"auto", "destination":"session"})),
-                    source(
-                        json!({"type":"addRules", "destination":"session", "behavior":"allow",
-                        "rules":[{"toolName":"Read","ruleContent":"./docs/**"}]}),
-                    ),
-                ],
-                decision_classification: None,
-            }
-        }
-
-        async fn set_permission_mode(&self, _: &str) -> Result<(), String> {
-            panic!("planning must never change the permission mode")
-        }
-
-        fn apply_permission_updates(&self, updates: &[Utf16JsonProjection]) {
-            assert_eq!(updates.len(), 1);
-            assert_eq!(updates[0].string_at("/type"), Some("addRules"));
-        }
-
-        async fn persist_permission_updates(&self, updates: &[Utf16JsonProjection]) {
-            assert_eq!(updates.len(), 1);
-            assert_eq!(updates[0].string_at("/type"), Some("addRules"));
-            self.persisting.notify_one();
-            self.continue_exit.notified().await;
-        }
-    }
-
     #[tokio::test]
     async fn production_policy_gate_keeps_live_permissions_on_approval_and_denial() {
         let (mut bctx, _, session, mut use_ctx) = make_ctx();
@@ -1443,6 +1391,68 @@ mod tests {
         assert!(matches!(error, ToolError::PermissionDenied(_)));
         assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
         assert!(session.lock().await.plan_mode);
+    }
+
+    #[tokio::test]
+    async fn invalid_plan_approval_keeps_planning_and_permissions_unchanged() {
+        use lingxi_core::host::permission_gate::ToolDecisionClassification;
+
+        let (mut bctx, _, session, mut use_ctx) = make_ctx();
+        use_ctx.options.is_non_interactive_session = false;
+        let transport = PlanApprovalTransport::new(PlanApprovalTransport::ordinary_allow());
+        let policy = Arc::new(permission::PermissionPolicy::new(
+            permission::PermissionMode::AcceptEdits,
+        ));
+        let gate = Arc::new(permission::PolicyPermissionGate::new(
+            policy.clone(),
+            transport.clone(),
+        ));
+        bctx.permission_policy = policy;
+        bctx.permission_gate = Some(gate.clone());
+        session.lock().await.set_plan_mode(true);
+        let exit = ExitPlanModeTool::new(bctx);
+        let initial_permissions = gate.permission_policy_snapshot().unwrap();
+        for response in [
+            PermissionOutcome::AllowAuto {
+                updated_input: Some(source(json!({"plan":"Unapproved edit"}))),
+            },
+            PermissionOutcome::Allow {
+                updated_input: None,
+                permission_updates: vec![],
+                decision_classification: Some(ToolDecisionClassification::UserPermanent),
+            },
+            PermissionOutcome::Allow {
+                updated_input: None,
+                permission_updates: vec![
+                    source(json!({"type":"setMode","mode":"auto","destination":"session"})),
+                    source(
+                        json!({"type":"addRules","destination":"session","behavior":"allow",
+                                  "rules":[{"toolName":"Read"}]}),
+                    ),
+                ],
+                decision_classification: None,
+            },
+            PermissionOutcome::Allow {
+                updated_input: None,
+                permission_updates: vec![source(json!({
+                    "type":"addRules", "destination":"localSettings", "behavior":"allow",
+                    "rules":[{"toolName":"Read"}]
+                }))],
+                decision_classification: None,
+            },
+        ] {
+            *transport.outcome.lock().unwrap() = response;
+            let error = exit
+                .call(source(json!({"plan":"Draft"})), use_ctx.clone(), fresh_tx())
+                .await
+                .expect_err("a combined plan response is not an approval");
+            assert!(matches!(error, ToolError::PermissionDenied(_)));
+            assert!(session.lock().await.plan_mode);
+            assert_eq!(
+                gate.permission_policy_snapshot().unwrap(),
+                initial_permissions
+            );
+        }
     }
 
     #[tokio::test]
@@ -1514,56 +1524,57 @@ mod tests {
         use std::future::Future;
         use std::task::Poll;
 
-        let (mut bctx, _, session, mut use_ctx) = make_ctx();
+        let (bctx, _, session, mut use_ctx) = make_ctx();
         use_ctx.options.is_non_interactive_session = false;
-        let gate = Arc::new(PauseDuringPlanSave {
-            persisting: tokio::sync::Notify::new(),
-            continue_exit: tokio::sync::Notify::new(),
-        });
-        bctx.permission_gate = Some(gate.clone());
         let enter = EnterPlanModeTool::new(bctx.clone());
         let exit = ExitPlanModeTool::new(bctx);
         enter
             .call(source(json!({})), use_ctx.clone(), fresh_tx())
             .await
             .unwrap();
-        let exit_ctx = use_ctx.clone();
-        let exiting = tokio::spawn(async move {
-            exit.call(
-                source(json!({"plan":"Approved work"})),
-                exit_ctx,
-                fresh_tx(),
-            )
-            .await
-        });
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            gate.persisting.notified(),
-        )
-        .await
-        .unwrap();
-        assert!(session.lock().await.plan_mode);
+
+        // Queue Exit first on the session's FIFO transition lock. Pause it
+        // during the post-approval state check, without any permission edits.
         let transition = session.lock().await.plan_mode_transition.clone();
-        assert!(
-            transition.try_lock().is_err(),
-            "Exit owns the transition until all approved changes have been saved"
+        let hold = transition.lock().await;
+        let exiting = exit.call(
+            source(json!({"plan":"Approved work"})),
+            use_ctx.clone(),
+            fresh_tx(),
         );
+        tokio::pin!(exiting);
+        std::future::poll_fn(|cx| {
+            assert!(exiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let state = session.lock().await;
+        drop(hold);
+        std::future::poll_fn(|cx| {
+            assert!(exiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(state.plan_mode);
+        assert!(transition.try_lock().is_err());
+        drop(state);
 
         let entering = enter.call(source(json!({})), use_ctx, fresh_tx());
         tokio::pin!(entering);
-        // A concurrent Enter must wait until Exit finishes, then start a new cycle.
         std::future::poll_fn(|cx| {
             assert!(entering.as_mut().poll(cx).is_pending());
             Poll::Ready(())
         })
         .await;
-        gate.continue_exit.notify_one();
-        tokio::time::timeout(std::time::Duration::from_secs(5), exiting)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        entering.await.unwrap();
+        // Poll both contenders so the session mutex's FIFO queue can drain
+        // while Exit still owns the transition lock.
+        let (exited, entered) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(exiting, entering)
+        })
+        .await
+        .unwrap();
+        exited.unwrap();
+        entered.unwrap();
         assert_eq!(session.lock().await.plan_mode_generation, 2);
         assert!(session.lock().await.plan_mode);
         assert!(!session.lock().await.plan_mode_exit_pending);
@@ -1573,14 +1584,7 @@ mod tests {
     async fn ordinary_agent_exit_does_not_update_or_exit_the_root_permission_gate() {
         let (mut bctx, _, root_session, mut use_ctx) = make_ctx();
         use_ctx.options.is_non_interactive_session = false;
-        let transport = PlanApprovalTransport::new(PermissionOutcome::Allow {
-            updated_input: None,
-            permission_updates: vec![source(json!({
-                "type":"addRules", "destination":"session", "behavior":"allow",
-                "rules":[{"toolName":"Read","ruleContent":"./docs/**"}]
-            }))],
-            decision_classification: None,
-        });
+        let transport = PlanApprovalTransport::new(PlanApprovalTransport::ordinary_allow());
         let policy = Arc::new(permission::PermissionPolicy::new(
             permission::PermissionMode::AcceptEdits,
         ));

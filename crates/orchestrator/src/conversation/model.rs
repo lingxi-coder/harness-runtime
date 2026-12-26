@@ -4492,10 +4492,59 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
             .map_err(|error| error.to_string())
     }
 
-    pub(crate) async fn set_session_plan_mode(&self, active: bool) {
-        let transition = self.session.lock().await.plan_mode_transition.clone();
+    pub(crate) async fn set_session_plan_mode(&self, active: bool) -> Result<(), String> {
+        let (owner, transition) = {
+            let session = self.session.lock().await;
+            (session.session_id, session.plan_mode_transition.clone())
+        };
+        // Session switches hold this gate across both writer and state adoption.
+        // A queued control must not follow the writer into a different session.
+        let _switch = self.conversation_transition.lock().await;
         let _transition_guard = transition.lock().await;
-        self.session.lock().await.set_plan_mode(active);
+        let cli_draft = if let Some(name) = self.prompt_runtime.cli_session_name.get() {
+            Some((self.conversation_profile().await.mode, name.as_deref()))
+        } else {
+            None
+        };
+        // Serialize with the user row's final workflow stamp. A retained row
+        // must be flushed before a newer manual marker can be committed.
+        let _append = self.transcript.storage_append_lock.lock().await;
+        if self.transcript.jsonl_writer.is_some() {
+            self.check_storage_pause()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let mut session = self.session.lock().await;
+        if session.session_id != owner {
+            return Err("session changed before plan workflow selection".into());
+        }
+        if session.plan_mode == active {
+            return Ok(());
+        }
+        if let Some(writer) = &self.transcript.jsonl_writer {
+            // A fresh interactive CLI has a fixed profile but no catalog
+            // anchor until its first prompt. Make a manual-only draft
+            // resumable without replacing an existing title or workspace.
+            if let Some((mode, title)) = cli_draft {
+                if writer.durable_transcript_enabled() && session.real_user_turns() == 0 {
+                    writer
+                        .ensure_draft_anchor_with_optional_title(
+                            owner,
+                            mode,
+                            &self.current_cwd(),
+                            title,
+                        )
+                        .await
+                        .map_err(|error| format!("persist plan draft: {error}"))?;
+                }
+            }
+            writer
+                .append_plan_mode(owner, active)
+                .await
+                .map_err(|error| format!("persist plan workflow: {error}"))?;
+        }
+        session.set_plan_mode(active);
+        Ok(())
     }
 
     /// Only a permission selection can change the policy used by tool checks.

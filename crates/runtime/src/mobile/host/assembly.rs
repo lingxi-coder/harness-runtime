@@ -1474,7 +1474,7 @@ pub(super) async fn build_mobile_inner_with_ask(
         bypass_disabled: false,
         restricted: false,
     };
-    let mut requested_permission_mode;
+    let session_default_permission_mode;
     // ONE derivation of the (host, guest) workspace pairing. `model_cwd` below
     // is rebuilt from THIS binding rather than re-scanning the mount table —
     // two derivations of one root is exactly how the guest/host split forked
@@ -1642,21 +1642,12 @@ pub(super) async fn build_mobile_inner_with_ask(
                     ),
                 }
                 if let Some(m) = permission::default_mode_from_settings_json(&raw) {
-                    // Repo-controlled project/local settings may select a
-                    // restrictive mode, but cannot promote a session into
-                    // classifier-driven auto mode.  User settings are the
-                    // trusted mobile tier for that promotion.
-                    if m != PermissionMode::Auto
-                        || source
-                            == permission::PermissionRuleSource::Settings(
-                                lingxi_core::types::SettingsScope::User,
-                            )
-                    {
+                    if permission::default_mode_applies_from_source(m, source) {
                         mode = m; // local settings read last → scalar modes win
                     } else {
                         tracing::warn!(
-                            source = ?source,
-                            "settings defaultMode \"auto\" ignored in an untrusted project/local tier"
+                            source = ?source, mode = m.wire_str(),
+                            "settings defaultMode ignored in an untrusted project/local tier"
                         );
                     }
                 }
@@ -1756,12 +1747,16 @@ pub(super) async fn build_mobile_inner_with_ask(
             },
             lingxi_home: cfg.lingxi_home.clone(),
         };
-        requested_permission_mode = mode.wire_str().to_string();
         // Auto-mode availability gate — claude-code `xms` mode-load downgrade:
         // a resolved `auto` mode downgrades to `default` when unavailable (the
         // `disableAutoMode` killswitch or an auto-unsupported boot model). Local
         // breaker fresh at boot; provider `"firstParty"` (multi-provider mapping
         // deferred — see `permission::auto_gate`).
+        if bypass_disabled && mode == PermissionMode::BypassPermissions {
+            mode = PermissionMode::Default;
+        }
+        // The boot model's availability does not constrain later sessions.
+        session_default_permission_mode = mode;
         if mode == PermissionMode::Auto {
             let (gated, _reason) = permission::apply_auto_mode_gate(
                 mode,
@@ -3385,17 +3380,39 @@ pub(super) async fn build_mobile_inner_with_ask(
         subagent_spawner_arc.clone(),
         retirement_receipt,
     );
+    // Mount history with a policy the gate has already accepted. In
+    // particular, replay must never enter bypass through the live selector.
+    let selection = permission_preference::for_session(
+        &cfg.lingxi_home,
+        interactive_launch,
+        initial_session
+            .as_ref()
+            .and_then(|s| s.permission_mode.as_deref()),
+    );
+    let requested_permission_mode = if initial_session.is_some() || selection.is_some() {
+        permission_preference::prepare_resume(
+            &permission_policy_gate,
+            selection,
+            session_default_permission_mode,
+        )
+        .await
+        .map_err(MobileBuildError::Orchestrator)?
+    } else {
+        session_default_permission_mode
+    };
     if let Some(initial) = &initial_session {
-        let permission = initial
-            .permission_mode
+        let permission = permission_policy_gate
+            .permission_mode()
             .as_deref()
             .and_then(PermissionMode::from_chat_wire)
-            .unwrap_or(resolved_permission_mode);
+            .unwrap_or(PermissionMode::Default);
         orch.restore_captured_session_history_with_goal(
             initial.id,
             &initial.messages,
             &initial.replayed.messages,
-            false,
+            // Match hot resume. When the device has an explicit choice,
+            // validate Auto against that route, including its boot fallback.
+            saved_model.is_some(),
             permission,
             initial.mode,
             &initial.source,
@@ -3501,18 +3518,29 @@ pub(super) async fn build_mobile_inner_with_ask(
         let profile_auto_mode_provider = profile_auto_mode_provider.clone();
         let model_resolution_context_provider = model_resolution_context_provider.clone();
         let _ = cell.set(std::sync::Arc::new(move || {
-            session.try_lock().ok().and_then(|state| {
-                let context = model_resolution_context_provider
+            session.try_lock().ok().map(|state| {
+                // An unresolved route still has a model identity. Retain
+                // model-wide exclusions and use the same provider class
+                // as an unresolved boot model.
+                let provider = model_resolution_context_provider
                     .context_for_route(&state.model, state.model_profile.as_deref())
-                    .ok()?;
-                let profile = context.route.profile.as_ref()?;
-                let provider = profile_auto_mode_provider.get(profile)?.clone();
-                Some(permission::LiveModelContext {
+                    .ok()
+                    .and_then(|context| context.route.profile)
+                    .and_then(|profile| profile_auto_mode_provider.get(&profile).cloned())
+                    .unwrap_or_else(|| "other".to_string());
+                permission::LiveModelContext {
                     model: state.model.clone(),
                     provider,
-                })
+                }
             })
         }));
+    }
+
+    // Auto availability depends on the restored model and its live provider.
+    if initial_session.is_some() || selection.is_some() {
+        permission_preference::finish_resume(&permission_policy_gate, requested_permission_mode)
+            .await
+            .map_err(MobileBuildError::Orchestrator)?;
     }
 
     // (8) Command registry through the mobile composition root.
@@ -3770,19 +3798,6 @@ pub(super) async fn build_mobile_inner_with_ask(
     // leave the field silently inert on the other.
     let dispatcher = dispatcher.with_permission_gate(permission_policy_gate.clone());
 
-    if interactive_launch {
-        if let Some(mode) = permission_preference::load(&cfg.lingxi_home) {
-            match permission_policy_gate
-                .restore_session_permission_mode(mode.wire_str())
-                .await
-            {
-                Ok(()) => requested_permission_mode = mode.wire_str().to_string(),
-                Err(error) => {
-                    tracing::warn!(%error, "saved mobile permission mode rejected by current policy")
-                }
-            }
-        }
-    }
     if !defer_scheduled_startup {
         if let Some(initial) = &initial_session {
             orchestrator::replay_deferred_tools_after_resume(
@@ -4025,8 +4040,10 @@ pub(super) async fn build_mobile_inner_with_ask(
         account_authority,
         permission_gate: adapter_gate,
         permission_policy_gate,
-        requested_permission_mode: Arc::new(StdMutex::new(requested_permission_mode)),
-        session_default_permission_mode: initial_permission_mode,
+        requested_permission_mode: Arc::new(StdMutex::new(
+            requested_permission_mode.wire_str().to_string(),
+        )),
+        session_default_permission_mode: session_default_permission_mode.wire_str().to_string(),
         listener,
         event_sink,
         session_agent_transcript_cache,

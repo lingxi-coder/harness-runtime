@@ -63,9 +63,9 @@ pub const CONFIG_SUBDIR: &str = branding::DOT_DIR;
 
 /// `TEAMMATE_MODES` (`utils/configConstants.ts:21`).
 const TEAMMATE_MODES: &[&str] = &["auto", "tmux", "in-process"];
-/// `permissions.defaultMode` options (non-`TRANSCRIPT_CLASSIFIER` branch,
-/// `supportedSettings.ts:117-119`).
-const PERMISSION_DEFAULT_MODES: &[&str] = &["default", "plan", "acceptEdits", "dontAsk"];
+/// Config may write this subset of the user-selectable permission modes.
+/// Planning is a separate workflow. Auto and bypass retain their own gates.
+const PERMISSION_DEFAULT_MODES: &[&str] = &["default", "acceptEdits", "dontAsk"];
 /// `askUserQuestionTimeout` options — byte-faithful to the settings schema
 /// enum `askUserQuestionTimeout:E.enum(["60s","5m","10m","never"])` (oracle
 /// 2.1.201). Default is `never` (block on the user; no auto-continue).
@@ -1194,7 +1194,7 @@ mod tests {
         assert_eq!(
             get_options_for_setting("permissions.defaultMode"),
             Some(
-                vec!["default", "plan", "acceptEdits", "dontAsk"]
+                vec!["default", "acceptEdits", "dontAsk"]
                     .into_iter()
                     .map(String::from)
                     .collect()
@@ -1259,9 +1259,9 @@ mod tests {
         assert_eq!(
             build_nested_object(
                 &["permissions".to_string(), "defaultMode".to_string()],
-                json!("plan")
+                json!("default")
             ),
-            json!({ "permissions": { "defaultMode": "plan" } })
+            json!({ "permissions": { "defaultMode": "default" } })
         );
         assert_eq!(build_nested_object(&[], json!("x")), json!({}));
     }
@@ -1291,7 +1291,7 @@ mod tests {
         let mut s = Map::new();
         s.insert("theme".into(), json!("dark"));
         let mut perms = Map::new();
-        perms.insert("defaultMode".into(), json!("plan"));
+        perms.insert("defaultMode".into(), json!("default"));
         s.insert("permissions".into(), Value::Object(perms));
 
         assert_eq!(
@@ -1304,7 +1304,7 @@ mod tests {
                 &["permissions".to_string(), "defaultMode".to_string()],
                 &s
             ),
-            json!("plan")
+            json!("default")
         );
         // missing ⇒ null (TS undefined)
         assert_eq!(
@@ -1498,27 +1498,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dotted_permissions_default_mode_roundtrips_nested() {
-        let _g = HOME_LOCK.lock().await;
+    async fn dotted_permissions_default_mode_roundtrips_and_rejects_plan_without_overwriting() {
         let tmp = tempfile::tempdir().unwrap();
-        std::env::set_var("HOME", tmp.path());
-        let t = tool();
+        let path = tmp.path().join(CONFIG_FILE_NAME);
+        let t = ConfigTool::with_settings_path(tool().ctx.clone(), path.clone());
         let set = t
             .call(
-                json!({ "setting": "permissions.defaultMode", "value": "plan" }),
+                json!({ "setting": "permissions.defaultMode", "value": "dontAsk" }),
                 fresh_ctx(),
                 fresh_tx(),
             )
             .await
             .expect("set ok");
         assert_eq!(set.data["success"], json!(true));
-        assert_eq!(set.data["newValue"], json!("plan"));
+        assert_eq!(set.data["newValue"], json!("dontAsk"));
 
         // On-disk JSON nests under permissions.defaultMode.
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
-        let raw = tokio::fs::read(config_path(&home)).await.unwrap();
+        let raw = tokio::fs::read(&path).await.unwrap();
         let v: Value = serde_json::from_slice(&raw).unwrap();
-        assert_eq!(v["permissions"]["defaultMode"], json!("plan"));
+        assert_eq!(v["permissions"]["defaultMode"], json!("dontAsk"));
+
+        let rejected = t
+            .call(
+                json!({ "setting": "permissions.defaultMode", "value": "plan" }),
+                fresh_ctx(),
+                fresh_tx(),
+            )
+            .await
+            .expect("invalid option envelope");
+        assert_eq!(rejected.data["success"], json!(false));
+        assert_eq!(
+            rejected.data["error"],
+            json!("Invalid value \"plan\". Options: default, acceptEdits, dontAsk")
+        );
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), raw);
 
         let get = t
             .call(
@@ -1528,7 +1541,7 @@ mod tests {
             )
             .await
             .expect("get ok");
-        assert_eq!(get.data["value"], json!("plan"));
+        assert_eq!(get.data["value"], json!("dontAsk"));
     }
 
     #[tokio::test]

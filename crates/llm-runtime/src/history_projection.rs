@@ -494,75 +494,10 @@ fn wire_block_index(block: usize) -> Result<u32, LlmError> {
         .ok_or_else(|| invalid("provider output block index exceeds the host range"))
 }
 
-#[derive(Default, PartialEq, Eq)]
-enum HostedPlanClassifierResponse {
-    #[default]
-    Missing,
-    Declined,
-    Unrecognized,
-    Available,
-}
-
-impl HostedPlanClassifierResponse {
-    fn observe(&mut self, safeguards: &wire::JsonPayload) {
-        if *self == Self::Available {
-            return;
-        }
-        let Some(len) = safeguards.array_len("") else {
-            *self = Self::Unrecognized;
-            return;
-        };
-        let mut records = (0..len)
-            .filter_map(|index| safeguards.array_item(index))
-            .filter(|item| item.string_at("/type").as_deref() == Some("dangerous_tool_use"));
-        *self = match (records.next(), records.next()) {
-            (None, _) => Self::Missing,
-            (Some(record), None) => match record.string_at("/status/type").as_deref() {
-                Some("available")
-                    if record
-                        .payload_at("/status/tool_uses")
-                        .is_some_and(|tools| tools.is_root_object()) =>
-                {
-                    Self::Available
-                }
-                Some("unsupported") => Self::Declined,
-                Some("unavailable")
-                    if record.string_at("/status/reason").as_deref() == Some("disabled") =>
-                {
-                    Self::Declined
-                }
-                _ => Self::Unrecognized,
-            },
-            _ => Self::Unrecognized,
-        };
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn hosted_plan_response_retains_partial_evaluation_before_terminal_decline() {
-    let mut response = HostedPlanClassifierResponse::default();
-    let unsupported = wire::JsonPayload::parse(
-        r#"[{"type":"dangerous_tool_use","status":{"type":"unsupported"}}]"#,
-    )
-    .unwrap();
-    response.observe(&unsupported);
-    assert!(matches!(response, HostedPlanClassifierResponse::Declined));
-    let evaluated = wire::JsonPayload::parse(
-        r#"[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{}}}]"#,
-    )
-    .unwrap();
-    response.observe(&evaluated);
-    response.observe(&unsupported);
-    assert!(matches!(response, HostedPlanClassifierResponse::Available));
-}
-
 pub(crate) struct HistoryProjector {
     pub(crate) local_tool_search_admitted: bool,
-    pub(crate) native_plan_classifier: Option<wire::JsonPayload>,
-    native_plan_classifier_announced: bool,
-    pub(crate) plan_classifier_fallback: Option<crate::thinking_scope::PlanClassifierFallback>,
-    plan_classifier_response: HostedPlanClassifierResponse,
+    pub(crate) native_auto_classifier: Option<wire::JsonPayload>,
+    native_auto_classifier_announced: bool,
     pub(crate) classifier_only_capture: bool,
     local_tool_search_seen: bool,
     pending_local_tool_search: std::collections::BTreeMap<u32, wire::JsonPayload>,
@@ -601,6 +536,45 @@ pub(crate) struct HistoryProjector {
 /// Emitted only by the host's opt-in delegating native stream codec. Provider
 /// JSON remains ProviderEvent data and cannot manufacture this control format.
 pub(crate) const NATIVE_STREAM_FRAME_FORMAT: &str = "lingxi.host.native_stream_frame.v1";
+
+#[test]
+fn hosted_auto_classifier_reports_each_attempt_and_preserves_reviews() {
+    let context = wire::JsonPayload::parse(r#"{"permission_mode":"auto"}"#).unwrap();
+    for status in ["unsupported", "available"] {
+        let mut projector = HistoryProjector::projection(
+            wire::ProtocolFamily::AnthropicMessages,
+            wire::JsonPayload::parse("{}").unwrap(),
+        )
+        .unwrap();
+        projector.native_auto_classifier = Some(context.clone());
+        projector.classifier_only_capture = true;
+        let frame = serialized_payload(&serde_json::json!({
+            "type": "message_delta",
+            "delta": { "safeguard_results": [{
+                "type": "dangerous_tool_use",
+                "status": { "type": status, "tool_uses": {} }
+            }] }
+        }))
+        .unwrap();
+        let event = || wire::StreamEvent::NativeControl {
+            protocol: wire::ProtocolFamily::AnthropicMessages,
+            control: wire::NativeExtension::new(NATIVE_STREAM_FRAME_FORMAT, frame.clone()).unwrap(),
+        };
+        let review = HistoryEvent::NativeAutoClassifierReview {
+            payload: frame.payload_at("/delta/safeguard_results").unwrap(),
+        };
+        assert_eq!(
+            projector.events(vec![Ok(event())]).unwrap(),
+            vec![
+                HistoryEvent::NativeAutoClassifierStarted {
+                    payload: context.clone()
+                },
+                review.clone()
+            ]
+        );
+        assert_eq!(projector.events(vec![Ok(event())]).unwrap(), vec![review]);
+    }
+}
 
 #[test]
 fn native_partial_frame_control_preserves_source_and_uses_only_host_display_facts() {
@@ -828,9 +802,9 @@ impl HistoryProjector {
         events: Vec<Result<wire::StreamEvent, wire::LlmError>>,
     ) -> Result<Vec<HistoryEvent>, LlmError> {
         let mut out = Vec::new();
-        if !self.native_plan_classifier_announced && events.iter().any(Result::is_ok) {
-            if let Some(payload) = self.native_plan_classifier.clone() {
-                self.native_plan_classifier_announced = true;
+        if !self.native_auto_classifier_announced && events.iter().any(Result::is_ok) {
+            if let Some(payload) = self.native_auto_classifier.clone() {
+                self.native_auto_classifier_announced = true;
                 out.push(HistoryEvent::NativeAutoClassifierStarted { payload });
             }
         }
@@ -897,9 +871,8 @@ impl HistoryProjector {
                         && control.format() == NATIVE_STREAM_FRAME_FORMAT
                     {
                         let payload = control.data();
-                        if self.native_plan_classifier.is_some() {
+                        if self.native_auto_classifier.is_some() {
                             if let Some(result) = payload.payload_at("/delta/safeguard_results") {
-                                self.plan_classifier_response.observe(&result);
                                 out.push(HistoryEvent::NativeAutoClassifierReview {
                                     payload: result,
                                 });
@@ -1259,15 +1232,6 @@ impl HistoryProjector {
                     inference,
                 } => {
                     if !self.done {
-                        if matches!(
-                            self.plan_classifier_response,
-                            HostedPlanClassifierResponse::Missing
-                                | HostedPlanClassifierResponse::Declined
-                        ) {
-                            if let Some(fallback) = &self.plan_classifier_fallback {
-                                fallback.activate();
-                            }
-                        }
                         let requires_action = matches!(&stop_reason, wire::StopReason::Other(reason) if reason == "requires_action");
                         for (index, value) in std::mem::take(&mut self.pending_local_tool_search) {
                             if requires_action {
@@ -1699,10 +1663,8 @@ impl HistoryProjector {
         clear_host_projection_fields(&mut metadata)?;
         Ok(Self {
             local_tool_search_admitted: false,
-            native_plan_classifier: None,
-            native_plan_classifier_announced: false,
-            plan_classifier_fallback: None,
-            plan_classifier_response: HostedPlanClassifierResponse::default(),
+            native_auto_classifier: None,
+            native_auto_classifier_announced: false,
             classifier_only_capture: false,
             local_tool_search_seen: false,
             pending_local_tool_search: Default::default(),

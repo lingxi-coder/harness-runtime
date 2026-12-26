@@ -10,6 +10,73 @@ pub(super) fn load(home: &Path) -> Option<PermissionMode> {
     PermissionMode::from_chat_wire(map.get("mode")?.as_str()?)
 }
 
+/// Transcript metadata is portable, not proof of a device's Full access
+/// confirmation. Only an explicit device choice can restore that override.
+pub(super) fn for_session(
+    home: &Path,
+    interactive: bool,
+    history: Option<&str>,
+) -> Option<PermissionMode> {
+    interactive.then(|| load(home)).flatten().or_else(|| {
+        history
+            .and_then(PermissionMode::from_chat_wire)
+            .filter(|mode| *mode != PermissionMode::BypassPermissions)
+    })
+}
+
+/// Install the target policy before replay. Auto depends on the model
+/// being mounted, so keep Default until the new live route is available.
+pub(super) async fn prepare_resume(
+    gate: &permission::PolicyPermissionGate,
+    selection: Option<PermissionMode>,
+    default: PermissionMode,
+) -> Result<PermissionMode, String> {
+    let mut requested = selection.unwrap_or(default);
+    if requested != PermissionMode::Auto {
+        match gate
+            .restore_session_permission_mode(requested.wire_str())
+            .await
+        {
+            Ok(()) => return Ok(requested),
+            Err(error) => {
+                tracing::warn!(%error, "saved mobile permission mode rejected by current policy");
+                requested = default;
+            }
+        }
+    }
+    let interim = if requested == PermissionMode::Auto {
+        PermissionMode::Default
+    } else {
+        requested
+    };
+    gate.restore_session_permission_mode(interim.wire_str())
+        .await?;
+    Ok(requested)
+}
+
+/// A denied Auto selection leaves the previous mode untouched in the gate.
+/// Explicitly enforce Default even if the previous model supported Auto.
+pub(super) async fn finish_resume(
+    gate: &permission::PolicyPermissionGate,
+    requested: PermissionMode,
+) -> Result<PermissionMode, String> {
+    if requested != PermissionMode::Auto {
+        return Ok(requested);
+    }
+    // The live selector skips its model check if the provider cannot take
+    // the session lock. Restore only after a positive target-model check.
+    let supported = gate
+        .live_model_provider_handle()
+        .get()
+        .and_then(|read| read())
+        .is_some_and(|route| permission::model_supports_auto_mode(&route.model, &route.provider));
+    if supported && gate.restore_session_permission_mode("auto").await.is_ok() {
+        return Ok(PermissionMode::Auto);
+    }
+    gate.restore_session_permission_mode("default").await?;
+    Ok(PermissionMode::Default)
+}
+
 pub(super) fn save(home: &Path, mode: &str) -> Result<(), String> {
     if home.as_os_str().is_empty() || PermissionMode::from_chat_wire(mode).is_none() {
         return Err("invalid permission preference path or mode".into());

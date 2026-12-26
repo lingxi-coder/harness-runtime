@@ -1720,10 +1720,22 @@ impl JsonlWriter {
         expected_cwd: &Path,
         title: &str,
     ) -> Result<bool, TranscriptWriterError> {
-        if title.trim().is_empty() || title.contains('\0') {
+        self.ensure_draft_anchor_with_optional_title(session_id, mode, expected_cwd, Some(title))
+            .await
+    }
+
+    /// Anchor an unnamed CLI draft without claiming the future conversation's title.
+    pub async fn ensure_draft_anchor_with_optional_title(
+        self: &Arc<Self>,
+        session_id: SessionId,
+        mode: ConversationMode,
+        expected_cwd: &Path,
+        title: Option<&str>,
+    ) -> Result<bool, TranscriptWriterError> {
+        if title.is_some_and(|title| title.trim().is_empty() || title.contains('\0')) {
             return Err(FsError::Io("draft title must not be empty".into()).into());
         }
-        let title = title.to_owned();
+        let title = title.map(str::to_owned);
         let writer = self.clone();
         let expected_cwd = expected_cwd.to_path_buf();
         tokio::spawn(async move {
@@ -1774,7 +1786,7 @@ impl JsonlWriter {
                         &captured.cwd,
                         session_id,
                         mode,
-                        &title,
+                        title.as_deref(),
                         captured.writer.transcript_authority().as_ref(),
                     )?;
                     captured
@@ -4585,6 +4597,31 @@ impl JsonlWriter {
         Ok(())
     }
 
+    /// Record a manual workflow change without creating a message or moving
+    /// the chain tip. Its position relative to later workflow tools matters,
+    /// so it must never be copied by the metadata re-append backstop.
+    pub async fn append_plan_mode(
+        &self,
+        session_id: SessionId,
+        active: bool,
+    ) -> Result<(), WriterError> {
+        let target = self.capture_active_target();
+        let sid = session_id.as_uuid().to_string();
+        if Self::metadata_session_id_from_path(&target.0).as_deref() != Some(sid.as_str()) {
+            return Err(FsError::Io(
+                "plan workflow session does not own the active transcript".into(),
+            )
+            .into());
+        }
+        let source = Utf16JsonProjection::plain(serde_json::json!({
+            "type": "plan-workflow",
+            "sessionId": sid,
+            "planActive": active,
+        }));
+        self.append_source_side_record_to_target(&source, target)
+            .await
+    }
+
     /// Persist the active permission mode for this transcript's session.
     ///
     /// The mode is session metadata, not a user-wide default: reopening this
@@ -7259,6 +7296,10 @@ mod tests {
             .unwrap());
         let retained = std::fs::read_to_string(&path).unwrap();
         assert!(retained.contains("\"mobileEmptySession\":1"));
+        assert_eq!(
+            crate::jsonl::route_lines(&retained).custom_titles[&session.as_uuid().to_string()],
+            "Named"
+        );
         assert!(!writer
             .ensure_draft_anchor(
                 session,

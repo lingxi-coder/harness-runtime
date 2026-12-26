@@ -50,6 +50,46 @@ async fn cancelled_state_delivered(listener: &FakeListener, id: u64) {
 }
 
 #[test]
+fn delayed_plan_controls_cannot_follow_a_session_switch() {
+    use lingxi_core::host::OrchestratorHandle;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (id, _) = seed_replay_valid_session(temp.path());
+    let (handle, listener) = build_submit_handle(temp.path());
+    handle.runtime().block_on(async {
+        for command in [
+            ClientCommand::SetPlanMode { enabled: true },
+            ClientCommand::GetConversationControls,
+        ] {
+            let gate = poll_gate(0);
+            *handle.submit_test_gate.lock().unwrap() = Some(gate.clone());
+            let sender = handle.clone();
+            let task = tokio::spawn(async move { sender.submit(command).await });
+            reached(&gate).await;
+            *handle.submit_test_gate.lock().unwrap() = None;
+            if handle.active_session_id() != id {
+                handle.resume_seeded_test_session(id.clone()).await.unwrap();
+            } else {
+                handle.submit(ClientCommand::NewSession {
+                    cwd: None,
+                    model: None,
+                    mode: SessionModeDto::Code,
+                }).await.unwrap();
+            }
+            listener.received.lock().await.clear();
+            gate.release.notify_one();
+            let result = tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+            assert!(matches!(result, Err(ClientError::Rejected { message }) if message.contains("session changed")));
+            assert!(!handle.inner().orchestrator.plan_mode().await);
+            assert!(!drained(&listener).await.iter().any(|event|
+                matches!(event, Ev::ConversationControlsChanged { .. })));
+            let transcript = std::fs::read_to_string(handle.inner().session_writer.active_path()).unwrap();
+            assert!(!transcript.contains("plan-workflow"));
+        }
+    });
+}
+
+#[test]
 fn cancel_admission_late_worker_normal_bash_and_queued() {
     for (id, mode, busy) in [
         (73101, None, false),

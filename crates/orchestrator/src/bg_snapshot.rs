@@ -1102,7 +1102,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fork_and_background_handles_preserve_structured_reminders_through_resume() {
+    async fn fork_and_background_handles_preserve_live_plan_and_structured_reminders_through_resume(
+    ) {
         use crate::test_support::{
             noop_hook_executor, MockApiClient, MockOutputStream, NoOpPermissionGate,
             StaticMemoryProvider,
@@ -1114,7 +1115,7 @@ mod tests {
 
         #[derive(Default)]
         struct CaptureForker {
-            captured: Mutex<Vec<Vec<JsonlMessage>>>,
+            captured: Mutex<Vec<(bool, Vec<JsonlMessage>)>>,
             lifecycle:
                 Arc<lingxi_core::host::bg_session_forker::lifecycle::BackgroundLaunchLifecycle>,
         }
@@ -1134,13 +1135,17 @@ mod tests {
                 _prompt: &lingxi_core::types::utf16_json::Utf16JsonProjection,
                 model: &str,
             ) -> Result<Source, BgForkError> {
-                self.captured.lock().unwrap().push(history_to_jsonl_lines(
+                let lines = history_to_jsonl_lines(
                     conversation,
                     &uuid::Uuid::nil().to_string(),
                     "/tmp",
                     "test",
                     model,
-                ));
+                );
+                self.captured
+                    .lock()
+                    .unwrap()
+                    .push((conversation.plan_mode, lines));
                 Ok("forked".into())
             }
 
@@ -1201,16 +1206,28 @@ mod tests {
                 token_attachment_source.clone(),
             )
             .await;
-        OrchestratorHandle::fork_to_background_session(&orch, &"".into())
-            .await
-            .unwrap();
-        OrchestratorHandle::background_conversation(&orch, Default::default())
-            .await
-            .unwrap();
+        for active in [true, false] {
+            // No intervening user turn can carry this change in its envelope.
+            OrchestratorHandle::set_plan_mode(&orch, active)
+                .await
+                .unwrap();
+            OrchestratorHandle::fork_to_background_session(&orch, &"".into())
+                .await
+                .unwrap();
+            OrchestratorHandle::background_conversation(&orch, Default::default())
+                .await
+                .unwrap();
+        }
         let captures = forker.captured.lock().unwrap().clone();
-        assert_eq!(captures.len(), 2);
+        assert_eq!(
+            captures
+                .iter()
+                .map(|(active, _)| *active)
+                .collect::<Vec<_>>(),
+            [true, true, false, false],
+        );
         let original = orch.session().lock().await.history.clone();
-        for lines in captures {
+        for (_, lines) in captures {
             for (index, payload, message) in [
                 (1, &mcp, &mcp_message),
                 (2, &token_attachment, &token_message),

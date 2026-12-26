@@ -987,6 +987,10 @@ pub struct ResumeRuntimeSnapshot {
     pub current_usage: Option<CurrentUsageSnapshot>,
     /// Native Plan threshold usage paired with its actual latest assistant row.
     pub main_loop_latest_assistant_usage: Option<MainLoopAssistantUsageSnapshot>,
+    /// Planning workflow recovered from this exact session, independent of policy.
+    pub plan_mode: bool,
+    /// A manual exit after the last planning turn still needs one reminder.
+    pub plan_mode_exit_pending: bool,
     /// Last valid main-thread plan filename stem captured from the transcript.
     /// The shared plan-file matcher validates it before restoring the identity.
     pub plan_slug: Option<String>,

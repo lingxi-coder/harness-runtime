@@ -1820,11 +1820,11 @@ fn validate_permission_update_array(
                     .unwrap_or_default();
                 if !matches!(
                     mode,
-                    "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
+                    "default" | "acceptEdits" | "bypassPermissions" | "dontAsk" | "auto"
                 ) {
                     return Err(HookResponseParseError::Schema {
                         field: path("mode"),
-                        expected: "\"default\" | \"acceptEdits\" | \"bypassPermissions\" | \"plan\" | \"dontAsk\" | \"auto\"",
+                        expected: "\"default\" | \"acceptEdits\" | \"bypassPermissions\" | \"dontAsk\" | \"auto\"",
                         actual: "invalid value",
                     });
                 }

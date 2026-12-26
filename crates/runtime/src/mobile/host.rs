@@ -55,23 +55,15 @@ struct SubmitPollGate {
 
 #[cfg(test)]
 async fn wait_for_submit_test_gate(gate: Option<Arc<SubmitPollGate>>, command: &ClientCommand) {
-    if let (
-        Some(gate),
-        ClientCommand::SendPrompt {
-            turn_id: Some(turn_id),
-            ..
-        }
-        | ClientCommand::RunSlashCommand {
-            turn_id: Some(turn_id),
-            ..
-        },
-    ) = (gate, command)
-    {
-        if *turn_id == gate.turn_id {
-            gate.entered.notify_one();
-            gate.release.notified().await;
-        }
-    }
+    let turn_id = match command {
+        ClientCommand::SendPrompt { turn_id, .. }
+        | ClientCommand::RunSlashCommand { turn_id, .. } => *turn_id,
+        // Session control commands have no turn ID. Zero is reserved for
+        // delaying these commands in the admission tests.
+        ClientCommand::SetPlanMode { .. } | ClientCommand::GetConversationControls => Some(0),
+        _ => None,
+    };
+    wait_for_turn_test_gate(gate, turn_id).await;
 }
 
 #[cfg(test)]
@@ -594,8 +586,8 @@ pub struct MobileRuntime {
     pub permission_policy_gate: Arc<permission::PolicyPermissionGate>,
     /// User-requested permission mode before model/provider auto resolution.
     pub requested_permission_mode: Arc<StdMutex<String>>,
-    /// Mode assigned to a newly-created session when it has no transcript
-    /// metadata of its own. Existing sessions always restore their own value.
+    /// Configured default before model-dependent Auto eligibility, independent
+    /// of the initial session's history and the last explicit device selection.
     pub session_default_permission_mode: String,
     /// The registered foreign event listener. Held so F3-04's handle can own /
     /// re-surface it; the adapter already feeds it via a [`ListenerSink`].
@@ -1621,7 +1613,7 @@ fn replay_mobile_anchored_startup(
     let last_message_uuid = messages
         .last()
         .and_then(|row| uuid::Uuid::parse_str(&row.uuid).ok());
-    let state = orchestrator::resume::state_from_messages(id, &messages);
+    let state = orchestrator::resume::state_from_messages_with_source(id, &messages, &source);
     let display_history = state.history.clone();
     let client_state_tool_results =
         orchestrator::resume::client_state_tool_results_from_messages(&messages);
@@ -5006,6 +4998,27 @@ impl MobileEngineHandle {
         self.inner.session_cwd.cwd().to_string_lossy().into_owned()
     }
 
+    /// Clients key controls by the qualified model. Publish the newly
+    /// mounted route before the first controls snapshot for this session.
+    async fn emit_resumed_controls(&self) {
+        let snapshot = self.inner.orchestrator.get_status_snapshot().await;
+        self.event_sink
+            .emit(ClientEvent::ModelChanged {
+                model: lingxi_core::host::qualified_model_ref(
+                    &snapshot.model,
+                    snapshot.model_profile.as_deref(),
+                ),
+                model_source: lower_model_source(snapshot.model_source.as_ref()),
+            })
+            .await;
+        self.event_sink
+            .emit(ClientEvent::StatusSnapshot {
+                snapshot: lower_status_snapshot(&snapshot),
+            })
+            .await;
+        self.emit_controls_snapshot().await;
+    }
+
     async fn emit_controls_snapshot(&self) {
         let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
         let Some(controls) = handle.conversation_controls().await else {
@@ -5374,36 +5387,38 @@ impl MobileEngineHandle {
         Ok(())
     }
 
-    async fn restore_preferred_permission_mode(
+    async fn prepare_resume_permission_mode(
         &self,
-        fallback: &str,
-    ) -> Result<String, ClientError> {
-        if let Some(preference) = self
-            .inner
-            .interactive_launch
-            .then(|| permission_preference::load(&self.lingxi_home))
-            .flatten()
-        {
-            match self
-                .restore_session_permission_mode(preference.wire_str())
+        history: Option<&str>,
+    ) -> Result<PermissionMode, ClientError> {
+        let selection = permission_preference::for_session(
+            &self.lingxi_home,
+            self.inner.interactive_launch,
+            history,
+        );
+        let default = PermissionMode::from_chat_wire(&self.inner.session_default_permission_mode)
+            .unwrap_or(PermissionMode::Default);
+        permission_preference::prepare_resume(
+            &self.inner.permission_policy_gate,
+            selection,
+            default,
+        )
+        .await
+        .map_err(|message| ClientError::Rejected { message })
+    }
+
+    async fn finish_resume_permission_mode(
+        &self,
+        requested: PermissionMode,
+    ) -> Result<PermissionMode, ClientError> {
+        let active =
+            permission_preference::finish_resume(&self.inner.permission_policy_gate, requested)
                 .await
-            {
-                Ok(active) => return Ok(active),
-                Err(ClientError::Rejected { message }) => {
-                    // A policy change can invalidate a saved choice. Keep the engine's
-                    // validated current mode rather than preventing all session changes.
-                    tracing::warn!(%message, "saved mobile permission mode rejected by current policy");
-                    let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
-                    let current = handle
-                        .permission_mode()
-                        .await
-                        .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                    return self.restore_session_permission_mode(&current).await;
-                }
-                Err(error) => return Err(error),
-            }
+                .map_err(|message| ClientError::Rejected { message })?;
+        if let Ok(mut mode) = self.inner.requested_permission_mode.lock() {
+            *mode = requested.wire_str().to_string();
         }
-        self.restore_session_permission_mode(fallback).await
+        Ok(active)
     }
 
     async fn restore_preferred_reasoning_selection(&self) {
@@ -5451,6 +5466,7 @@ impl MobileEngineHandle {
                 message: "Plan controls require an idle interactive conversation.".into(),
             });
         }
+        self.ensure_mobile_session_anchor().await?;
         self.inner
             .orchestrator
             .set_plan_mode(active)
@@ -5779,13 +5795,7 @@ impl MobileEngineHandle {
                     &uuid.to_string(),
                 )
             });
-        let fallback_permission_mode = captured
-            .as_ref()
-            .ok()
-            .and_then(|(_, _, loaded)| loaded.permission_modes.get(&uuid.to_string()))
-            .and_then(|mode| PermissionMode::from_chat_wire(mode))
-            .map(|mode| mode.wire_str())
-            .unwrap_or(&self.inner.session_default_permission_mode);
+        let history_permission_mode = pinned.permission_mode.as_deref();
         let mut restored_project_root = None;
         let replay_result = captured
             .map_err(orchestrator::resume::ResumeError::from)
@@ -5823,12 +5833,12 @@ impl MobileEngineHandle {
         match replay_result {
             Ok(replayed) => {
                 let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
-                let resume_plan_mode = replayed.state.plan_mode;
                 let previous_permission_mode = handle
                     .permission_mode()
                     .await
                     .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                self.restore_preferred_permission_mode(fallback_permission_mode)
+                let requested = self
+                    .prepare_resume_permission_mode(history_permission_mode)
                     .await?;
                 let mut resume_runtime = self
                     .resume_runtime_with_model_preference(replayed.handle_runtime_snapshot())
@@ -5856,6 +5866,7 @@ impl MobileEngineHandle {
                         message: format!("resume_session failed: {error}"),
                     });
                 }
+                self.finish_resume_permission_mode(requested).await?;
                 if let Some(root) = restored_project_root {
                     if self.inner.mobile_linux.is_none()
                         || root.starts_with(mobile_linux_api::guest_paths::HOME)
@@ -5866,16 +5877,6 @@ impl MobileEngineHandle {
                 let cwd = self.session_cwd();
                 self.restore_preferred_reasoning_selection().await;
                 self.restore_preferred_fast_mode().await;
-                {
-                    if let Err(error) = handle.set_plan_mode(resume_plan_mode).await {
-                        let _ = self
-                            .restore_session_permission_mode(&previous_permission_mode)
-                            .await;
-                        return Err(ClientError::Internal {
-                            message: format!("resume plan mode failed: {error}"),
-                        });
-                    }
-                }
                 self.retarget_session_writer(lingxi_core::types::SessionId::from_uuid(uuid), &cwd)
                     .await?;
                 let restored_mode = handle.conversation_mode().await;
@@ -5896,12 +5897,7 @@ impl MobileEngineHandle {
                         .emit(client::adapter::lowering::lower_current_usage(usage))
                         .await;
                 }
-                self.event_sink
-                    .emit(ClientEvent::StatusSnapshot {
-                        snapshot: lower_status_snapshot(&handle.get_status_snapshot().await),
-                    })
-                    .await;
-                self.emit_controls_snapshot().await;
+                self.emit_resumed_controls().await;
                 let _ = self.session_lifecycle_tx.send(uuid.to_string());
                 Ok(())
             }
@@ -5927,7 +5923,8 @@ impl MobileEngineHandle {
                     .permission_mode()
                     .await
                     .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                self.restore_preferred_permission_mode(fallback_permission_mode)
+                let requested = self
+                    .prepare_resume_permission_mode(history_permission_mode)
                     .await?;
                 if let Err(resume_error) = handle
                     .resume_session(
@@ -5941,6 +5938,7 @@ impl MobileEngineHandle {
                                 transcript_path: captured_empty_source,
                                 transcript_source: pinned_source,
                                 transcript_metadata: captured_empty_metadata,
+                                plan_mode: pinned.replayed.state.plan_mode,
                                 working_directory: restored_directory,
                                 ..Default::default()
                             },
@@ -5956,6 +5954,7 @@ impl MobileEngineHandle {
                         message: format!("resume empty session failed: {resume_error}"),
                     });
                 }
+                self.finish_resume_permission_mode(requested).await?;
                 let root = restored_project_root
                     .filter(|root| {
                         self.inner.mobile_linux.is_none()
@@ -5965,12 +5964,6 @@ impl MobileEngineHandle {
                 self.inner.session_cwd.restore_project_root(root);
                 self.restore_preferred_reasoning_selection().await;
                 self.restore_preferred_fast_mode().await;
-                handle
-                    .set_plan_mode(false)
-                    .await
-                    .map_err(|error| ClientError::Internal {
-                        message: format!("resume empty session plan mode failed: {error}"),
-                    })?;
                 self.retarget_session_writer(lingxi_core::types::SessionId::from_uuid(uuid), &cwd)
                     .await?;
                 let restored_mode = handle.conversation_mode().await;
@@ -5985,7 +5978,7 @@ impl MobileEngineHandle {
                         messages: Vec::new(),
                     })
                     .await;
-                self.emit_controls_snapshot().await;
+                self.emit_resumed_controls().await;
                 let _ = self.session_lifecycle_tx.send(uuid.to_string());
                 Ok(())
             }
@@ -8720,7 +8713,9 @@ impl MobileEngineHandle {
         // the owned-runtime worker or a session transition. A specific cancel
         // fences the same identity even if the send has not been polled yet.
         let source_session = match &command {
-            ClientCommand::SendAudioPrompt { .. } => Some(self.active_session_id()),
+            ClientCommand::SendAudioPrompt { .. }
+            | ClientCommand::SetPlanMode { .. }
+            | ClientCommand::GetConversationControls => Some(self.active_session_id()),
             ClientCommand::SendPrompt {
                 turn_id: Some(_), ..
             }
@@ -10060,9 +10055,7 @@ impl MobileEngineHandle {
                     .permission_mode()
                     .await
                     .unwrap_or_else(|| self.inner.session_default_permission_mode.clone());
-                let new_session_permission_mode = self
-                    .restore_preferred_permission_mode(&self.inner.session_default_permission_mode)
-                    .await?;
+                let requested = self.prepare_resume_permission_mode(None).await?;
                 if let Err(error) = handle.clear_session().await {
                     let _ = self
                         .restore_session_permission_mode(&previous_permission_mode)
@@ -10071,12 +10064,6 @@ impl MobileEngineHandle {
                         message: format!("new session (clear_session) failed: {error}"),
                     });
                 }
-                handle
-                    .set_plan_mode(false)
-                    .await
-                    .map_err(|error| ClientError::Internal {
-                        message: error.to_string(),
-                    })?;
                 if let Some((logical, _)) = requested_workspace {
                     self.change_workspace_inner(&logical.to_string_lossy())
                         .await?;
@@ -10099,11 +10086,12 @@ impl MobileEngineHandle {
                         message: format!("new session anchor failed: {error}"),
                     })?;
                 self.ensure_mobile_session_anchor().await?;
-                self.persist_session_permission_mode(&new_session_permission_mode)
-                    .await?;
                 if let Some(request) = requested_model {
                     self.switch_model_and_remember(request).await?;
                 }
+                let active = self.finish_resume_permission_mode(requested).await?;
+                self.persist_session_permission_mode(active.wire_str())
+                    .await?;
                 self.restore_preferred_reasoning_selection().await;
                 self.restore_preferred_fast_mode().await;
                 // Mobile clients persist this value as the resumable catalog key.

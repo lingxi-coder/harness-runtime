@@ -1440,9 +1440,15 @@ fn initialize_response_payload_scaffold(
 /// `undefined` (queryHelpers.ts:262-272), instead of `map_payload`'s strict
 /// §3.3 "missing updatedInput" deny used for live responses.
 pub(super) fn orphan_decision_from_payload(
+    name: &str,
     projection: &Utf16JsonProjection,
 ) -> permission::gate::PermissionOutcome {
     use permission::gate::PermissionOutcome;
+    if crate::headless::control_plane::invalid_plan_approval_payload(name, projection) {
+        return PermissionOutcome::Deny {
+            reason: "Invalid response to plan approval".into(),
+        };
+    }
     match projection.string_at("/behavior") {
         Some("allow") => {
             // Carry `updatedInput` only when it is a non-empty object (claude-code
@@ -1530,10 +1536,13 @@ pub(super) async fn recover_orphaned_permission(
         );
         return;
     }
-    let decision = orphan_decision_from_payload(&permission_decision);
     match runtime
         .orchestrator
-        .run_orphaned_permission_with_cancel(&tool_use_id, decision, cancel)
+        .run_orphaned_permission_for_tool(
+            &tool_use_id,
+            |name| orphan_decision_from_payload(name, &permission_decision),
+            Some(cancel),
+        )
         .await
     {
         Ok(true) => {
@@ -1921,6 +1930,38 @@ impl RequestReplyWriter<'_> {
 mod tests {
     use super::*;
     use crate::headless::run::PrintAuxTaskGroup;
+
+    #[test]
+    fn orphaned_plan_response_rejects_invalid_metadata_before_normalization() {
+        use permission::gate::PermissionOutcome;
+
+        for raw in [
+            r#"{"behavior":"allow","permissionMode":"auto","updatedInput":{}}"#,
+            r#"{"behavior":"allow","mode":"acceptEdits","updatedInput":{}}"#,
+            r#"{"behavior":"allow","decisionClassification":"unknown","updatedInput":{}}"#,
+            r#"{"behavior":"allow","decisionClassification":null,"updatedInput":{}}"#,
+            r#"{"behavior":"allow","updatedPermissions":{"type":"setMode","mode":"auto"},"updatedInput":{}}"#,
+            r#"{"behavior":"allow","updatedPermissions":"invalid","updatedInput":{}}"#,
+            r#"{"behavior":"allow","updatedInput":null}"#,
+        ] {
+            let response = Utf16JsonProjection::parse(raw).unwrap();
+            assert!(matches!(
+                orphan_decision_from_payload("ExitPlanMode", &response),
+                PermissionOutcome::Deny { .. }
+            ));
+            assert!(matches!(
+                orphan_decision_from_payload("Bash", &response),
+                PermissionOutcome::Allow { .. }
+            ));
+        }
+        let plain = Utf16JsonProjection::parse(
+            r#"{"behavior":"allow","updatedPermissions":[],"decisionClassification":"user_temporary"}"#,
+        ).unwrap();
+        assert!(matches!(
+            orphan_decision_from_payload("ExitPlanMode", &plain),
+            PermissionOutcome::Allow { .. }
+        ));
+    }
 
     #[test]
     fn native_322_sdk_auth_error_preserves_source_id_and_error_code() {

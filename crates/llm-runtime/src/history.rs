@@ -231,7 +231,7 @@ pub enum HistoryEvent {
         /// Host-owned snapshot of the prepared request's thinking.display.
         thinking_display: Option<String>,
     },
-    /// Opens a hosted Plan classifier attempt with the exact request context.
+    /// Opens a hosted Auto classifier attempt with the exact request context.
     NativeAutoClassifierStarted { payload: JsonPayload },
     /// Preserves the hosted classifier's safeguard array for this attempt.
     NativeAutoClassifierReview { payload: JsonPayload },

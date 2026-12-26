@@ -421,9 +421,9 @@ mod auto_mode_prompt_tests {
 
 /// Host-provided classification for a resolved interactive tool decision.
 ///
-/// This is telemetry metadata only: it never changes whether the tool runs.
-/// Unknown wire values are ignored by transports and therefore fall back to
-/// the existing temporary/reject classification.
+/// This is telemetry metadata for ordinary tools. A plan confirmation
+/// accepts only the one-time approval shape and rejects a contradictory
+/// permanent or rejected classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolDecisionClassification {
@@ -486,6 +486,26 @@ pub enum PermissionOutcome {
         /// Reason surfaced to the model.
         reason: Utf16JsonProjection,
     },
+}
+
+impl PermissionOutcome {
+    /// A plan approval may edit the displayed document, but cannot carry a
+    /// permission grant or select a mode. Reject the whole response before any
+    /// caller can save the plan, apply rule updates or dispatch a recovered tool.
+    #[must_use]
+    pub fn validate_plan_approval(self) -> Self {
+        match &self {
+            Self::Deny { .. } => self,
+            Self::Allow {
+                permission_updates,
+                decision_classification: None | Some(ToolDecisionClassification::UserTemporary),
+                ..
+            } if permission_updates.is_empty() => self,
+            _ => Self::Deny {
+                reason: "Invalid response to plan approval".into(),
+            },
+        }
+    }
 }
 
 /// Trusted tool metadata selecting classifier-only permission composition.

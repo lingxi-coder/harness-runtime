@@ -1914,8 +1914,9 @@ mod tests {
     }
 
     #[test]
-    fn invalid_permission_default_mode_uses_exact_source_zod_issue() {
+    fn invalid_permission_default_mode_lists_only_user_selectable_permissions() {
         for source in [
+            r#"{"permissions":{"defaultMode":"plan"}}"#,
             r#"{"permissions":{"defaultMode":"not-a-mode"}}"#,
             r#"{"permissions":{"defaultMode":null}}"#,
             r#"{"permissions":{"defaultMode":7}}"#,
@@ -1929,7 +1930,7 @@ mod tests {
             );
             assert_eq!(
                 result.due_issues[0].message.string_at(""),
-                Some("Invalid option: expected one of \"acceptEdits\"|\"auto\"|\"bypassPermissions\"|\"default\"|\"dontAsk\"|\"plan\"")
+                Some("Invalid option: expected one of \"acceptEdits\"|\"auto\"|\"bypassPermissions\"|\"default\"|\"dontAsk\"")
             );
             assert!(result.normalized.is_none());
         }
@@ -2413,7 +2414,7 @@ mod tests {
         );
         assert_eq!(
             diagnostic.message.string_at(""),
-            Some("policyHelpers.default is not a valid static settings payload (payload rejected: permissions.defaultMode: Invalid option: expected one of \"acceptEdits\"|\"auto\"|\"bypassPermissions\"|\"default\"|\"dontAsk\"|\"plan\"); Claude Code will not start until it is fixed")
+            Some("policyHelpers.default is not a valid static settings payload (payload rejected: permissions.defaultMode: Invalid option: expected one of \"acceptEdits\"|\"auto\"|\"bypassPermissions\"|\"default\"|\"dontAsk\"); Claude Code will not start until it is fixed")
         );
     }
 

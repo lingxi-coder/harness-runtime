@@ -155,6 +155,27 @@ pub struct OrphanedPermission {
     pub permission_decision: Utf16JsonProjection,
 }
 
+/// The generic permission decoders ignore malformed optional metadata. Check
+/// the original fields first so an invalid combined plan action can never be
+/// normalized to a one-time approval. The name must come from the parked
+/// request or the recovered tool use, never from the reply.
+pub(super) fn invalid_plan_approval_payload(name: &str, payload: &Utf16JsonProjection) -> bool {
+    if !matches!(name, "EnterPlanMode" | "ExitPlanMode")
+        || payload.string_at("/behavior") != Some("allow")
+    {
+        return false;
+    }
+    payload.get_property("permissionMode").is_some()
+        || payload.get_property("mode").is_some()
+        || (payload.get_property("updatedPermissions").is_some()
+            && payload.array_len("/updatedPermissions") != Some(0))
+        || (payload.get_property("decisionClassification").is_some()
+            && payload.string_at("/decisionClassification") != Some("user_temporary"))
+        || payload
+            .get_property("updatedInput")
+            .is_some_and(|input| input.object_entries().is_none())
+}
+
 /// A host-origin render remains owned after cancellation; only its response
 /// is suppressed. Identity and generation retirement share a synchronous lock,
 /// matching the native request AbortController map without emitting a cancel.
@@ -907,7 +928,8 @@ impl StdioControlPermissionGate {
         // A requiresUserInteraction ask must not expose or honor a persistent
         // AllowAlways choice. Keep the key additive/optional for older hosts;
         // when supported, the exact oracle wire spelling is snake_case.
-        if ctx.suppress_always_allow_rule {
+        let plan_transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
+        if plan_transition || ctx.suppress_always_allow_rule {
             fields.push((
                 "suppress_always_allow_rule".to_owned(),
                 Utf16JsonProjection::parse("true")
@@ -916,13 +938,13 @@ impl StdioControlPermissionGate {
         }
         // Eligibility is computed by the engine and carried opaquely to the
         // host. Do not let a client infer an Auto action from tool name/input.
-        if let Some(prompt) = ctx.auto_mode_prompt {
-            fields.push(("auto_mode_prompt".to_owned(), prompt.as_wire().into()));
-        }
-        // Suggestions and blocked paths are emitted only when a structured
-        // producer supplied them; never parse either out of display text.
-        if let Some(suggestions) = &ctx.permission_suggestions {
-            fields.push(("permission_suggestions".to_owned(), suggestions.clone()));
+        if !plan_transition {
+            if let Some(prompt) = ctx.auto_mode_prompt {
+                fields.push(("auto_mode_prompt".to_owned(), prompt.as_wire().into()));
+            }
+            if let Some(suggestions) = &ctx.permission_suggestions {
+                fields.push(("permission_suggestions".to_owned(), suggestions.clone()));
+            }
         }
         if let Some(path) = &ctx.blocked_path {
             fields.push(("blocked_path".to_owned(), path.as_str().into()));
@@ -1013,6 +1035,16 @@ impl StdioControlPermissionGate {
         guard.1 = None;
         match result {
             Ok(Ok(payload)) => {
+                if plan_transition {
+                    // Validate before the generic one-shot conversion and
+                    // before any file-backed permission updates can run.
+                    if invalid_plan_approval_payload(name, &payload) {
+                        return PermissionOutcome::Deny {
+                            reason: "Invalid response to plan approval".into(),
+                        };
+                    }
+                    return self.map_payload(payload).await.validate_plan_approval();
+                }
                 let mut outcome = self.map_payload(payload).await;
                 if matches!(&outcome, PermissionOutcome::AllowAuto { .. })
                     && (ctx.auto_mode_prompt.is_none() || ctx.suppress_always_allow_rule)
@@ -2383,6 +2415,60 @@ mod tests {
             check.await.unwrap(),
             PermissionOutcome::Allow { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn invalid_plan_approval_cannot_be_downgraded_to_a_one_shot_allow() {
+        for name in ["EnterPlanMode", "ExitPlanMode"] {
+            for reply in [
+                json!({"behavior":"allow_auto"}),
+                json!({"behavior":"allow","updatedInput":{},"permissionMode":"auto"}),
+                json!({"behavior":"allow","updatedInput":{},"mode":"acceptEdits"}),
+                json!({"behavior":"allow","updatedInput":{},"decisionClassification":"user_permanent"}),
+                json!({"behavior":"allow","updatedInput":{},"decisionClassification":"unknown"}),
+                json!({"behavior":"allow","updatedInput":{},"decisionClassification":null}),
+                json!({"behavior":"allow","updatedInput":{},"updatedPermissions":{"type":"setMode","mode":"auto"}}),
+                json!({"behavior":"allow","updatedInput":{},"updatedPermissions":[{
+                    "type":"addRules","destination":"localSettings","behavior":"allow",
+                    "rules":[{"toolName":"Read"}]
+                }]}),
+            ] {
+                let (plane, mut rx) = plane_with_channel();
+                let gate = StdioControlPermissionGate::new(plane.clone());
+                let check = tokio::spawn(async move {
+                    let ctx = PermissionCheckContext {
+                        auto_mode_prompt: Some(
+                            lingxi_core::host::permission_gate::AutoModePrompt::WorkflowBash,
+                        ),
+                        permission_suggestions: Some(source(
+                            json!([{"type":"setMode","mode":"auto"}]),
+                        )),
+                        ..Default::default()
+                    };
+                    if name == "ExitPlanMode" {
+                        gate.check_exit_plan_mode("Draft", &ctx).await
+                    } else {
+                        gate.check_with_context(name, &source(json!({})), &ctx)
+                            .await
+                    }
+                });
+                let frame: Value =
+                    serde_json::from_str(&outbound_line(rx.recv().await.unwrap())).unwrap();
+                assert_eq!(frame["request"]["tool_name"], name);
+                assert_eq!(frame["request"]["suppress_always_allow_rule"], true);
+                assert!(frame["request"].get("auto_mode_prompt").is_none());
+                assert!(frame["request"].get("permission_suggestions").is_none());
+                let request_id = frame["request_id"].as_str().unwrap();
+                plane
+                    .resolve_response(&success_response(request_id, reply))
+                    .await;
+                assert!(matches!(
+                    check.await.unwrap(),
+                    PermissionOutcome::Deny { .. }
+                ));
+                assert!(plane.pending_permission_requests().await.is_empty());
+            }
+        }
     }
 
     #[tokio::test]
