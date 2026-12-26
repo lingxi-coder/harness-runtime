@@ -7243,7 +7243,7 @@ mod tests {
             "{\"type\":\"custom-title\",\"mobileEmptySession\":1".to_string(),
             format!(
                 "{}\n",
-                json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"foreign cwd","cwd":"/foreign"})
+                json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"foreign cwd","cwd":root.path().join("foreign")})
             ),
             format!(
                 "{}\n",
@@ -7251,7 +7251,12 @@ mod tests {
             ),
             format!(
                 "{}\n",
-                json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"old","mobileEmptySession":1,"cwd":"/other"})
+                json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"old","mobileEmptySession":1,"cwd":root.path().join("other")})
+            ),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"old","mobileEmptySession":1,"cwd":"relative"}),
+                json!({"type":"relocated","sessionId":session.as_uuid(),"relocatedCwd":root.path()}),
             ),
         ] {
             let source = format!("{}{suffix}", scheduled_header(session));
@@ -7272,7 +7277,7 @@ mod tests {
         let source = format!(
             "{}{}\n{}\n",
             scheduled_header(session),
-            json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"Named","cwd":"/previous"}),
+            json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"Named","cwd":root.path().join("previous")}),
             json!({"type":"relocated","sessionId":session.as_uuid(),"relocatedCwd":cwd}),
         );
         std::fs::write(&path, &source).unwrap();
@@ -7337,7 +7342,7 @@ mod tests {
         let source = format!(
             "{}{}\n{}\n",
             scheduled_header(session),
-            json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"Old","mobileEmptySession":1,"cwd":"/previous"}),
+            json!({"type":"custom-title","sessionId":session.as_uuid(),"customTitle":"Old","mobileEmptySession":1,"cwd":root.path().join("previous")}),
             json!({"type":"relocated","sessionId":session.as_uuid(),"relocatedCwd":root.path().to_str().unwrap()}),
         );
         std::fs::write(&path, &source).unwrap();
