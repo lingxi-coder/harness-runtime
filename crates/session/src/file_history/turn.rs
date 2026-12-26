@@ -256,7 +256,7 @@ impl Edit {
 
     fn stage(&self, bytes: &[u8]) -> Result<PathBuf, ()> {
         let s = &self.source;
-        let leaf = PathBuf::from(format!(".lingxi-stage-{}", Uuid::new_v4()));
+        let leaf = PathBuf::from(format!("{}-stage-{}", branding::DOT_DIR, Uuid::new_v4()));
         let path = s.root.join(&leaf);
         let mut f = fs::open_create_new_file_pinned(&s.root, &leaf, Some(&s.root_identity))
             .map_err(|_| ())?;
@@ -285,10 +285,10 @@ impl Edit {
             .map(|data| self.stage(data))
             .transpose()
             .map_err(|_| vec![])?;
-        let held = self
-            .source
-            .root
-            .join(format!(".lingxi-recovery-{}", Uuid::new_v4()));
+        let held =
+            self.source
+                .root
+                .join(format!("{}-recovery-{}", branding::DOT_DIR, Uuid::new_v4()));
         let from = self.image(undo);
         let result = (|| {
             if from.is_some() {

@@ -1378,13 +1378,14 @@ mod tests {
         use_ctx.options.is_non_interactive_session = false;
         let transport = PlanApprovalTransport::new(PlanApprovalTransport::ordinary_allow());
         let home = std::env::temp_dir();
+        let config_dir = ".test-config";
         let policy = Arc::new(
             permission::PermissionPolicy::new(permission::PermissionMode::BypassPermissions)
                 .with_bypass_available(true)
                 .with_interactive_session(true)
                 .with_roots(permission::FsRoots {
                     cwd: home.join("project"),
-                    lingxi_home: home.join(".lingxi"),
+                    lingxi_home: home.join(config_dir),
                     home: Some(home),
                 }),
         );
@@ -1404,8 +1405,9 @@ mod tests {
         assert_eq!(gate.permission_mode().as_deref(), Some("bypassPermissions"));
         assert!(session.lock().await.plan_mode);
         // PlanApprovalTransport fails if the cross-directory command reaches it.
-        let shell =
-            source(json!({"command": "ls -la agent; ls -la ../.lingxi/projects/project/memdir"}));
+        let shell = source(json!({
+            "command": format!("ls -la agent; ls -la ../{config_dir}/projects/project/memdir")
+        }));
         assert_eq!(gate.check("Bash", &shell).await, PermissionDecision::Allow);
 
         // An explicit change during planning must survive approval and re-entry.
