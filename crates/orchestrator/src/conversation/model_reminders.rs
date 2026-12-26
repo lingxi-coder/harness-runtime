@@ -11,7 +11,8 @@ fn browser_instructions(
     tools: &[std::sync::Arc<dyn tool_api::Tool>],
     deferred: bool,
 ) -> Option<&'static str> {
-    const GUIDANCE: &str = include_str!("../prompt/browser_instructions_347.txt");
+    const GUIDANCE: &str = include_str!("../prompt/browser_instructions_358.txt");
+    // The deferred core query is byte-identical in 2.1.347 and 2.1.358.
     const SEARCH: &str = include_str!("../prompt/browser_search_347.txt");
     let core = [
         "tabs_context_mcp",

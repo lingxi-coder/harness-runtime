@@ -624,9 +624,17 @@ async fn transcript_windows(path: &Path) -> Option<(String, String, bool)> {
     let head = String::from_utf8_lossy(&buffer[..read]).into_owned();
     let offset = metadata.len().saturating_sub(u64::try_from(window).ok()?);
     let tail = if offset > 0 {
-        file.seek(std::io::SeekFrom::Start(offset)).await.ok()?;
-        let read = file.read(&mut buffer).await.ok()?;
-        String::from_utf8_lossy(&buffer[..read]).into_owned()
+        // Keep the raw overlap so a UTF-8 character split at the head boundary
+        // can still be decoded correctly in the tail.
+        let overlap = if offset <= read as u64 {
+            buffer.copy_within(offset as usize..read, 0);
+            read - offset as usize
+        } else {
+            file.seek(std::io::SeekFrom::Start(offset)).await.ok()?;
+            0
+        };
+        let extra = file.read(&mut buffer[overlap..]).await.ok()?;
+        String::from_utf8_lossy(&buffer[..overlap + extra]).into_owned()
     } else {
         head.clone()
     };
@@ -3775,7 +3783,8 @@ async fn read_cli_transcript_source(
         }
     } else {
         match tokio::fs::read(&path).await {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Ok(bytes) => String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
                     || error.raw_os_error() == Some(libc::ENOTDIR) =>
@@ -7650,6 +7659,34 @@ mod tests {
             exercised += 1;
         }
         assert!(exercised >= 18, "the native local-file UUID cases must run");
+    }
+
+    #[tokio::test]
+    async fn transcript_windows_match_independent_byte_slices() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("session.jsonl");
+        let window = crate::jsonl::LITE_READ_BUF_SIZE;
+        for len in [
+            window - 1,
+            window,
+            window + 1,
+            window + 17,
+            2 * window,
+            2 * window + 1,
+        ] {
+            let mut bytes = (0..len).map(|i| b'a' + (i % 26) as u8).collect::<Vec<_>>();
+            if len > window {
+                bytes[window - 1..=window].copy_from_slice("é".as_bytes());
+            }
+            std::fs::write(&path, &bytes).unwrap();
+            let (head, tail, complete) = transcript_windows(&path).await.unwrap();
+            assert_eq!(head, String::from_utf8_lossy(&bytes[..len.min(window)]));
+            assert_eq!(
+                tail,
+                String::from_utf8_lossy(&bytes[len.saturating_sub(window)..])
+            );
+            assert_eq!(complete, len <= window);
+        }
     }
 
     #[tokio::test]

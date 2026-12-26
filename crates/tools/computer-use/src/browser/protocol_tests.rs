@@ -31,7 +31,7 @@ async fn call(
 }
 
 #[tokio::test]
-async fn browser_347_native_descriptors_survive_registry_and_provider_encoding() {
+async fn browser_358_native_descriptors_survive_registry_and_provider_encoding() {
     use lingxi_llm_client::{
         protocol::{ChatRequest, JsonPayload, ProviderProfile, ToolSpec},
         AnthropicMessagesCodec, CodecContext, EncodeRequest, RequestMode, WireCodec,
@@ -47,12 +47,26 @@ async fn browser_347_native_descriptors_survive_registry_and_provider_encoding()
     let available = registry.available_tools(&native);
     assert_eq!(available.len(), 15);
     let owner = registry.find_registered("browser").unwrap();
+    let input = crate::test_projection(&json!({}));
     for tool in &available {
         assert!(tool.is_mcp() && tool.should_defer());
         assert_eq!(tool.mcp_server_provenance().unwrap().source, "builtin");
         assert!(Arc::ptr_eq(&tool.computer_control_owner().unwrap(), &owner));
         assert_eq!(tool.mcp_deny_aliases()[0], "browser");
         assert_eq!(tool.native_computer_capabilities(), None);
+        if tool.name() != "mcp__claude-in-chrome__browser_batch" {
+            for schema in [
+                tool.headless_validation_schema(&input),
+                tool.input_validation_schema(),
+            ] {
+                assert_eq!(
+                    schema.to_json_string().unwrap(),
+                    tool.input_schema().to_json_string().unwrap(),
+                    "{} must validate its full input before hooks",
+                    tool.name()
+                );
+            }
+        }
     }
     assert_eq!(
         registry
@@ -200,6 +214,47 @@ async fn browser_347_native_descriptors_survive_registry_and_provider_encoding()
 }
 
 #[tokio::test]
+async fn browser_358_startup_creates_only_when_empty_and_reuses_first_session_tab() {
+    let host = Host::new(vec![
+        (200, json!({"result":{"tabs":[]}})),
+        (200, json!({"result":{"tabId":7}})),
+        (200, json!({"result":{"tabs":[{"id":7},{"id":8}]}})),
+        (200, json!({"result":{"text":"navigated"}})),
+    ]);
+    let registry = registry(host.tool(resolver(vec![])));
+    let tabs = call(
+        &registry,
+        "tabs_context_mcp",
+        json!({"createIfEmpty":true}),
+        context(),
+    )
+    .await
+    .unwrap();
+    assert!(tabs
+        .data
+        .string_at("/0/text")
+        .unwrap()
+        .contains(r#""id":7"#));
+    let result = call(
+        &registry,
+        "navigate",
+        json!({"url":"example.test"}),
+        context(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.data.string_at("/0/text"), Some("navigated"));
+    let context = result.data.string_at("/1/text").unwrap();
+    assert!(context.starts_with("Tab context (from front-loaded tabs_context_mcp):\n"));
+    assert!(context.contains(r#""id":8"#));
+    let requests = host.finish();
+    assert_eq!(requests[1]["action"], "tabs_create_mcp");
+    assert_eq!(requests[2]["action"], "tabs");
+    assert_eq!(requests[3]["action"], "navigate");
+    assert_eq!(requests[3]["tabId"], 7);
+}
+
+#[tokio::test]
 async fn navigate_without_tab_uses_only_session_tabs_and_one_approval_owner() {
     let host = Host::new(vec![
         (200, json!({"result":{"tabs":[]}})),
@@ -303,9 +358,64 @@ async fn batch_preserves_image_order_and_stops_at_the_first_refusal() {
     assert_eq!(requests.len(), 4);
 }
 
+// Keep the listener live during preflight. A rejected action that reaches the
+// host will consume the one response reserved for this final read.
+async fn assert_first_request_is_probe(host: Host, registry: &ToolRegistry) {
+    call(registry, "tabs_context_mcp", json!({}), context())
+        .await
+        .unwrap();
+    let requests = host.finish();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["action"], "tabs");
+}
+
+#[tokio::test]
+async fn malformed_browser_batch_matches_358_mcp_errors_without_host_io() {
+    let host = Host::new(vec![(200, json!({"result":{"tabs":[]}}))]);
+    let registry = registry(host.tool(resolver(vec![])));
+    let batch = registry
+        .find_by_name("mcp__claude-in-chrome__browser_batch")
+        .unwrap();
+    assert_eq!(
+        batch.input_schema().string_at("/properties/actions/type"),
+        Some("array")
+    );
+    // Both pre-hook and final dispatch must reach the server's own validation.
+    let invalid = crate::test_projection(&json!({"actions":null}));
+    for schema in [
+        batch.headless_validation_schema(&invalid),
+        batch.input_validation_schema(),
+    ] {
+        assert_eq!(schema.to_json_string().unwrap(), r#"{"type":"object"}"#);
+    }
+    for (input, expected) in [
+        (
+            json!({"actions":null}),
+            "browser_batch: actions must be an array",
+        ),
+        (
+            json!({"actions":[{}]}),
+            "browser_batch: every action needs a string tool name (and batches don't nest)",
+        ),
+        (
+            json!({"actions":[
+                {"name":"tabs_create_mcp","input":{}},
+                {"name":"browser_batch","input":{"actions":[]}}
+            ]}),
+            "browser_batch: every action needs a string tool name (and batches don't nest)",
+        ),
+    ] {
+        let error = call(&registry, "browser_batch", input, context())
+            .await
+            .unwrap_err();
+        assert_eq!(error.model_facing_message().string_at(""), Some(expected));
+    }
+    assert_first_request_is_probe(host, &registry).await;
+}
+
 #[tokio::test]
 async fn browser_preflight_rejects_hidden_nested_and_host_fields_before_io() {
-    let host = Host::new(vec![]);
+    let host = Host::new(vec![(200, json!({"result":{"tabs":[]}}))]);
     let registry = registry(host.tool(resolver(vec![])));
     for field in [
         "reason",
@@ -363,5 +473,5 @@ async fn browser_preflight_rejects_hidden_nested_and_host_fields_before_io() {
         call(&registry, "navigate", json!({"url":"back"}), context()).await,
         Err(ToolError::InvalidInput(_))
     ));
-    assert!(host.finish().is_empty());
+    assert_first_request_is_probe(host, &registry).await;
 }

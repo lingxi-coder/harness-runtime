@@ -5,7 +5,7 @@ use lingxi_core::host::rooted_fs::FsError;
 use lingxi_core::host::rooted_fs::{self, AtomicWriteOptions, RootIdentity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const PROGRESS: &str = "chat-projection.json";
@@ -77,7 +77,8 @@ impl<'a> ProjectionProgress<'a> {
         else {
             return false;
         };
-        let Ok(saved) = serde_json::from_reader::<_, Checkpoint>(file.take(4096)) else {
+        let Ok(saved) = serde_json::from_reader::<_, Checkpoint>(BufReader::new(file.take(4096)))
+        else {
             return false;
         };
         if &saved.cursor != cursor {

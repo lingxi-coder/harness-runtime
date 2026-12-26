@@ -17,6 +17,18 @@ pub trait FileHistorySink: Send + Sync {
     /// snapshot is open or checkpointing is unavailable.
     async fn track_edit(&self, file_path: &str);
 
+    /// Record an admitted mutation only after its rooted write succeeded.
+    /// None is a missing leaf. An existing zero-length file is Some(empty).
+    fn committed_edit(
+        &self,
+        _id: &str,
+        _path: &std::path::Path,
+        _before: Option<Vec<u8>>,
+        _after: Vec<u8>,
+        _receipt: &super::rooted_fs::RootedWriteResult,
+    ) {
+    }
+
     /// Bind a previously missing parent to the directory that actually
     /// performed a successful rooted write. A changed parent remains unbound.
     /// This records an in-memory handle receipt inside the owned synchronous

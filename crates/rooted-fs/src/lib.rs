@@ -2480,6 +2480,26 @@ mod imp {
         mark_delete(&file, relative)
     }
 
+    pub(super) fn move_snapshot_leaf(
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        expected: &RootIdentity,
+    ) -> Result<(), FsError> {
+        let (parent, name) = open_parent_checked(root, from, false, Some(expected))?;
+        let file = open_regular(
+            &parent,
+            &name,
+            from,
+            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            SHARE_ALL,
+            FILE_OPEN,
+            FILE_ATTRIBUTE_NORMAL,
+        )?;
+        super::validate_open_file_single_link(&file)?;
+        rename_relative(&file, &parent, to.as_os_str(), to, false)
+    }
+
     pub(super) fn remove_file_pinned(
         root: &Path,
         relative: &Path,
@@ -3460,6 +3480,39 @@ pub fn atomic_write(
 /// Remove a file without following any component below `root`.
 pub fn remove_file(root: &Path, relative: &Path) -> Result<(), FsError> {
     imp::remove_file(root, relative)
+}
+
+/// Move a snapshot leaf within a pinned parent. Never replace a concurrently
+/// created destination or fall back to a check-then-overwrite rename.
+pub fn move_snapshot_leaf(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    expected: &RootIdentity,
+) -> Result<(), FsError> {
+    for name in [from, to] {
+        validate_relative_path(name)?;
+        if name.file_name() != Some(name.as_os_str()) {
+            return Err(FsError::OutsideWorkspace(name.display().to_string()));
+        }
+    }
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android"
+    ))]
+    return imp::move_snapshot_leaf(root, from, to, expected);
+    #[cfg(not(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = (root, expected);
+        Err(FsError::Io("exclusive rename unavailable".into()))
+    }
 }
 
 /// Remove a file through a no-follow parent chain anchored to an expected root.
@@ -5275,6 +5328,19 @@ mod imp {
         let (parent, file_name) = open_parent(root, relative, false, PRIVATE_DIR_MODE)?;
         fs::unlinkat(&parent, &file_name, AtFlags::empty())
             .map_err(|error| map_unix_io(relative, error))
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    pub(super) fn move_snapshot_leaf(
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        expected: &RootIdentity,
+    ) -> Result<(), FsError> {
+        let (parent, name) =
+            open_parent_checked(root, from, false, PRIVATE_DIR_MODE, Some(expected))?;
+        fs::renameat_with(&parent, &name, &parent, to, fs::RenameFlags::NOREPLACE)
+            .map_err(|error| map_unix_io(from, error))
     }
 
     pub(super) fn remove_file_pinned(

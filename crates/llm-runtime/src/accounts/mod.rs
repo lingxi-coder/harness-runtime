@@ -1,7 +1,10 @@
 //! Host-owned account health and bounded selection. No credential material is
 //! retained here. Stores execute each operation atomically; network I/O never
 //! runs under a store lock.
-use lingxi_core::host::provider_accounts::{AccountMetadata, AccountSnapshot};
+use lingxi_core::host::provider_accounts::{
+    AccountMetadata, AccountSnapshot, SharedSessionAccountSelection,
+};
+use lingxi_llm_client::protocol::BillingMode;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 pub type SharedAccountDirectory = Arc<std::sync::RwLock<AccountSnapshot>>;
@@ -547,8 +550,35 @@ impl AccountClock for SystemClock {
             .unwrap_or(u64::MAX)
     }
 }
+/// Billing eligibility belongs to the selected model row (or service), not
+/// to the account's authentication method.
+pub(crate) struct AccountCandidate {
+    hop: ConnectionHop,
+    metered_fallback: bool,
+}
+
+impl AccountCandidate {
+    pub(crate) fn for_billing(
+        requested: BillingMode,
+        actual: BillingMode,
+        allow_metered: bool,
+        hop: ConnectionHop,
+    ) -> Option<Self> {
+        let metered_fallback = match (requested, actual) {
+            (a, b) if a == b => false,
+            (BillingMode::Subscription, BillingMode::PerToken) if allow_metered => true,
+            _ => return None,
+        };
+        Some(Self {
+            hop,
+            metered_fallback,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct AccountPool {
+    session_account: std::sync::OnceLock<SharedSessionAccountSelection>,
     directory: SharedAccountDirectory,
     store: Arc<dyn AccountPoolStore>,
     clock: Arc<dyn AccountClock>,
@@ -598,9 +628,63 @@ impl AccountPool {
         store: Arc<dyn AccountPoolStore>,
     ) -> Self {
         Self {
+            session_account: Default::default(),
             directory,
             store,
             clock: Arc::new(SystemClock),
+        }
+    }
+    pub fn bind_session_account(&self, selection: SharedSessionAccountSelection) {
+        self.session_account
+            .set(selection)
+            .expect("one session per account pool");
+    }
+
+    /// Make a request-local projection. Health records and account directory
+    /// revisions continue to refer to the original identities.
+    pub(crate) fn apply_session_account(
+        &self,
+        snapshot: &mut AccountSnapshot,
+        provider: &str,
+        binding: &str,
+    ) {
+        let Some(selection) = self.session_account.get() else {
+            return;
+        };
+        let selection = selection
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(selection) = selection.as_ref().filter(|choice| {
+            choice.provider_id == provider && choice.execution_binding_id == binding
+        }) else {
+            return;
+        };
+        if let Some(pin) = &selection.pinned {
+            snapshot.accounts.retain(|account| {
+                account.provider_id != provider
+                    || (pin.matches(account)
+                        && account.execution_binding_id == binding
+                        && account.credential_ref.store_scope == selection.store_scope)
+            });
+        } else if !selection.order.is_empty() && snapshot.store_scope == selection.store_scope {
+            for account in snapshot
+                .accounts
+                .iter_mut()
+                .filter(|a| a.provider_id == provider)
+            {
+                account.user_priority = selection
+                    .order
+                    .iter()
+                    .position(|item| item.matches(account))
+                    .map_or_else(
+                        || {
+                            account
+                                .user_priority
+                                .saturating_add(selection.order.len() as u32)
+                        },
+                        |i| i as u32,
+                    );
+            }
         }
     }
     pub fn directory(&self) -> SharedAccountDirectory {
@@ -658,33 +742,49 @@ impl AccountPool {
         candidates: Vec<ConnectionHop>,
         endpoints: &BTreeMap<String, String>,
     ) -> Option<AttemptCoordinator> {
-        self.coordinator_from_snapshot(model, candidates, endpoints, self.snapshot())
+        let candidates = candidates
+            .into_iter()
+            .map(|hop| AccountCandidate {
+                hop,
+                metered_fallback: false,
+            })
+            .collect();
+        self.coordinator_from_snapshot(model, candidates, endpoints, self.snapshot(), None)
     }
     pub(crate) fn coordinator_from_snapshot(
         self: &Arc<Self>,
         model: &str,
-        mut candidates: Vec<ConnectionHop>,
+        mut candidates: Vec<AccountCandidate>,
         endpoints: &BTreeMap<String, String>,
         snapshot: AccountSnapshot,
+        preferred_profile: Option<&str>,
     ) -> Option<AttemptCoordinator> {
         let accounts: BTreeMap<_, _> = snapshot
             .accounts
             .into_iter()
             .map(|a| (format!("account.{}", a.account_id), a))
             .collect();
-        candidates.retain(|hop| accounts.contains_key(&hop.profile_name));
+        candidates.retain(|candidate| accounts.contains_key(&candidate.hop.profile_name));
         if candidates.is_empty() {
             return None;
         }
-        candidates.sort_by_key(|hop| {
-            accounts
-                .get(&hop.profile_name)
-                .map_or(u32::MAX, |a| a.user_priority)
+        // A metered fallback, including a recovery probe, must wait for all
+        // eligible subscriptions. Keep user order within each billing mode.
+        candidates.sort_by_key(|candidate| {
+            let profile = &candidate.hop.profile_name;
+            (
+                candidate.metered_fallback,
+                preferred_profile != Some(profile.as_str()),
+                accounts[profile].user_priority,
+            )
         });
         Some(AttemptCoordinator {
             pool: self.clone(),
             accounts,
-            candidates,
+            candidates: candidates
+                .into_iter()
+                .map(|candidate| candidate.hop)
+                .collect(),
             endpoints: endpoints.clone(),
             health_model_prefix: "",
             model: model.to_owned(),
@@ -814,16 +914,6 @@ impl AttemptCoordinator {
             }
             false
         });
-    }
-    pub(crate) fn prefer_profile(&mut self, profile: &str) {
-        if let Some(index) = self
-            .candidates
-            .iter()
-            .position(|candidate| candidate.profile_name == profile)
-        {
-            let candidate = self.candidates.remove(index);
-            self.candidates.insert(0, candidate);
-        }
     }
     pub(crate) fn pin_scope(&mut self, scope: &AccountResourceScope) -> bool {
         self.candidates.retain(|candidate| {
