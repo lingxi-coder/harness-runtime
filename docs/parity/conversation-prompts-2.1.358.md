@@ -24,6 +24,9 @@ initial newline, every separator and the final byte. They also check the
 model announcement. The available tools determine the guidance about
 dedicated search. The standard and lean bodies share a privacy section.
 Fable and Mythos 5.2 share the finishing-work and memory feedback sections.
+The captures include Read and Edit in a readable working directory. The
+instruction to edit without a prior Read requires a reader, Edit, a request
+model that permits it and a positive read-policy decision for the directory.
 Sonnet and Opus 5.6 each have their own tail. Unchanged text continues to
 come from its original versioned template.
 
@@ -39,9 +42,13 @@ The tool checks cover the file and task descriptions in both styles and
 33 cases for the native print catalog. The file descriptions retain
 LingXi's registered-shell and provider-neutral image wording. Catalog
 comparisons substitute the branded configuration directory for Agent and
-Bash. The native shell uses its own ten-minute background default. These
-checks exercise description rendering independently of tool registration,
-permission, schema, and transport selection.
+Bash. The catalog records the reference shell's ten-minute default. On a
+live request the registered tools retain the host's actual timeout, workflow
+instructions and watch options. Default print sessions apply the shared
+wording without selecting a different tool set or schema. Bash receives
+Monitor guidance only when Monitor is available. Bare sessions and explicit
+tool lists keep their own examples. Reminder wording follows the route's
+actual support for mid-conversation system messages.
 
 The Claude Chat role, generic provider templates, project instructions,
 session appends, product-specific tools and Skills remain host-owned.
@@ -61,6 +68,8 @@ binary to verify retained captures. Pass `--write` only to refresh the fixture.
 python3 -B scripts/tests/prompt_session_358.py /path/to/new-captures --binary "$HOME/.local/share/claude/versions/2.1.358"
 python3 -B scripts/tests/tool_prompts_319_check.py
 cargo test --locked -p core -p tool-file --lib prompt
+cargo test --locked -p tool-file --test file_tool_contract_322 --test tool_prompts_319
 cargo test --locked -p orchestrator --lib prompt
-cargo test --locked -p orchestrator --test prompt_assemble_test --test prompt_env_block_test
+cargo test --locked -p orchestrator --test 'prompt_*' --test source_prompt_ingress --test queued_prompt_batch_test --test user_prompt_submit_block_test --test current_alignment_mod_tool_wire_295
+cargo test --locked -p test-harness --test parity_prompt_byte_locks
 ```

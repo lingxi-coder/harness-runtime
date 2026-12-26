@@ -23,7 +23,11 @@ const WINDOWS_CMD_EXE: &str = "cmd.exe";
 /// Baked catalog display names, with Native's historical display overrides.
 #[must_use]
 pub fn marketing_name_for_model(model_id: &str) -> Option<&'static str> {
-    let canonical = lingxi_core::host::model_capabilities::normalize_model_id(model_id);
+    let canonical = crate::prompt::PromptTarget::for_model(
+        lingxi_core::host::session_context::ConversationMode::Code,
+        model_id,
+    )
+    .canonical_model;
     let has_1m = model_id.to_ascii_lowercase().contains("[1m]");
     if has_1m {
         match canonical.as_str() {
@@ -71,7 +75,11 @@ pub fn marketing_name_for_model(model_id: &str) -> Option<&'static str> {
 /// Knowledge cutoffs from Claude Code model announcements.
 #[must_use]
 pub fn knowledge_cutoff_for_model(model_id: &str) -> Option<&'static str> {
-    let canonical = lingxi_core::host::model_capabilities::normalize_model_id(model_id);
+    let canonical = crate::prompt::PromptTarget::for_model(
+        lingxi_core::host::session_context::ConversationMode::Code,
+        model_id,
+    )
+    .canonical_model;
     match canonical.as_str() {
         "claude-haiku-4-5" => Some("February 2025"),
         "claude-haiku-5-5" => Some("June 2026"),
@@ -362,6 +370,17 @@ mod tests {
             knowledge_cutoff_for_model("vendor-compat-claude-opus-5-5"),
             None
         );
+    }
+
+    #[test]
+    fn announcements_follow_the_prompt_target_namespace_rules() {
+        for model in ["vendor/claude-sonnet-5-6", "vendor/claude-fable-5-2"] {
+            assert_eq!(marketing_name_for_model(model), None);
+            assert_eq!(knowledge_cutoff_for_model(model), None);
+        }
+        let alias = "openrouter/anthropic/claude-sonnet-5.6";
+        assert_eq!(marketing_name_for_model(alias), Some("Sonnet 5.6"));
+        assert_eq!(knowledge_cutoff_for_model(alias), Some("October 2026"));
     }
 
     #[test]

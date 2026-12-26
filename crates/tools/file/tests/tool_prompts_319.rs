@@ -19,7 +19,7 @@ impl Drop for PromptEnv {
 }
 
 #[tokio::test]
-async fn dispatched_claude_file_prompts_match_the_319_artifact() {
+async fn dispatched_file_prompts_match_358_and_retain_319_rewrites_and_portable_text() {
     let keys = [
         "LINGXI_MODEL_CAPABILITIES",
         "CLAUDE_CODE_MODEL_CAPABILITIES",
@@ -38,6 +38,10 @@ async fn dispatched_claude_file_prompts_match_the_319_artifact() {
         "../../../../scripts/tests/fixtures/tool_prompts_319.json"
     ))
     .unwrap();
+    let current: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../orchestrator/tests/fixtures/prompt_session_2_1_358.json"
+    ))
+    .unwrap();
     let ctx = tool_api::test_support::ctx_for_file_tools(
         tool_api::test_support::make_dummy_fs(),
         Arc::new(telemetry::AnalyticsBus::new()),
@@ -52,7 +56,7 @@ async fn dispatched_claude_file_prompts_match_the_319_artifact() {
     ];
     for tool in &tools {
         for (lean, model) in [(false, "claude-sonnet-4-6"), (true, "claude-opus-5-5")] {
-            let expected = fixture["cases"]
+            let expected = current["tools"]["file_and_task"]
                 .as_array()
                 .unwrap()
                 .iter()
