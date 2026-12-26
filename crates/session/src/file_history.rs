@@ -19,6 +19,8 @@
 //! VSCode `file_updated` notifications and the resume-time hard-link backup copy
 //! are omitted; only-once telemetry events are dropped.
 
+pub mod turn;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -249,6 +251,7 @@ pub struct SnapshotRecord {
 /// clone the `Arc`).
 pub struct FileHistory {
     state: Mutex<State>,
+    pub turn_snapshots: turn::TurnSnapshots,
     /// Config home (`~/.lingxi`) — the backup root parent.
     home: PathBuf,
     /// Bare session uuid — the backup dir segment.
@@ -262,6 +265,7 @@ impl FileHistory {
     pub fn new(home: PathBuf, session_id: String) -> Self {
         Self {
             state: Mutex::new(State::default()),
+            turn_snapshots: turn::TurnSnapshots::default(),
             home,
             session_id,
         }
@@ -1130,6 +1134,17 @@ pub async fn rewind_from_captured(
 impl lingxi_core::host::FileHistorySink for FileHistory {
     async fn track_edit(&self, file_path: &str) {
         FileHistory::track_edit(self, file_path).await;
+    }
+
+    fn committed_edit(
+        &self,
+        id: &str,
+        path: &Path,
+        before: Option<Vec<u8>>,
+        after: Vec<u8>,
+        receipt: &rooted_fs::RootedWriteResult,
+    ) {
+        self.turn_snapshots.record(id, path, before, after, receipt);
     }
 
     fn track_completed_write(&self, file_path: &str, parent: rooted_fs::RootedWriteParent) {
