@@ -1,5 +1,16 @@
 # Local Apps, sharing and Agent interfaces
 
+## Availability comes first
+
+Public builds disable Local Apps on Desktop, Web, iOS and Android, including
+launch, authoring, marketplace actions, background execution and paired access.
+Existing projects, settings and data stay on their host. Switching to Code
+or pairing another device cannot enable them. For a shared record tracker,
+offer [a cloud table in the conversation](datasets.md) and a Visualize card.
+
+## Internal builds with an enabled Local App host only
+
+The procedures below require an enabled host and the matching controls.
 For a how-to question, first identify whether the user needs an installed
 copy, source code or access to an existing backend. Users can browse and
 open installed apps in Chat. Source development, preview, publication and

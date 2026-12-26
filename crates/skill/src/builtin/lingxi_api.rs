@@ -341,12 +341,12 @@ mod tests {
             (
                 "datasets",
                 &[
-                    "**Use fixed version**",
-                    "**See latest**",
+                    "`TeamDataset`",
+                    "**Data permissions**",
+                    "**View only** (default)",
                     "**Edit together**",
-                    "`dataBindings`",
-                    "**Add provider**",
-                    "**Bind Dataset**",
+                    "`canInsert === true`",
+                    "`openSnapshot`",
                 ][..],
             ),
         ] {
@@ -606,6 +606,12 @@ mod tests {
                 "datasets#personal-data",
             ),
             ("团队 Bot 如何用数据集生成可视化？", "datasets#bindings"),
+            ("频道建表由谁批准？", "datasets#team-approval"),
+            ("Who can approve a team table?", "datasets#team-approval"),
+            ("How do I edit a record on a card?", "datasets#conversation-data"),
+            ("在哪里管理数据权限？", "datasets#share-data"),
+            ("Where is the Datasets tab?", "datasets#dataset-workspace"),
+            ("本地应用不见了怎么办？", "local-apps#publish-local"),
         ] {
             let prompt = render(body(), &question.into());
             let text = prompt.string_at("").unwrap();
@@ -636,11 +642,16 @@ mod tests {
     }
 
     #[test]
-    fn local_app_guide_exposes_the_user_controls_for_each_sharing_route() {
+    fn local_app_guide_checks_release_availability_before_internal_sharing_routes() {
         let prompt =
             crate::desktop_builtin_skill_prompt("lingxi-api", &"share a local app".into()).unwrap();
         let text = prompt.string_at("").unwrap();
+        let disabled = text.find("Public builds disable Local Apps").unwrap();
+        let internal = text
+            .find("Internal builds with an enabled Local App host only")
+            .unwrap();
         let hidden = text.find("starts hidden").unwrap();
+        assert!(disabled < internal && internal < hidden);
         let public = text.find("**Make public**").unwrap();
         assert!(hidden < public);
         for control in [

@@ -33,6 +33,9 @@ pub fn dataset_guide(request: &str) -> Option<&'static str> {
         || [
             "数据集",
             "云端表单",
+            "数据权限",
+            "会话数据",
+            "可视化数据卡片",
             "频道",
             "私聊",
             "共享卡片",
@@ -152,11 +155,14 @@ mod tests {
             "频道库存",
             "数据集",
             "云端表单",
+            "会话数据",
+            "可视化数据卡片",
             "DM",
             "lingxi.data",
         ] {
             let guide = dataset_guide(request).unwrap();
             assert!(guide.contains("lingxi.data.watch("));
+            assert!(guide.contains("lingxi.data.form("));
             assert!(guide.contains("lingxi.data.patch("));
             assert!(guide.contains("lingxi.data.insert("));
             assert!(guide.contains("page.canInsert === true"));

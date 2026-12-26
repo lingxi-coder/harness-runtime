@@ -11,8 +11,8 @@ before proposing changes.
 | Missing or renamed conversation | [Sessions](sessions.md) — UUID, fixed mode, catalog scope and transcript source |
 | Bot silent | [Teams](teams.md) for explicit mentions, Decision settings and pending replies. [Bots](bots.md) for availability, delegation, access and quota. |
 | Private chat refused | [Friends](friends.md) — check for an accepted friendship |
-| Dataset read or edit fails | [Datasets](datasets.md) — fixed or latest reference, grant, provider host, schema and record revision |
-| App or Agent interrupted | [Local Apps](local-app.md) — running revision, logs, original task/run IDs and terminal events |
+| Dataset read or edit fails | [Datasets](datasets.md) — current Bot and conversation, pending approval, field scope, access mode and row revision |
+| App or Agent interrupted | [Local Apps](local-app.md) — check build availability first. Execution is disabled in public releases |
 | Browser or device unavailable | [Devices](devices.md) for backend and approvals, [Media](media.md) for sources, [Mobile Linux](mobile-linux.md) for guest status and mounts |
 | Job pending | [Automation](automation.md) — controller, host queue, schedule, run record and unresolved approvals |
 | SDK mismatch | [Integrations](integrations.md) — pinned source, features, exported type and actual host registration |

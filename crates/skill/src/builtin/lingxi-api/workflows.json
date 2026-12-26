@@ -13,7 +13,7 @@
   {"topic":"bots","page":"bots","section":"no-reply","queries":["bot is not replying","bot is not responding","Bot 不回消息","Bot 没回复","Bot 没有回复"]},
   {"topic":"webrtc","page":"remote-control","section":"same-account","queries":["remote control","pair my computer","continue my desktop session on my phone","远控","远程控制","手机继续电脑上的会话","手机上继续 Mac 会话"]},
   {"topic":"webrtc","page":"remote-control","section":"direct","queries":["computer is missing","session is missing","看不到 Mac","看不到电脑","看不到会话"]},
-  {"topic":"local-app","page":"local-apps","section":"publish-local","queries":["publish a local app","publish my local app","publish local app","发布 Local App","发布本地应用"],"refinements":[{"section":"market","qualifiers":["to the market","to market","to the app market","to app market","on the app market","到市场","到应用市场"]}]},
+  {"topic":"local-app","page":"local-apps","section":"publish-local","queries":["publish a local app","publish my local app","publish local app","发布 Local App","发布本地应用","where are my local apps","local apps unavailable","本地应用不见了","找不到本地应用"],"refinements":[{"section":"market","qualifiers":["to the market","to market","to the app market","to app market","on the app market","到市场","到应用市场"]}]},
   {"topic":"local-app","page":"local-apps","section":"share-options","queries":["share a local app","share local app","共享 Local App","分享 Local App","共享本地应用","分享本地应用"],"contexts":["Local App","本地应用"],"refinements":[{"section":"source-zip","qualifiers":["only to one person","privately","单独发给","只发给","私下分享","共享给一位同事","分享给一位同事"]},{"section":"market","qualifiers":["for everyone to install","让大家都能安装"]}]},
   {"topic":"local-app","page":"local-apps","section":"market","queries":["publish to the app market","publish to the market","publish to market","install a copy of my app","发布到应用市场","发布到市场","上架应用","让别人安装我的应用"]},
   {"topic":"local-app","page":"local-apps","section":"source-zip","queries":["share a local app privately","share a source zip","export a source zip","import a source zip","私下分享 Local App","导出源码 ZIP","导入源码 ZIP"]},
@@ -25,10 +25,12 @@
   {"topic":"friends","page":"friends","section":"block","queries":["block a friend","remove a friend","unfriend","删除好友","拉黑","屏蔽好友"]},
   {"topic":"friends","page":"friends","section":"friend-bots","queries":["把 Bot 分享给好友","给好友共享 Bot","好友的 Bot"]},
   {"topic":"friends","page":"friends","section":"team-offer","queries":["invite a friend to a team","invite friends to a team","邀请好友加入团队","邀请好友进团队"]},
-  {"topic":"datasets","page":"datasets","section":"personal-data","queries":["create a dataset","new dataset","list my remote datasets","default remote dataset","创建数据集","新建数据集","默认数据集","默认用户有哪些 remote dataset","个人云数据集"]},
-  {"topic":"datasets","page":"datasets","section":"share-data","queries":["share a dataset","share data","共享数据集","分享数据集","分享数据"]},
-  {"topic":"datasets","page":"datasets","section":"conversation-data","queries":["conversation data","会话数据"]},
+  {"topic":"datasets","page":"datasets","section":"personal-data","queries":["create a dataset","new dataset","list my remote datasets","default remote dataset","创建数据集","新建数据集","默认数据集","默认用户有哪些 remote dataset","个人云数据集","create a cloud table","start a table in a bot dm","personal cloud table","私聊建表","私聊创建数据表","创建云端表格"]},
+  {"topic":"datasets","page":"datasets","section":"share-data","queries":["share a dataset","share data","共享数据集","分享数据集","分享数据","data permissions","stop sharing a table","reauthorize channel participants","who can edit this table","数据权限","停止共享数据表","为当前频道成员重新授权","谁能编辑这张表"]},
+  {"topic":"datasets","page":"datasets","section":"conversation-data","queries":["conversation data","会话数据","add a record","edit a record","save a record","record conflict","新增记录","修改记录","保存记录","记录冲突","卡片保存"]},
   {"topic":"datasets","page":"datasets","section":"data-providers","queries":["connect a database","data provider","live dataset","连接数据库","数据源","实时数据集"]},
-  {"topic":"datasets","page":"datasets","section":"agent-data","queries":["query my data","ask the agent about my data","agent data tools","让 Agent 查数据","查询数据集","Agent 数据工具"]},
-  {"topic":"datasets","page":"datasets","section":"bindings","queries":["bind a dataset","dataset binding","bind a dataset to visualize","dataset-backed visualization","绑定数据集","可视化绑定数据集","用数据集生成可视化"]}
+  {"topic":"datasets","page":"datasets","section":"agent-data","queries":["query my data","ask the agent about my data","agent data tools","让 Agent 查数据","查询数据集","Agent 数据工具","TeamDataset","bot write confirmation","bot data tools","Bot 写入确认","Bot 查询数据"]},
+  {"topic":"datasets","page":"datasets","section":"bindings","queries":["bind a dataset","dataset binding","bind a dataset to visualize","dataset-backed visualization","绑定数据集","可视化绑定数据集","用数据集生成可视化","editable visualize card","visualize data card","bind a cloud table","可编辑的可视化卡片","可视化数据卡片"]},
+  {"topic":"datasets","page":"datasets","section":"team-approval","queries":["approve a team table","approve a table","channel table approval","create a table in a channel","team dataset approval","approve a channel dataset","频道建表","团队建表","建表审批","审批数据表","批准团队数据集"]},
+  {"topic":"datasets","page":"datasets","section":"dataset-workspace","queries":["where is the datasets tab","datasets tab missing","where are my datasets","数据集入口","数据集不见了","找不到数据集"]}
 ]

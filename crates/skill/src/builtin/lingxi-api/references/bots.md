@@ -20,7 +20,7 @@ creates nothing.
 | Folders | Bind read or write access and review pending folder requests. The Bot's own settings govern its sessions in a bound folder. |
 | Permissions | Set the permission mode, remote access and which other local Bots may delegate to this Bot. The computer's Remote Control switch and device approval also apply. |
 | Sandbox | Check whether the host can confine shell commands. A Bot requiring an unavailable sandbox cannot start. File tool limits alone do not confine an unsandboxed shell. |
-| Scope | Select the Local Apps and Datasets the Bot may be given. Scope sets a ceiling. A selected Dataset alone does not provide a query tool or approve a task. |
+| Data | Check the current conversation and the tools offered for this task. A personal Bot setting cannot grant access to a shared table. |
 | Auto-reply | Set policy, keywords, quiet hours, cooldown, decision thresholds and approval before posting. Publication and conversation controls still apply. |
 | Routines, Tasks | Routines run as this Bot. Tasks shows work it received or delegated. Check the task's chat for questions or pending approvals. |
 
@@ -78,8 +78,11 @@ to the recipient. A Bot's written @mention cannot delegate. Check the task
 card and any waiting child task. For missing replies, see [Teams](teams.md)
 for offline behavior and Decision switches. If triage has no verdict, a Bot
 DM proceeds while an unaddressed group message stays quiet. Check UTC quotas
-and replies awaiting approval. The maintainer's **Bot Dataset permission**
-covers a specific task plan in the conversation. See [Datasets](datasets.md).
+and replies awaiting approval. For a cloud table in a shared Bot DM the requester
+owns and confirms it. In a channel the team owns it and its owner approves
+each table. Bot edits need the requester's confirmation. The maintainer's
+**Bot Dataset permission**, where available for a task plan, cannot approve
+these operations. See [Datasets](datasets.md).
 
 Check Desktop `apps/electron/src/renderer/components/BotDetail.tsx`,
 `apps/electron/src/main/bots/{service,routerTools,workspaceRequests}.ts`,

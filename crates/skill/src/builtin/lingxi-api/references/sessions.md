@@ -40,7 +40,7 @@ override as unset. Check `/doctor` and the launch environment when paths differ.
 
 The workspace root is a sibling formed by appending `-workspaces` to the
 config directory name. No-Project Chat and Code use `chat/` and `code/`.
-Local App sources use `apps/`. Explicit Projects keep their selected cwd.
+Preserved Local App sources use `apps/`. Public builds keep execution disabled. Explicit Projects keep their selected cwd.
 On Mobile these defaults are under the managed Linux account's home.
 
 After a rename or cwd change, check the session UUID, mode, original

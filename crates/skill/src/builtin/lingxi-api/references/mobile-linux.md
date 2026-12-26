@@ -1,7 +1,7 @@
 # Mobile Linux execution
 
 Use the host's reported backend, ABI, rootfs state, guest cwd and writable
-mounts when diagnosing Mobile Shell, Git or a Mobile-hosted Local App.
+mounts when diagnosing Mobile Shell, Git or an internal Mobile-hosted Local App.
 
 | Target | Execution |
 | --- | --- |

@@ -6,6 +6,12 @@ session-modes: chat, code
 
 # Local apps
 
+Use this workflow only in an internal build with the `LocalApp` tool. Public
+releases keep projects and data but disable execution, publishing and remote
+access to these apps. If the goal is tracking records in a conversation,
+consider an authorized cloud table and a Visualize card instead. Never switch
+hosts or modify stored projects to work around an unavailable capability.
+
 Create an application project, publish it into this device's Apps library, and verify the published application. A project holds source code; an ordinary conversation is development history; an app owns its released code and data independently of either. Local publication never uploads to the public market. The `LocalApp` tool schema and current host capabilities are authoritative.
 
 ## Choose the execution host and interfaces

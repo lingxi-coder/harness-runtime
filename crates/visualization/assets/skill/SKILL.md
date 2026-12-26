@@ -215,7 +215,11 @@ action to the trusted host and require an explicit current edit grant.
   current row before a patch. A new table may include a proposed first row.
   A pending response means the designated person still needs to approve.
   Never claim a save, substitute a maintainer account or attach a pending
-  table. Use the approved publication flow for the first bound card.
+  table. In a shared Bot DM the requester owns the table and approves it.
+  In a channel the team owns the table. Its owner approves each creation
+  and chooses view-only (default) or shared editing. The requesting editor
+  confirms every later Bot write. The host publishes the first authorized
+  card. Manage access in conversation details or the card's Data permissions.
   These workflows need no Local App, local provider or management page.
 - Bind each Remote Dataset by an approved alias in the target conversation.
   For `TeamVisualization`, find the source with `TeamChatHistory`. Supply up
@@ -249,7 +253,12 @@ action to the trusted host and require an explicit current edit grant.
   bypass the host by querying a provider directly.
 - Recheck the current grant on every snapshot. Require `page.access === "edit"`
   to edit a row and also `page.canInsert === true` to add one. Read-only
-  bindings only display records. The built-in table opens the host form.
+  bindings only display records. The built-in table opens the trusted host
+  form on a user gesture. For a new row use `lingxi.data.form(alias, { partition })`
+  with a permitted partition. For edits pass `{ record, expectedRevision }`
+  from the selected row's reference. Never send the Bot's `TeamDataset` payload
+  through the card API. A row requiring a Local App action stays view-only
+  in public builds. Do not substitute a direct write.
 - Let the user review a draft of one new row or one selected existing row.
   Show the table, values and destination before staging. Use field IDs and
   typed values. If multiple partitions are offered, let the user choose an

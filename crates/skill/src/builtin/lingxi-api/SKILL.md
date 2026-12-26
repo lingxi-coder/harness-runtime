@@ -24,8 +24,8 @@ only for a missing detail. File-based copies can use the relative links.
 | [teams](references/teams.md) | Team membership, channels, groups, DMs, sending messages and Bot replies without @ |
 | [friends](references/friends.md) | Private chats, username search, requests, links, blocking and sharing a Bot with a friend |
 | [bots](references/bots.md) | Personal Bot setup, folders, scope, delegation, sharing and missing replies |
-| [datasets](references/datasets.md) | Records, fixed/latest/edit grants, live providers, reports, Agent tools and bindings |
-| [local-app](references/local-app.md) | Publish, share source or a listing, open the same running app, MCP and App Agent |
+| [datasets](references/datasets.md) | Cloud tables in Bot DMs and channels, approvals, Data permissions, fixed/latest/edit grants and card forms |
+| [local-app](references/local-app.md) | Public release limits, preserved data and internal authoring |
 | [remote-control](references/webrtc.md) | Pair devices, find a host session or Bot, WebRTC transport (`webrtc` also works) |
 | [configuration](references/configuration.md) | Settings layers, permission modes, skills, hooks, plugins and MCP |
 | [accounts](references/accounts.md) | Provider sign-in, account selection and execution routes |
@@ -38,6 +38,13 @@ only for a missing detail. File-based copies can use the relative links.
 | [mobile-linux](references/mobile-linux.md) | Mobile shell, Git, guest paths and rootfs |
 | [integrations](references/integrations.md) | Rust SDKs, Bridge, FFI and protocol boundaries |
 | [troubleshooting](references/troubleshooting.md) | Missing capabilities, errors, logs and version checks |
+
+## Public releases
+
+Keep cloud data in the conversation. For a shared Bot table, approvals or
+a Visualize card, read `datasets`. Standalone Dataset management, Local Apps
+and local providers are disabled. Do not suggest reopening them through
+another client. Existing data is retained.
 
 ## Apply the answer to the current host
 

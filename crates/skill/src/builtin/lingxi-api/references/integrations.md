@@ -31,7 +31,7 @@ Verify against `crates/runtime/{Cargo.toml,src/lib.rs,src/api.rs,src/desktop/sdk
 | Model requests and streaming | [Models](models.md) and the pinned `lingxi-llm-client` provider interfaces |
 | Native product client | Harness `crates/client/src/protocol` with product `packages/bridge-client` or `packages/mobile-ffi` |
 | Guest process on Mobile | [Mobile Linux](mobile-linux.md) and its platform wrappers |
-| Local App requesting Agent work | [Local Apps](local-app.md), official AG-UI 1.0 profile, native grants and `crates/local-app/src/v2/agent/protocol.rs` |
+| Internal Local App requesting Agent work | [Local Apps](local-app.md), official AG-UI 1.0 profile, native grants and `crates/local-app/src/v2/agent/protocol.rs` |
 | Agent calling app operations | Desktop app-owned MCP or optional Mobile WebMCP |
 | Connected service or reusable instructions | MCP for tools, Agent Skills for instructions and resources |
 | Data integration | [Datasets](datasets.md), versioned Data service contract and typed resource references |

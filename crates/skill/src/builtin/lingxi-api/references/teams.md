@@ -70,7 +70,10 @@ A pending send, a delivered message and a completed Bot task are separate.
 
 Use **Message Bot** when allowed. For sharing and delegation see
 [Bots](bots.md). **What Bots can use in this chat** narrows published
-resources. For data and interactive cards see [Datasets](datasets.md).
+resources. For a shared Bot table, use **Data permissions** in the
+conversation details or card menu. In a channel only the team owner can
+approve each table and choose view-only or shared editing. For a Bot DM,
+ownership belongs to the requester. See [Datasets](datasets.md).
 For `/schedule` in a Bot DM or channel see [Automation](automation.md).
 
 ## Team roles and invitations

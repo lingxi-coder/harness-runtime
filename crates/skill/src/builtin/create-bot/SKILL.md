@@ -30,11 +30,13 @@ actual model, folders and permissions in the creation form. A persona cannot
 grant access. Do not edit Bot storage, host configuration, router tokens or
 other Bots to create this one.
 
-If this Bot needs Dataset access, include its narrow purpose and expected
-actions in the persona. Have the user configure the actual Dataset reference,
-fields, partitions and handoff after creation using the host's run permissions.
-Private source previews stay inside the approved run. For the product
-workflow, use the bundled `lingxi-api datasets` topic when available.
+For a record-keeping Bot, describe the fields it should ask about and when
+to request confirmation. Creating a Bot does not create a table. A shared
+Bot can propose a cloud table when `TeamDataset` is offered. The requester
+owns and confirms a DM table. A channel table belongs to the team and needs
+its owner's approval and choice of access for that table. Each later Bot
+write needs confirmation by an authorized requester. Use `lingxi-api datasets`
+for details. Do not require a Local App or a Dataset settings page.
 
 ## Present a usable draft
 
