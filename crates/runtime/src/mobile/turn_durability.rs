@@ -12,7 +12,7 @@ use lingxi_core::types::{utf16_json::Utf16JsonProjection, ImageSource, MessageId
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2466,16 +2466,20 @@ impl DurableTurnStore {
             std::fs::create_dir_all(parent)
                 .map_err(|error| DurableTurnStoreError::Storage(error.to_string()))?;
         }
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&journal)
             .map_err(|error| DurableTurnStoreError::Storage(error.to_string()))?;
-        serde_json::to_writer(&mut file, event)
+        // Coalesce JSON fragments and the newline before the durability barrier.
+        let mut writer = BufWriter::new(&file);
+        serde_json::to_writer(&mut writer, event)
             .map_err(|error| DurableTurnStoreError::Storage(error.to_string()))?;
-        file.write_all(b"\n")
+        writer
+            .write_all(b"\n")
             .map_err(|error| DurableTurnStoreError::Storage(error.to_string()))?;
-        file.flush()
+        writer
+            .flush()
             .map_err(|error| DurableTurnStoreError::Storage(error.to_string()))?;
         if durable {
             file.sync_data()

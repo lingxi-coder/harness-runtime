@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::accounts::AccountCandidate;
 use crate::{
     validate_capabilities, AuthStrategy, ClientConfig, Credential, CredentialConfig,
     CredentialProvider, CredentialScope, EnvCredentialProvider, LlmError, LlmRequest, MediaRoute,
@@ -1685,20 +1686,18 @@ impl ModelRuntime {
             {
                 continue;
             }
-            let compatible = entry.profile.pricing.billing_mode
-                == original.profile.pricing.billing_mode
-                || (allow_metered
-                    && original.profile.pricing.billing_mode
-                        == lingxi_llm_client::protocol::BillingMode::Subscription
-                    && entry.profile.pricing.billing_mode
-                        == lingxi_llm_client::protocol::BillingMode::PerToken);
-            if compatible {
-                candidates.push(crate::ConnectionHop {
+            if let Some(candidate) = AccountCandidate::for_billing(
+                original.profile.pricing.billing_mode,
+                entry.profile.pricing.billing_mode,
+                allow_metered,
+                crate::ConnectionHop {
                     profile_name: name,
                     request_model: operation_model.into(),
                     display_model: None,
                     selected_key: None,
-                });
+                },
+            ) {
+                candidates.push(candidate);
             }
         }
         if candidates.is_empty() {
@@ -1737,19 +1736,18 @@ impl ModelRuntime {
                 )
             })
             .collect();
-        let mut coordinator =
-            pool.coordinator_from_snapshot(operation_model, candidates, &endpoints, snapshot);
-        if let Some(coordinator) = coordinator.as_mut() {
-            if profile.starts_with("account.") {
-                coordinator.prefer_profile(profile);
-            }
-        }
-        coordinator
-            .map(Some)
-            .ok_or(LlmError::AllAccountsUnavailable {
-                accounts: vec![],
-                earliest_recovery_ms: None,
-            })
+        pool.coordinator_from_snapshot(
+            operation_model,
+            candidates,
+            &endpoints,
+            snapshot,
+            Some(profile),
+        )
+        .map(Some)
+        .ok_or(LlmError::AllAccountsUnavailable {
+            accounts: vec![],
+            earliest_recovery_ms: None,
+        })
     }
     pub fn account_coordinator(
         &self,
@@ -1766,7 +1764,7 @@ impl ModelRuntime {
         &self,
         model: &str,
         profile: Option<&str>,
-        snapshot: lingxi_core::host::provider_accounts::AccountSnapshot,
+        mut snapshot: lingxi_core::host::provider_accounts::AccountSnapshot,
     ) -> Result<Option<crate::accounts::AttemptCoordinator>, LlmError> {
         let Some(pool) = self.account_pool.as_ref() else {
             return Ok(None);
@@ -1802,6 +1800,9 @@ impl ModelRuntime {
                 earliest_recovery_ms: None,
             });
         };
+        if selected.is_none() {
+            pool.apply_session_account(&mut snapshot, &logical_provider, source);
+        }
         let billing_of = |route: &crate::ResolvedRoute| {
             let entry = self.routes.get(&route.profile_name)?;
             entry
@@ -1854,17 +1855,18 @@ impl ModelRuntime {
             let Some(target_billing) = billing_of(&target) else {
                 continue;
             };
-            if billing == target_billing
-                || (allow_metered
-                    && billing == lingxi_llm_client::protocol::BillingMode::Subscription
-                    && target_billing == lingxi_llm_client::protocol::BillingMode::PerToken)
-            {
-                hops.push(crate::ConnectionHop {
+            if let Some(candidate) = AccountCandidate::for_billing(
+                billing,
+                target_billing,
+                allow_metered,
+                crate::ConnectionHop {
                     profile_name: account_profile,
                     request_model: target.request_model,
                     selected_key: Some(selector.to_owned()),
                     display_model: Some(target.display_model),
-                });
+                },
+            ) {
+                hops.push(candidate);
             }
         }
         if hops.is_empty() {
@@ -1898,15 +1900,7 @@ impl ModelRuntime {
                 )
             })
             .collect();
-        let mut coordinator =
-            pool.coordinator_from_snapshot(&route.display_model, hops, &endpoints, snapshot);
-        if let (Some(coordinator), Some(profile)) = (
-            coordinator.as_mut(),
-            profile.filter(|profile| profile.starts_with("account.")),
-        ) {
-            coordinator.prefer_profile(profile);
-        }
-        coordinator
+        pool.coordinator_from_snapshot(&route.display_model, hops, &endpoints, snapshot, profile)
             .map(Some)
             .ok_or(LlmError::AllAccountsUnavailable {
                 accounts: vec![],

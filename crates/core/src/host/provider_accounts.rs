@@ -201,6 +201,61 @@ pub struct AccountSnapshot {
     pub scoped_health: Vec<AccountScopedHealth>,
 }
 
+/// A specific credential generation in the current host's account directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionAccountIdentity {
+    pub account_id: String,
+    pub identity_generation: u64,
+}
+
+impl SessionAccountIdentity {
+    pub fn matches(&self, row: &AccountMetadata) -> bool {
+        self.account_id == row.account_id && self.identity_generation == row.identity_generation
+    }
+}
+
+/// Private to a Desktop conversation. Never written to the shared account directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionAccountSelection {
+    pub store_scope: String,
+    pub provider_id: String,
+    pub execution_binding_id: String,
+    pub pinned: Option<SessionAccountIdentity>,
+    #[serde(default)]
+    pub order: Vec<SessionAccountIdentity>,
+}
+
+impl SessionAccountSelection {
+    pub fn validate(&self, snapshot: &AccountSnapshot) -> Result<(), String> {
+        let matches = |row: &AccountMetadata| {
+            row.provider_id == self.provider_id
+                && row.execution_binding_id == self.execution_binding_id
+                && row.credential_ref.store_scope == self.store_scope
+                && row.enabled
+        };
+        let mut seen = std::collections::HashSet::new();
+        if self.store_scope != snapshot.store_scope
+            || self.order.len() > 64
+            || !snapshot.accounts.iter().any(matches)
+            || self.order.iter().any(|item| !seen.insert(&item.account_id))
+            || self.pinned.iter().chain(&self.order).any(|item| {
+                !snapshot
+                    .accounts
+                    .iter()
+                    .any(|row| matches(row) && item.matches(row))
+            })
+        {
+            return Err("session account selection is stale".into());
+        }
+        Ok(())
+    }
+}
+
+pub type SharedSessionAccountSelection =
+    std::sync::Arc<std::sync::RwLock<Option<SessionAccountSelection>>>;
+
 /// Revision-fenced command. Each action has a typed payload and secrets travel separately.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +275,9 @@ pub struct ProviderAccountCommand {
 )]
 pub enum ProviderAccountAction {
     List,
+    SetSessionAccount {
+        selection: Option<SessionAccountSelection>,
+    },
     SetPolicy {
         provider_id: String,
         allow_subscription_to_metered: bool,
@@ -319,6 +377,7 @@ impl std::fmt::Debug for ProviderAccountAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let action = match self {
             Self::List => "List",
+            Self::SetSessionAccount { .. } => "SetSessionAccount",
             Self::SetPolicy { .. } => "SetPolicy",
             Self::Add { .. } => "Add",
             Self::Update { .. } => "Update",

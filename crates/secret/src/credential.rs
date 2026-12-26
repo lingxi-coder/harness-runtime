@@ -209,6 +209,8 @@ pub trait AccountCredentialRefresher: Send + Sync {
 
 /// Manages host secure-storage credentials and injected account grants.
 pub struct CredentialManager {
+    // Shared only by the account store and the model pool of this Broker client.
+    session_account: lingxi_core::host::provider_accounts::SharedSessionAccountSelection,
     account_refresher: std::sync::RwLock<Option<Arc<dyn AccountCredentialRefresher>>>,
     storage: Arc<dyn SecureStorage>,
     account_credentials: RwLock<HashMap<String, Option<AccountCredential>>>,
@@ -243,6 +245,7 @@ impl CredentialManager {
     ) -> Self {
         Self {
             storage,
+            session_account: Default::default(),
             account_refresher: std::sync::RwLock::new(None),
             account_credentials: RwLock::new(HashMap::new()),
             clock,
@@ -252,6 +255,15 @@ impl CredentialManager {
             plugin_secret_cache: RwLock::new(HashMap::new()),
             openai_oauth_observer: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Native and background stores have no Desktop conversation override.
+    pub fn session_account_selection(
+        &self,
+    ) -> Option<lingxi_core::host::provider_accounts::SharedSessionAccountSelection> {
+        self.provider_keys_host_managed
+            .load(Ordering::Acquire)
+            .then(|| self.session_account.clone())
     }
 
     /// Whether a host authority can refresh account credentials.

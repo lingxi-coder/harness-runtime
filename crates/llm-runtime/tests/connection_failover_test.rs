@@ -1092,6 +1092,63 @@ async fn account_authentication_failure_is_skipped_on_following_calls() {
 }
 
 #[tokio::test]
+async fn metered_recovery_probe_does_not_preempt_a_subscription_stream() {
+    let clock = Arc::new(AccountTestClock::default());
+    let (runtime, pool) = account_runtime(clock.clone(), Some(true));
+    let mut snapshot = pool.snapshot();
+    snapshot.config_revision += 1;
+    snapshot.accounts[0].user_priority = 1;
+    snapshot.accounts[1].user_priority = 0;
+    pool.refresh(snapshot).unwrap();
+    let mut config = runtime.configuration();
+    let mut logical = config.providers[0].clone();
+    logical.profile_name = "grouped".into();
+    logical.connection.connection_id = None;
+    for profile in &mut config.providers {
+        profile.connection.hidden = true;
+    }
+    config.providers.push(logical);
+    let runtime = ModelRuntime::from_config(config)
+        .unwrap()
+        .with_account_pool(pool);
+    let mut api = runtime
+        .account_coordinator("shared-model", Some("account.b"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(api.select().await.unwrap().profile_name, "account.b");
+    assert!(api.failed(&LlmError::QuotaExceeded).await);
+    let transport = ScriptedTransport::new(vec![200, 200]);
+    let service = ApiService::new(
+        Arc::new(runtime),
+        transport.clone(),
+        SubscriberState::default(),
+        UserAgentEnv::default(),
+        "test",
+        None,
+        None,
+    );
+    for now in [0, 300_001] {
+        clock.0.store(now, std::sync::atomic::Ordering::SeqCst);
+        let result = service
+            .stream_with_opts(
+                "shared-model",
+                Some("grouped"),
+                None,
+                Vec::new(),
+                Vec::new(),
+                None,
+                Some(4096),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(LlmError::InvalidRequest { message }) if message == "reached-the-good-connection")
+        );
+    }
+    assert_eq!(transport.connections(), ["intl", "intl"]);
+}
+
+#[tokio::test]
 async fn metered_fallback_requires_explicit_subscription_policy() {
     for allow in [false, true] {
         let transport = ScriptedTransport::new(vec![429, 200]);

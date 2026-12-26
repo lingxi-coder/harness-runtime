@@ -604,6 +604,23 @@ impl ProviderAccountStore {
         &self,
         command: ProviderAccountCommand,
     ) -> Result<AccountSnapshot, String> {
+        if let ProviderAccountAction::SetSessionAccount { selection } = command.action {
+            let session = self
+                .credentials
+                .session_account_selection()
+                .ok_or("no desktop session")?;
+            let snapshot = self.snapshot_metadata().await?;
+            if snapshot.config_revision != command.expected_revision {
+                return Err("account configuration changed".into());
+            }
+            if let Some(choice) = &selection {
+                choice.validate(&snapshot)?;
+            }
+            *session
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = selection;
+            return Ok(snapshot);
+        }
         self.frozen_catalog()
             .execute_inner(command, None, true)
             .await
@@ -677,6 +694,9 @@ impl ProviderAccountStore {
                 .ok_or_else(|| "unknown account".to_string())
         };
         match command.action {
+            ProviderAccountAction::SetSessionAccount { .. } => {
+                return Err("session account selection requires the desktop host".into());
+            }
             ProviderAccountAction::SetPolicy {
                 provider_id,
                 allow_subscription_to_metered,
@@ -2249,6 +2269,68 @@ mod tests {
                 account_id: None,
             },
         }
+    }
+    #[tokio::test]
+    async fn session_selection_is_private_revision_fenced_and_does_not_reorder_the_directory() {
+        let (_dir, credentials, store) = fixture();
+        let snapshot = store
+            .execute_metadata(add(AccountAuthKind::OAuth, 0))
+            .await
+            .unwrap();
+        let account = &snapshot.accounts[0];
+        let command = |revision, generation| {
+            serde_json::from_value::<ProviderAccountCommand>(serde_json::json!({
+                "expectedRevision": revision, "action": "set_session_account",
+                "selection": {
+                    "storeScope": snapshot.store_scope, "providerId": account.provider_id,
+                    "executionBindingId": account.execution_binding_id,
+                    "pinned": { "accountId": account.account_id, "identityGeneration": generation },
+                    "order": []
+                }
+            }))
+            .unwrap()
+        };
+        let revision = snapshot.config_revision;
+        let generation = account.identity_generation;
+        assert!(store
+            .execute_metadata(command(revision, generation))
+            .await
+            .is_err());
+        credentials.use_host_managed_provider_keys();
+        let session = credentials.session_account_selection().unwrap();
+        store
+            .execute_metadata(command(revision, generation))
+            .await
+            .unwrap();
+        assert!(store
+            .execute_metadata(command(revision + 1, generation))
+            .await
+            .is_err());
+        assert!(store
+            .execute_metadata(command(revision, generation + 1))
+            .await
+            .is_err());
+        assert!(session
+            .read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .pinned
+            .as_ref()
+            .unwrap()
+            .matches(account));
+        let after = store.snapshot_metadata().await.unwrap();
+        assert_eq!(snapshot.accounts, after.accounts);
+        assert_eq!(revision, after.config_revision);
+        store
+            .execute_metadata(ProviderAccountCommand {
+                expected_revision: revision,
+                operation_id: None,
+                action: ProviderAccountAction::SetSessionAccount { selection: None },
+            })
+            .await
+            .unwrap();
+        assert!(session.read().unwrap().is_none());
     }
     #[tokio::test]
     async fn scoped_health_projection_keeps_active_probe_unavailable_after_cooldown_expiry() {

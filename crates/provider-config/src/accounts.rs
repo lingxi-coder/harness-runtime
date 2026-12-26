@@ -398,6 +398,108 @@ mod tests {
             identity_generation: 1,
         }
     }
+
+    #[tokio::test]
+    async fn chatgpt_uses_all_subscriptions_before_higher_priority_api_keys() {
+        use llm_runtime::accounts::{AccountPool, MemoryAccountPoolStore};
+        use std::sync::Arc;
+
+        let api = account("test");
+        let other_api = account("test");
+        let subscription = || AccountMetadata {
+            auth_kind: AccountAuthKind::OAuth,
+            execution_binding_id: "openai-chatgpt".into(),
+            ..account("test")
+        };
+        let first = subscription();
+        let second = subscription();
+        let mut registry = AccountRegistry::new("test".into());
+        for (revision, row) in [&second, &other_api, &first, &api].into_iter().enumerate() {
+            registry.add(row.clone(), revision as u64).unwrap();
+        }
+        let order = [&api, &first, &other_api, &second].map(|row| row.account_id.clone());
+        registry.reorder("openai", &order, 4).unwrap();
+        registry.set_policy("openai".into(), true, 5).unwrap();
+        let snapshot = registry.into_snapshot();
+        let mut config = llm_runtime::ClientConfig {
+            providers: llm_runtime::builtin_presets()
+                .providers
+                .into_iter()
+                .filter(|p| matches!(p.profile_name.as_str(), "openai" | "openai-chatgpt"))
+                .collect(),
+        };
+        assemble_account_client_config(&mut config, &snapshot.accounts).unwrap();
+        let pool = AccountPool::from_directory(
+            Arc::new(std::sync::RwLock::new(snapshot)),
+            Arc::new(MemoryAccountPoolStore::default()),
+        );
+        use lingxi_core::host::provider_accounts::{
+            SessionAccountIdentity, SessionAccountSelection,
+        };
+        let choice = Arc::new(std::sync::RwLock::new(None));
+        pool.bind_session_account(choice.clone());
+        let runtime = llm_runtime::ModelRuntime::from_config(config)
+            .unwrap()
+            .with_account_pool(Arc::new(pool));
+        let coordinator = |profile| {
+            runtime
+                .account_coordinator("gpt-6.3-astra", Some(profile))
+                .unwrap()
+                .unwrap()
+        };
+        let mut metered = coordinator("openai");
+        assert_eq!(
+            metered.select().await.unwrap().profile_name,
+            format!("account.{}", api.account_id)
+        );
+        metered.succeeded().await;
+
+        let identity = |row: &AccountMetadata| SessionAccountIdentity {
+            account_id: row.account_id.clone(),
+            identity_generation: row.identity_generation,
+        };
+        let mut selection = SessionAccountSelection {
+            provider_id: "openai".into(),
+            execution_binding_id: "openai-chatgpt".into(),
+            store_scope: "test".into(),
+            pinned: None,
+            order: vec![identity(&second), identity(&first)],
+        };
+        *choice.write().unwrap() = Some(selection.clone());
+        let mut ordered = coordinator("openai-chatgpt");
+        assert_eq!(
+            ordered.select().await.unwrap().profile_name,
+            format!("account.{}", second.account_id)
+        );
+        ordered.succeeded().await;
+        selection.pinned = Some(identity(&first));
+        *choice.write().unwrap() = Some(selection.clone());
+        let mut pinned = coordinator("openai-chatgpt");
+        assert_eq!(
+            pinned.select().await.unwrap().profile_name,
+            format!("account.{}", first.account_id)
+        );
+        pinned.succeeded().await;
+        assert!(
+            pinned.select().await.is_err(),
+            "no fallback from a manual choice"
+        );
+        selection.pinned.as_mut().unwrap().identity_generation += 1;
+        *choice.write().unwrap() = Some(selection);
+        assert!(runtime
+            .account_coordinator("gpt-6.3-astra", Some("openai-chatgpt"))
+            .is_err());
+        *choice.write().unwrap() = None;
+        let mut chatgpt = coordinator("openai-chatgpt");
+        for expected in [&first, &second, &api, &other_api] {
+            assert_eq!(
+                chatgpt.select().await.unwrap().profile_name,
+                format!("account.{}", expected.account_id)
+            );
+            assert!(chatgpt.failed(&llm_runtime::LlmError::QuotaExceeded).await);
+        }
+    }
+
     #[test]
     fn additional_openai_models_follow_account_opt_in() {
         let mut opted_in = account("test");
