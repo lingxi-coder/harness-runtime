@@ -41,14 +41,7 @@ use tool_api::BuiltinToolContext;
 /// Ordinary Read byte limit; `allow_large` can raise it from trusted context room.
 pub const MAX_FILE_READ_SIZE: u64 = 262_144;
 
-/// Prompt-advertised default line count — byte-locked to claude-code `LQe`
-/// (`FileReadTool/prompt.ts:10`, the "it reads up to 2000 lines" wording). This
-/// is a PROMPT-TEXT constant ONLY: claude-code's runtime applies NO 2000-line
-/// cap. When the caller supplies no `limit`, `readFileInRange` is called with
-/// `maxLines = limit` VERBATIM (the `?? MAX_LINES_TO_READ` default does NOT
-/// exist) — `maxLines === undefined` reads to EOF, and an over-budget full read
-/// is gracefully token-truncated (see [`truncate_to_token_budget`]) rather than
-/// line-capped. Used solely to interpolate the prompt description below.
+/// Legacy display value. Actual reads are limited by the token budget.
 pub const MAX_LINES_TO_READ: u64 = 2000;
 
 /// Default per-read output token budget — byte-locked to claude-code
@@ -1359,31 +1352,9 @@ pub fn is_dedup_result(s: &str) -> bool {
 pub const EMPTY_FILE_WARNING: &str =
     "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>";
 
-/// The LONG Read prompt — byte-locked VERBATIM to claude-code `Yhi(e,…)`'s
-/// `Dh(e)===false` branch (binary offset ~195602718), resolved for the default
-/// build:
-///   * `${LQe}` (`MAX_LINES_TO_READ`) => 2000;
-///   * `${maxSizeInstruction}` => "" (`khe().includeMaxSizeInPrompt` defaults
-///     undefined/false — no `tengu_amber_wren` override);
-///   * `${offsetInstruction}` => `Khi` (`khe().targetedRangeNudge` undefined/false);
-///   * `${lineFormat}` => `K3p()`=`VBr` (`N$e()`=`tengu_tab_read_sep` defaults
-///     false ⇒ the `cat -n` line, not the tab-aware `Vhi` variant);
-///   * the `isPDFSupported()?…:''` (`PQe()`) fragment => INCLUDED (the default
-///     model is not `claude-3-haiku`);
-///   * `${qhi}` final bullet => appended (present in BOTH branches; em-dash is
-///     U+2014).
-/// The `cat -n` / directory / shell-tool wording matches the binary exactly.
-const READ_PROMPT_LONG: &str = include_str!("templates/claude-code-2.1.319/read-long.md");
-
-/// The SHORT Read prompt — byte-locked VERBATIM to claude-code `Yhi(e,…)`'s
-/// `Dh(e)===true` branch (binary offset 195602702), served to current-gen
-/// default models. Interpolations resolved as in [`READ_PROMPT_LONG`]:
-///   * `${LQe}` => 2000;  `${n}` (maxSizeInstruction) => "";
-///   * `${r}` (offsetInstruction) => `Khi`; `${t}` (lineFormat) => `VBr`;
-///   * `${PQe()?…:""}` PDF fragment => INCLUDED;  `${qhi}` => appended.
-/// The ellipsis in "(PNG, JPG, …)" is U+2026; the qhi em-dash is U+2014.
-const READ_PROMPT_SHORT: &str = include_str!("templates/claude-code-2.1.319/read-lean.md");
-
+// 2.1.358 describes the actual token budget, including first-page reads.
+const READ_PROMPT_LONG: &str = include_str!("templates/claude-code-2.1.358/read-long.md");
+const READ_PROMPT_SHORT: &str = include_str!("templates/claude-code-2.1.358/read-lean.md");
 const READ_PROMPT_SHORT_REWRITE: &str =
     include_str!("templates/claude-code-2.1.319/read-lean-rewrite.md");
 
@@ -2513,7 +2484,7 @@ impl Tool for FileReadTool {
             if let Some(source) = definition
                 .description
                 .string_at("")
-                .filter(|s| matches!(*s, READ_PROMPT_SHORT | READ_PROMPT_SHORT_REWRITE))
+                .filter(|s| *s == READ_PROMPT_SHORT_REWRITE)
             {
                 definition.description = source
                     .replace(
@@ -2578,7 +2549,11 @@ impl Tool for FileReadTool {
             if tool_api::prompt_uses_rewrite(opts) {
                 return READ_PROMPT_SHORT_REWRITE.into();
             }
-            READ_PROMPT_SHORT.into()
+            if tool_api::prompt_uses_native(opts) {
+                READ_PROMPT_SHORT.into()
+            } else {
+                include_str!("templates/claude-code-2.1.319/read-lean.md").into()
+            }
         } else {
             READ_PROMPT_LONG.into()
         }
@@ -4952,7 +4927,7 @@ mod tests {
             "Reads a file from the local filesystem. You can access any file directly by using this tool."
         ));
         assert!(prompt.contains(
-            "By default, it reads up to 2000 lines starting from the beginning of the file\n"
+            "By default, returns up to 25,000 tokens a call, however many lines that is."
         ));
         assert!(prompt.contains(
             "- Results are returned using cat -n format, with line numbers starting at 1"
@@ -4996,8 +4971,10 @@ mod tests {
         assert!(prompt.starts_with(
             "Reads a file from the local filesystem.\n\n- `file_path` must be an absolute path."
         ));
-        assert!(prompt.contains("- Reads up to 2000 lines by default.\n"));
-        assert!(prompt.contains("Reads PDFs via the `pages` parameter (e.g. \"1-5\", max 20 pages/request; required for PDFs over 10 pages)."));
+        assert!(prompt.contains(
+            "- By default, returns up to 25,000 tokens a call, however many lines that is."
+        ));
+        assert!(prompt.contains("Reads PDFs via the `pages` parameter (e.g. \"1-5\", max 20 pages/request; not needed up to 10 pages)."));
         assert!(prompt.ends_with(
             "- Do NOT re-read a file you just edited to verify \u{2014} Edit/Write would have errored if the change failed, and the harness tracks file state for you."
         ));
@@ -6037,8 +6014,8 @@ mod tests {
                 case["input"]["lean"].as_bool().unwrap(),
                 case["input"]["rewrite"].as_bool().unwrap(),
             ) {
-                (false, _) => READ_PROMPT_LONG,
-                (true, false) => READ_PROMPT_SHORT,
+                (false, _) => include_str!("templates/claude-code-2.1.319/read-long.md"),
+                (true, false) => include_str!("templates/claude-code-2.1.319/read-lean.md"),
                 (true, true) => READ_PROMPT_SHORT_REWRITE,
             };
             assert_eq!(expected, case["expected"].as_str().unwrap());

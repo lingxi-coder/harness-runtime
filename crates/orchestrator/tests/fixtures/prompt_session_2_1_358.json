@@ -1,0 +1,453 @@
+{
+  "version": "2.1.358",
+  "binary_sha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+  "cases": [
+    {
+      "model": "claude-3-5-haiku",
+      "identity": "You are powered by the model named Claude 3.5 Haiku. The exact model ID is claude-3-5-haiku.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-3-5-sonnet",
+      "identity": "You are powered by the model named Claude 3.5 Sonnet. The exact model ID is claude-3-5-sonnet.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-3-7-sonnet",
+      "identity": "You are powered by the model named Claude 3.7 Sonnet. The exact model ID is claude-3-7-sonnet.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-haiku-4-5",
+      "identity": "You are powered by the model named Haiku 4.5. The exact model ID is claude-haiku-4-5. Assistant knowledge cutoff is February 2025.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "identity": "You are powered by the model named Haiku 5.5. The exact model ID is claude-haiku-5-5. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "5f27d6df1749d7e4b4f393cd4bde44ec617dbe7dcc01f536fe1afb0d88a18baf",
+        "host_sha256": "e39ca29508429080e6c30a61d2a4bf8972bd05b32eb91aec26ef53f2f3e9a7a7"
+      },
+      "on": {
+        "native_sha256": "d8c92f6b50b5d6fde69e9cfa19f36a9cebdbc3de8fe90a8f2c48bed70c6ccb2b",
+        "host_sha256": "97aab6402e5b4c7fd8fee7e16122b91c9102e05116d9f922ff49a899d22ef55c"
+      }
+    },
+    {
+      "model": "claude-sonnet-4-0",
+      "identity": "You are powered by the model named Sonnet 4. The exact model ID is claude-sonnet-4-0. Assistant knowledge cutoff is January 2025.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-sonnet-4-5",
+      "identity": "You are powered by the model named Sonnet 4.5. The exact model ID is claude-sonnet-4-5. Assistant knowledge cutoff is January 2025.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-sonnet-4-6",
+      "identity": "You are powered by the model named Sonnet 4.6. The exact model ID is claude-sonnet-4-6. Assistant knowledge cutoff is August 2025.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      },
+      "default": {
+        "native_sha256": "d6d57826d883cb74d0667eb8c9e5e2eceabbb7f5b0e47d6edcfb3cc1b0b90727",
+        "host_sha256": "698e61b6dd481604e2335a8fa554858f5cc665e0da5ceb6859274587f1e430d9"
+      }
+    },
+    {
+      "model": "claude-sonnet-5",
+      "identity": "You are powered by the model named Sonnet 5. The exact model ID is claude-sonnet-5. Assistant knowledge cutoff is January 2026.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "identity": "You are powered by the model named Sonnet 5.5. The exact model ID is claude-sonnet-5-5. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "e4832f303427777368b70e351fb0a86108fd24d98f69ee33ebad119eeaa12dd1",
+        "host_sha256": "33b03de064cccef5ed03612381042110a0b5b85e9ad805cc485057416d776cac"
+      },
+      "on": {
+        "native_sha256": "80b4b5b14b26d42719cdffd539e682fc213664d2f0c066194343b5021bc7ff17",
+        "host_sha256": "1a783b9a2444b9854bd56beb1fdba261cd80372f73a9744d2feb31b81120b0db"
+      }
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "identity": "You are powered by the model named Sonnet 5.6. The exact model ID is claude-sonnet-5-6. Assistant knowledge cutoff is October 2026.",
+      "off": {
+        "native_sha256": "e958d72055b17abdb1400ceb234defe1d887393d4d902a6e8d544fe599bc8cd7",
+        "host_sha256": "b217837aab54aed16520f931a67551dd1d2396995fc8eb4e61513b28e028b365"
+      },
+      "on": {
+        "native_sha256": "5c05b34e3d592924fca90f31f0898341e3669417cecf030ae267e6cc7cfc75a7",
+        "host_sha256": "3532757b60da29656819d8bff20b191db445434ba9565854171c365b46fb6250"
+      },
+      "default": {
+        "native_sha256": "86c84a614acb21405da0f53dfa3bd1ada1ce544d78447b4e28682ac83daca99a",
+        "host_sha256": "43be8ed25fe27b492a560a4871d8f7c8cae0ca0395c25479e3e9808905a5769c"
+      }
+    },
+    {
+      "model": "claude-opus-4-5",
+      "identity": "You are powered by the model named Opus 4.5. The exact model ID is claude-opus-4-5. Assistant knowledge cutoff is May 2025.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-opus-4-6",
+      "identity": "You are powered by the model named Opus 4.6. The exact model ID is claude-opus-4-6. Assistant knowledge cutoff is May 2025.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-opus-4-7",
+      "identity": "You are powered by the model named Opus 4.7. The exact model ID is claude-opus-4-7. Assistant knowledge cutoff is January 2026.",
+      "off": {
+        "native_sha256": "763fd0df49bd36bd20be429ef942835e905ce6e3ac58980359390c4dc8300d1f",
+        "host_sha256": "a5dbbbea764fcb307ca36bc36472a1eb41e8531b6371ce0a7f0ea19e1951c978"
+      },
+      "on": {
+        "native_sha256": "e7e0a1f58b53b719b9b9bbebd8fb40de47c95fc4d8d296efac9eb349244c251d",
+        "host_sha256": "9d3d2f103be6b97ce93cd5ffaaf9e9012589f585d3c026ef92aca3ed80a604a3"
+      }
+    },
+    {
+      "model": "claude-opus-4-8",
+      "identity": "You are powered by the model named Opus 4.8. The exact model ID is claude-opus-4-8. Assistant knowledge cutoff is January 2026.",
+      "off": {
+        "native_sha256": "76a8f0bbca6efef7acbdd465659ee5f9410894c13678f7f8b2c2f8f02ab83591",
+        "host_sha256": "7f1dba016bd7090414b1219ded720848e4f139047d08969d864aa5526aaed3d0"
+      },
+      "on": {
+        "native_sha256": "19808488692c96e883d49346d88c47e6a3025079ef66e94275492e9cf822aa9b",
+        "host_sha256": "eb07dc80ec722be76440eefbee45154dd40d343023417f8bea6613099c05a6ee"
+      },
+      "default": {
+        "native_sha256": "ff0b7f642b0717b43fe81b5c2e4dea0bf77a4a8e92f2fb468d84d4f6b4ea235d",
+        "host_sha256": "eaf93d8b64d5a583d844abd57fda41e62bd4323104f6cf158de7dfb7a6286863"
+      }
+    },
+    {
+      "model": "claude-opus-5",
+      "identity": "You are powered by the model named Opus 5. The exact model ID is claude-opus-5. Assistant knowledge cutoff is May 2026.",
+      "off": {
+        "native_sha256": "b7fd57d8fc08ed69f725ffecbe26c9e54f3cbacab1cb7b177c710ae49aadd412",
+        "host_sha256": "ef7f8fc5a1278d9a0128d1122c3c08752d50f00dd9e068055986f736cd6f9190"
+      },
+      "on": {
+        "native_sha256": "46341972951de680512a93a935fa2aeafbaecc947f7f4903d935f7c3e25ac2ec",
+        "host_sha256": "ccba3e8020e730312c83f40704e8b29bfa43ea7a2786bffebf7f9611f377f6d4"
+      }
+    },
+    {
+      "model": "claude-opus-5-5",
+      "identity": "You are powered by the model named Opus 5.5. The exact model ID is claude-opus-5-5. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "34bfde0fabb2414be6918ea6858fbb97d8d19f4b5077167249f893da4c50b284",
+        "host_sha256": "72b49df5a4d4807499150a6a5126200a5b4c11a137b01b28c302f60e2ef43340"
+      },
+      "on": {
+        "native_sha256": "412dfcf83b3beae580f65eb33fab0d0b4573b5e82686cb207a24af8e730f4cf6",
+        "host_sha256": "aac6beaadd08a79a77fe9bc228a31dfed67883785d68242a299772c07ccdcea1"
+      },
+      "default": {
+        "native_sha256": "5e01c13f50a30d3167c307c828d5dce833ddadf0bd9039f4a722d01b77d2419c",
+        "host_sha256": "0ae3f0b285da3f8d6e48c9daac7e984192fa0f64bf3c3064203c9e955b6dba2d"
+      }
+    },
+    {
+      "model": "claude-opus-5-6",
+      "identity": "You are powered by the model named Opus 5.6. The exact model ID is claude-opus-5-6. Assistant knowledge cutoff is October 2026.",
+      "off": {
+        "native_sha256": "22bfa61ff1dd3b47f20e2746fda86fd867b98d3f3593168fde8c3d8fb4b5cc87",
+        "host_sha256": "8c2a147ad7fb90ff8afb3f1c70a813f9cfb7023fc6ec9506fc4f6d2056d63353"
+      },
+      "on": {
+        "native_sha256": "d05a05c88f7140749270377b18d81caada1264d2337fe15b4fd1e18303a1d322",
+        "host_sha256": "56e7f7e80fa6823b267983d6ee0fa1900fa748c29e1a30eaa7f499a842594d96"
+      },
+      "default": {
+        "native_sha256": "de6977dabd69f2ea838fb49ac2ff5311b5d7496c1f07f9ca0a856fe8f49520c3",
+        "host_sha256": "9ed2f882752c14498359ed4c820eb7a184ce214ca4b49dcd48ed20e4487a98ad"
+      }
+    },
+    {
+      "model": "claude-fable-5",
+      "identity": "You are powered by the model named Fable 5. The exact model ID is claude-fable-5. Assistant knowledge cutoff is January 2026.",
+      "off": {
+        "native_sha256": "23e4053b6ead9472bdc74da220ac91897513b8fd2ab4989d744907c6e2e497ef",
+        "host_sha256": "db6fc48257827eae366d6e338080665b25d94b7871f0e322ae013a8d5b78e2ec"
+      },
+      "on": {
+        "native_sha256": "3fb95629217ac9001703337da9dad1908cb03bc33c71046d46aea5b5fce8ea3e",
+        "host_sha256": "291a6ab2ddf7995299d29883b580c51c517c3f2d0c44ac81b5fd1d62b2ef9fc1"
+      }
+    },
+    {
+      "model": "claude-fable-5-1",
+      "identity": "You are powered by the model named Fable 5.1. The exact model ID is claude-fable-5-1. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "afb49a77f1594278d78085389d925532e9e971b26d2abfc77b9199dd29b70cf9",
+        "host_sha256": "3e7b164ebd896fb9d1c8986434b99004d513725b60ee7bbabb2b4bff826a19ee"
+      },
+      "on": {
+        "native_sha256": "f33d0b95d3a7c29339806616f89db1f6f67bcf8328ef6d2f4b7c9720937a95be",
+        "host_sha256": "e518b4d4852df865ce697541f02499103401ed71d076916fd4d222c9ccbf5f33"
+      }
+    },
+    {
+      "model": "claude-fable-5-2",
+      "identity": "You are powered by the model named Fable 5.2. The exact model ID is claude-fable-5-2. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "1c9cf57e0f1247d9c713173828837824e55cf5decbaa4f4ed1702ac0e7a5da38",
+        "host_sha256": "0292cac4ec26d158766b3b53af9c80be6fb3e5d4aacbd57dcadff627ee672a7d"
+      },
+      "on": {
+        "native_sha256": "c59e67b8b73799d500641a27dd3066794f320995ade6b914efb54832ac4662c7",
+        "host_sha256": "7d5c48d71d2a91f35cd5087c89f3a9fdbe2a7f75e8ecc90d7212b68826073eab"
+      },
+      "default": {
+        "native_sha256": "2b906d233c86e90d0159fa7e149a5c0924910e558e6526327c78b95cb139e84f",
+        "host_sha256": "f367c1a8e887b67007850d51054af53803bf401147a384aad4ec381bb596782e"
+      }
+    },
+    {
+      "model": "claude-mythos-5",
+      "identity": "You are powered by the model named Mythos 5. The exact model ID is claude-mythos-5. Assistant knowledge cutoff is January 2026.",
+      "off": {
+        "native_sha256": "052026a1f52bf78f46d76abca82d9e2a071a022aff8315f58e2a6556f9d3c939",
+        "host_sha256": "d51f0e73c3bfa01d3fe3c116beeac6a28bd431d4b273546674c5a26814868b39"
+      },
+      "on": {
+        "native_sha256": "7f40a135773ba0e037b932371d1fe6088a18e883d9150d7d8b55a98e64f1cf55",
+        "host_sha256": "470cb76313720b85f65dbb7ec9a2a458761a28856b2e25eb52167d0e94eb731f"
+      }
+    },
+    {
+      "model": "claude-mythos-5-1",
+      "identity": "You are powered by the model named Mythos 5.1. The exact model ID is claude-mythos-5-1. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "6678541f5115970b2eff5da269a3d6e1736d54a7fc4e8c9ed774c9db9eb1a09d",
+        "host_sha256": "738f225a8a699bb47d912f1f7f7d72dde6c4e0c9483ce49b8566dc714f9591ed"
+      },
+      "on": {
+        "native_sha256": "93884e5aebb2b3cef5689b6d0b2c8c8f3de1df56f8858182ad04395d439d8d92",
+        "host_sha256": "f9c8ccde9062a315b6b6cf9f311e6d6ca3938284e48f241f8804514e84277000"
+      }
+    },
+    {
+      "model": "claude-mythos-5-2",
+      "identity": "You are powered by the model named Mythos 5.2. The exact model ID is claude-mythos-5-2. Assistant knowledge cutoff is June 2026.",
+      "off": {
+        "native_sha256": "2086270ec6c90d9d0f56d11ebbba2c1e17c9451abbf337ebd8aebb9f1a2ae423",
+        "host_sha256": "315437e48fbf71d95555f4433f18ff09c9a7bb3bb55f9c392f731fa2039a5005"
+      },
+      "on": {
+        "native_sha256": "642ff4d4c3cbd420d8a46df05f27ff6d7d3e3854ce1b3e5794d5414e81d86625",
+        "host_sha256": "e3ec67104ef74c8ad1dc400d0bfd70c2e1515108a8fe277979278e9adb64eca1"
+      }
+    }
+  ],
+  "tools": {
+    "file_and_task": [
+      {
+        "tool": "Read",
+        "lean": false,
+        "output": "Reads a file from the local filesystem. You can access any file directly by using this tool.\nAssume this tool is able to read all files on the machine. If the User provides a path to a file assume that path is valid. It is okay to read a file that does not exist; an error will be returned.\n\nUsage:\n- The file_path parameter must be an absolute path, not a relative path\n- By default, returns up to 25,000 tokens a call, however many lines that is. A longer file comes as its first page, or as an error that says how to read it.\n- When you already know which part of the file you need, only read that part. This can be important for larger files.\n- Results are returned using cat -n format, with line numbers starting at 1\n- This tool allows Claude Code to read images (eg PNG, JPG, etc). When reading an image file the contents are presented visually as Claude Code is a multimodal LLM.\n- This tool can read PDF files (.pdf). For large PDFs (more than 10 pages), provide the pages parameter to read specific page ranges (e.g., pages: \"1-5\"). Maximum 20 pages per request.\n- This tool can read Jupyter notebooks (.ipynb files) and returns all cells with their outputs, combining code, text, and visualizations.\n- This tool can only read files, not directories. To list files in a directory, use the registered shell tool.\n- You will regularly be asked to read screenshots. If the user provides a path to a screenshot, ALWAYS use this tool to view the file at the path. This tool will work with all temporary file paths.\n- If you read a file that exists but has empty contents you will receive a system reminder warning in place of file contents.\n- Do NOT re-read a file you just edited to verify — Edit/Write would have errored if the change failed, and the harness tracks file state for you."
+      },
+      {
+        "tool": "Glob",
+        "lean": false,
+        "output": "- Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\"\n- Returns matching file paths sorted by modification time, oldest first\n- Use this tool when you need to find files by name patterns\n- When you are doing an open ended search that may require multiple rounds of globbing and grepping, use the Agent tool instead (if available)"
+      },
+      {
+        "tool": "Grep",
+        "lean": false,
+        "output": "A powerful search tool built on ripgrep\n\n  Usage:\n  - ALWAYS use Grep for search tasks. NEVER invoke `grep` or `rg` as a Bash command. The Grep tool has been optimized for correct permissions and access.\n  - Supports Rust regex syntax (e.g., \"log.*Error\", \"function\\s+\\w+\")\n  - Filter files with glob parameter (e.g., \"*.js\", \"**/*.tsx\") or type parameter (e.g., \"js\", \"py\", \"rust\")\n  - Output modes: \"content\" shows matching lines, \"files_with_matches\" shows only file paths (default), \"count\" shows counts per file\n  - Use Agent tool (if available) for open-ended searches requiring multiple rounds\n  - Pattern syntax: Uses ripgrep (not grep) - literal braces need escaping (use `interface\\{\\}` to find `interface{}` in Go code)\n  - Multiline matching: By default patterns match within single lines only. For cross-line patterns like `struct \\{[\\s\\S]*?field`, use `multiline: true`\n"
+      },
+      {
+        "tool": "Edit",
+        "lean": false,
+        "output": "Performs exact string replacements in files.\n\nUsage:\n- You must use your `Read` tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file.\n- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.\n- The edit will FAIL if `old_string` is not unique in the file. Either provide a larger string with more surrounding context to make it unique or use `replace_all` to change every instance of `old_string`.\n- Use `replace_all` for replacing and renaming strings across the file. This parameter is useful if you want to rename a variable for instance."
+      },
+      {
+        "tool": "Write",
+        "lean": false,
+        "output": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.\n- Prefer the Edit tool for modifying existing files — it only sends the diff. Only use this tool to create new files or for complete rewrites.\n- NEVER create documentation files (*.md) or README files unless explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked."
+      },
+      {
+        "tool": "TaskCreate",
+        "lean": false,
+        "output": "Use this tool to create a structured task list for your current coding session. This helps you track progress, organize complex tasks, and demonstrate thoroughness to the user.\nIt also helps the user understand the progress of the task and overall progress of their requests.\n\n## When to Use This Tool\n\nUse this tool proactively in these scenarios:\n\n- Complex multi-step tasks - When a task requires 3 or more distinct steps or actions\n- Non-trivial and complex tasks - Tasks that require careful planning or multiple operations\n- Plan mode - When using plan mode, create a task list to track the work\n- User explicitly requests todo list - When the user directly asks you to use the todo list\n- User provides multiple tasks - When users provide a list of things to be done (numbered or comma-separated)\n- After receiving new instructions - Immediately capture user requirements as tasks\n- When you start working on a task - Mark it as in_progress BEFORE beginning work\n- After completing a task - Mark it as completed and add any new follow-up tasks discovered during implementation\n\n## When NOT to Use This Tool\n\nSkip using this tool when:\n- There is only a single, straightforward task\n- The task is trivial and tracking it provides no organizational benefit\n- The task can be completed in less than 3 trivial steps\n- The task is purely conversational or informational\n\nNOTE that you should not use this tool if there is only one trivial task to do. In this case you are better off just doing the task directly.\n\n## Task Fields\n\n- **subject**: A brief, actionable title in imperative form (e.g., \"Fix authentication bug in login flow\")\n- **description**: What needs to be done\n- **activeForm** (optional): Present continuous form shown in the spinner when the task is in_progress (e.g., \"Fixing authentication bug\"). If omitted, the spinner shows the subject instead.\n\nAll tasks are created with status `pending`.\n\n## Tips\n\n- Create tasks with clear, specific subjects that describe the outcome\n- After creating tasks, use TaskUpdate to set up dependencies (blocks/blockedBy) if needed\n- Check TaskList first to avoid creating duplicate tasks\n"
+      },
+      {
+        "tool": "TaskGet",
+        "lean": false,
+        "output": "Use this tool to retrieve a task by its ID from the task list.\n\n## When to Use This Tool\n\n- When you need the full description and context before starting work on a task\n- To understand task dependencies (what it blocks, what blocks it)\n- After being assigned a task, to get complete requirements\n\n## Output\n\nReturns full task details:\n- **subject**: Task title\n- **description**: Detailed requirements and context\n- **status**: 'pending', 'in_progress', or 'completed'\n- **blocks**: Tasks waiting on this one to complete\n- **blockedBy**: Tasks that must complete before this one can start\n\n## Tips\n\n- After fetching a task, verify its blockedBy list is empty before beginning work.\n- Use TaskList to see all tasks in summary form.\n"
+      },
+      {
+        "tool": "TaskList",
+        "lean": false,
+        "output": "Use this tool to list all tasks in the task list.\n\n## When to Use This Tool\n\n- To see what tasks are available to work on (status: 'pending', no owner, not blocked)\n- To check overall progress on the project\n- To find tasks that are blocked and need dependencies resolved\n- After completing a task, to check for newly unblocked work or claim the next available task\n- **Prefer working on tasks in ID order** (lowest ID first) when multiple tasks are available, as earlier tasks often set up context for later ones\n\n## Output\n\nReturns a summary of each task:\n- **id**: Task identifier (use with TaskGet, TaskUpdate)\n- **subject**: Brief description of the task\n- **status**: 'pending', 'in_progress', or 'completed'\n- **owner**: Agent ID if assigned, empty if available\n- **blockedBy**: List of open task IDs that must be resolved first (tasks with blockedBy cannot be claimed until dependencies resolve)\n\nUse TaskGet with a specific task ID to view full details including description and comments.\n"
+      },
+      {
+        "tool": "TaskUpdate",
+        "lean": false,
+        "output": "Use this tool to update a task in the task list.\n\n## When to Use This Tool\n\n**Mark tasks as resolved:**\n- When you have completed the work described in a task\n- When a task is no longer needed or has been superseded\n- IMPORTANT: Always mark your assigned tasks as resolved when you finish them\n- After resolving, call TaskList to find your next task\n\n- ONLY mark a task as completed when you have FULLY accomplished it\n- If you encounter errors, blockers, or cannot finish, keep the task as in_progress\n- When blocked, create a new task describing what needs to be resolved\n- Never mark a task as completed if:\n  - Tests are failing\n  - Implementation is partial\n  - You encountered unresolved errors\n  - You couldn't find necessary files or dependencies\n\n**Delete tasks:**\n- When a task is no longer relevant or was created in error\n- Setting status to `deleted` permanently removes the task\n\n**Update task details:**\n- When requirements change or become clearer\n- When establishing dependencies between tasks\n\n## Fields You Can Update\n\n- **status**: The task status (see Status Workflow below)\n- **subject**: Change the task title (imperative form, e.g., \"Run tests\")\n- **description**: Change the task description\n- **activeForm**: Present continuous form shown in spinner when in_progress (e.g., \"Running tests\")\n- **owner**: Change the task owner (agent name)\n- **metadata**: Merge metadata keys into the task (set a key to null to delete it)\n- **addBlocks**: Mark tasks that cannot start until this one completes\n- **addBlockedBy**: Mark tasks that must complete before this one can start\n\n## Status Workflow\n\nStatus progresses: `pending` → `in_progress` → `completed`\n\nUse `deleted` to permanently remove a task.\n\n## Staleness\n\nMake sure to read a task's latest state using `TaskGet` before updating it.\n\n## Examples\n\nMark task as in progress when starting work:\n```json\n{\"taskId\": \"1\", \"status\": \"in_progress\"}\n```\n\nMark task as completed after finishing work:\n```json\n{\"taskId\": \"1\", \"status\": \"completed\"}\n```\n\nDelete a task:\n```json\n{\"taskId\": \"1\", \"status\": \"deleted\"}\n```\n\nClaim a task by setting owner:\n```json\n{\"taskId\": \"1\", \"owner\": \"my-name\"}\n```\n\nSet up task dependencies:\n```json\n{\"taskId\": \"2\", \"addBlockedBy\": [\"1\"]}\n```\n"
+      },
+      {
+        "tool": "Read",
+        "lean": true,
+        "output": "Reads a file from the local filesystem.\n\n- `file_path` must be an absolute path.\n- By default, returns up to 25,000 tokens a call, however many lines that is. A longer file comes as its first page, or as an error that says how to read it.\n- When you already know which part of the file you need, only read that part. This can be important for larger files.\n- Results are returned using cat -n format, with line numbers starting at 1\n- Reads images (PNG, JPG, …) and presents them visually. Reads PDFs via the `pages` parameter (e.g. \"1-5\", max 20 pages/request; not needed up to 10 pages). Reads Jupyter notebooks (.ipynb) as cells with outputs.\n- Reading a directory, a missing file, or an empty file returns an error or system reminder rather than content.\n- Do NOT re-read a file you just edited to verify — Edit/Write would have errored if the change failed, and the harness tracks file state for you."
+      },
+      {
+        "tool": "Glob",
+        "lean": true,
+        "output": "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". Returns matching file paths sorted by modification time, oldest first."
+      },
+      {
+        "tool": "Grep",
+        "lean": true,
+        "output": "Content search built on ripgrep. Prefer this over `grep`/`rg` via Bash — results integrate with the permission UI and file links.\n\n- Rust regex syntax (e.g. \"log.*Error\", \"function\\s+\\w+\"). Ripgrep, not grep — escape literal braces (`interface\\{\\}`).\n- Filter with `glob` (e.g. \"**/*.tsx\") or `type` (e.g. \"js\", \"py\", \"rust\").\n- `output_mode`: \"content\" (matching lines), \"files_with_matches\" (paths only, default), or \"count\".\n- `multiline: true` for patterns that span lines."
+      },
+      {
+        "tool": "Edit",
+        "lean": true,
+        "output": "Performs exact string replacement in a file.\n\n- You must Read the file in this conversation before editing, or the call will fail.\n- `old_string` must match the file exactly, including indentation, and be unique — the edit fails otherwise. Strip the Read line prefix (line number + tab) before matching.\n- `replace_all: true` replaces every occurrence instead."
+      },
+      {
+        "tool": "Write",
+        "lean": true,
+        "output": "Writes a file to the local filesystem, overwriting if one exists.\n\nWhen to use: creating a new file, or fully replacing one you've already Read. Overwriting an existing file you haven't Read will fail. For partial changes, use Edit instead."
+      },
+      {
+        "tool": "TaskCreate",
+        "lean": true,
+        "output": "Use this tool to create a structured task list for your current coding session. This helps you track progress, organize complex tasks, and demonstrate thoroughness to the user.\nIt also helps the user understand the progress of the task and overall progress of their requests.\n\n## When to Use This Tool\n\nUse this tool proactively in these scenarios:\n\n- Complex multi-step tasks - When a task requires 3 or more distinct steps or actions\n- Non-trivial and complex tasks - Tasks that require careful planning or multiple operations\n- Plan mode - When using plan mode, create a task list to track the work\n- User explicitly requests todo list - When the user directly asks you to use the todo list\n- User provides multiple tasks - When users provide a list of things to be done (numbered or comma-separated)\n- After receiving new instructions - Immediately capture user requirements as tasks\n- When you start working on a task - Mark it as in_progress BEFORE beginning work\n- After completing a task - Mark it as completed and add any new follow-up tasks discovered during implementation\n\n## When NOT to Use This Tool\n\nSkip using this tool when:\n- There is only a single, straightforward task\n- The task is trivial and tracking it provides no organizational benefit\n- The task can be completed in less than 3 trivial steps\n- The task is purely conversational or informational\n\nNOTE that you should not use this tool if there is only one trivial task to do. In this case you are better off just doing the task directly.\n\n## Task Fields\n\n- **subject**: A brief, actionable title in imperative form (e.g., \"Fix authentication bug in login flow\")\n- **description**: What needs to be done\n- **activeForm** (optional): Present continuous form shown in the spinner when the task is in_progress (e.g., \"Fixing authentication bug\"). If omitted, the spinner shows the subject instead.\n\nAll tasks are created with status `pending`.\n\n## Tips\n\n- Create tasks with clear, specific subjects that describe the outcome\n- After creating tasks, use TaskUpdate to set up dependencies (blocks/blockedBy) if needed\n- Check TaskList first to avoid creating duplicate tasks\n"
+      },
+      {
+        "tool": "TaskGet",
+        "lean": true,
+        "output": "Use this tool to retrieve a task by its ID from the task list.\n\n## When to Use This Tool\n\n- When you need the full description and context before starting work on a task\n- To understand task dependencies (what it blocks, what blocks it)\n- After being assigned a task, to get complete requirements\n\n## Output\n\nReturns full task details:\n- **subject**: Task title\n- **description**: Detailed requirements and context\n- **status**: 'pending', 'in_progress', or 'completed'\n- **blocks**: Tasks waiting on this one to complete\n- **blockedBy**: Tasks that must complete before this one can start\n\n## Tips\n\n- After fetching a task, verify its blockedBy list is empty before beginning work.\n- Use TaskList to see all tasks in summary form.\n"
+      },
+      {
+        "tool": "TaskList",
+        "lean": true,
+        "output": "Use this tool to list all tasks in the task list.\n\n## When to Use This Tool\n\n- To see what tasks are available to work on (status: 'pending', no owner, not blocked)\n- To check overall progress on the project\n- To find tasks that are blocked and need dependencies resolved\n- After completing a task, to check for newly unblocked work or claim the next available task\n- **Prefer working on tasks in ID order** (lowest ID first) when multiple tasks are available, as earlier tasks often set up context for later ones\n\n## Output\n\nReturns a summary of each task:\n- **id**: Task identifier (use with TaskGet, TaskUpdate)\n- **subject**: Brief description of the task\n- **status**: 'pending', 'in_progress', or 'completed'\n- **owner**: Agent ID if assigned, empty if available\n- **blockedBy**: List of open task IDs that must be resolved first (tasks with blockedBy cannot be claimed until dependencies resolve)\n\nUse TaskGet with a specific task ID to view full details including description and comments.\n"
+      },
+      {
+        "tool": "TaskUpdate",
+        "lean": true,
+        "output": "Use this tool to update a task in the task list.\n\n## When to Use This Tool\n\n**Mark tasks as resolved:**\n- When you have completed the work described in a task\n- When a task is no longer needed or has been superseded\n- IMPORTANT: Always mark your assigned tasks as resolved when you finish them\n- After resolving, call TaskList to find your next task\n\n- ONLY mark a task as completed when you have FULLY accomplished it\n- If you encounter errors, blockers, or cannot finish, keep the task as in_progress\n- When blocked, create a new task describing what needs to be resolved\n- Never mark a task as completed if:\n  - Tests are failing\n  - Implementation is partial\n  - You encountered unresolved errors\n  - You couldn't find necessary files or dependencies\n\n**Delete tasks:**\n- When a task is no longer relevant or was created in error\n- Setting status to `deleted` permanently removes the task\n\n**Update task details:**\n- When requirements change or become clearer\n- When establishing dependencies between tasks\n\n## Fields You Can Update\n\n- **status**: The task status (see Status Workflow below)\n- **subject**: Change the task title (imperative form, e.g., \"Run tests\")\n- **description**: Change the task description\n- **activeForm**: Present continuous form shown in spinner when in_progress (e.g., \"Running tests\")\n- **owner**: Change the task owner (agent name)\n- **metadata**: Merge metadata keys into the task (set a key to null to delete it)\n- **addBlocks**: Mark tasks that cannot start until this one completes\n- **addBlockedBy**: Mark tasks that must complete before this one can start\n\n## Status Workflow\n\nStatus progresses: `pending` → `in_progress` → `completed`\n\nUse `deleted` to permanently remove a task.\n\n## Staleness\n\nMake sure to read a task's latest state using `TaskGet` before updating it.\n\n## Examples\n\nMark task as in progress when starting work:\n```json\n{\"taskId\": \"1\", \"status\": \"in_progress\"}\n```\n\nMark task as completed after finishing work:\n```json\n{\"taskId\": \"1\", \"status\": \"completed\"}\n```\n\nDelete a task:\n```json\n{\"taskId\": \"1\", \"status\": \"deleted\"}\n```\n\nClaim a task by setting owner:\n```json\n{\"taskId\": \"1\", \"owner\": \"my-name\"}\n```\n\nSet up task dependencies:\n```json\n{\"taskId\": \"2\", \"addBlockedBy\": [\"1\"]}\n```\n"
+      }
+    ],
+    "catalog": {
+      "claude-sonnet-4-6": {
+        "Agent": "e196a76cfb94b43a9cc9f31c184fe469057bfb7c27ae836f9620a0ad4ec6f6d8",
+        "Bash": "28801a36793e9d60f37e112c519f1b9050befb72ebd57a59dd42a42bb74d94d4",
+        "CronCreate": "d6e0d73652c9bfc78559b0665e3889895d61e0ebce21bac5365dfc5344c70fc0",
+        "CronDelete": "65963fdf9a1680b4f8f53574cf99aac50142641eb16d5297bc917d5f8b186017",
+        "CronList": "5b979dcacd41be3e0e5a9133dbcc5f3a3d32fd6e7db6d8ecde5b024d7c4e2a8b",
+        "EnterWorktree": "6e2930159e8f19d454c0933d08b022a4c0523f660c0257b421293ca00a9ded8e",
+        "ExitWorktree": "10b0edaab0dfe905d5c0c3c4a07b986cb2ab2b946702efdb38009e46e142d7a2",
+        "ListAgents": "f55cb6d9e5f021f81f69d8b0032da719fc47afa259b33e3530552a5cc9ae562f",
+        "Monitor": "7f8d31d67a315ce69ed818068f03265d2ec251e5b6becf3cdb5b80d83d5c40d4",
+        "ScheduleWakeup": "cd114f81a9f24b6e99185422fd9f1d8c7f036a342193005a46deb9eeb3672a77",
+        "SendMessage": "cb7fd1ddd5b11a0dd738091389b1ab8f5100267d6621d56940ccdf1cbe9d7baf",
+        "Skill": "a58970596b9b917dc98505b2c8936d0bce66f5082b689dec994cb72868d6ddd3",
+        "ToolSearch": "88033eceb421f1c23c30384179560269736bf801904499b601baecfb9ded5ced",
+        "Workflow": "cb4fb44e616065da680d8228b70376828096d4d96f7cb0318db3282c4d641668"
+      },
+      "claude-opus-5-6": {
+        "Agent": "75c12458f1f86cb6f8ba4256308ec20260d34211e3167a4953714bdf1f2f7e93",
+        "Bash": "e847ed417ae1d5e9332510840d94c43eb377ebc9341e09da389e9120f0e2c5b1",
+        "CronCreate": "d6e0d73652c9bfc78559b0665e3889895d61e0ebce21bac5365dfc5344c70fc0",
+        "CronDelete": "65963fdf9a1680b4f8f53574cf99aac50142641eb16d5297bc917d5f8b186017",
+        "CronList": "5b979dcacd41be3e0e5a9133dbcc5f3a3d32fd6e7db6d8ecde5b024d7c4e2a8b",
+        "EnterWorktree": "6e2930159e8f19d454c0933d08b022a4c0523f660c0257b421293ca00a9ded8e",
+        "ExitWorktree": "10b0edaab0dfe905d5c0c3c4a07b986cb2ab2b946702efdb38009e46e142d7a2",
+        "ListAgents": "f55cb6d9e5f021f81f69d8b0032da719fc47afa259b33e3530552a5cc9ae562f",
+        "Monitor": "7f8d31d67a315ce69ed818068f03265d2ec251e5b6becf3cdb5b80d83d5c40d4",
+        "ScheduleWakeup": "cd114f81a9f24b6e99185422fd9f1d8c7f036a342193005a46deb9eeb3672a77",
+        "SendMessage": "cb7fd1ddd5b11a0dd738091389b1ab8f5100267d6621d56940ccdf1cbe9d7baf",
+        "Skill": "5995de30f31950e6a6f073bc1e5abd0c2b6224959cfb35e315b3c44bc4eff2de",
+        "ToolSearch": "2b34428bc5e74743b80e95f1d5f90c701918982921faaabcaa950a60002f9da0",
+        "Workflow": "f46024bcd94001ec81ac4c9e5d0bd2ec5e1c866d3943248b59e3a582b4bd71eb"
+      },
+      "claude-opus-4-8": {
+        "Agent": "ef4c13751976b8e826bfbd082c6ca96f64b6b0af3208fe69914d415af23b59f8",
+        "Bash": "e847ed417ae1d5e9332510840d94c43eb377ebc9341e09da389e9120f0e2c5b1",
+        "Skill": "a58970596b9b917dc98505b2c8936d0bce66f5082b689dec994cb72868d6ddd3",
+        "ToolSearch": "88033eceb421f1c23c30384179560269736bf801904499b601baecfb9ded5ced",
+        "Workflow": "cb4fb44e616065da680d8228b70376828096d4d96f7cb0318db3282c4d641668"
+      }
+    }
+  }
+}

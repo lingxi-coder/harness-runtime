@@ -55,7 +55,11 @@ impl PromptTarget {
             && (is_known_model_id(&normalized)
                 || matches!(
                     normalized.as_str(),
-                    "claude-3-opus" | "claude-3-sonnet" | "claude-3-haiku"
+                    "claude-3-opus"
+                        | "claude-3-sonnet"
+                        | "claude-3-haiku"
+                        | "claude-fable-5-2"
+                        | "claude-mythos-5-2"
                 ));
         Self {
             mode,

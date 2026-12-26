@@ -51,13 +51,13 @@ asked you to build or run.",
         " - You are powered by the model named Opus 4.7. The exact model ID is claude-opus-4-7.",
         " - Assistant knowledge cutoff is January 2026.",
         " - The most recent Claude models are the Claude 5 family. \
-Model IDs \u{2014} Fable 5.1: 'claude-fable-5-1', Opus 5.5: 'claude-opus-5-5', \
-Sonnet 5.5: 'claude-sonnet-5-5', Haiku 5.5: 'claude-haiku-5-5'. \
+Model IDs \u{2014} Fable 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', \
+Sonnet 5.6: 'claude-sonnet-5-6', Haiku 5.5: 'claude-haiku-5-5'. \
 When building AI applications, default to the latest and most capable Claude models.",
         " - LingXi runs in the current host client. Use the interfaces and capabilities \
 explicitly exposed in this session.",
-        " - Fast mode for LingXi uses Claude Opus with faster output \
-(it does not downgrade to a smaller model). It can be toggled with /fast.",
+        " - Fast mode for LingXi gives faster output on this session's model \
+if it supports fast mode. It can be toggled with /fast.",
     ]
     .join("\n");
     assert_eq!(out, expected, "env_block byte-lock mismatch");

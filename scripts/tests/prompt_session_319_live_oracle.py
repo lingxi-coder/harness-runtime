@@ -18,7 +18,7 @@ SHA256 = "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd"
 MODELS = ["claude-sonnet-4-6", "claude-opus-5", "claude-sonnet-5-5"]
 
 
-def capture(binary, output, model, timeout, memory, child):
+def capture(binary, output, model, timeout, memory, child, *, default_tools=False, defer=True):
     root = output / model
     root.mkdir()
     for name in ["config", "work", "tmp"]:
@@ -37,13 +37,19 @@ def capture(binary, output, model, timeout, memory, child):
         "CLAUDE_CODE_DISABLE_FEATURE_FLAGS": "1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0" if memory else "1",
     })
+    if not defer:
+        env["ENABLE_TOOL_SEARCH"] = "false"
     command = [
         str(binary), "-p", "WIRE_ROOT_AGENT" if child else "PROMPT_BODY_LOCAL_PROBE", "--model", model,
         "--output-format", "stream-json", "--verbose", "--setting-sources", "",
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-        "--disable-slash-commands", "--no-session-persistence",
-        "--tools", "Read,Edit,Write,Glob,Grep,Bash,Agent,Skill,TaskCreate,TaskList,TaskUpdate,TaskGet",
+        "--no-session-persistence",
     ]
+    if not default_tools:
+        command += [
+            "--disable-slash-commands",
+            "--tools", "Read,Edit,Write,Glob,Grep,Bash,Agent,Skill,TaskCreate,TaskList,TaskUpdate,TaskGet",
+        ]
     if child:
         command += [
             "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions",

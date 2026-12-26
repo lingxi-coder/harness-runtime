@@ -117,7 +117,7 @@ const GREP_MAX_RESULT_SIZE_CHARS: usize = 20_000;
 /// Everything down to the "Output modes:" bullet — the gated Agent bullet and
 /// the tail live in [`GREP_DESCRIPTION_AGENT_BULLET`] / [`GREP_DESCRIPTION_TAIL`]
 /// (ST-03).
-const GREP_DESCRIPTION_HEAD: &str = include_str!("templates/claude-code-2.1.319/grep-long-head.md");
+const GREP_DESCRIPTION_HEAD: &str = include_str!("templates/claude-code-2.1.358/grep-long-head.md");
 
 /// ST-03: the oracle wraps this ONE line in `${DZ()==="default"?…:""}` (2.1.238
 /// `Wka`, source text @286224735) — under a non-default subagent steer the whole
@@ -144,7 +144,7 @@ fn grep_description(steer_is_default: bool) -> String {
 /// default models. `${ns}`=Bash; the two em-dashes are U+2014. The regex
 /// snippets render with single backslashes (`function\s+\w+`, `interface\{\}`)
 /// — the JS template literal's `\\` collapse to one `\` in the final string.
-const GREP_PROMPT_SHORT: &str = include_str!("templates/claude-code-2.1.319/grep-lean.md");
+const GREP_PROMPT_SHORT: &str = include_str!("templates/claude-code-2.1.358/grep-lean.md");
 
 const GREP_PROMPT_SHORT_REWRITE: &str =
     include_str!("templates/claude-code-2.1.319/grep-lean-rewrite.md");
@@ -1521,7 +1521,11 @@ impl Tool for GrepTool {
             if tool_api::prompt_uses_rewrite(opts) {
                 return GREP_PROMPT_SHORT_REWRITE.into();
             }
-            GREP_PROMPT_SHORT.into()
+            if tool_api::prompt_uses_native(opts) {
+                GREP_PROMPT_SHORT.into()
+            } else {
+                include_str!("templates/claude-code-2.1.319/grep-lean.md").into()
+            }
         } else {
             grep_description(lingxi_core::host::live_sessions::subagent_steer_is_default()).into()
         }

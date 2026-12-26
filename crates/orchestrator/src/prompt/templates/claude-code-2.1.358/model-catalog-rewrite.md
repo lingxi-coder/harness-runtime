@@ -1,0 +1,1 @@
+The most recent Claude models are as follows, with their model IDs: Fable 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', Sonnet 5.6: 'claude-sonnet-5-6', Haiku 5.5: 'claude-haiku-5-5'. When building AI applications, generally you want to use the latest and most capable Claude models by default.
