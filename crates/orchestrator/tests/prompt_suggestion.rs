@@ -437,7 +437,7 @@ async fn new_turn_cancels_old_suggestion_and_only_emits_the_new_reply() {
 #[tokio::test]
 async fn plan_mode_skips_the_post_turn_query() {
     let (orch, client, _, _) = setup();
-    orch.set_permission_mode("plan").await.unwrap();
+    orch.set_plan_mode(true).await.unwrap();
     orch.run_turn_streaming("first").await.unwrap();
     orch.run_turn_streaming("second").await.unwrap();
     assert!(client.requests.lock().unwrap().is_empty());

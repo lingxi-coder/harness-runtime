@@ -1305,12 +1305,7 @@ fn parse_persistent_permission_update(
         }
         "setMode" => {
             let mode = raw.string_at("/mode")?;
-            if !matches!(
-                mode,
-                "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
-            ) {
-                return None;
-            }
+            let mode = permission::PermissionMode::from_chat_wire(mode)?.wire_str();
             Some(PersistentPermissionUpdate::SetMode {
                 mode: mode.to_string(),
                 destination,

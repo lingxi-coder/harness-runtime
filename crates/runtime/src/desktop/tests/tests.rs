@@ -2463,7 +2463,7 @@ async fn build_constructs_runtime_deterministically() {
 #[tokio::test]
 async fn desktop_factory_exposes_admitted_native_classifier_policy_snapshot() {
     let (_tmp, mut cfg) = test_config(true);
-    cfg.permission_mode = permission::PermissionMode::Plan;
+    cfg.permission_mode = permission::PermissionMode::DontAsk;
     cfg.permission_mode_cli_explicit = true;
     // Keep the policy wrapper independent of a process-level escape hatch in
     // this factory test; the real composition root still wraps the selected
@@ -2485,7 +2485,7 @@ async fn desktop_factory_exposes_admitted_native_classifier_policy_snapshot() {
         .permission_policy_snapshot()
         .expect("the composed gate must forward its live Native policy facts");
 
-    assert_eq!(snapshot.permission_mode, "plan");
+    assert_eq!(snapshot.permission_mode, "dontAsk");
     assert!(snapshot.working_directory.is_some());
     assert!(snapshot.rule_roots.is_some());
     assert!(snapshot.classifier_auto_mode_settings.is_some());
@@ -7654,7 +7654,7 @@ async fn permission_preference_respects_flag_and_managed_default_modes() {
     let (home, cwd) = perm_tier_dirs();
     std::fs::write(
         home.path().join("settings.json"),
-        r#"{"permissions":{"defaultMode":"plan"}}"#,
+        r#"{"permissions":{"defaultMode":"dontAsk"}}"#,
     )
     .unwrap();
     let managed_snapshot =
@@ -7774,7 +7774,7 @@ async fn managed_permission_deny_rule_binds_and_cites_policy_settings() {
     std::env::remove_var(super::settings_watch::MANAGED_DIR_ENV);
 }
 
-/// (P1-10 T2) managed `defaultMode: "plan"` vs user `defaultMode:
+/// (P1-10 T2) managed `defaultMode: "dontAsk"` vs user `defaultMode:
 /// "acceptEdits"` → managed (read LAST/highest) wins.
 #[tokio::test]
 async fn managed_default_mode_overrides_user_default_mode() {
@@ -7782,7 +7782,7 @@ async fn managed_default_mode_overrides_user_default_mode() {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         tmp.path().join("managed-settings.json"),
-        r#"{"permissions":{"defaultMode":"plan"}}"#,
+        r#"{"permissions":{"defaultMode":"dontAsk"}}"#,
     )
     .expect("write managed");
     std::env::set_var(super::settings_watch::MANAGED_DIR_ENV, tmp.path());
@@ -7806,7 +7806,7 @@ async fn managed_default_mode_overrides_user_default_mode() {
     .await;
     assert_eq!(
         tiers.mode,
-        permission::PermissionMode::Plan,
+        permission::PermissionMode::DontAsk,
         "managed defaultMode is highest priority"
     );
 
@@ -7955,7 +7955,7 @@ async fn managed_drop_in_permission_rules_load_after_base() {
     std::fs::create_dir_all(&drop_in).expect("mkdir drop-in");
     std::fs::write(
         drop_in.join("10-org.json"),
-        r#"{"permissions":{"deny":["WebFetch"],"defaultMode":"plan"}}"#,
+        r#"{"permissions":{"deny":["WebFetch"],"defaultMode":"dontAsk"}}"#,
     )
     .expect("write drop-in");
     std::env::set_var(super::settings_watch::MANAGED_DIR_ENV, tmp.path());
@@ -7976,7 +7976,7 @@ async fn managed_drop_in_permission_rules_load_after_base() {
         == permission::PermissionRuleSource::Settings(lingxi_core::types::SettingsScope::Managed)));
     assert_eq!(
         tiers.mode,
-        permission::PermissionMode::Plan,
+        permission::PermissionMode::DontAsk,
         "the drop-in (read after base) wins the defaultMode fold"
     );
 

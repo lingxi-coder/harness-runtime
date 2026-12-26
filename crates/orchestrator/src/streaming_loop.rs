@@ -332,7 +332,7 @@ pub(crate) struct StreamToolSettlement {
     pub(crate) counted_tool_response_users: HashSet<ToolResponseGroup>,
     pub(crate) native_classifier_calls: HashMap<
         ToolUseId,
-        crate::conversation::native_classifier_context::PlanClassifierToolReview,
+        crate::conversation::native_classifier_context::AutoClassifierToolReview,
     >,
     pub(crate) query_rows: Vec<(ConversationMessage, Option<ToolUseId>)>,
     pub(crate) journal: Vec<StreamEventJournalEntry>,
@@ -1792,7 +1792,7 @@ pub(crate) struct ExecutorPump<'a, 'e> {
 
 #[derive(Default)]
 struct NativeAutoClassifierReviews {
-    attempt: Option<Arc<crate::conversation::native_classifier_context::PlanClassifierAttempt>>,
+    attempt: Option<Arc<crate::conversation::native_classifier_context::AutoClassifierAttempt>>,
     available: Vec<JsonPayload>,
 }
 
@@ -1901,7 +1901,7 @@ async fn dispatch_native_reviewed_tools(
             .executor
             .orchestrator()
             .transcript
-            .plan_classifier_history
+            .auto_classifier_history
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         history.record_assistant(pump.assistant_id, attempt);
@@ -1910,7 +1910,7 @@ async fn dispatch_native_reviewed_tools(
         }
     }
     let refused = turn.stop_reason.as_deref() == Some("refusal");
-    for (call, row, mut facts) in pending {
+    for (call, row, facts) in pending {
         if !turn
             .tool_uses
             .iter()
@@ -1933,10 +1933,10 @@ async fn dispatch_native_reviewed_tools(
         if let (Some(attempt), Some(settlement)) =
             (&reviews.attempt, pump.settlement.as_deref_mut())
         {
-            use crate::conversation::native_classifier_context::PlanClassifierToolReview;
+            use crate::conversation::native_classifier_context::AutoClassifierToolReview;
             settlement.native_classifier_calls.insert(
                 call.id.clone(),
-                PlanClassifierToolReview {
+                AutoClassifierToolReview {
                     attempt: Arc::clone(attempt),
                     evaluated: matches!(
                         &verdict,
@@ -1950,7 +1950,6 @@ async fn dispatch_native_reviewed_tools(
                 },
             );
         }
-        facts.native_auto_classifier_verdict = verdict;
         if refused {
             pump.executor
                 .add_refused_tool_with_context_owned(
@@ -2376,7 +2375,7 @@ async fn pump_stream_inner(
         }
         if let HistoryEvent::NativeAutoClassifierStarted { payload } = &event {
             native_classifier_reviews = Some(NativeAutoClassifierReviews {
-                attempt: crate::conversation::native_classifier_context::PlanClassifierAttempt::from_wire(payload)
+                attempt: crate::conversation::native_classifier_context::AutoClassifierAttempt::from_wire(payload)
                     .map(Arc::new),
                 ..Default::default()
             });
@@ -3238,7 +3237,6 @@ async fn pump_stream_inner(
                         // same assistantMessage; a recovered/full response row
                         // builds that list in the driver's full-row path.
                         same_turn_tool_uses: Vec::new(),
-                        native_auto_classifier_verdict: None,
                         refusal_call_boundary: None,
                     };
                     if native_classifier_reviews.is_some() {

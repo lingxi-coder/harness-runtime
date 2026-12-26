@@ -632,14 +632,7 @@ pub struct PermissionPolicy {
     /// disabling settings tier via [`crate::auto_mode_disabled_from_settings_json`].
     /// Defaults to `false`.
     pub auto_mode_disabled: bool,
-    /// Was the session ORIGINALLY started with `BypassPermissions` available?
-    /// 1:1 with TS `ToolPermissionContext.isBypassPermissionsModeAvailable`.
-    /// When `true`, `Plan` mode ALSO bypasses permissions (claude-code
-    /// `permissions.ts:1268-1271` `shouldBypassPermissions`) — a plan started
-    /// from a bypass session keeps the bypass grant. Defaults to `false`
-    /// (preserving the plan-mode mutation backstop). Production engine wiring
-    /// resolves this from the launch mode/flag. Subject to the same
-    /// [`Self::bypass_killswitch_active`] override as `BypassPermissions`.
+    /// Whether bypass may be selected in this session, subject to the kill switch.
     pub bypass_permissions_available: bool,
     /// Remote server-policy asks may be exempted in bypass mode. This never
     /// exempts organization ceilings or explicit deny rules.
@@ -772,33 +765,6 @@ pub struct PermissionPolicy {
     /// supposed to adjudicate: a FAIL-OPEN introduced by the fast path itself.
     /// Defaults to `false`, so every non-simulation authorize is untouched.
     pub apply_auto_mode_restrictions: bool,
-    /// `host.launchOptions.isInteractive()` — was this process launched as an
-    /// INTERACTIVE session?
-    ///
-    /// The only consumer is the plan-mode bypass, whose oracle predicate is
-    ///
-    /// ```js
-    /// function zj(e,n){return e==="plan"&&n===!0&&!Ae()}
-    /// function Ae(){return!n().host.launchOptions.isInteractive()}
-    /// ```
-    ///
-    /// (2.1.270 `src_165140675.js` @64480 and `src_164505306.js` @77144). So
-    /// `plan` counts as `bypassPermissions` only in a session a person is
-    /// actually steering. This port had the conjunct as
-    /// `!bypass_killswitch_active` instead, which is a different predicate: a
-    /// HEADLESS run launched with `--dangerously-skip-permissions` and then put
-    /// into plan mode got a blanket allow that upstream withholds.
-    ///
-    /// Defaults to `false` so a host that does not declare its launch kind
-    /// fails CLOSED — the flag only ever widens permission.
-    ///
-    /// ⚠️ This is a LAUNCH property, not the per-call
-    /// `is_non_interactive_session` / `shouldAvoidPermissionPrompts` that the
-    /// gate context carries; upstream reads it from the ambient host, not from
-    /// the call. It is a field rather than a process-global read so the
-    /// parallel test harness cannot make one test's launch kind leak into
-    /// another's authorize.
-    pub interactive_session: bool,
     /// Session-scoped read-block allowances (oracle `XY` / `BK`): tool-result
     /// files, scratchpad, job `tmp/`, project temp. Empty by default so
     /// `authorize` is unchanged until the host publishes the session dirs.
@@ -918,7 +884,6 @@ impl PermissionPolicy {
             classify_all_shell: false,
             bash_command_clamps: Vec::new(),
             apply_auto_mode_restrictions: false,
-            interactive_session: false,
             session_read_allowances: Vec::new(),
         }
     }
@@ -986,15 +951,6 @@ impl PermissionPolicy {
     #[must_use]
     pub fn with_managed_permission_rules_only(mut self, enabled: bool) -> Self {
         self.allow_managed_permission_rules_only = enabled;
-        self
-    }
-
-    /// Declare whether this process was launched as an INTERACTIVE session —
-    /// `host.launchOptions.isInteractive()`. See
-    /// [`Self::interactive_session`]; the plan-mode bypass is its only reader.
-    #[must_use]
-    pub fn with_interactive_session(mut self, interactive: bool) -> Self {
-        self.interactive_session = interactive;
         self
     }
 
@@ -1293,10 +1249,7 @@ impl PermissionPolicy {
         dirs
     }
 
-    /// Mark whether `BypassPermissions` mode was available at session start
-    /// (TS `isBypassPermissionsModeAvailable`). When `true`, `Plan` mode bypasses
-    /// permissions like `BypassPermissions` (see
-    /// [`Self::bypass_permissions_available`]). Default `false`.
+    /// Set bypass availability without selecting a permission mode.
     #[must_use]
     pub fn with_bypass_available(mut self, available: bool) -> Self {
         self.bypass_permissions_available = available;
@@ -1603,11 +1556,10 @@ impl PermissionPolicy {
 
     /// Like [`Self::authorize`], but evaluates the mode-driven layers (the
     /// `DontAsk` ask→deny transform, the `AcceptEdits` auto-allows, the `Plan`
-    /// mutation backstop / bypass, and the generic mode fallback) against an
+    /// mutation backstop, and the generic mode fallback) against an
     /// EXPLICIT `mode` instead of the policy's boot [`Self::mode`].
     ///
-    /// This is the seam the gate uses to apply a DYNAMIC mode — e.g. authorize
-    /// under [`PermissionMode::Plan`] once the session has run `EnterPlanMode`.
+    /// The gate can select the current session mode or apply an agent restriction.
     /// claude-code reads `toolPermissionContext.mode` live on every check; LingXi
     /// builds [`PermissionPolicy`] once at boot with a fixed mode and the gate
     /// holds it behind a shared `Arc` (so it can neither rebuild it nor call the
@@ -2412,7 +2364,6 @@ impl PermissionPolicy {
             classify_all_shell: self.classify_all_shell,
             bash_command_clamps: self.bash_command_clamps.clone(),
             apply_auto_mode_restrictions: self.apply_auto_mode_restrictions,
-            interactive_session: self.interactive_session,
             session_read_allowances: self.session_read_allowances.clone(),
         }
     }
@@ -2423,7 +2374,7 @@ impl PermissionPolicy {
     ///
     /// `mode` is the EFFECTIVE mode to evaluate against — the policy's boot
     /// [`Self::mode`] for [`Self::authorize`], or a caller-supplied mode (e.g.
-    /// [`PermissionMode::Plan`] for the gate's live plan-mode path). Every
+    /// [`PermissionMode::Plan`] for a restricted agent). Every
     /// mode-driven layer below reads this parameter, NOT `self.mode`, so the
     /// whole mode-fallback chain honors the effective mode.
     // This is the central precedence dispatcher; it grows by one short branch
@@ -3141,46 +3092,7 @@ impl PermissionPolicy {
                 metadata: PermissionMetadata::default(),
             };
         }
-        // 3b. Plan-mode mutation backstop (claude-code `prepareContextForPlanMode`,
-        //     `permissionSetup.ts:1462-1500`). In `Plan` mode, the primary
-        //     enforcement is that mutating tools are NOT advertised on the wire
-        //     (a conversation-layer concern, out of scope here); this is the
-        //     permission-layer backstop for non-editor tools. A tool that is NOT on the read-only /
-        //     planning-safe allowlist ([`crate::mode_policy::is_plan_safe_tool`],
-        //     the external `SAFE_YOLO_ALLOWLISTED_TOOLS` subset) and that no
-        //     allow rule matched is treated as a state mutation and ASKED about
-        //     (NOT denied — matching TS, the user may approve and thereby exit
-        //     plan-mode constraints). Deny/ask rules and explicit allow rules
-        //     already ran above. Plan-safe tools fall
-        //     through to the generic mode fallback below (and the gate's
-        //     read-only auto-allow), keeping their existing path.
-        // PERM.4 — Plan-mode bypass (claude-code `permissions.ts:1268-1281`,
-        //     `shouldBypassPermissions`). A `Plan` session that ORIGINALLY had
-        //     `BypassPermissions` available ([`Self::bypass_permissions_available`],
-        //     TS `isBypassPermissionsModeAvailable`) bypasses permissions just like
-        //     `BypassPermissions` mode — the tool is ALLOWED, tagged `Plan` (1:1
-        //     with TS `decisionReason: { type: 'mode', mode: 'plan' }`). It runs
-        //     AFTER the deny/ask/safety walks above (which already returned), so
-        //     deny rules, ask rules, and the dangerous-removal / path-constraint /
-        //     sed asks stay bypass-immune — matching the TS step order (1a deny,
-        //     1d ask, 1g safety all precede the 2a bypass). Subject to the same
-        //     killswitch override as `BypassPermissions`.
-        // `zj(D, M.isBypassPermissionsModeAvailable)` = `D==="plan" &&
-        // available===true && !Ae()`, where `Ae()` is `!isInteractive()`.
-        // ⚠️ The `!bypass_killswitch_active` conjunct is this port's own, and is
-        // KEPT: upstream's `zj` does not consult the killswitch here (only the
-        // Shift+Tab cycle's `oKe` does, as `!bS()`), so dropping it to match
-        // byte-for-byte would REOPEN the plan bypass on a session whose
-        // administrator disabled bypass mode. A strictly-narrowing divergence,
-        // recorded rather than removed.
-        if !tool_local_only
-            && mode == PermissionMode::Plan
-            && self.bypass_permissions_available
-            && self.interactive_session
-            && !self.bypass_killswitch_active
-        {
-            return allow_with_mode(PermissionMode::Plan);
-        }
+        // An agent with a restricted Plan policy must request approval for mutations.
         let bash_command = if matches!(tool_name, "Bash" | "Shell") {
             shell_command::command_from_input(input)
         } else {
@@ -4618,21 +4530,8 @@ impl PermissionPolicy {
         Some(ask_background_operator(tool_name))
     }
 
-    /// Whether bypassPermissions is in effect for this call — 1:1 with
-    /// claude-code U1g's `p = d==="bypassPermissions" || (d==="plan" &&
-    /// isBypassPermissionsModeAvailable)`, subject to the killswitch. Threaded
-    /// into the guard block so guard ASKS (except dangerous rm/rmdir) are
-    /// overridden to allow (BYPASS-01).
     fn bypass_active(&self, mode: PermissionMode) -> bool {
-        if self.bypass_killswitch_active {
-            return false;
-        }
-        mode == PermissionMode::BypassPermissions
-            || (mode == PermissionMode::Plan
-                && self.bypass_permissions_available
-                // `zj`'s third conjunct, `!Ae()` — plan counts as bypass only
-                // in an interactive session. See [`Self::interactive_session`].
-                && self.interactive_session)
+        mode == PermissionMode::BypassPermissions && !self.bypass_killswitch_active
     }
 
     /// Resolve a per-tool GUARD ask against the bypass override (BYPASS-01) and

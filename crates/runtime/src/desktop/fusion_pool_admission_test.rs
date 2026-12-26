@@ -369,6 +369,7 @@ impl Fixture {
             .context_for_route("claude-sonnet-5", Some("anthropic"))
             .expect("fixture parent model route");
         let parent_selection = agent::DefaultModelSelection {
+            plan_mode: false,
             model: "claude-sonnet-5".into(),
             model_profile: Some("anthropic".into()),
             model_resolution_context: parent_context,

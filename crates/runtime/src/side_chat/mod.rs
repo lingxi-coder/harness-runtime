@@ -720,9 +720,6 @@ impl SideChatManager {
                 images,
                 turn_id,
             },
-            ClientCommand::SetPermissionMode { mode } if mode == "plan" => {
-                ClientCommand::SetPlanMode { enabled: true }
-            }
             command => command,
         };
         let turn = matches!(
@@ -1446,13 +1443,8 @@ async fn dispatch(
             Ok(())
         }
         ClientCommand::SetPermissionMode { mode } => {
-            orch.set_chat_permission_mode(&mode)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mode = orch
-                .chat_permission_mode()
-                .await
-                .unwrap_or_else(|| "default".into());
+            orch.set_permission_mode(&mode).await?;
+            let mode = orch.permission_mode().unwrap_or_else(|| "default".into());
             side.replay
                 .emit(ClientEvent::PermissionModeChanged { mode })
                 .await;
@@ -1633,7 +1625,7 @@ mod tests {
             let gate =
                 Arc::new(AdapterPermissionGate::new(permission).with_event_sink(sink.clone()));
             let policy = permission::PermissionPolicy::new(permission::PermissionMode::Default);
-            let mode = composition::initial_permission_mode(&snapshot, &policy);
+            let mode = composition::initial_permission_mode(&snapshot, &policy)?;
             let child_gate = Arc::new(permission::PolicyPermissionGate::new(
                 Arc::new(policy.fork_independent(mode)),
                 gate.clone(),
@@ -2716,16 +2708,6 @@ mod tests {
                 Some("bypassPermissions")
             );
         }
-        manager
-            .submit(
-                &id,
-                "legacy-plan".into(),
-                ClientCommand::SetPermissionMode {
-                    mode: "plan".into(),
-                },
-            )
-            .await
-            .unwrap();
         assert!(!manager
             .snapshot(&id)
             .await
@@ -2752,14 +2734,17 @@ mod tests {
         let state: serde_json::Value = serde_json::from_str(&checkpoint).unwrap();
         assert_eq!(state["context"]["permission_mode"], "default");
         assert_eq!(state["context"]["plan_mode"], true);
-        assert!(state["context"].get("pre_plan_mode").is_none());
         let restored = SideChatManager::new_recoverable(owner, Arc::new(Factory), sink);
         restored.restore(&id, &checkpoint, events).await.unwrap();
         let restored_side = restored.side(&id).await.unwrap();
         let child = &restored_side.session.orchestrator;
         assert!(child.plan_mode().await);
         assert_eq!(child.permission_mode().as_deref(), Some("default"));
-        assert!(restored.snapshot(&id).await.unwrap().iter().any(
+        let replay = restored.snapshot(&id).await.unwrap();
+        assert!(!replay
+            .iter()
+            .any(|event| matches!(event, ClientEvent::PermissionModeChanged { .. })));
+        assert!(replay.iter().any(
             |event| matches!(event, ClientEvent::ConversationControlsChanged { controls }
                 if controls.plan_active && controls.permission.effective == "default")
         ));
@@ -2767,57 +2752,6 @@ mod tests {
         assert_eq!(child.permission_mode().as_deref(), Some("default"));
         manager.shutdown().await.unwrap();
         restored.shutdown().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn side_legacy_plan_recovery_validates_mode_and_discards_stale_controls() {
-        let owner = parent();
-        let sink = Arc::new(Sink::default());
-        let manager =
-            SideChatManager::new_recoverable(owner.clone(), Arc::new(Factory), sink.clone());
-        let id = manager
-            .create("legacy".into(), None, None, None)
-            .await
-            .unwrap();
-        let (checkpoint, _) = last_checkpoint(&sink, &id).await;
-        let mut state: serde_json::Value = serde_json::from_str(&checkpoint).unwrap();
-        let context = state["context"].as_object_mut().unwrap();
-        context.remove("plan_mode");
-        context.insert("permission_mode".into(), "plan".into());
-        for (origin, expected) in [
-            (None, "default"),
-            (Some("dontAsk"), "dontAsk"),
-            (Some("bypassPermissions"), "default"),
-        ] {
-            state["context"]["pre_plan_mode"] = serde_json::json!(origin);
-            let stale = ClientEvent::PermissionModeChanged {
-                mode: "bypassPermissions".into(),
-            };
-            let restored =
-                SideChatManager::new_recoverable(owner.clone(), Arc::new(Factory), sink.clone());
-            restored
-                .restore(
-                    &id,
-                    &state.to_string(),
-                    vec![serde_json::to_string(&stale).unwrap()],
-                )
-                .await
-                .unwrap();
-            let side = restored.side(&id).await.unwrap();
-            let child = &side.session.orchestrator;
-            assert!(child.plan_mode().await);
-            assert_eq!(child.permission_mode().as_deref(), Some(expected));
-            assert!(!restored
-                .snapshot(&id)
-                .await
-                .unwrap()
-                .iter()
-                .any(|event| matches!(event, ClientEvent::PermissionModeChanged { .. })));
-            child.set_plan_mode(false).await.unwrap();
-            assert_eq!(child.permission_mode().as_deref(), Some(expected));
-            restored.shutdown().await.unwrap();
-        }
-        manager.shutdown().await.unwrap();
     }
 
     #[tokio::test]

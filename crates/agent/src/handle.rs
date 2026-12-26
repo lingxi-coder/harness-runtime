@@ -243,12 +243,7 @@ pub struct PoolSubagentSpawner {
     /// keeps the `ModelRuntime` implementation in the host crate.
     model_resolution_context_provider:
         Arc<std::sync::OnceLock<Arc<dyn ModelResolutionContextProvider>>>,
-    /// Live/boot permission-mode anchor threaded into
-    /// [`crate::model_resolution::resolve_agent_model`] so an `AgentModel::Inherit`
-    /// spawn gets the plan-mode runtime resolution (`opusplan`→Opus / `haiku`→
-    /// Sonnet) when `permission_mode == Plan`. Default `PermissionMode::Default`
-    /// (the common case → the Inherit branch returns the parent model unchanged,
-    /// byte-identical to before this seam).
+    /// Fallback tool policy when a spawn carries no live parent policy.
     permission_mode: PermissionMode,
     /// Set-once inputs to the spawn-time `bypassPermissions` clamps — claude
     /// runAgent `bs(Rn)`'s `YYe()` / `ey()` / `Rn.restricted` arms. Filled at the
@@ -443,6 +438,8 @@ pub type DefaultModelProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// One resolved session model selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultModelSelection {
+    /// Parent planning state captured with this route.
+    pub plan_mode: bool,
     /// Provider-local wire model id.
     pub model: String,
     /// Provider profile that disambiguates overlapping model ids.
@@ -788,11 +785,7 @@ impl PoolSubagentSpawner {
         self
     }
 
-    /// Builder: set the live/boot permission-mode anchor threaded into
-    /// `resolve_agent_model` (so an `AgentModel::Inherit` spawn gets the plan-mode
-    /// runtime resolution `opusplan`→Opus / `haiku`→Sonnet when in plan mode).
-    /// Without it the default (`PermissionMode::Default`) keeps the Inherit branch
-    /// returning the parent model unchanged.
+    /// Set the fallback tool policy for spawned agents.
     #[must_use]
     pub fn with_permission_mode(mut self, mode: PermissionMode) -> Self {
         self.permission_mode = mode;
@@ -2280,11 +2273,7 @@ impl SubagentSpawner for PoolSubagentSpawner {
         } else {
             None
         };
-        // claude `getAgentModel(selectedAgent.model, mainLoopModel, model,
-        // permissionMode)` (AgentTool.tsx:418): the caller's `model` override
-        // takes precedence over the definition's model frontmatter. Resolve to a
-        // concrete id when a parent/main-loop model is wired; without one the
-        // resolved id is left empty (no default to anchor against).
+        // A caller's model override takes precedence over the definition.
         // Use the current route selection for telemetry. If a configured live
         // selection source reports that its route is unavailable, keep this
         // pre-spawn metadata unresolved rather than substituting a boot snapshot.
@@ -2332,6 +2321,7 @@ impl SubagentSpawner for PoolSubagentSpawner {
                     match self.resolve_model_pref(
                         &pref,
                         &parent,
+                        selection.plan_mode,
                         &selection.model_resolution_context,
                     ) {
                         Ok(model) => model,

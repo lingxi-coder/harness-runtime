@@ -96,7 +96,6 @@ pub const COVERED_NATIVE_POLICY_FIELDS: &[&str] = &[
     "fastModePerSessionOptIn",
     "isolatePeerMachines",
     "syncClaudeAiPlugins",
-    "useAutoModeDuringPlan",
     "skipDangerousModePermissionPrompt",
     "skipAutoPermissionPrompt",
     "enableAllProjectMcpServers",
@@ -590,7 +589,6 @@ const ROOT_RESTRICTIVE_BOOLEANS: &[(&str, bool)] = &[
     ("enableArtifact", false),
     ("enableWorkflows", false),
     ("syncClaudeAiPlugins", false),
-    ("useAutoModeDuringPlan", false),
     ("skipDangerousModePermissionPrompt", false),
     ("skipAutoPermissionPrompt", false),
     ("enableAllProjectMcpServers", false),
@@ -4393,9 +4391,7 @@ mod tests {
 
     #[test]
     fn source_oracle_auto_mode_classifier_coerces_removes_and_fails_closed() {
-        let valid_false = parse(
-            r#"{"autoMode":{"classifyAllShell":false,"useAutoModeDuringPlan":false},"model":"kept"}"#,
-        );
+        let valid_false = parse(r#"{"autoMode":{"classifyAllShell":false},"model":"kept"}"#);
         let valid_false_projection = valid_false.normalized_projection.as_ref().unwrap();
         assert_eq!(
             valid_false_projection
@@ -4438,21 +4434,13 @@ mod tests {
                 && item.status_only
         }));
 
-        let invalid = parse(
-            r#"{"model":"kept","autoMode":{"classifyAllShell":"yes","useAutoModeDuringPlan":false}}"#,
-        );
+        let invalid = parse(r#"{"model":"kept","autoMode":{"classifyAllShell":"yes"}}"#);
         let normalized = invalid.normalized_projection.as_ref().unwrap();
         assert_eq!(
             normalized
                 .at_pointer("/autoMode/classifyAllShell")
                 .and_then(JsonValueView::as_bool),
             Some(true)
-        );
-        assert_eq!(
-            normalized
-                .at_pointer("/autoMode/useAutoModeDuringPlan")
-                .and_then(JsonValueView::as_bool),
-            Some(false)
         );
         assert_eq!(normalized.string_at("/model"), Some("kept"));
         assert_eq!(

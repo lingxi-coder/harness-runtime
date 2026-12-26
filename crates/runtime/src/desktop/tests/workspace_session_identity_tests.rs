@@ -877,7 +877,7 @@ async fn selected_cold_snapshot_is_hydrated_before_session_start_appends() {
         Arc::new(MockApiClient::new(Vec::new())),
         Arc::new(tool_api::ToolRegistry::new()),
         hooks,
-        Arc::new(ResolvedModeGate(std::sync::RwLock::new("plan".into()))),
+        Arc::new(ResolvedModeGate(std::sync::RwLock::new("dontAsk".into()))),
         Arc::new(MockOutputStream::new()),
         Arc::new(StaticMemoryProvider::empty()),
         target.clone(),
@@ -911,7 +911,7 @@ async fn selected_cold_snapshot_is_hydrated_before_session_start_appends() {
     assert_eq!(source, "resume");
     assert_eq!(
         orchestrator.permission_mode().as_deref(),
-        Some("plan"),
+        Some("dontAsk"),
         "resume retains the resolved gate mode rather than raw configuration"
     );
     assert_eq!(

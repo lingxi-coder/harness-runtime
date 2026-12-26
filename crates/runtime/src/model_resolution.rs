@@ -1012,7 +1012,7 @@ mod tests {
             let plan_model = agent::resolve_agent_model_with_context(
                 &agent::AgentModel::Inherit,
                 "gpt-4o",
-                permission::PermissionMode::Plan,
+                true,
                 Some(alias),
                 &parent,
             )

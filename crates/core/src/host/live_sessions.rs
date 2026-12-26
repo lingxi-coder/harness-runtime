@@ -2237,20 +2237,19 @@ pub fn set_process_permission_class(class: Option<&str>) {
         .filter(|s| s == "bypass" || s == "prompting");
 }
 
-/// 2.1.232 `D8a` / `V5n`: `bypassPermissions`, or `plan` while bypass is
-/// available, is the bypass class.
+/// Classify a session by the tool permission mode it is currently using.
 #[must_use]
-pub fn permission_class_for(mode: &str, bypass_available: bool) -> &'static str {
-    if mode == "bypassPermissions" || (mode == "plan" && bypass_available) {
+pub fn permission_class_for(mode: &str) -> &'static str {
+    if mode == "bypassPermissions" {
         "bypass"
     } else {
         "prompting"
     }
 }
 
-/// Latch class from a live permission mode + bypass-available flag.
-pub fn set_process_permission_mode(mode: &str, bypass_available: bool) {
-    let class = permission_class_for(mode, bypass_available);
+/// Publish the current permission class to the live session record.
+pub fn set_process_permission_mode(mode: &str) {
+    let class = permission_class_for(mode);
     set_process_permission_class(Some(class));
     if let Some(dir) = process_dir() {
         let _ = dir.set_permission_class(std::process::id(), class);
@@ -2402,13 +2401,12 @@ mod tests {
     }
 
     #[test]
-    fn d8a_plan_plus_bypass_available_is_bypass() {
-        assert_eq!(permission_class_for("bypassPermissions", false), "bypass");
-        assert_eq!(permission_class_for("plan", true), "bypass");
-        assert_eq!(permission_class_for("plan", false), "prompting");
-        assert_eq!(permission_class_for("default", true), "prompting");
-        assert_eq!(permission_class_for("acceptEdits", true), "prompting");
-        set_process_permission_mode("plan", true);
+    fn only_active_bypass_permissions_reports_bypass() {
+        assert_eq!(permission_class_for("bypassPermissions"), "bypass");
+        for mode in ["default", "acceptEdits", "auto", "dontAsk"] {
+            assert_eq!(permission_class_for(mode), "prompting");
+        }
+        set_process_permission_mode("bypassPermissions");
         let (policy, cause) = inbound_decision(None);
         assert_eq!(policy, InboundPolicy::Hold);
         assert_eq!(cause, "no-mode-asserted");

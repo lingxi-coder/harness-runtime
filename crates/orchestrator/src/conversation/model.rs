@@ -4314,7 +4314,6 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         let permission_modes = [
             "default",
             "acceptEdits",
-            "plan",
             "auto",
             "dontAsk",
             "bypassPermissions",
@@ -4499,14 +4498,11 @@ Send feedback with /feedback or learn more: https://support.claude.com/en/articl
         self.session.lock().await.set_plan_mode(active);
     }
 
-    /// Older controllers sent "plan" as a permission choice. Treat that as
-    /// a request to enter the workflow, preserving the live authorization.
+    /// Only a permission selection can change the policy used by tool checks.
     pub async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
-        if mode == "plan" {
-            self.set_session_plan_mode(true).await;
-            return Ok(());
-        }
-        self.perms.set_permission_mode(mode).await
+        let selection = permission::PermissionMode::from_chat_wire(mode)
+            .ok_or_else(|| format!("Invalid permission mode: {mode}"))?;
+        self.perms.set_permission_mode(selection.wire_str()).await
     }
 
     /// Replace the live Native `initialize.toolAliases` source projection.

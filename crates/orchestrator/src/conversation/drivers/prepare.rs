@@ -1216,7 +1216,7 @@ impl ConversationOrchestrator {
         let native_anthropic_request_context = if native_request_route {
             let mut followup = if native_classifier_route {
                 self.transcript
-                    .plan_classifier_history
+                    .auto_classifier_history
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .followup(&snapshot)

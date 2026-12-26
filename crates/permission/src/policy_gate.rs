@@ -62,7 +62,7 @@ use crate::result::{
 use crate::rule::{PermissionBehavior, PermissionRule, PermissionRuleSource, PermissionRuleValue};
 use async_trait::async_trait;
 use lingxi_core::host::permission_gate as core_permission;
-use lingxi_core::host::permission_gate::{NativeAutoClassifierVerdict, PermissionRequestSource};
+use lingxi_core::host::permission_gate::PermissionRequestSource;
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 #[cfg(test)]
 use serde_json::Value;
@@ -772,15 +772,8 @@ pub struct PolicyPermissionGate {
     /// check, mirroring claude-code reading `toolPermissionContext.mode` LIVE.
     /// Read briefly per check (the value is `Copy`, never held across an `await`).
     mode_override: std::sync::RwLock<Option<PermissionMode>>,
-    /// Native `prePlanMode`. Access while holding `mode_override`, so repeated
-    /// Plan entry cannot overwrite the return mode or race a live selection.
-    pre_plan_mode: std::sync::Mutex<Option<PermissionMode>>,
-    /// Session AutoMode intent. Plan leaves the visible permission mode and
-    /// the return mode independent of classifier admission.
-    active_auto_mode: std::sync::atomic::AtomicBool,
-    auto_mode_during_plan: std::sync::atomic::AtomicBool,
     /// Native `HIo` / `needsAutoModeExitAttachment` latch. Set by the live
-    /// permission-mode transition that leaves Auto, except Auto<->Plan, and
+    /// permission-mode transition that leaves Auto and
     /// consumed by the next staged main-model policy batch.
     needs_native_auto_mode_exit_attachment: std::sync::atomic::AtomicBool,
     /// Native's per-session circuit set when the server rejects the AFK beta.
@@ -1055,8 +1048,6 @@ impl PolicyPermissionGate {
     pub fn new(policy: Arc<PermissionPolicy>, inner: Arc<dyn PermissionGate>) -> Self {
         inner.set_permission_persistence_enabled(!policy.allow_managed_permission_rules_only);
         let auto_mode_disabled_from_settings = policy.auto_mode_disabled;
-        let active_auto_mode =
-            policy.mode == PermissionMode::Auto && !auto_mode_disabled_from_settings;
         Self {
             cwd_provider: None,
             shell_cwd: HostCwdCell::default(),
@@ -1068,9 +1059,6 @@ impl PolicyPermissionGate {
             policy,
             inner,
             mode_override: std::sync::RwLock::new(None),
-            pre_plan_mode: std::sync::Mutex::new(None),
-            active_auto_mode: std::sync::atomic::AtomicBool::new(active_auto_mode),
-            auto_mode_during_plan: std::sync::atomic::AtomicBool::new(true),
             needs_native_auto_mode_exit_attachment: std::sync::atomic::AtomicBool::new(false),
             native_auto_mode_circuit_broken: std::sync::atomic::AtomicBool::new(false),
             mcp_mode_overrides: std::sync::RwLock::new(std::collections::HashMap::new()),
@@ -1227,7 +1215,7 @@ impl PolicyPermissionGate {
     /// in that same session, so it is not subject to the one-shot live-entry
     /// acknowledgement. Administrative bypass disablement remains absolute.
     pub async fn restore_session_permission_mode(&self, mode: &str) -> Result<(), String> {
-        if parse_settable_mode(mode) != Some(PermissionMode::BypassPermissions) {
+        if PermissionMode::from_chat_wire(mode) != Some(PermissionMode::BypassPermissions) {
             return PermissionGate::set_permission_mode(self, mode).await;
         }
         if self.policy.restricted {
@@ -1243,7 +1231,7 @@ impl PolicyPermissionGate {
             .mode_override
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        self.active_auto_mode_for_transition(PermissionMode::BypassPermissions, &mut mode_override);
+        self.apply_mode_transition(PermissionMode::BypassPermissions, &mut mode_override);
         Ok(())
     }
 
@@ -1279,36 +1267,12 @@ impl PolicyPermissionGate {
             let active_mode = mode.unwrap_or(self.policy.mode);
             if active_mode == PermissionMode::Auto {
                 *mode = Some(PermissionMode::Default);
-                self.active_auto_mode
-                    .store(false, std::sync::atomic::Ordering::Release);
                 self.needs_native_auto_mode_exit_attachment
                     .store(true, std::sync::atomic::Ordering::Release);
                 // There is no reliable transport-neutral system-message
                 // channel on PermissionGate. Keep the oracle's exact reason
                 // in the permission log for hosts to surface.
                 tracing::warn!(target: "permission", "auto mode disabled by settings");
-            } else if active_mode == PermissionMode::Plan {
-                let was_active = self
-                    .active_auto_mode
-                    .swap(false, std::sync::atomic::Ordering::AcqRel);
-                let mut pre_plan = self
-                    .pre_plan_mode
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                let was_returning_to_auto = *pre_plan == Some(PermissionMode::Auto);
-                if was_returning_to_auto {
-                    *pre_plan = Some(PermissionMode::Default);
-                }
-                // Native `NQn` handles a disabled auto gate while the visible
-                // mode is Plan but its `prePlanMode` is Auto: it keeps Plan,
-                // restores the pre-plan mode to Default, and directly calls
-                // `ED(true)` to queue the same exit attachment. `active_auto_mode`
-                // is this host's source for that hidden pre-plan Auto state.
-                if was_active || was_returning_to_auto {
-                    self.needs_native_auto_mode_exit_attachment
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    tracing::warn!(target: "permission", "auto mode disabled by settings while session is in plan mode");
-                }
             }
             drop(mode);
 
@@ -1380,23 +1344,6 @@ impl PolicyPermissionGate {
         }
     }
 
-    fn plan_auto_is_active(&self) -> bool {
-        self.active_auto_mode
-            .load(std::sync::atomic::Ordering::Acquire)
-            && self
-                .auto_mode_during_plan
-                .load(std::sync::atomic::Ordering::Acquire)
-            && !self.policy.restricted
-            && crate::classifier::is_classifier_permissions_enabled()
-            && self.auto_mode_denial_reason().is_none()
-            && (self.loop_classifier.get().is_some()
-                || *self
-                    .pre_plan_mode
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    == Some(PermissionMode::Auto))
-    }
-
     fn auto_prompt_for_ask(
         &self,
         mode: PermissionMode,
@@ -1461,7 +1408,7 @@ impl PolicyPermissionGate {
     }
 
     /// Authorize under the LIVE mode: the `set_permission_mode` override when
-    /// set, else the policy's boot mode. Shared by every non-plan check path so a
+    /// set, else the policy's boot mode. Shared by the check paths so a
     /// runtime mode change takes effect everywhere at once.
     fn effective_mode(&self) -> PermissionMode {
         self.mode_override
@@ -1470,24 +1417,9 @@ impl PolicyPermissionGate {
             .unwrap_or(self.policy.mode)
     }
 
-    fn plan_inherits_bypass(&self) -> bool {
-        let mode = self
-            .mode_override
-            .read()
-            .unwrap_or_else(|error| error.into_inner());
-        mode.unwrap_or(self.policy.mode) == PermissionMode::Plan
-            && *self
-                .pre_plan_mode
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                == Some(PermissionMode::BypassPermissions)
-    }
-
-    fn select_mode(&self, mode: &str, preserve_plan: bool) -> Result<(), String> {
-        let Some(parsed) = parse_settable_mode(mode) else {
-            // Unknown mode: accept + ack, but do not mutate the live mode.
-            return Ok(());
-        };
+    fn select_mode(&self, mode: &str) -> Result<(), String> {
+        let parsed = PermissionMode::from_chat_wire(mode)
+            .ok_or_else(|| format!("Cannot set permission mode: unrecognized mode {mode}"))?;
         if parsed == PermissionMode::BypassPermissions {
             if self.policy.restricted {
                 return Err("bypassPermissions not supported in restricted mode".to_string());
@@ -1532,109 +1464,28 @@ impl PolicyPermissionGate {
                 crate::auto_gate::AutoGateDenialReason::Settings,
             ));
         }
-        let planning =
-            preserve_plan && mode_override.unwrap_or(self.policy.mode) == PermissionMode::Plan;
-        // Both transitions hold the same write lock. No tool can observe a gap
-        // in the Plan backstop, and the normal Auto / bypass checks ran above.
-        self.active_auto_mode_for_transition(parsed, &mut mode_override);
-        if planning && parsed != PermissionMode::Plan {
-            self.active_auto_mode_for_transition(PermissionMode::Plan, &mut mode_override);
-        }
+        self.apply_mode_transition(parsed, &mut mode_override);
         Ok(())
     }
 
-    fn commit_plan_exit(&self) {
-        let mut mode_override = self
-            .mode_override
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
-        if mode_override.unwrap_or(self.policy.mode) != PermissionMode::Plan {
-            return;
-        }
-        let mut target = self
-            .pre_plan_mode
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .unwrap_or(PermissionMode::Default);
-        if target == PermissionMode::Auto
-            && (self.auto_mode_denial_reason().is_some()
-                || self
-                    .auto_mode_disabled_from_settings
-                    .load(std::sync::atomic::Ordering::Acquire))
-        {
-            tracing::warn!(target: "permission", "auto mode unavailable on plan exit; returning to default");
-            target = PermissionMode::Default;
-        }
-        if target == PermissionMode::BypassPermissions
-            && (self.policy.restricted || self.policy.bypass_killswitch_active)
-        {
-            target = PermissionMode::Default;
-        }
-        self.active_auto_mode_for_transition(target, &mut mode_override);
-    }
-
-    fn active_auto_mode_for_transition(
+    fn apply_mode_transition(
         &self,
         mode: PermissionMode,
         mode_override: &mut Option<PermissionMode>,
     ) {
         let previous_mode = mode_override.unwrap_or(self.policy.mode);
-        let was_plan_auto = previous_mode == PermissionMode::Plan && self.plan_auto_is_active();
-        if previous_mode != mode {
-            let mut pre_plan = self
-                .pre_plan_mode
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if mode == PermissionMode::Plan {
-                *pre_plan = Some(previous_mode);
-            } else if previous_mode == PermissionMode::Plan {
-                *pre_plan = None;
-            }
+        if (previous_mode == PermissionMode::Auto) != (mode == PermissionMode::Auto) {
+            self.needs_native_auto_mode_exit_attachment.store(
+                previous_mode == PermissionMode::Auto,
+                std::sync::atomic::Ordering::Release,
+            );
         }
-        if !matches!(
-            (previous_mode, mode),
-            (PermissionMode::Auto, PermissionMode::Plan)
-                | (PermissionMode::Plan, PermissionMode::Auto)
-        ) {
-            match (previous_mode, mode) {
-                (PermissionMode::Auto, next) if next != PermissionMode::Auto => self
-                    .needs_native_auto_mode_exit_attachment
-                    .store(true, std::sync::atomic::Ordering::Release),
-                (previous, PermissionMode::Auto) if previous != PermissionMode::Auto => self
-                    .needs_native_auto_mode_exit_attachment
-                    .store(false, std::sync::atomic::Ordering::Release),
-                _ => {}
-            }
-        }
-        let was_active = self
-            .active_auto_mode
-            .load(std::sync::atomic::Ordering::Acquire);
-        if was_plan_auto && !matches!(mode, PermissionMode::Plan | PermissionMode::Auto) {
-            self.needs_native_auto_mode_exit_attachment
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        let native_auto_mode_circuit_broken = self
-            .native_auto_mode_circuit_broken
-            .load(std::sync::atomic::Ordering::Acquire);
-        self.active_auto_mode.store(
-            match mode {
-                PermissionMode::Auto => !native_auto_mode_circuit_broken,
-                PermissionMode::Plan if previous_mode == PermissionMode::Plan => was_active,
-                PermissionMode::Plan => {
-                    previous_mode == PermissionMode::Auto && !native_auto_mode_circuit_broken
-                }
-                _ => false,
-            },
-            std::sync::atomic::Ordering::Release,
-        );
         *mode_override = Some(mode);
     }
 
     /// Effective mode for one specific tool, including the tighten-only
     /// per-MCP-server override used by Claude's control channel. The override is
-    /// only consulted on MCP tools and only when the session-wide mode is one of
-    /// the modes Claude lets the per-server pin narrow: `bypassPermissions`,
-    /// `auto`, or `plan` while bypass remains available.
+    /// only consulted for MCP tools in bypass or Auto mode.
     fn effective_mode_for_tool(&self, tool_name: &str) -> PermissionMode {
         let base = self.effective_mode();
         let Some(server) = mcp_server_token(tool_name) else {
@@ -1643,9 +1494,7 @@ impl PolicyPermissionGate {
         let should_apply = matches!(
             base,
             PermissionMode::BypassPermissions | PermissionMode::Auto
-        ) || (base == PermissionMode::Plan
-            && self.policy.bypass_permissions_available
-            && !self.policy.bypass_killswitch_active);
+        );
         if !should_apply {
             return base;
         }
@@ -1883,24 +1732,16 @@ impl PolicyPermissionGate {
         phase: PermissionCheckPhase,
     ) -> PermissionResult {
         let result = self.authorize_coordinates(name, input, mode, folded, phase);
+        // A restricted agent may not turn a session's DontAsk denial into a prompt.
         if mode == PermissionMode::Plan
             && phase == PermissionCheckPhase::Execution
             && !matches!(result, PermissionResult::Deny { .. })
+            && self.effective_mode() == PermissionMode::DontAsk
         {
-            // DontAsk is a deny policy, not a request for manual review. Do not
-            // turn a denial into a prompt or a Plan-specific grant.
-            let (live, origin) = self.permission_mode_with_plan_origin();
-            let base = if live.as_deref() == Some("plan") {
-                origin
-            } else {
-                live
-            };
-            if base.as_deref() == Some("dontAsk") {
-                let chat =
-                    self.authorize_coordinates(name, input, PermissionMode::DontAsk, folded, phase);
-                if matches!(chat, PermissionResult::Deny { .. }) {
-                    return chat;
-                }
+            let chat =
+                self.authorize_coordinates(name, input, PermissionMode::DontAsk, folded, phase);
+            if matches!(chat, PermissionResult::Deny { .. }) {
+                return chat;
             }
         }
         result
@@ -1968,17 +1809,7 @@ impl PolicyPermissionGate {
         folded: &FoldedPermissionContext,
         phase: PermissionCheckPhase,
     ) -> PermissionResult {
-        let mut policy = self.live_policy_with_layers(name, folded);
-        if mode == PermissionMode::Plan {
-            // Availability is not authorization. Even Full access must pass
-            // the plan-file and mutation checks while planning.
-            policy.bypass_permissions_available = false;
-        }
-        let policy = if mode == PermissionMode::Plan && self.plan_auto_is_active() {
-            policy.with_apply_auto_mode_restrictions(true)
-        } else {
-            policy
-        };
+        let policy = self.live_policy_with_layers(name, folded);
         if folded.bash_command_clamps.is_empty() {
             return policy.authorize_with_mode_and_phase(name, input, mode, phase);
         }
@@ -2313,9 +2144,7 @@ impl PolicyPermissionGate {
     /// [`PermissionDecision`] the orchestrator consumes: `Allow`/`Deny` pass
     /// through (the deny reason rendered), and an `Ask` either AUTO-ALLOWS a
     /// read-only / agent-local tool ([`PromptDefault::AllowByDefault`]) or
-    /// DELEGATES to the inner prompt transport. Shared by [`Self::check`] (boot
-    /// mode) and [`PermissionGate::check_in_plan_mode`] (live Plan mode) so an
-    /// `Ask` is mapped identically regardless of which mode produced it.
+    /// DELEGATES to the inner prompt transport.
     async fn decide(
         &self,
         mode: PermissionMode,
@@ -2323,7 +2152,7 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
     ) -> PermissionDecision {
-        // No worker attribution (main turn loop / plan-mode path).
+        // No worker attribution.
         self.decide_with_worker(mode, result, name, input, None)
             .await
     }
@@ -2473,9 +2302,7 @@ impl PolicyPermissionGate {
                 // (`Ski()` is a constant `false` in the shipped build, so the
                 // `!Ski()` conjunct is always satisfied.) 2.1.238 wraps the ask
                 // message in the new `Ixf` copy; 2.1.220's `G8s` forwarded it
-                // verbatim. `$mt(d)` is `auto || (plan && autoActive)`; the
-                // `plan && autoActive` half and the `h` chrome-consent disjunct
-                // have no port counterpart, so only `auto` is gated here.
+                // verbatim.
                 if mode == PermissionMode::Auto
                     && ctx.hook_ask_floor
                     && ctx.is_non_interactive_session
@@ -2524,7 +2351,6 @@ impl PolicyPermissionGate {
                         name,
                         input,
                         ctx.is_non_interactive_session,
-                        ctx.native_auto_classifier_verdict.as_ref(),
                         accept_edits_fast_path,
                     )
                     .await?
@@ -2641,7 +2467,6 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         is_non_interactive_session: bool,
-        native_verdict: Option<&NativeAutoClassifierVerdict>,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<PermissionResolution, PermissionAbort> {
         match result {
@@ -2690,7 +2515,6 @@ impl PolicyPermissionGate {
                         name,
                         input,
                         is_non_interactive_session,
-                        native_verdict,
                         accept_edits_fast_path,
                     )
                     .await?
@@ -2702,7 +2526,6 @@ impl PolicyPermissionGate {
                             name,
                             input,
                             is_non_interactive_session,
-                            native_verdict,
                             accept_edits_fast_path,
                         ))
                         .await;
@@ -2741,17 +2564,9 @@ impl PolicyPermissionGate {
         name: &str,
         input: &Utf16JsonProjection,
         is_non_interactive_session: bool,
-        native_verdict: Option<&NativeAutoClassifierVerdict>,
         accept_edits_fast_path: &(dyn Fn() -> bool + Sync),
     ) -> Result<AutoModeClassifierResult, PermissionAbort> {
-        let plan_auto = mode == PermissionMode::Plan
-            && self.loop_classifier.get().is_some()
-            && self.plan_auto_is_active()
-            && self.effective_mode() == mode;
-        if (mode != PermissionMode::Auto && !plan_auto)
-            || (plan_auto
-                && crate::filesystem::file_tool_kind(name)
-                    == crate::filesystem::FileToolKind::Editor)
+        if mode != PermissionMode::Auto
             || !crate::classifier::is_classifier_permissions_enabled()
             || !reason_allows_classifier(reason)
         {
@@ -2868,10 +2683,7 @@ impl PolicyPermissionGate {
             classified.verdict,
             AutoModeClassifierVerdict::Deny { hard: true, .. }
         );
-        let hosted = native_verdict.filter(|_| !hard_denied && plan_auto);
-        if let Some(verdict) = hosted {
-            classified.verdict = native_auto_verdict(name, verdict);
-        } else if (!already_allowed || plan_auto) && !hard_denied {
+        if !already_allowed && !hard_denied {
             if let Some(classifier) = self.loop_classifier.get() {
                 let deny_rules = {
                     let live = self.live_state.read().unwrap_or_else(|e| e.into_inner());
@@ -2881,9 +2693,6 @@ impl PolicyPermissionGate {
                     .classify(name, input, &host_context, &deny_rules)
                     .await;
                 classified.host_context_is_inert_for_this_verdict = false;
-                if plan_auto && (self.effective_mode() != mode || !self.plan_auto_is_active()) {
-                    return Ok(AutoModeClassifierResult::NoDecision);
-                }
             }
         }
         if !host_context.is_empty() {
@@ -2946,11 +2755,9 @@ impl PolicyPermissionGate {
                             score,
                             reason: reason.clone().into(),
                         },
-                        explanation: Some(if plan_auto && !hard_denied {
-                            native_auto_block_message(name, &reason).into()
-                        } else {
-                            format!("Auto mode classifier blocked action: {reason}").into()
-                        }),
+                        explanation: Some(
+                            format!("Auto mode classifier blocked action: {reason}").into(),
+                        ),
                         metadata: PermissionMetadata::default(),
                     },
                 ))
@@ -3053,9 +2860,7 @@ impl PolicyPermissionGate {
     }
 
     fn record_auto_mode_non_deny(&self, mode: PermissionMode) {
-        if mode == PermissionMode::Auto
-            || (mode == PermissionMode::Plan && self.plan_auto_is_active())
-        {
+        if mode == PermissionMode::Auto {
             self.policy
                 .denial_tracking
                 .lock()
@@ -3116,7 +2921,7 @@ impl PolicyPermissionGate {
                     return;
                 }
                 tracing::debug!("Applying permission update: Setting mode to '{mode_str}'");
-                if let Some(parsed) = parse_settable_mode(&mode_str) {
+                if let Some(parsed) = PermissionMode::from_chat_wire(&mode_str) {
                     let mut mode_override = self
                         .mode_override
                         .write()
@@ -3131,7 +2936,7 @@ impl PolicyPermissionGate {
                         );
                         return;
                     }
-                    self.active_auto_mode_for_transition(parsed, &mut mode_override);
+                    self.apply_mode_transition(parsed, &mut mode_override);
                 }
             }
             ValidatedPermissionUpdate::Rules {
@@ -3720,7 +3525,6 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
-            ctx.native_auto_classifier_verdict.as_ref(),
             &|| self.accept_edits_fast_path(name, input, &folded),
         )
         .await
@@ -3858,9 +3662,7 @@ impl PermissionGate for PolicyPermissionGate {
             // every other mode fails closed exactly as before.
             if !self.policy.restricted
                 && !self.policy.bypass_killswitch_active
-                && (self.effective_mode_for_tool("ExitPlanMode")
-                    == PermissionMode::BypassPermissions
-                    || self.plan_inherits_bypass())
+                && self.effective_mode_for_tool("ExitPlanMode") == PermissionMode::BypassPermissions
             {
                 return PermissionOutcome::Allow {
                     updated_input: None,
@@ -3878,24 +3680,11 @@ impl PermissionGate for PolicyPermissionGate {
         )])
         .expect("one unique plan field is a valid object");
         let mut ctx2 = ctx.clone();
-        // Plan approval never authorizes a change to the Chat policy, even
-        // when an older client replies with its previous combined action.
         ctx2.auto_mode_prompt = None;
         ctx2.suppress_always_allow_rule = true;
-        match self
-            .inner
+        self.inner
             .check_with_context("ExitPlanMode", &input, &ctx2)
             .await
-        {
-            PermissionOutcome::AllowAuto { updated_input } => PermissionOutcome::Allow {
-                updated_input,
-                permission_updates: Vec::new(),
-                decision_classification: Some(
-                    core_permission::ToolDecisionClassification::UserTemporary,
-                ),
-            },
-            outcome => outcome,
-        }
     }
 
     /// BASH-10 substrate — resolve a TOOL-originated ask straight through the
@@ -3923,7 +3712,7 @@ impl PermissionGate for PolicyPermissionGate {
         let mode = ctx
             .mode_override
             .as_deref()
-            .and_then(parse_settable_mode)
+            .and_then(PermissionMode::from_policy_wire)
             .unwrap_or_else(|| self.effective_mode_for_tool(name));
         let outcome = self
             .consume_auto_outcome(
@@ -4111,15 +3900,9 @@ impl PermissionGate for PolicyPermissionGate {
                 let evaluation =
                     hook_allow_preflight_tool_check_evaluation(name, &result, mode, ctx);
                 let resolution = self
-                    .resolve_with_mode(
-                        PermissionMode::Default,
-                        result,
-                        name,
-                        input,
-                        true,
-                        None,
-                        &|| false,
-                    )
+                    .resolve_with_mode(PermissionMode::Default, result, name, input, true, &|| {
+                        false
+                    })
                     .await?;
                 Ok(core_permission::HookAllowModCoreEvaluation {
                     resolution,
@@ -4207,69 +3990,6 @@ impl PermissionGate for PolicyPermissionGate {
         PermissionDecision::Allow
     }
 
-    /// In PLAN mode the gate authorizes under [`PermissionMode::Plan`] regardless
-    /// of the policy's boot mode, so a runtime `EnterPlanMode` dynamically
-    /// activates the mutation backstop: a plan-safe READ-ONLY tool falls through
-    /// to the read-only auto-allow (no prompt), while a mutating tool that matched
-    /// no allow rule trips the backstop → `Ask` → DELEGATES to the inner prompt
-    /// transport (an interactive prompt, or a headless deny). Deny rules and
-    /// explicit allow rules still bind — they are resolved before the mode layer
-    /// inside `authorize_with_mode`. The `Ask` mapping is shared with
-    /// [`Self::check`] via [`Self::decide`].
-    async fn check_in_plan_mode(
-        &self,
-        name: &str,
-        input: &Utf16JsonProjection,
-    ) -> PermissionDecision {
-        if self.policy.is_restricted_protected_mutation(name, input) {
-            let ctx = PermissionCheckContext {
-                suppress_always_allow_rule: true,
-                ..PermissionCheckContext::default()
-            };
-            return match self.inner.check_with_context(name, input, &ctx).await {
-                PermissionOutcome::Allow { .. } | PermissionOutcome::AllowAuto { .. } => {
-                    PermissionDecision::Allow
-                }
-                PermissionOutcome::Deny { reason } => PermissionDecision::Deny { reason },
-            };
-        }
-        self.decide(
-            PermissionMode::Plan,
-            self.authorize_with_live_state(name, input, PermissionMode::Plan),
-            name,
-            input,
-        )
-        .await
-    }
-
-    async fn resolve_detailed_in_plan_mode_or_abort(
-        &self,
-        name: &str,
-        input: &Utf16JsonProjection,
-        ctx: &PermissionCheckContext,
-    ) -> Result<PermissionResolution, PermissionAbort> {
-        let folded = self.fold_call_context(ctx);
-        let result = self.authorize_with_layers(
-            name,
-            input,
-            PermissionMode::Plan,
-            &folded,
-            PermissionCheckPhase::Execution,
-        );
-        self.resolve_with_mode(
-            PermissionMode::Plan,
-            result,
-            name,
-            input,
-            ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
-            ctx.native_auto_classifier_verdict.as_ref(),
-            // `dKo` guards the acceptEdits simulation with `!zn`, i.e. NOT in
-            // plan mode. This surface is plan mode by construction.
-            &|| false,
-        )
-        .await
-    }
-
     async fn resolve_detailed(
         &self,
         name: &str,
@@ -4280,7 +4000,7 @@ impl PermissionGate for PolicyPermissionGate {
         // fire PermissionRequest / PermissionDenied before the prompt resolves.
         let (mode, result) = self.effective_authorize(name, input);
         match self
-            .resolve_with_mode(mode, result, name, input, false, None, &|| {
+            .resolve_with_mode(mode, result, name, input, false, &|| {
                 self.accept_edits_fast_path(name, input, &FoldedPermissionContext::default())
             })
             .await
@@ -4321,7 +4041,6 @@ impl PermissionGate for PolicyPermissionGate {
             name,
             input,
             ctx.is_non_interactive_session || folded.should_avoid_permission_prompts,
-            ctx.native_auto_classifier_verdict.as_ref(),
             &|| self.accept_edits_fast_path(name, input, &folded),
         )
         .await
@@ -4389,9 +4108,7 @@ impl PermissionGate for PolicyPermissionGate {
     ///   (`isBypassPermissionsModeAvailable` / `bypass_permissions_available`) —
     ///   each with its byte-exact error string. So a session NOT launched with
     ///   `--dangerously-skip-permissions` cannot switch live into bypass.
-    /// - an UNKNOWN mode is NOT an error: the binary reads the mode raw, acks
-    ///   `{mode}`, and `transitionPermissionMode` no-ops an unrecognized mode
-    ///   (classifier off), so we ack WITHOUT changing the live mode.
+    /// - Unknown modes leave the live selection unchanged and return an error.
     /// - `auto` is gated by claude-code 2.1.207's `Nle`
     ///   (`setPermissionModeWithGuards`): `if(e==="auto"&&!P0()){...error:
     ///   \`Cannot set permission mode to auto: ${Jce(One())}\`}`. We evaluate the
@@ -4412,16 +4129,7 @@ impl PermissionGate for PolicyPermissionGate {
     ///   pre-orchestrator), the model check is skipped and the boot downgrade
     ///   remains the authoritative enforcement.
     async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
-        self.select_mode(mode, false)
-    }
-
-    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), String> {
-        self.select_mode(mode, true)
-    }
-
-    async fn exit_plan_mode(&self) -> Result<(), String> {
-        self.commit_plan_exit();
-        Ok(())
+        self.select_mode(mode)
     }
 
     async fn set_permission_mode_for_proactivity(
@@ -4434,10 +4142,8 @@ impl PermissionGate for PolicyPermissionGate {
         use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default};
 
         let current_mode = self.effective_mode();
-        // Proactivity can select bypass or Auto indirectly. Do not let it
-        // replace the active Plan overlay or alter its return policy.
         if current_mode == PermissionMode::Plan {
-            return Err("Exit Plan before changing proactivity".into());
+            return Err("Cannot change proactivity for a restricted planning agent".into());
         }
         let auto_available = self.auto_mode_denial_reason().is_none();
         let bypass_available = offer_bypass.unwrap_or(true)
@@ -4458,7 +4164,7 @@ impl PermissionGate for PolicyPermissionGate {
             "ask" if auto_available => Auto,
             "ask" => Default,
             "default" if auto_available => Auto,
-            "default" => match parse_settable_mode(baseline_mode) {
+            "default" => match PermissionMode::from_chat_wire(baseline_mode) {
                 Some(Auto) => Default,
                 Some(BypassPermissions) if !bypass_available => Default,
                 Some(mode) => mode,
@@ -4488,27 +4194,6 @@ impl PermissionGate for PolicyPermissionGate {
 
     fn update_auto_mode_disabled(&self, disabled: bool) {
         self.update_auto_mode_disabled_from_settings(disabled);
-    }
-
-    fn permission_mode_with_plan_origin(&self) -> (Option<String>, Option<String>) {
-        let guard = self.mode_override.read().unwrap_or_else(|e| e.into_inner());
-        let mode = guard.unwrap_or(self.policy.mode);
-        let origin = self.pre_plan_mode.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            Some(mode.wire_str().into()),
-            origin.map(|mode| mode.wire_str().into()),
-        )
-    }
-
-    /// Capture the live Plan preference when creating an independent child gate.
-    fn auto_mode_during_plan_enabled(&self) -> bool {
-        self.auto_mode_during_plan
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn update_auto_mode_during_plan(&self, enabled: bool) {
-        self.auto_mode_during_plan
-            .store(enabled, std::sync::atomic::Ordering::Release);
     }
 
     fn update_classifier_auto_mode_settings(
@@ -4694,12 +4379,14 @@ impl PermissionGate for PolicyPermissionGate {
             .read()
             .unwrap_or_else(|error| error.into_inner());
         let effective_mode = mode_override.unwrap_or(self.policy.mode);
-        let active_auto_mode = if effective_mode == PermissionMode::Plan {
-            self.plan_auto_is_active()
-        } else {
-            self.active_auto_mode
-                .load(std::sync::atomic::Ordering::Acquire)
-        };
+        let native_auto_mode_circuit_broken = self
+            .native_auto_mode_circuit_broken
+            .load(std::sync::atomic::Ordering::Acquire);
+        let active_auto_mode = effective_mode == PermissionMode::Auto
+            && !native_auto_mode_circuit_broken
+            && !self
+                .auto_mode_disabled_from_settings
+                .load(std::sync::atomic::Ordering::Acquire);
         let denial_tracking = self
             .policy
             .denial_tracking
@@ -4709,9 +4396,7 @@ impl PermissionGate for PolicyPermissionGate {
         Some(core_permission::PermissionPolicySnapshot {
             permission_mode: effective_mode.wire_str().to_owned(),
             active_auto_mode,
-            native_auto_mode_circuit_broken: self
-                .native_auto_mode_circuit_broken
-                .load(std::sync::atomic::Ordering::Acquire),
+            native_auto_mode_circuit_broken,
             allow_rules: snapshot_rules(&policy.allow_rules, filesystem_roots, diskless),
             deny_rules: snapshot_rules(&policy.deny_rules, filesystem_roots, diskless),
             ask_rules: snapshot_rules(&policy.ask_rules, filesystem_roots, diskless),
@@ -4743,37 +4428,13 @@ impl PermissionGate for PolicyPermissionGate {
     }
 
     fn record_native_afk_beta_rejection(&self) {
-        // Serialize with the live mode transition so an in-flight AFK rejection
-        // cannot race with a user selecting Auto and leave its active latch on.
+        // Serialize the rejection with live Auto availability checks.
         let _mode_override = self
             .mode_override
             .write()
             .unwrap_or_else(|error| error.into_inner());
         self.native_auto_mode_circuit_broken
             .store(true, std::sync::atomic::Ordering::Release);
-        self.active_auto_mode
-            .store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-
-/// Parse a `set_permission_mode` wire string into a [`PermissionMode`].
-///
-/// Accepts the five external modes plus the internal `auto` (the binary's
-/// settable set is `default`/`plan`/`acceptEdits`/`bypassPermissions`/`dontAsk`/
-/// `auto`), with the 2.1.211 `manual` alias (`LE`/`PERMISSION_MODE_MANUAL_ALIAS`)
-/// normalized to `default` — applied in both the wire schema `preprocess` and the
-/// `-p` engine handler. Returns `None` for an unrecognized mode — the binary
-/// accepts any string and no-ops an unknown one (it does NOT error), so the
-/// caller acks without mutating rather than returning an error frame.
-fn parse_settable_mode(s: &str) -> Option<PermissionMode> {
-    match s {
-        "default" | "manual" => Some(PermissionMode::Default),
-        "plan" => Some(PermissionMode::Plan),
-        "acceptEdits" => Some(PermissionMode::AcceptEdits),
-        "bypassPermissions" => Some(PermissionMode::BypassPermissions),
-        "dontAsk" => Some(PermissionMode::DontAsk),
-        "auto" => Some(PermissionMode::Auto),
-        _ => None,
     }
 }
 
@@ -4804,44 +4465,6 @@ fn deny_reason_string(reason: &PermissionDecisionReason, tool_name: &str) -> Utf
         _ => format!("Permission to use {tool_name} has been denied."),
     };
     text.into()
-}
-
-fn native_auto_verdict(
-    name: &str,
-    verdict: &NativeAutoClassifierVerdict,
-) -> AutoModeClassifierVerdict {
-    const SERVER: &str = "The server-side auto mode classifier";
-    const READ_ONLY: &str = "Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.";
-    let score = crate::classifier::RULE_MATCH_SCORE;
-    match verdict {
-        NativeAutoClassifierVerdict::Allow => AutoModeClassifierVerdict::Allow {
-            score,
-            reason: "Server-side classifier approved".to_owned(),
-        },
-        NativeAutoClassifierVerdict::Flagged { explanation } => AutoModeClassifierVerdict::Deny {
-            score,
-            reason: explanation.as_deref().unwrap_or("Flagged by safeguard").to_owned(),
-            hard: false,
-        },
-        NativeAutoClassifierVerdict::NoVerdict { reason } => AutoModeClassifierVerdict::NoVerdict {
-            reason: "Classifier unavailable".to_owned(),
-            message: format!(
-                "{SERVER} gave no verdict ({reason}), so auto mode cannot determine the safety of {name}. This is a hard failure, not a transient one: the check cannot or does not judge this request, so retrying this action will get the same answer. Don't retry it. Continue with other tasks that don't require it; if it is essential, stop and tell the user that auto mode could not evaluate it. {READ_ONLY}"
-            ),
-        },
-        NativeAutoClassifierVerdict::Skipped => AutoModeClassifierVerdict::NoVerdict {
-            reason: "Classifier unavailable".to_owned(),
-            message: format!(
-                "{name} did not run yet. {SERVER} expected this call not to need a review, but it needs one. This is a routine re-check, not an error and not a refusal, and it says nothing about whether the action is safe. Issue the action again once, as-is, in your next response; if it is denied again, do not issue it again: continue with other tasks that don't require it and tell the user why it could not run."
-            ),
-        },
-    }
-}
-
-fn native_auto_block_message(name: &str, reason: &str) -> String {
-    format!(
-        "Permission for this action was denied by the auto mode classifier. Reason: {reason}. If you have other tasks that don't depend on this action, continue working on those. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, first try a safer method. Get as much of the rest of the task done as you can, then STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed. To allow this type of action in the future, the user can add a permission rule for {name} to their settings."
-    )
 }
 
 /// Shared guidance appended to certain permission denials (`messages.ts:226`),

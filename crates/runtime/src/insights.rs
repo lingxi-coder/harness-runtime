@@ -657,10 +657,7 @@ impl RuntimeInsightsRecommendationProvider {
             current_session_is_auto: mode == "auto",
             sandbox_auto_allow_active,
             current_session_sees_no_dialogs: matches!(mode, "bypassPermissions" | "dontAsk"),
-            // Native `gi(mode)` is true in Auto, or in Plan while the live Auto
-            // arbiter is active. PolicyPermissionGate snapshots that latch.
-            live_arbiter_is_auto_classifier: mode == "auto"
-                || (mode == "plan" && policy.active_auto_mode),
+            live_arbiter_is_auto_classifier: mode == "auto",
             setup_skill_available: false,
             has_auto_mode_environment,
         }

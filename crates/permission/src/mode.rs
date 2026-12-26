@@ -1,7 +1,6 @@
 //! `PermissionMode` — top-level authorization mode that gates unmatched tool calls.
 //!
-//! Six modes are external (settable from settings and CLI flags); `Bubble` is
-//! internal-only. Auto still passes the separate availability/consent gates.
+//! Chat modes are separate from the internal Plan and Bubble agent policies.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +12,9 @@ use serde::{Deserialize, Serialize};
 /// everything that does not have an explicit allow rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PermissionMode {
-    // External / user-addressable (settings.json + CLI accept these).
     /// Ask the user before each unmatched tool call.
     Default,
-    /// Plan-only mode: read-only operations and planning, no mutations.
+    /// Internal restriction for a read-only planning agent.
     Plan,
     /// Auto-accept file edits without prompting.
     AcceptEdits,
@@ -24,7 +22,6 @@ pub enum PermissionMode {
     BypassPermissions,
     /// Deny everything that lacks an explicit allow rule.
     DontAsk,
-    // Internal engine modes.
     /// Internal: bubble the decision to a parent agent.
     Bubble,
     /// Classifier-driven auto-accept with denial-tracking fallback.
@@ -32,14 +29,32 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
+    /// Parse a user-selectable permission independently of the Plan workflow.
+    #[must_use]
+    pub fn from_chat_wire(mode: &str) -> Option<Self> {
+        match mode {
+            "default" | "manual" => Some(Self::Default),
+            "acceptEdits" => Some(Self::AcceptEdits),
+            "bypassPermissions" => Some(Self::BypassPermissions),
+            "dontAsk" => Some(Self::DontAsk),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    /// Decode an internal tool policy, including restrictions on spawned agents.
+    #[must_use]
+    pub fn from_policy_wire(mode: &str) -> Option<Self> {
+        match mode {
+            "plan" => Some(Self::Plan),
+            _ => Self::from_chat_wire(mode),
+        }
+    }
+
     /// Returns true when this mode may appear in user-facing configuration.
-    ///
-    /// External modes are accepted by `settings.json` and CLI flag validation.
-    /// Only `Bubble` is internal; Auto is accepted by the native 2.1.318 mode
-    /// list (`lU`, byte offset 258079779) and its settings schema.
     #[must_use]
     pub fn is_external(self) -> bool {
-        self != Self::Bubble
+        !matches!(self, Self::Bubble | Self::Plan)
     }
 
     /// The human-facing mode title shown in permission prompts, 1:1 with
@@ -58,11 +73,7 @@ impl PermissionMode {
         }
     }
 
-    /// The wire string form (claude-code `PermissionMode.ts`) — the inverse of
-    /// [`crate::permission_mode_from_cli_string`]. `Bubble` (internal-only, no
-    /// wire form) maps to `default`. Used to snapshot the live mode across the
-    /// in-process `/resume` re-mount and for the engine `set_permission_mode`
-    /// control request.
+    /// Wire form of a live policy. The internal Bubble mode uses the default.
     #[must_use]
     pub fn wire_str(self) -> &'static str {
         match self {
@@ -76,52 +87,18 @@ impl PermissionMode {
     }
 }
 
-/// The next mode in the Shift+Tab UI cycle (claude-code `fJn`, binary v2.1.183
-/// at offset ~206604306):
-///
-/// ```text
-/// switch(e.mode){
-///   case"default":            return"acceptEdits";
-///   case"acceptEdits":        return"plan";
-///   case"plan":               if(e.isBypassPermissionsModeAvailable) return"bypassPermissions";
-///                             if(mJn(e)) return"auto";
-///                             return"default";
-///   case"bypassPermissions":  if(mJn(e)) return"auto";
-///                             return"default";
-///   case"dontAsk":            return"default";
-///   default:                  return"default";
-/// }
-/// ```
-///
-/// So `Default→AcceptEdits→Plan→…`, where `Plan` advances to `BypassPermissions`
-/// when `bypass_available`, else to `Auto` when `can_cycle_to_auto`, else
-/// `Default`; `BypassPermissions` advances to `Auto` when `can_cycle_to_auto`,
-/// else `Default`; `DontAsk`/internal modes return `Default`.
-///
-/// `can_cycle_to_auto` is the `mJn(e)` gate, NOT a `USER_TYPE==='ant'` check.
-/// In the binary `mJn(e) = !!e.isAutoModeAvailable && bx() && !GPo()`, where
-/// `bx()` requires `!isAutoModeCircuitBroken() && disableAutoMode !== "disable"
-/// && model-gate XCe(js())`, and `GPo()` is `autoModeOptInDismissed && !nDe()`.
-/// None of those signals exist in this port yet, so callers currently pass
-/// `false` (byte-faithful: when the gate is unavailable, `Plan`/`BypassPermissions`
-/// fall through to `Default` exactly as `fJn` does).
+/// Cycle through the available Chat permissions with Shift+Tab.
 #[must_use]
 pub fn next_permission_mode(
     current: PermissionMode,
     bypass_available: bool,
     can_cycle_to_auto: bool,
 ) -> PermissionMode {
-    use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default, Plan};
+    use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default};
     match current {
         Default => AcceptEdits,
-        AcceptEdits => Plan,
-        // `plan`: bypass first, then the auto gate, else default.
-        Plan if bypass_available => BypassPermissions,
-        Plan if can_cycle_to_auto => Auto,
-        // `bypassPermissions`: auto gate, else default.
-        BypassPermissions if can_cycle_to_auto => Auto,
-        // Plan (no bypass, no auto), BypassPermissions (no auto), DontAsk,
-        // Bubble, Auto → Default.
+        AcceptEdits if bypass_available => BypassPermissions,
+        AcceptEdits | BypassPermissions if can_cycle_to_auto => Auto,
         _ => Default,
     }
 }
@@ -153,17 +130,6 @@ mod tests {
                 row["expected"].as_str().unwrap()
             );
         }
-        for row in fixture["cycle"].as_array().unwrap() {
-            assert_eq!(
-                next_permission_mode(
-                    crate::permission_mode_from_cli_string(row["mode"].as_str().unwrap()),
-                    row["bypass"].as_bool().unwrap(),
-                    row["auto"].as_bool().unwrap(),
-                )
-                .wire_str(),
-                row["expected"].as_str().unwrap()
-            );
-        }
     }
 
     #[test]
@@ -185,56 +151,20 @@ mod tests {
     }
 
     #[test]
-    fn cycle_external_path_matches_ts() {
-        use PermissionMode::{AcceptEdits, BypassPermissions, Default, DontAsk, Plan};
-        // Gate OFF (can_cycle_to_auto = false) — the pre-#33 behavior, unchanged.
-        // bypass NOT available
-        assert_eq!(next_permission_mode(Default, false, false), AcceptEdits);
-        assert_eq!(next_permission_mode(AcceptEdits, false, false), Plan);
-        assert_eq!(next_permission_mode(Plan, false, false), Default);
-        assert_eq!(
-            next_permission_mode(BypassPermissions, false, false),
-            Default
-        );
-        assert_eq!(next_permission_mode(DontAsk, false, false), Default);
-        // bypass available → Plan advances to BypassPermissions
-        assert_eq!(next_permission_mode(Plan, true, false), BypassPermissions);
-        assert_eq!(next_permission_mode(Default, true, false), AcceptEdits); // unchanged
-        assert_eq!(
-            next_permission_mode(BypassPermissions, true, false),
-            Default
-        );
-        // internal modes fall back to Default
-        assert_eq!(
-            next_permission_mode(PermissionMode::Bubble, true, false),
-            Default
-        );
-        assert_eq!(
-            next_permission_mode(PermissionMode::Auto, true, false),
-            Default
-        );
-    }
-
-    #[test]
-    fn cycle_to_auto_matches_fjn() {
-        use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default, DontAsk, Plan};
-        // `fJn` case"plan": bypass is checked BEFORE the auto gate, so when both
-        // are available bypass wins.
-        assert_eq!(next_permission_mode(Plan, true, true), BypassPermissions);
-        // `plan` with no bypass but auto available → Auto.
-        assert_eq!(next_permission_mode(Plan, false, true), Auto);
-        // `bypassPermissions` with the auto gate → Auto.
-        assert_eq!(next_permission_mode(BypassPermissions, false, true), Auto);
-        assert_eq!(next_permission_mode(BypassPermissions, true, true), Auto);
-        // The auto gate does NOT alter the head of the cycle.
-        assert_eq!(next_permission_mode(Default, false, true), AcceptEdits);
-        assert_eq!(next_permission_mode(AcceptEdits, false, true), Plan);
-        // `dontAsk` and internal modes still go to Default even with the gate on.
-        assert_eq!(next_permission_mode(DontAsk, false, true), Default);
-        assert_eq!(
-            next_permission_mode(PermissionMode::Bubble, false, true),
-            Default
-        );
-        assert_eq!(next_permission_mode(Auto, false, true), Default);
+    fn cycle_uses_only_available_chat_permissions() {
+        use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default, DontAsk};
+        for (bypass, auto, after_edits) in [
+            (false, false, Default),
+            (false, true, Auto),
+            (true, false, BypassPermissions),
+            (true, true, BypassPermissions),
+        ] {
+            let next = |mode| next_permission_mode(mode, bypass, auto);
+            assert_eq!(next(Default), AcceptEdits);
+            assert_eq!(next(AcceptEdits), after_edits);
+            assert_eq!(next(BypassPermissions), if auto { Auto } else { Default });
+            assert_eq!(next(DontAsk), Default);
+            assert_eq!(next(Auto), Default);
+        }
     }
 }

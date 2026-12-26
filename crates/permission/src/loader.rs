@@ -375,37 +375,11 @@ pub fn permission_rules_from_settings_json(
     Ok(out)
 }
 
-/// Parse `permissions.defaultMode` into a [`PermissionMode`] (claude-code wire
-/// names: `default` / `plan` / `acceptEdits` / `bypassPermissions` / `dontAsk`).
-/// Returns `None` when the block, the field, or the value is absent/unrecognized
-/// (the caller falls back to [`PermissionMode::Default`]).
-///
-/// `"manual"` is accepted as an alias for `"default"` (parity 2.1.207): the
-/// binary's zod schema declares `defaultMode:
-/// E.preprocess(ZS, E.enum([...]))` where `ZS(e)=e==="manual"?"default":e`
-/// normalizes the value BEFORE the enum validation, and the field's `.describe`
-/// text reads "'manual' is accepted as an alias for 'default'". Without this
-/// arm a tier whose `defaultMode` is `"manual"` returns `None` and is skipped
-/// by the multi-tier reader, letting a lower-priority tier win.
+/// Parse a user-selectable default. The host enforces trust and availability.
 #[must_use]
 pub fn default_mode_from_settings_json(raw: &str) -> Option<PermissionMode> {
     let top: SettingsTop = serde_json::from_str(raw).ok()?;
-    match top.permissions?.default_mode?.as_str() {
-        "default" | "manual" => Some(PermissionMode::Default),
-        "plan" => Some(PermissionMode::Plan),
-        "acceptEdits" => Some(PermissionMode::AcceptEdits),
-        "bypassPermissions" => Some(PermissionMode::BypassPermissions),
-        "dontAsk" => Some(PermissionMode::DontAsk),
-        // #32: claude-code's settings `defaultMode` enum includes "auto"
-        // (`E.enum(["default","acceptEdits","bypassPermissions","plan","dontAsk",
-        // "auto"])`). Accepted at parse; the actual runtime ENTRY into auto-mode
-        // is further gated (model gate + circuit-breaker + disableAutoMode) by
-        // [`crate::auto_gate`] — the boot mode-load path applies
-        // [`crate::auto_gate::apply_auto_mode_gate`], which downgrades `auto` to
-        // `default` when the gate is closed (claude-code `xms`).
-        "auto" => Some(PermissionMode::Auto),
-        _ => None,
-    }
+    PermissionMode::from_chat_wire(&top.permissions?.default_mode?)
 }
 
 /// `MODE-SETTINGS-AUTO-TRUST-01` / 2.1.257 `C(e)`: may a settings tier of this
@@ -421,7 +395,7 @@ pub fn default_mode_from_settings_json(raw: &str) -> Option<PermissionMode> {
 /// Returns `true` for the trusted tiers (User/Policy/Flag) and `false` for the
 /// repo-controllable ones (Project/Local) and the runtime tiers
 /// (CliArg/Command/Session), which never carry a settings `defaultMode`.
-/// Plan / acceptEdits / dontAsk / default may still be set from any tier.
+/// acceptEdits / dontAsk / default may still be set from any tier.
 #[must_use]
 pub fn auto_mode_grantable_by_source(source: PermissionRuleSource) -> bool {
     matches!(
@@ -445,7 +419,7 @@ pub fn default_mode_applies_from_source(
         crate::mode::PermissionMode::Auto | crate::mode::PermissionMode::BypassPermissions => {
             auto_mode_grantable_by_source(source)
         }
-        _ => true,
+        _ => mode.is_external(),
     }
 }
 
@@ -659,10 +633,6 @@ mod tests {
         assert!(default_mode_applies_from_source(
             PermissionMode::BypassPermissions,
             user
-        ));
-        assert!(default_mode_applies_from_source(
-            PermissionMode::Plan,
-            project
         ));
         assert!(default_mode_applies_from_source(
             PermissionMode::AcceptEdits,
@@ -885,11 +855,11 @@ mod tests {
     /// multi-tier reader (`read_cli_mode_settings`) applies `if let Some(m) =
     /// default_mode_from_settings_json(..)` per tier, project last (highest
     /// priority). Before the fix a project `defaultMode:"manual"` returned
-    /// `None`, so it was SKIPPED and a lower-priority user tier (`plan`) won.
+    /// `None`, so it was SKIPPED and a lower-priority user tier (`dontAsk`) won.
     /// After the fix `manual` → `Some(Default)`, so the project tier wins.
     #[test]
     fn manual_project_tier_beats_lower_priority_user_tier() {
-        let user = r#"{ "permissions": { "defaultMode": "plan" } }"#;
+        let user = r#"{ "permissions": { "defaultMode": "dontAsk" } }"#;
         let project = r#"{ "permissions": { "defaultMode": "manual" } }"#;
         // Mirror the reader loop: user first, then project (project last wins).
         let mut default_mode: Option<PermissionMode> = None;
@@ -901,7 +871,7 @@ mod tests {
         assert_eq!(
             default_mode,
             Some(PermissionMode::Default),
-            "project defaultMode:manual must beat user defaultMode:plan"
+            "project defaultMode:manual must beat user defaultMode:dontAsk"
         );
     }
 

@@ -133,6 +133,7 @@ fn test_model_selection(
         ..Default::default()
     };
     DefaultModelSelection {
+        plan_mode: false,
         model: model.to_string(),
         model_profile: profile.map(str::to_owned),
         model_resolution_context: context,
@@ -3805,6 +3806,42 @@ async fn empty_live_provider_reading_falls_back_to_boot_snapshot() {
 }
 
 #[tokio::test]
+async fn inherited_model_tracks_live_plan_mode_on_the_same_profile() {
+    let pool = Arc::new(StateMachinePool::new(
+        Arc::new(MockRuntimeSpawner::default()),
+        4,
+    ));
+    let planning = Arc::new(AtomicBool::new(false));
+    let live = planning.clone();
+    let spawner = test_spawner(pool)
+        .with_model_setting("opusplan")
+        .with_default_model_selection_provider(Arc::new(move || {
+            let mut selection = test_model_selection(
+                "claude-sonnet-5",
+                Some("anthropic_user"),
+                crate::model_resolution::ModelProviderKind::FirstParty,
+            );
+            selection.plan_mode = live.load(Ordering::SeqCst);
+            Ok(Some(selection))
+        }));
+    let request = serde_json::from_value(serde_json::json!({
+        "subagent_type": "general-purpose",
+        "prompt": "inspect"
+    }))
+    .unwrap();
+    for (enabled, expected) in [
+        (false, "claude-sonnet-5"),
+        (true, "claude-opus-4-8"),
+        (false, "claude-sonnet-5"),
+    ] {
+        planning.store(enabled, Ordering::SeqCst);
+        let context = build_test_spawn(&spawner, &request).await.unwrap();
+        assert_eq!(crate::runner::resolve_model(&context), expected);
+        assert_eq!(context.model_profile.as_deref(), Some("anthropic_user"));
+    }
+}
+
+#[tokio::test]
 async fn provider_qualified_live_selection_drives_spawn_and_explore_metadata() {
     let runtime = Arc::new(MockRuntimeSpawner::default());
     let pool = Arc::new(StateMachinePool::new(runtime, 4));
@@ -4041,8 +4078,18 @@ fn multi_profile_spawner(
     parent_model: &str,
     parent_profile: &str,
 ) -> PoolSubagentSpawner {
+    multi_profile_spawner_with_plan(pool, parent_model, parent_profile, false)
+}
+
+fn multi_profile_spawner_with_plan(
+    pool: Arc<StateMachinePool>,
+    parent_model: &str,
+    parent_profile: &str,
+    plan_mode: bool,
+) -> PoolSubagentSpawner {
     let parent = multi_profile_context(parent_model, Some(parent_profile)).unwrap();
     let selection = DefaultModelSelection {
+        plan_mode,
         model: parent.route.model.clone(),
         model_profile: parent.route.profile.clone(),
         model_resolution_context: parent,
@@ -4076,8 +4123,7 @@ async fn configured_reserved_aliases_use_child_parent_catalog_in_plan_mode() {
         Arc::new(MockRuntimeSpawner::default()),
         4,
     ));
-    let spawner = multi_profile_spawner(pool, "gpt-model", "openai")
-        .with_permission_mode(permission::PermissionMode::Plan)
+    let spawner = multi_profile_spawner_with_plan(pool, "gpt-model", "openai", true)
         .with_model_setting("opusplan");
     for model in [None, Some("best"), Some("opusplan")] {
         let request = serde_json::from_value(serde_json::json!({ "subagent_type": "general-purpose", "prompt": "inspect", "model": model })).unwrap();
@@ -5741,7 +5787,7 @@ async fn spawn_request_model_override_takes_precedence() {
             crate::model_resolution::resolve_agent_model_with_context(
                 &requested,
                 "claude-opus-4-7",
-                permission::PermissionMode::Default,
+                false,
                 None,
                 &test_model_selection(
                     "claude-opus-4-7",

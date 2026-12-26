@@ -655,11 +655,7 @@ pub struct InProcessTeammateHandler {
     /// [`Self::with_default_model`]. `None` (the default / tests) leaves the
     /// definition's model RAW (legacy: the runner emits `Inherit`→`"inherit"`).
     default_model: Option<String>,
-    /// Live/boot permission-mode anchor threaded into
-    /// [`agent::resolve_agent_model`] (so an `AgentModel::Inherit` teammate gets
-    /// the plan-mode runtime resolution `opusplan`→Opus / `haiku`→Sonnet). Default
-    /// `PermissionMode::Default` keeps the Inherit branch returning the parent
-    /// model unchanged (mirrors `PoolSubagentSpawner::permission_mode`).
+    /// Fallback permission mode for an idle teammate with no live gate.
     permission_mode: PermissionMode,
     /// RAW user model setting string (mirrors `getUserSpecifiedModelSetting()`,
     /// e.g. `"opusplan"` / `"haiku"`). Used ONLY for the opusplan/haiku plan-mode
@@ -967,11 +963,7 @@ impl InProcessTeammateHandler {
         self
     }
 
-    /// Set the live/boot permission-mode anchor threaded into
-    /// [`agent::resolve_agent_model`] (so an `AgentModel::Inherit` teammate gets
-    /// the plan-mode runtime resolution `opusplan`→Opus / `haiku`→Sonnet). Without
-    /// it the default (`PermissionMode::Default`) keeps the Inherit branch
-    /// returning the parent model unchanged.
+    /// Set the fallback tool policy for an idle teammate.
     #[must_use]
     pub fn with_permission_mode(mut self, mode: PermissionMode) -> Self {
         self.permission_mode = mode;
@@ -1262,6 +1254,11 @@ impl InProcessTeammateHandler {
                     ..Default::default()
                 }
             };
+            let plan_mode = live_selection.as_ref().is_some_and(|selection| {
+                selection.plan_mode
+                    && selection.model == parent_model
+                    && selection.model_profile.as_deref() == parent_profile
+            });
             let uses_parent_policy = environmental_model.is_none()
                 && route_profile.is_none()
                 && match &selected_preference {
@@ -1274,7 +1271,7 @@ impl InProcessTeammateHandler {
                 agent::resolve_agent_model_with_context(
                     &selected_preference,
                     parent_model,
-                    self.permission_mode,
+                    plan_mode,
                     self.model_setting.as_deref(),
                     &parent_context,
                 )
@@ -1308,7 +1305,7 @@ impl InProcessTeammateHandler {
                     let prefixed = agent::resolve_agent_model_with_context(
                         &AgentModel::Explicit(selection.model.clone()),
                         parent_model,
-                        self.permission_mode,
+                        plan_mode,
                         self.model_setting.as_deref(),
                         &selection.model_resolution_context,
                     )
@@ -1331,7 +1328,7 @@ impl InProcessTeammateHandler {
                 let resolved = agent::resolve_agent_model_with_context(
                     &selected_preference,
                     parent_model,
-                    self.permission_mode,
+                    plan_mode,
                     self.model_setting.as_deref(),
                     &parent_context,
                 )

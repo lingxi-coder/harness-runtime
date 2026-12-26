@@ -1812,7 +1812,7 @@ mod read_file_state_tests {
         // session's memory directory outside the project.
         let home = tempfile::tempdir().unwrap();
         let cwd = home.path().join("project");
-        let lingxi_home = home.path().join(".lingxi");
+        let lingxi_home = home.path().join(branding::DOT_DIR);
         let memdir = lingxi_home.join("projects/project/memdir");
         std::fs::create_dir_all(cwd.join("agent")).unwrap();
         std::fs::create_dir_all(&memdir).unwrap();
@@ -1825,7 +1825,6 @@ mod read_file_state_tests {
                 home: Some(home.path().to_path_buf()),
                 lingxi_home,
             })
-            .with_interactive_session(true)
             .with_bypass_available(true);
         let called = Arc::new(AtomicBool::new(false));
         let mut tools = ToolRegistry::new();
@@ -1866,9 +1865,7 @@ mod read_file_state_tests {
         ] {
             orch.set_plan_mode(planning).await.unwrap();
             if let Some(mode) = selection {
-                orch.set_chat_permission_mode(mode.wire_str())
-                    .await
-                    .unwrap();
+                orch.set_permission_mode(mode.wire_str()).await.unwrap();
             }
             assert_eq!(orch.plan_mode().await, planning);
             assert_eq!(orch.permission_mode().as_deref(), Some(expected.wire_str()));
@@ -11647,7 +11644,6 @@ mod pre_tool_hook_tests {
                     per_turn_effort: None,
                 },
                 same_turn_tool_uses: vec![],
-                native_auto_classifier_verdict: None,
                 refusal_call_boundary: None,
             },
             None,

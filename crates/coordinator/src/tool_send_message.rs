@@ -713,13 +713,10 @@ impl SendMessageTool {
             .permission_gate()
             .await
             .and_then(|gate| gate.permission_mode())
-            .unwrap_or_else(|| "default".into());
-        let mode = permission::permission_mode_from_cli_string(&mode);
-        let mode = if mode == permission::PermissionMode::Plan {
-            "default"
-        } else {
-            mode.wire_str()
-        };
+            .as_deref()
+            .and_then(permission::PermissionMode::from_chat_wire)
+            .unwrap_or(permission::PermissionMode::Default)
+            .wire_str();
         let now = SystemTime::now();
         let timestamp = tool_api::send_message_contract::protocol_timestamp(now);
         let fallback_feedback = Utf16JsonProjection::from("Plan needs revision");

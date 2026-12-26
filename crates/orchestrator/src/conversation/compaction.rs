@@ -1014,17 +1014,18 @@ impl ConversationOrchestrator {
         if !apply_main_setting {
             return (main_loop_model.to_owned(), model_profile.map(str::to_owned));
         }
-        let raw_model_setting = {
+        let (plan_mode, raw_model_setting) = {
             let session = self.session.lock().await;
             if !session.plan_mode {
                 return (main_loop_model.to_owned(), model_profile.map(str::to_owned));
             }
-            session.user_model_setting.as_ref().and_then(|binding| {
-                let source = &binding.source;
-                source
+            let setting = session.user_model_setting.as_ref().and_then(|binding| {
+                binding
+                    .source
                     .string_units("")
                     .and_then(|units| String::from_utf16(&units).ok())
-            })
+            });
+            (session.plan_mode, setting)
         };
         let Some(raw_model_setting) = raw_model_setting else {
             return (main_loop_model.to_owned(), model_profile.map(str::to_owned));
@@ -1040,9 +1041,6 @@ impl ConversationOrchestrator {
                 return (main_loop_model.to_owned(), model_profile.map(str::to_owned));
             }
         };
-        // The legacy resolver uses this enum only to select a planning model.
-        // Do not consult or change the tool permission gate for routing.
-        let model_mode = permission::PermissionMode::Plan;
         let latest_request_assistant_id = history.iter().rev().find_map(|message| match message {
             ConversationMessage::Assistant { id, .. } => Some(*id),
             _ => None,
@@ -1066,31 +1064,21 @@ impl ConversationOrchestrator {
         let mut warn = |message: &str| {
             tracing::warn!(%message, "main-loop model selection restriction");
         };
-        let selected = if let Some((enforcement, catalog)) = restriction.as_ref() {
-            let restriction = agent::model_resolution::ModelRestriction {
+        let restriction = restriction.as_ref().map(|(enforcement, catalog)| {
+            agent::model_resolution::ModelRestriction {
                 enforcement,
                 catalog,
-            };
-            agent::model_resolution::resolve_main_loop_model_restricted_with_context(
-                model_mode,
-                main_loop_model,
-                exceeds_200k_tokens,
-                Some(&raw_model_setting),
-                Some(restriction),
-                &context,
-                &mut warn,
-            )
-        } else {
-            agent::model_resolution::resolve_main_loop_model_restricted_with_context(
-                model_mode,
-                main_loop_model,
-                exceeds_200k_tokens,
-                Some(&raw_model_setting),
-                None,
-                &context,
-                &mut warn,
-            )
-        };
+            }
+        });
+        let selected = agent::model_resolution::resolve_main_loop_model_restricted_with_context(
+            plan_mode,
+            main_loop_model,
+            exceeds_200k_tokens,
+            Some(&raw_model_setting),
+            restriction,
+            &context,
+            &mut warn,
+        );
         match selected {
             Ok(model) => (
                 model,

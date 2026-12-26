@@ -3473,16 +3473,6 @@ pub trait OrchestratorHandle: Send + Sync {
         Ok(())
     }
 
-    /// Desktop Chat selection, independent of a temporary Plan overlay.
-    async fn chat_permission_mode(&self) -> Option<String> {
-        self.permission_mode().await
-    }
-
-    /// Change the Chat selection without exiting Plan.
-    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), HandleError> {
-        self.set_permission_mode(mode).await
-    }
-
     /// Read the current Native proactivity selector state for a host control
     /// surface. Engines without this feature report the default opted-out state.
     fn native_proactivity_snapshot(&self) -> crate::host::NativeProactivityStatusSnapshot {

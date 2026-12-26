@@ -577,10 +577,16 @@ impl PoolSubagentSpawner {
         // An explicit `parent_model` (the request override) wins; otherwise fall
         // back to the spawner's own live/boot default. `None` on BOTH ⇒ the model
         // string is left RAW (legacy: the runner emits `Inherit`→`"inherit"`).
-        let parent = parent_model
-            .map(str::to_string)
-            .or_else(|| self.resolved_default_model());
-        if let Some(parent_model) = parent.as_deref() {
+        let live = self.resolved_default_selection().ok().flatten();
+        let parent =
+            parent_model.or_else(|| live.as_ref().map(|selection| selection.model.as_str()));
+        if let Some(parent_model) = parent {
+            let plan_mode = live.as_ref().is_some_and(|selection| {
+                selection.plan_mode
+                    && selection.model == parent_model
+                    && parent_model_profile
+                        .is_none_or(|profile| selection.model_profile.as_deref() == Some(profile))
+            });
             let context = match parent_context {
                 Some(context) => context.clone(),
                 None => self.context_for_route(parent_model, parent_model_profile)?,
@@ -599,6 +605,7 @@ impl PoolSubagentSpawner {
             def.model = AgentModel::Explicit(self.resolve_model_pref(
                 &def.model,
                 parent_model,
+                plan_mode,
                 &context,
             )?);
         }

@@ -182,8 +182,6 @@ pub(super) struct BootPermissionTiers {
     /// true when ANY tier disables auto mode at either settings position. Set on
     /// the boot policy and applied at mode-load (auto → default downgrade).
     pub(super) auto_mode_disabled: bool,
-    /// False from any admitted user, local, flag or managed source wins.
-    pub(super) auto_mode_during_plan: bool,
     /// Sticky `autoMode.classifyAllShell` escalation (claude-code `QOi()`) — true
     /// when ANY tier sets `autoMode.classifyAllShell === true`. Set on the boot
     /// policy so every `Bash`/`PowerShell` allow rule is suspended in auto mode.
@@ -237,15 +235,11 @@ pub(super) struct BootPermissionTiers {
 /// drops the raw `autoMode` block.
 pub(super) async fn reload_classifier_auto_mode_settings(
     user_settings_path: &std::path::Path,
-    local_settings_path: Option<&std::path::Path>,
     include_user_settings: bool,
     flag_settings_configured: bool,
     flag_settings_source: Option<&str>,
     managed_snapshot: &crate::desktop::settings_watch::ManagedSettingsSnapshot,
-) -> (
-    Option<lingxi_core::host::permission_gate::PermissionClassifierAutoModeSettings>,
-    bool,
-) {
+) -> Option<lingxi_core::host::permission_gate::PermissionClassifierAutoModeSettings> {
     let mut trusted_raw_tiers = Vec::new();
     if include_user_settings {
         if let Ok(raw) = tokio::fs::read_to_string(user_settings_path).await {
@@ -258,28 +252,13 @@ pub(super) async fn reload_classifier_auto_mode_settings(
     if let Some(raw) = managed_snapshot.effective_json() {
         trusted_raw_tiers.push(raw);
     }
-    let local = match local_settings_path {
-        Some(path) => tokio::fs::read_to_string(path).await.ok(),
-        None => None,
-    };
-    let auto_mode_during_plan = !trusted_raw_tiers
-        .iter()
-        .chain(local.iter())
-        .any(|raw| disables_auto_during_plan(raw));
-    let classifier_settings = if managed_snapshot.read_failed()
+    if managed_snapshot.read_failed()
         || (flag_settings_configured && flag_settings_source.is_none())
     {
         None
     } else {
         merge_trusted_auto_mode_settings(&trusted_raw_tiers)
-    };
-    (classifier_settings, auto_mode_during_plan)
-}
-
-fn disables_auto_during_plan(raw: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
-        .is_some_and(|settings| settings["useAutoModeDuringPlan"].as_bool() == Some(false))
+    }
 }
 
 #[cfg(test)]
@@ -320,7 +299,6 @@ pub(super) async fn load_scoped_boot_permission_tiers(
     let mut bypass_disabled = false;
     let mut persistent_bypass_consent = false;
     let mut auto_mode_disabled = false;
-    let mut auto_mode_during_plan = true;
     let mut classify_all_shell = false;
     let mut additional_working_dirs = permission::working_dirs::AdditionalWorkingDirs::new();
     let mut block_reads_outside_working_directories = false;
@@ -352,14 +330,6 @@ pub(super) async fn load_scoped_boot_permission_tiers(
             continue;
         }
         if let Ok(raw) = tokio::fs::read_to_string(&path).await {
-            if !matches!(
-                source,
-                permission::PermissionRuleSource::Settings(
-                    lingxi_core::types::SettingsScope::Project
-                )
-            ) {
-                auto_mode_during_plan &= !disables_auto_during_plan(&raw);
-            }
             persistent_bypass_consent |=
                 permission::cli_mode::persistent_bypass_consent_from_settings_source(source, &raw);
             match permission::permission_rules_from_settings_json(&raw, source) {
@@ -432,7 +402,6 @@ pub(super) async fn load_scoped_boot_permission_tiers(
         }
     }
     if let Some(raw_source) = flag_settings_source {
-        auto_mode_during_plan &= !disables_auto_during_plan(raw_source);
         trusted_auto_mode_raw_tiers.push(raw_source.to_owned());
     }
     if let Some(raw) = flag_settings.and_then(|settings| serde_json::to_string(settings).ok()) {
@@ -492,7 +461,6 @@ pub(super) async fn load_scoped_boot_permission_tiers(
         .collect::<Vec<_>>();
     trusted_auto_mode_sources_complete &= !managed_snapshot.read_failed();
     for raw in &managed_tiers {
-        auto_mode_during_plan &= !disables_auto_during_plan(raw);
         persistent_bypass_consent |=
             permission::cli_mode::persistent_bypass_consent_from_settings_source(
                 permission::PermissionRuleSource::Settings(
@@ -580,7 +548,6 @@ pub(super) async fn load_scoped_boot_permission_tiers(
         bypass_disabled,
         persistent_bypass_consent,
         auto_mode_disabled,
-        auto_mode_during_plan,
         classify_all_shell,
         classifier_auto_mode_settings,
         additional_working_dirs,

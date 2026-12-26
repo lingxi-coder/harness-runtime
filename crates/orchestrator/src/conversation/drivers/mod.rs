@@ -1796,7 +1796,7 @@ impl ConversationOrchestrator {
                     let review = settlement.native_classifier_calls.remove(&id);
                     let release = async {
                         if let Some(review) = review {
-                            self.record_plan_classifier_result(
+                            self.record_auto_classifier_result(
                                 &stored_result,
                                 &id,
                                 review,

@@ -182,9 +182,6 @@ pub struct PermissionCheckContext {
     /// `createCanUseTool(toolUseID)`), so the host can correlate + dedup. `None`
     /// ⇒ the gate mints a fresh id.
     pub tool_use_id: Option<String>,
-    /// Trusted provider review, bound by the dispatcher to the original tool
-    /// use and input before passing it to the permission policy.
-    pub native_auto_classifier_verdict: Option<NativeAutoClassifierVerdict>,
     /// The policy Ask's human-readable decision reason, forwarded as the
     /// `decision_reason` field of a stdio `can_use_tool` request. `None` ⇒
     /// omitted (claude-code `serializeDecisionReason` returns `undefined` for
@@ -212,11 +209,6 @@ pub struct PermissionCheckContext {
     /// the stdio transport emits the key only when this is `true`, matching the
     /// upstream `requiresUserInteraction?.() || undefined` shape.
     pub requires_user_interaction: bool,
-    /// Whether this request originates from an agent context rather than the
-    /// session's main thread.  Plan approval is a main-session operation, so
-    /// policy-backed gates use this to withhold the session-wide Auto action
-    /// from nested agent calls.  Defaults to `false` for existing callers.
-    pub is_agent_context: bool,
     /// Whether this prompt must not offer or persist an "allow always" rule.
     ///
     /// This is set for tools whose own permission result requires a human at
@@ -358,8 +350,6 @@ pub struct MatchedAskRule {
 pub enum AutoModePrompt {
     /// A workflow-agent Bash call may approve this call and enter Auto mode.
     WorkflowBash,
-    /// Legacy wire value. Plan approval no longer changes the Chat policy.
-    ExitPlanMode,
 }
 
 /// Provenance used by engine-side prompt eligibility. This is intentionally
@@ -384,7 +374,6 @@ impl AutoModePrompt {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WorkflowBash => "Yes, and switch to auto mode",
-            Self::ExitPlanMode => "Yes, and use auto mode",
         }
     }
 
@@ -393,7 +382,6 @@ impl AutoModePrompt {
     pub const fn as_wire(self) -> &'static str {
         match self {
             Self::WorkflowBash => "workflow_bash",
-            Self::ExitPlanMode => "exit_plan_mode",
         }
     }
 
@@ -402,7 +390,6 @@ impl AutoModePrompt {
     pub fn from_wire(value: &str) -> Option<Self> {
         match value {
             "workflow_bash" => Some(Self::WorkflowBash),
-            "exit_plan_mode" => Some(Self::ExitPlanMode),
             _ => None,
         }
     }
@@ -417,10 +404,6 @@ mod auto_mode_prompt_tests {
         assert_eq!(
             AutoModePrompt::WorkflowBash.label(),
             "Yes, and switch to auto mode"
-        );
-        assert_eq!(
-            AutoModePrompt::ExitPlanMode.label(),
-            "Yes, and use auto mode"
         );
         assert_eq!(
             AutoModePrompt::from_wire("workflow_bash"),
@@ -953,8 +936,7 @@ pub struct PermissionClassifierAutoModeSettings {
 pub struct PermissionPolicySnapshot {
     /// Effective live permission mode (`default`, `plan`, `auto`, etc.).
     pub permission_mode: String,
-    /// Whether Auto mode is active for this session. Entering Plan from Auto
-    /// retains this state; starting directly in Plan does not activate it.
+    /// Whether Auto mode is active for this session.
     pub active_auto_mode: bool,
     /// Native Auto-mode circuit tripped by an AFK beta refusal for this
     /// session, independent of tool-denial counters.
@@ -1591,66 +1573,6 @@ pub trait PermissionGate: Send + Sync {
         PermissionDecision::Allow
     }
 
-    /// Resolve permission when the session is in PLAN mode — i.e. the model has
-    /// run `EnterPlanMode` and not yet exited.
-    ///
-    /// claude-code reads `toolPermissionContext.mode = 'plan'` LIVE on every
-    /// permission check, so entering plan mode immediately activates the
-    /// mutation backstop (plan-safe reads stay frictionless; un-ruled mutations
-    /// are asked/denied). LingXi instead builds its `PermissionPolicy` once at
-    /// boot with a fixed mode and holds it behind a shared `Arc`, so the boot
-    /// mode would otherwise ignore a runtime `EnterPlanMode`. This method is the
-    /// seam the turn loop calls (instead of [`Self::check`]) whenever the live
-    /// `SessionState.plan_mode` flag is set.
-    ///
-    /// The default impl delegates to [`Self::check`]: a gate with no rule/mode
-    /// layer (the interactive / no-op / adapter prompt transports) has nothing
-    /// extra to enforce under plan mode, so it behaves identically. The
-    /// rule-evaluating `PolicyPermissionGate` OVERRIDES this to authorize under
-    /// [`crate`]'s `PermissionMode::Plan` via `authorize_with_mode`.
-    ///
-    /// The default delegates to [`Self::check`].
-    async fn check_in_plan_mode(
-        &self,
-        name: &str,
-        input: &Utf16JsonProjection,
-    ) -> PermissionDecision {
-        self.check(name, input).await
-    }
-
-    /// Source-first twin of [`Self::check_in_plan_mode`] carrying dispatch
-    /// context and preserving a terminal [`PermissionAbort`].
-    ///
-    /// The turn loop uses this richer seam so plan-mode asks can keep the same
-    /// `PermissionRequest` hook ordering and headless fail-closed behavior as
-    /// the ordinary source-first path, while still authorizing under the live
-    /// Plan mode overlay. The default preserves the frozen trait ABI by
-    /// projecting the legacy 2-valued [`Self::check_in_plan_mode`] result into a
-    /// sourced [`PermissionResolution`], and therefore never aborts.
-    async fn resolve_detailed_in_plan_mode_or_abort(
-        &self,
-        name: &str,
-        input: &Utf16JsonProjection,
-        ctx: &PermissionCheckContext,
-    ) -> Result<PermissionResolution, PermissionAbort> {
-        let _ = ctx;
-        Ok(match self.check_in_plan_mode(name, input).await {
-            PermissionDecision::Allow => PermissionResolution::Allow {
-                rule_source: None,
-                classifier_approved: false,
-            },
-            PermissionDecision::Deny { reason } => PermissionResolution::Deny {
-                reason,
-                source: PermissionDecisionSource::Unspecified,
-                rule_source: None,
-                decision_reason_type: None,
-                decision_reason: None,
-                behavior_ask: false,
-                content_blocks: Vec::new(),
-            },
-        })
-    }
-
     /// Resolve a tool call to a SOURCED [`PermissionResolution`] WITHOUT yet
     /// consulting the inner prompt transport.
     ///
@@ -1797,7 +1719,7 @@ pub trait PermissionGate: Send + Sync {
 
     /// Set the LIVE session permission mode (claude-code `set_permission_mode`
     /// control_request / `handleSetPermissionMode`). `mode` is the wire string
-    /// (`default`/`plan`/`acceptEdits`/`bypassPermissions`/`dontAsk`/`auto`); the
+    /// (`default`/`acceptEdits`/`bypassPermissions`/`dontAsk`/`auto`); the
     /// gate parses + validates it and applies it to subsequent checks.
     ///
     /// Returns `Ok(())` on success, `Err(msg)` for an invalid or disallowed mode
@@ -1812,15 +1734,6 @@ pub trait PermissionGate: Send + Sync {
     /// (frozen-trait safe).
     async fn set_permission_mode(&self, mode: &str) -> Result<(), String> {
         let _ = mode;
-        Ok(())
-    }
-
-    /// Leave an explicit legacy permission mode. The Chat planning workflow
-    /// lives in SessionState and does not call this method.
-    async fn exit_plan_mode(&self) -> Result<(), String> {
-        if self.permission_mode().as_deref() == Some("plan") {
-            self.set_permission_mode("default").await?;
-        }
         Ok(())
     }
 
@@ -1859,29 +1772,6 @@ pub trait PermissionGate: Send + Sync {
     /// and never silently enters Auto again.
     fn update_auto_mode_disabled(&self, disabled: bool) {
         let _ = disabled;
-    }
-
-    /// Select a Chat policy without dropping an active planning constraint.
-    async fn set_chat_permission_mode(&self, mode: &str) -> Result<(), String> {
-        if self.permission_mode().as_deref() == Some("plan") {
-            return Err("gate cannot change permissions during planning".into());
-        }
-        self.set_permission_mode(mode).await
-    }
-
-    /// Capture the visible mode and the return mode for a child session together.
-    fn permission_mode_with_plan_origin(&self) -> (Option<String>, Option<String>) {
-        (self.permission_mode(), None)
-    }
-
-    /// Capture the live Plan preference when creating an independent child gate.
-    fn auto_mode_during_plan_enabled(&self) -> bool {
-        false
-    }
-
-    /// Update the effective `useAutoModeDuringPlan` value for this session.
-    fn update_auto_mode_during_plan(&self, enabled: bool) {
-        let _ = enabled;
     }
 
     /// Replace the live, source-folded AutoMode categories used by Native

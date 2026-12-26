@@ -3,22 +3,20 @@ use command_api::{CommandRegistry, CommandSource, SlashCommandKind};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::RwLock;
 
-/// Old checkpoints encoded Plan in place of the selection. Boot those
-/// conservatively and let seed_side_chat validate the recorded selection.
+/// Use the captured chat selection subject to current bypass restrictions.
 pub(crate) fn initial_permission_mode(
     snapshot: &orchestrator::SideChatParentSnapshot,
     policy: &permission::PermissionPolicy,
-) -> permission::PermissionMode {
+) -> Result<permission::PermissionMode, String> {
     use permission::PermissionMode;
-    match permission::permission_mode_from_cli_string(&snapshot.permission_mode) {
-        PermissionMode::Plan if snapshot.plan_mode.is_none() => PermissionMode::Default,
-        PermissionMode::BypassPermissions
-            if policy.restricted || policy.bypass_killswitch_active =>
-        {
-            PermissionMode::Default
-        }
-        mode => mode,
+    let mode = PermissionMode::from_chat_wire(&snapshot.permission_mode)
+        .ok_or("invalid side chat permission mode")?;
+    if mode == PermissionMode::BypassPermissions
+        && (policy.restricted || policy.bypass_killswitch_active)
+    {
+        return Ok(PermissionMode::Default);
     }
+    Ok(mode)
 }
 
 /// Bind the classifier to the child's transcript, account scope and model.
@@ -428,46 +426,41 @@ mod tests {
             ))
         };
         let parent = gate();
-        for enabled in [false, true] {
-            parent.update_auto_mode_during_plan(enabled);
-            let child = gate();
-            let orch =
-                ConversationOrchestrator::into_shared(ConversationOrchestrator::new_side_chat(
-                    orchestrator::OrchestratorConfig {
-                        model: "claude-opus-4-6".into(),
-                        ..Default::default()
-                    },
-                    Arc::new(MockApiClient::new(vec![])),
-                    Arc::new(MockStreamingApiClient::with_turns(vec![])),
-                    Arc::new(tool_api::ToolRegistry::new()),
-                    noop_hook_executor(),
-                    child.clone(),
-                    Arc::new(MockOutputStream::new()),
-                    Arc::new(StaticMemoryProvider::empty()),
-                    std::env::temp_dir(),
-                ));
-            super::bind_permission_classifier(&child, Some(parent.as_ref()), &orch, api.clone());
-            assert!(child.loop_classifier_handle().get().is_some());
-            assert!(parent.loop_classifier_handle().get().is_none());
-            orch.set_plan_mode(true).await.unwrap();
-            orch.set_plan_mode(true).await.unwrap();
-            let snapshot = orch.side_chat_parent_snapshot().await;
-            assert_eq!(snapshot.permission_mode, "auto");
-            assert_eq!(snapshot.plan_mode, Some(true));
-            assert_eq!(snapshot.pre_plan_mode, None);
-            assert!(child.permission_policy_snapshot().unwrap().active_auto_mode);
-            orch.set_plan_mode(false).await.unwrap();
-            assert_eq!(child.permission_mode().as_deref(), Some("auto"));
-            orch.seed_side_chat(&snapshot).await.unwrap();
-            assert!(orch.session().lock().await.plan_mode);
-            assert_eq!(child.permission_mode().as_deref(), Some("auto"));
-            assert!(child.permission_policy_snapshot().unwrap().active_auto_mode);
-            orch.set_chat_permission_mode("default").await.unwrap();
-            assert!(orch.plan_mode().await);
-            orch.set_plan_mode(false).await.unwrap();
-            assert_eq!(child.permission_mode().as_deref(), Some("default"));
-            assert_eq!(parent.permission_mode().as_deref(), Some("auto"));
-        }
+        let child = gate();
+        let orch = ConversationOrchestrator::into_shared(ConversationOrchestrator::new_side_chat(
+            orchestrator::OrchestratorConfig {
+                model: "claude-opus-4-6".into(),
+                ..Default::default()
+            },
+            Arc::new(MockApiClient::new(vec![])),
+            Arc::new(MockStreamingApiClient::with_turns(vec![])),
+            Arc::new(tool_api::ToolRegistry::new()),
+            noop_hook_executor(),
+            child.clone(),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            std::env::temp_dir(),
+        ));
+        super::bind_permission_classifier(&child, Some(parent.as_ref()), &orch, api.clone());
+        assert!(child.loop_classifier_handle().get().is_some());
+        assert!(parent.loop_classifier_handle().get().is_none());
+        orch.set_plan_mode(true).await.unwrap();
+        orch.set_plan_mode(true).await.unwrap();
+        let snapshot = orch.side_chat_parent_snapshot().await;
+        assert_eq!(snapshot.permission_mode, "auto");
+        assert!(snapshot.plan_mode);
+        assert!(child.permission_policy_snapshot().unwrap().active_auto_mode);
+        orch.set_plan_mode(false).await.unwrap();
+        assert_eq!(child.permission_mode().as_deref(), Some("auto"));
+        orch.seed_side_chat(&snapshot).await.unwrap();
+        assert!(orch.session().lock().await.plan_mode);
+        assert_eq!(child.permission_mode().as_deref(), Some("auto"));
+        assert!(child.permission_policy_snapshot().unwrap().active_auto_mode);
+        orch.set_permission_mode("default").await.unwrap();
+        assert!(orch.plan_mode().await);
+        orch.set_plan_mode(false).await.unwrap();
+        assert_eq!(child.permission_mode().as_deref(), Some("default"));
+        assert_eq!(parent.permission_mode().as_deref(), Some("auto"));
         assert_eq!(transport.0.load(Ordering::SeqCst), 0);
     }
 

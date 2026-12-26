@@ -55,6 +55,7 @@ impl PoolSubagentSpawner {
         };
         let context = self.context_for_route(&model, None)?;
         Ok(Some(DefaultModelSelection {
+            plan_mode: false,
             model,
             model_profile: context.route.profile.clone(),
             model_resolution_context: context,
@@ -105,6 +106,7 @@ impl PoolSubagentSpawner {
 
         let context = self.context_for_route(parent_model, parent_profile)?;
         Ok(Some(DefaultModelSelection {
+            plan_mode: false,
             model: parent_model.to_string(),
             model_profile: context.route.profile.clone(),
             model_resolution_context: context,
@@ -122,6 +124,7 @@ impl PoolSubagentSpawner {
         &self,
         model: &AgentModel,
         parent_model: &str,
+        plan_mode: bool,
         context: &ModelResolutionContext,
     ) -> Result<String, ModelResolutionError> {
         match &self.model_restriction {
@@ -133,7 +136,7 @@ impl PoolSubagentSpawner {
                 crate::model_resolution::resolve_agent_model_restricted_with_context(
                     model,
                     parent_model,
-                    self.permission_mode,
+                    plan_mode,
                     self.model_setting.as_deref(),
                     Some(restriction),
                     context,
@@ -143,7 +146,7 @@ impl PoolSubagentSpawner {
             None => crate::model_resolution::resolve_agent_model_with_context(
                 model,
                 parent_model,
-                self.permission_mode,
+                plan_mode,
                 self.model_setting.as_deref(),
                 context,
             ),
@@ -176,7 +179,12 @@ impl PoolSubagentSpawner {
             let Some(parent) = parent else {
                 return Ok(None);
             };
-            let model = self.resolve_model_pref(&AgentModel::Inherit, &parent.model, context)?;
+            let model = self.resolve_model_pref(
+                &AgentModel::Inherit,
+                &parent.model,
+                parent.plan_mode,
+                context,
+            )?;
             resolve_user_model_selection(
                 &model,
                 parent.model_profile.as_deref(),
@@ -217,8 +225,12 @@ impl PoolSubagentSpawner {
             && crate::model_resolution::has_relative_model_preference(spec, context)
         {
             if let Some(parent) = parent {
-                let model =
-                    self.resolve_model_pref(&selected_preference, &parent.model, context)?;
+                let model = self.resolve_model_pref(
+                    &selected_preference,
+                    &parent.model,
+                    parent.plan_mode,
+                    context,
+                )?;
                 return resolve_user_model_selection(
                     &model,
                     parent.model_profile.as_deref(),
@@ -244,6 +256,7 @@ impl PoolSubagentSpawner {
                 let model = self.resolve_model_pref(
                     &AgentModel::Explicit(selected.model.clone()),
                     &parent.model,
+                    parent.plan_mode,
                     &selected.model_resolution_context,
                 )?;
                 selected = resolve_user_model_selection(
@@ -264,8 +277,7 @@ impl PoolSubagentSpawner {
     pub(super) fn resolve_provider_model_pref(
         &self,
         model: &str,
-        parent_model: Option<&str>,
-        context: Option<&ModelResolutionContext>,
+        parent: Option<&DefaultModelSelection>,
     ) -> Result<(String, bool), SubagentSpawnError> {
         let barred = self
             .model_restriction
@@ -282,14 +294,14 @@ impl PoolSubagentSpawner {
             "Subagent model \"{model}{}",
             llm_runtime::model::allowlist::warnings::NOT_IN_ALLOWLIST_SUBAGENT
         );
-        if let Some(parent_model) = parent_model {
-            let Some(context) = context else {
-                return Err(SubagentSpawnError::Runtime(
-                    "model route context is unavailable for the selected parent route".into(),
-                ));
-            };
+        if let Some(parent) = parent {
             let resolved = self
-                .resolve_model_pref(&AgentModel::Inherit, parent_model, context)
+                .resolve_model_pref(
+                    &AgentModel::Inherit,
+                    &parent.model,
+                    parent.plan_mode,
+                    &parent.model_resolution_context,
+                )
                 .map_err(|error| SubagentSpawnError::Runtime(error.to_string()))?;
             Ok((resolved, false))
         } else {

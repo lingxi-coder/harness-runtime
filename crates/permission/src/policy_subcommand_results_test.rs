@@ -44,10 +44,7 @@ fn bash_tool_wide_rule(
 }
 
 #[test]
-fn plan_bash_approval_matches_claude_code_332() {
-    // Claude Code 2.1.332 macOS arm64 SHA-256:
-    // 5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f
-    // Stream JSON with useAutoModeDuringPlan=false and a loopback provider.
+fn shell_subcommand_approval_reports_reasons_and_rule_suggestions() {
     let policy = PermissionPolicy::new(PermissionMode::Plan).with_roots(roots());
     for (command, reason_type, decision_reason, suggestions) in [
         (

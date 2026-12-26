@@ -1064,10 +1064,7 @@ pub(super) async fn dispatch_control_request(
                 .unwrap_or("default");
             match orchestrator.set_permission_mode(mode).await {
                 Ok(()) => {
-                    // Legacy "plan" selects a workflow, never a saved permission.
-                    if mode != "plan" {
-                        host.remember_permission_mode(mode);
-                    }
+                    host.remember_permission_mode(mode);
                     writer.reply_success(request_id, Some(json!({"mode": mode})));
                 }
                 Err(e) => writer.reply_error(request_id, &e),
@@ -1128,17 +1125,7 @@ pub(super) async fn dispatch_control_request(
                 Some(value) if value.is_null() => None,
                 Some(value) => match value.as_str() {
                     Some("default" | "auto") => value.as_str(),
-                    Some(s)
-                        if matches!(
-                            s,
-                            "acceptEdits"
-                                | "auto"
-                                | "bypassPermissions"
-                                | "default"
-                                | "dontAsk"
-                                | "plan"
-                        ) =>
-                    {
+                    Some(s) if permission::PermissionMode::from_chat_wire(s).is_some() => {
                         writer.reply_error(
                             request_id,
                             &format!(
@@ -1150,7 +1137,7 @@ pub(super) async fn dispatch_control_request(
                     _ => {
                         writer.reply_error(
                             request_id,
-                            "Cannot set permission mode: must be one of acceptEdits, auto, bypassPermissions, default, dontAsk, plan",
+                            "Cannot set permission mode: must be one of acceptEdits, auto, bypassPermissions, default, dontAsk",
                         );
                         return writer.finish();
                     }

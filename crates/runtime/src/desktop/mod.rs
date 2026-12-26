@@ -1521,7 +1521,7 @@ async fn hydrate_captured_session_before_start(
     let resolved_permission_mode = orchestrator
         .permission_mode()
         .as_deref()
-        .map(permission::permission_mode_from_cli_string)
+        .and_then(permission::PermissionMode::from_policy_wire)
         .unwrap_or(cfg.permission_mode);
     orchestrator
         .restore_captured_session_history(
