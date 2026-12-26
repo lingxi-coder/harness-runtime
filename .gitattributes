@@ -3,6 +3,9 @@
 *.raw.* -text -diff
 crates/tools/computer-use/fixtures/*2.1.347.json text eol=lf
 crates/orchestrator/src/prompt/*_347.txt text eol=lf
+crates/orchestrator/src/prompt/templates/**/*.md text eol=lf
+crates/tools/file/src/templates/**/*.md text eol=lf
+crates/orchestrator/tests/fixtures/prompt_session_2_1_358.json text eol=lf
 crates/orchestrator/tests/fixtures/instructions-2.1.347/*.json text eol=lf
 crates/session/tests/fixtures/** -text
 crates/local-app/assets/skill/SKILL.md text eol=lf

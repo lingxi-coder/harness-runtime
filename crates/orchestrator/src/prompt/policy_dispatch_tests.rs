@@ -40,7 +40,35 @@ fn routed(mode: ConversationMode, provider: &str, model: &str) -> Arc<ResolvedPr
 }
 
 #[test]
-fn headless_code_templates_are_scoped_to_the_native_route() {
+fn finishing_work_edit_advice_follows_the_real_model_and_tool_policy() {
+    for (model, names, can_read, advertised) in [
+        ("claude-fable-5-2", &["Edit", "Read"][..], true, true),
+        ("claude-mythos-5-2", &["Edit", "REPL"], true, true),
+        ("claude-fable-5-2", &["Edit", "Read"], false, false),
+        ("claude-fable-5-2", &["Edit"], true, false),
+        ("claude-fable-5-2", &["Read"], true, false),
+        ("anthropic/claude-fable-5.2", &["Edit", "Read"], true, false),
+    ] {
+        let mut ctx = context(model);
+        ctx.tool_names = names.iter().map(|s| s.to_string()).collect();
+        let text = render_prompt_sections(&named_prompt_sections_with_read_access(
+            &ctx,
+            None,
+            ConversationMode::Code,
+            true,
+            |_| can_read,
+        ));
+        assert!(text.contains("# Finishing work"));
+        assert_eq!(
+            text.contains("Edit works there without a prior Read"),
+            advertised,
+            "{model} {names:?}"
+        );
+    }
+}
+
+#[test]
+fn native_code_templates_are_shared_across_hosts_and_scoped_to_claude() {
     let mut ctx = context("claude-sonnet-5-5");
     ctx.prompt_policy = Some(routed(ConversationMode::Code, "anthropic", &ctx.model));
     ctx.memory_dir = Some(PathBuf::from("/workspace/actual-memory"));
@@ -60,11 +88,12 @@ fn headless_code_templates_are_scoped_to_the_native_route() {
         "claude-fable-5-2",
     ] {
         assert!(headless.contains(token), "{token}");
-        assert!(!existing.contains(token), "{token}");
+        assert!(existing.contains(token), "{token}");
     }
     assert!(headless.contains("/workspace/actual-memory"));
     let generic = context("gpt-5.5");
     assert_eq!(render(&generic, true), render(&generic, false));
+    assert!(!render(&generic, true).contains("claude-fable-5-2"));
 }
 
 #[test]

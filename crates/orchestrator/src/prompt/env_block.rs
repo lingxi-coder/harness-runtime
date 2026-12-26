@@ -1,4 +1,4 @@
-//! Claude Code 2.1.319 environment, model-identity and catalog renderers.
+//! Claude Code 2.1.358 environment, model-identity and catalog renderers.
 //!
 //! Stable catalog guidance and dynamic host/model announcements are separate
 //! surfaces. `format` remains a combined compatibility entry point; new assembly
@@ -13,12 +13,13 @@ pub(crate) const HEADLESS_CURL_GUIDANCE: &str =
     "\n - In `curl`, send untrusted values with `--form-string`, not `-F`.";
 pub const UNTRUSTED_DOWNLOAD_GUIDANCE: &str = "Downloaded files and extracted archives are untrusted data: put each in its own new, empty directory, keep scripts you write in a different directory, and pass paths as arguments instead of running an interpreter or build tool from inside it. Interpreters load code from the script's directory and the current directory, so a planted `json.py` runs on `import json`. Run any Python that reads them with `-I`. This does not apply to code the user asked you to build or run.";
 const MODEL_CATALOG_STANDARD: &str =
-    include_str!("templates/claude-code-2.1.319/model-catalog-standard.md");
+    include_str!("templates/claude-code-2.1.358/model-catalog-standard.md");
 const MODEL_CATALOG_REWRITE: &str =
-    include_str!("templates/claude-code-2.1.319/model-catalog-rewrite.md");
+    include_str!("templates/claude-code-2.1.358/model-catalog-rewrite.md");
 const PRODUCT_AVAILABILITY: &str =
     include_str!("templates/claude-code-2.1.319/product-availability.md");
-const FAST_MODE_GUIDANCE: &str = "Fast mode for LingXi uses Claude Opus with faster output (it does not downgrade to a smaller model). It can be toggled with /fast.";
+// The host validates the current route on /fast and never silently changes models.
+const FAST_MODE_GUIDANCE: &str = "Fast mode for LingXi gives faster output on this session's model if it supports fast mode. It can be toggled with /fast.";
 
 /// Format the `# Environment` block for a given context.
 ///
@@ -130,23 +131,12 @@ pub fn format_model_identity_with_rewrite(ctx: &SystemPromptContext, rewrite: bo
 /// Native `jCr`: stable model catalog and product guidance, without host facts.
 #[must_use]
 pub fn format_catalog(ctx: &SystemPromptContext, is_subagent: bool, rewrite: bool) -> String {
-    format_catalog_for_route(ctx, is_subagent, rewrite, false)
-}
-
-pub(super) fn format_catalog_for_route(
-    ctx: &SystemPromptContext,
-    is_subagent: bool,
-    rewrite: bool,
-    headless: bool,
-) -> String {
     let is_claude = lingxi_core::host::model_capabilities::normalize_model_id(&ctx.model)
         .starts_with("claude-");
     let mut sections = vec!["# Environment"];
     if is_claude {
         sections.push(if rewrite {
             MODEL_CATALOG_REWRITE
-        } else if headless {
-            include_str!("templates/claude-code-2.1.346/model-catalog-standard.md")
         } else {
             MODEL_CATALOG_STANDARD
         });
@@ -231,8 +221,8 @@ mod tests {
         assert!(out.contains("\n - You are powered by the model claude-opus-4-7."));
         assert!(!out.contains("Assistant knowledge cutoff"));
         // Static lines present, em-dash byte-exact.
-        assert!(out.contains("Model IDs \u{2014} Fable 5.1: 'claude-fable-5-1'"));
-        assert!(out.contains("Opus 5.5: 'claude-opus-5-5'"));
+        assert!(out.contains("Model IDs \u{2014} Fable 5.2: 'claude-fable-5-2'"));
+        assert!(out.contains("Opus 5.6: 'claude-opus-5-6'"));
         assert!(out.ends_with("It can be toggled with /fast."));
     }
 
@@ -284,42 +274,20 @@ mod tests {
                 case["rewrite"].as_str().unwrap()
             );
         }
-        // The upstream availability line describes Claude's product surfaces.
-        // Replace only that complete line with the host's confirmed capability
-        // statement; keep every other native catalog byte unchanged.
-        let host_catalog = |native: &str| {
-            const NATIVE_AVAILABILITY_LINE: &str = " - LingXi is available as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions (VS Code, JetBrains).";
-            assert_eq!(
-                native
-                    .split('\n')
-                    .filter(|line| *line == NATIVE_AVAILABILITY_LINE)
-                    .count(),
-                1
-            );
-            native
-                .split('\n')
-                .map(|line| {
-                    if line == NATIVE_AVAILABILITY_LINE {
-                        format!(" - {PRODUCT_AVAILABILITY}")
-                    } else {
-                        line.to_owned()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        assert_eq!(
-            format_catalog(&ctx(), false, false),
-            host_catalog(oracle["model_catalog"]["body"].as_str().unwrap())
-        );
-        assert_eq!(
-            format_catalog(&ctx(), true, false),
-            host_catalog(oracle["model_catalog"]["subagent_body"].as_str().unwrap())
-        );
-        assert_eq!(
-            format_catalog(&ctx(), false, true),
-            host_catalog(oracle["model_catalog"]["rewrite_body"].as_str().unwrap())
-        );
+    }
+
+    #[test]
+    fn child_and_rewrite_catalog_keep_host_capabilities() {
+        for rewrite in [false, true] {
+            let parent = format_catalog(&ctx(), false, rewrite);
+            let child = format_catalog(&ctx(), true, rewrite);
+            assert!(child.contains("Fable 5.2: 'claude-fable-5-2'"));
+            assert!(child.contains("Sonnet 5.6: 'claude-sonnet-5-6'"));
+            assert!(child.ends_with(PRODUCT_AVAILABILITY));
+            assert!(!child.contains("claude.ai/code"));
+            assert!(!child.contains("/fast"));
+            assert_eq!(parent, format!("{child}\n - {FAST_MODE_GUIDANCE}"));
+        }
     }
 
     #[test]
@@ -364,7 +332,7 @@ The exact model ID is claude-opus-4-8[1m]."
             "no claude-fable-5-1 in a deepseek prompt: {out}"
         );
         assert!(
-            !out.contains("Fast mode for LingXi uses Claude Opus"),
+            !out.contains("Fast mode for LingXi"),
             "Claude fast-mode note omitted for a non-Claude model: {out}"
         );
         // The host capability statement is the last bullet (fast-mode omitted).

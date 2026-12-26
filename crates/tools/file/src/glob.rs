@@ -157,7 +157,7 @@ const GLOB_MAX_RESULT_SIZE_CHARS: usize = 100_000;
 /// Oracle 2.1.238 `znp` (@285270818) — the four unconditional bullets. The
 /// delegate-to-Agent bullet lives in [`GLOB_DESCRIPTION_AGENT_BULLET`] because
 /// upstream gates it (ST-03).
-const GLOB_DESCRIPTION_BASE: &str = include_str!("templates/claude-code-2.1.319/glob-long-base.md");
+const GLOB_DESCRIPTION_BASE: &str = include_str!("templates/claude-code-2.1.358/glob-long-base.md");
 
 /// ST-03: the fifth bullet is NOT unconditional. Oracle 2.1.238:
 /// `BJb = `${znp}\n- When you are doing an open ended search … (if available)``
@@ -180,7 +180,7 @@ fn glob_description(steer_is_default: bool) -> String {
 /// The SHORT Glob prompt — byte-locked VERBATIM to claude-code `Jhi(e)`'s
 /// `Dh(e)===true` branch (binary offset 195605886), served to current-gen
 /// default models. Single line, no interpolation.
-const GLOB_PROMPT_SHORT: &str = include_str!("templates/claude-code-2.1.319/glob-lean.md");
+const GLOB_PROMPT_SHORT: &str = include_str!("templates/claude-code-2.1.358/glob-lean.md");
 
 /// `extractGlobBaseDirectory` (`utils/glob.ts:17-64`): peel the static base
 /// directory (everything before the first glob metachar `* ? [ {`) off a
@@ -516,7 +516,11 @@ impl Tool for GlobTool {
         // (2.1.238 `ISa`, @285270043). Predicate shared with TodoWrite via
         // `tool_api`.
         if tool_api::prompt_uses_lean(opts) {
-            GLOB_PROMPT_SHORT.into()
+            if tool_api::prompt_uses_native(opts) {
+                GLOB_PROMPT_SHORT.into()
+            } else {
+                include_str!("templates/claude-code-2.1.319/glob-lean.md").into()
+            }
         } else {
             glob_description(lingxi_core::host::live_sessions::subagent_steer_is_default()).into()
         }
@@ -1516,7 +1520,7 @@ mod tests {
         assert_eq!(short_display, GLOB_PROMPT_SHORT);
         assert_eq!(
             short_display,
-            "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". Returns matching file paths sorted by modification time."
+            "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". Returns matching file paths sorted by modification time, oldest first."
         );
     }
 

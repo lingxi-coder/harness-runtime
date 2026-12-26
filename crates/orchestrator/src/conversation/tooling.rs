@@ -966,10 +966,27 @@ impl ConversationOrchestrator {
         // Project the copy only. A later turn can select another provider
         // (even the same model name) or a user-supplied template.
         if headless {
+            let lean = tool_api::prompt_uses_lean(&prompt_options);
+            let default_prompts = self.config.print
+                && !self.config.bare
+                && self.tools.uses_default_builtin_selection()
+                && !tool_api::prompt_uses_rewrite(&prompt_options);
+            let monitor_available = tools.iter().any(|tool| tool.name() == "Monitor");
+            let system_turns = lingxi_core::host::model_capabilities::prompt_system_turns_for_route(
+                &prompt_policy.target.canonical_model,
+                self.api
+                    .supports_native_mid_conversation_system(&model, model_profile.as_deref()),
+            );
             for (tool, definition) in tools.iter().zip(&mut wire) {
                 tool.project_headless_wire(self.config.bare, &prompt_options, definition);
-                if self.tools.native_headless_defaults() && self.tools.is_registered_builtin(tool) {
-                    native_catalog::project_builtin(definition);
+                if self.tools.is_registered_builtin(tool) {
+                    if self.tools.native_headless_defaults() {
+                        native_catalog::project_builtin(definition, lean);
+                    }
+                    if default_prompts {
+                        native_catalog::project_live_prompt(definition, lean, monitor_available);
+                    }
+                    native_catalog::project_reminder_format(definition, system_turns);
                 }
             }
         }

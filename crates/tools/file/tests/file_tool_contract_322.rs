@@ -1,4 +1,4 @@
-//! Native 2.1.322 prompt, schema, and mutation-output contract regressions.
+//! Native 2.1.322 tool contracts with the 2.1.358 search wording.
 
 use std::sync::Arc;
 
@@ -13,6 +13,24 @@ fn fixture() -> serde_json::Value {
     ))
     .unwrap()
 }
+
+// The 322 fixture also covers non-default Agent steering. Keep its branching
+// and separators intact. tool_prompts_319 checks the full default 358 captures.
+fn search_wording(row: &serde_json::Value) -> String {
+    let text = row["output"].as_str().unwrap();
+    match row["tool"].as_str().unwrap() {
+        "Glob" => text.replace(
+            "sorted by modification time",
+            "sorted by modification time, oldest first",
+        ),
+        "Grep" => text
+            .replace("full regex syntax", "Rust regex syntax")
+            .replace("Full regex syntax", "Rust regex syntax")
+            .replace("shows match counts", "shows counts per file"),
+        _ => text.to_owned(),
+    }
+}
+
 fn tools() -> Vec<Box<dyn Tool>> {
     let ctx = tool_api::test_support::ctx_for_file_tools(
         tool_api::test_support::make_dummy_fs(),
@@ -130,9 +148,7 @@ async fn latest_native_prompt_and_description_bytes_match_dispatched_tools() {
                 ..Default::default()
             })
             .await;
-        let expected = row["output"]
-            .as_str()
-            .unwrap()
+        let expected = search_wording(row)
             .replace("as a Bash command", "through a registered shell tool")
             .replace("via Bash", "via a registered shell tool");
         assert_eq!(
@@ -158,10 +174,8 @@ async fn latest_native_prompt_and_description_bytes_match_dispatched_tools() {
                 },
             )
             .await;
-        let expected = row["output"]
-            .as_str()
-            .unwrap()
-            .replace("as a Bash command", "through a registered shell tool");
+        let expected =
+            search_wording(row).replace("as a Bash command", "through a registered shell tool");
         assert_eq!(description, expected, "{} description", tool.name());
     }
     assert!(fixture["comparisonTo319"]

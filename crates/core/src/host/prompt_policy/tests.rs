@@ -165,10 +165,45 @@ fn registry_rejects_duplicate_or_unresolvable_configuration() {
 }
 
 #[test]
+fn prompt_358_model_defaults_respect_explicit_feature_settings() {
+    use crate::host::model_capabilities::prompt_feature_enabled;
+
+    let feature = "original_games_guidance";
+    for (model, default) in [
+        ("claude-opus-5-5", true),
+        ("claude-opus-5-6", false),
+        ("claude-sonnet-5-5", false),
+        ("claude-sonnet-5-6", true),
+        ("claude-fable-5-2", true),
+        ("claude-mythos-5-2", true),
+    ] {
+        assert_eq!(
+            prompt_feature_enabled(model, feature, None, None, None),
+            default,
+            "{model}"
+        );
+        assert_eq!(
+            prompt_feature_enabled(model, feature, None, Some(!default), None),
+            !default,
+            "{model}"
+        );
+        assert!(!prompt_feature_enabled(
+            model,
+            feature,
+            Some("-original_games_guidance"),
+            None,
+            None
+        ));
+    }
+}
+
+#[test]
 fn default_matrix_keeps_claude_across_supported_transports() {
     for mode in [ConversationMode::Chat, ConversationMode::Code] {
         for (provider, model) in [
             ("anthropic", "claude-sonnet-4-6"),
+            ("anthropic", "claude-fable-5-2"),
+            ("openrouter", "anthropic/claude-mythos-5.2"),
             ("openrouter", "anthropic/claude-opus-4.6"),
             ("openrouter", "openrouter/anthropic/claude-opus-5-5"),
             ("bedrock-claude", "us.anthropic.claude-opus-4-6-v1"),
@@ -179,7 +214,7 @@ fn default_matrix_keeps_claude_across_supported_transports() {
             let policy = resolve_prompt_policy(target);
             assert!(policy.tools.is_native(), "{provider}: {model}");
             assert!(policy.reminders.is_native());
-            assert_eq!(policy.bundle_version, "2.1.319-lingxi.1");
+            assert_eq!(policy.bundle_version, "2.1.358-lingxi.1");
             assert_eq!(
                 policy.system,
                 if mode == ConversationMode::Chat {
