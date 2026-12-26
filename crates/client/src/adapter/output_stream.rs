@@ -476,23 +476,30 @@ impl AdapterOutputStream {
         let is_error = Self::result_is_error(result);
         let call_input = self.take_call(id).map(|(_, input)| input);
         let display_input = call_input.as_ref().map(Self::display_value);
-        let display_result = Self::display_value(result);
-        self.sink
-            .emit(ClientEvent::ToolUseResult {
-                id: id.to_string(),
-                tool: tool.to_string(),
-                result_json: result
-                    .to_json_string()
-                    .expect("tool result source is valid JSON"),
+        let result_json = result
+            .to_json_string()
+            .expect("tool result source is valid JSON");
+        // Keep the original JSON escapes for the wire. Display lowering can
+        // fall back to null for an unpaired UTF-16 surrogate.
+        let view = serde_json::from_str(&result_json).unwrap_or(serde_json::Value::Null);
+        let mut event = ClientEvent::ToolUseResult {
+            id: id.to_string(),
+            tool: tool.to_string(),
+            result_json,
+            is_error,
+            display: crate::adapter::tool_display::lower_tool_result_display(
+                tool,
+                display_input.as_ref(),
+                &view,
                 is_error,
-                display: crate::adapter::tool_display::lower_tool_result_display(
-                    tool,
-                    display_input.as_ref(),
-                    &display_result,
-                    is_error,
-                ),
-            })
-            .await;
+            ),
+        };
+        if !is_error && matches!(tool, "Edit" | "Write") {
+            self.sink.decorate_file_result(&mut event, &view);
+        }
+        drop(view);
+        drop(display_input);
+        self.sink.emit(event).await;
     }
 
     /// Map a model `stop_reason` to a [`TurnOutcomeDto`].
