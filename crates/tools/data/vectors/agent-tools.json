@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "The Agent data tools every LingXi runtime advertises (Desktop session, Local App invocation, scheduled task, Team worker, Web Chat). The input schemas are what the model sees; `actions` lists what each action requires and allows; `vectors` are inputs every implementation must accept or refuse exactly as marked, and the v2 command each accepted input becomes. H (crates/tools/data) and P (Web Chat, Electron data bridge) test against this file; generate.py copies it to both.",
+  "about": "The Agent data tools every runtime advertises (Desktop session, Local App invocation, scheduled task, Team worker, Web Chat). The input schemas are what the model sees; `actions` lists what each action requires and allows; `vectors` are inputs every implementation must accept or refuse exactly as marked, and the v2 command each accepted input becomes. H (crates/tools/data) and P (Web Chat, Electron data bridge) test against this file; generate.py copies it to both.",
   "limits": {
     "resultBytes": 65536,
     "queryRows": 50,
@@ -134,7 +134,7 @@
     },
     "DataWrite": {
       "readOnly": false,
-      "description": "Save one record to a LingXi cloud dataset (put replaces the record, patch changes named fields), or open a review case for one group of a shared report. Every write needs the record's current revision; retries of the same call are idempotent.",
+      "description": "Save one record to a cloud dataset (put replaces the record, patch changes named fields), or open a review case for one group of a shared report. Every write needs the record's current revision; retries of the same call are idempotent.",
       "input": {
         "type": "object",
         "properties": {
