@@ -29,7 +29,7 @@ def user_blocks(body):
   if message.get('role')=='user':
    content=message.get('content',[]);return [{'type':'text','text':content}] if isinstance(content,str) else content
  return []
-def make_handler(root,scenario,requests,refused):
+def make_handler(root,scenario,requests,refused, *, responder=None):
  lock=threading.Lock()
  class Mock(BaseHTTPRequestHandler):
   def log_message(self,*args):pass
@@ -47,7 +47,8 @@ def make_handler(root,scenario,requests,refused):
    if 'count_tokens' in self.path:return self.respond_json({'input_tokens':100})
    blocks=user_blocks(body);text='\n'.join(b.get('text','') for b in blocks if b.get('type')=='text')
    has_result=any(b.get('type')=='tool_result' for b in blocks)
-   if scenario=='unavailable-agent' and 'WIRE_ROOT_AGENT' in text and not has_result:
+   if responder is not None:content,reason=responder(body,index)
+   elif scenario=='unavailable-agent' and 'WIRE_ROOT_AGENT' in text and not has_result:
     content=[{'type':'tool_use','id':'toolu_wire_agent','name':'Agent','input':{'description':'Wire oracle child','prompt':'WIRE_CHILD_AGENT','subagent_type':'wire-child'}}];reason='tool_use'
    elif scenario=='schema' and not has_result and any(t.get('name')=='StructuredOutput' for t in body.get('tools',[])):
     content=[{'type':'tool_use','id':'toolu_wire_schema','name':'StructuredOutput','input':{'ok':True}}];reason='tool_use'

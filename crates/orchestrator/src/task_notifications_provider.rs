@@ -271,6 +271,7 @@ mod tests {
     }
     fn wake_orchestrator(
         registry: Arc<FakeRegistry>,
+        print: bool,
     ) -> (
         Arc<crate::ConversationOrchestrator>,
         Arc<crate::test_support::MockStreamingApiClient>,
@@ -287,7 +288,10 @@ mod tests {
             message_stop(),
         ]]));
         let orch = crate::ConversationOrchestrator::new_with_streaming(
-            crate::OrchestratorConfig::default(),
+            crate::OrchestratorConfig {
+                print,
+                ..Default::default()
+            },
             Arc::new(MockApiClient::new(vec![])),
             api.clone(),
             Arc::new(tool_api::ToolRegistry::new()),
@@ -309,10 +313,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_358_idle_agent_notification_matches_resumed_wire() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/notification_358.json"
+        ))
+        .unwrap();
+        let rows = session::jsonl::route_lines(include_str!(
+            "../../../scripts/tests/fixtures/lifecycle_358.jsonl"
+        ));
+        let launch = rows
+            .messages_in_order
+            .iter()
+            .filter_map(|row| row.tool_use_result_projection.as_ref())
+            .find(|r| r.string_at("/status") == Some("async_launched"))
+            .unwrap();
+        let registry = Arc::new(FakeRegistry::new(vec![TaskNotification {
+            task_id: launch.string_at("/agentId").unwrap().into(),
+            task_type: "local_agent".into(),
+            status: "completed".into(),
+            description: "Probe".into(),
+            tool_use_id: Some("toolu_probe_12".into()),
+            result: Some("Report 🌿\nsecond line".into()),
+            usage: Some(lingxi_core::host::task_registry::AgentRunUsage {
+                subagent_tokens: 110,
+                tool_uses: 0,
+                duration_ms: fixture["duration_ms"].as_u64().unwrap(),
+            }),
+            ..Default::default()
+        }]));
+        let (orch, api, _) = wake_orchestrator(registry.clone(), true);
+        orch.run_task_notification_rewake(
+            registry.as_ref(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let calls = api.captured_calls().await;
+        let messages: Vec<_> = calls[0]
+            .messages
+            .iter()
+            .map(|m| m.text_content())
+            .filter(|s| s.contains("<task-id>"))
+            .collect();
+        assert_eq!(messages, [fixture["wire"].as_str().unwrap()]);
+    }
+
+    #[tokio::test]
     async fn idle_wake_delivers_preexisting_completion_without_a_human_prompt() {
         let registry = Arc::new(FakeRegistry::new(vec![]));
         registry.complete(); // No subscriber yet: startup must check existing state.
-        let (orch, api, output) = wake_orchestrator(registry.clone());
+        let (orch, api, output) = wake_orchestrator(registry.clone(), false);
         orch.run_task_notification_rewake(
             registry.as_ref(),
             tokio_util::sync::CancellationToken::new(),
@@ -455,7 +505,7 @@ mod tests {
     #[tokio::test]
     async fn idle_wake_waits_for_active_turn_and_rechecks_consumed_completion() {
         let registry = Arc::new(FakeRegistry::new(vec![]));
-        let (orch, api, _output) = wake_orchestrator(registry.clone());
+        let (orch, api, _output) = wake_orchestrator(registry.clone(), false);
         let gate = orch.turn_gate.lock().await;
         registry.complete();
         let wake_orch = orch.clone();
@@ -498,7 +548,7 @@ mod tests {
     async fn human_turn_completion_uses_the_same_turn_provenance_header() {
         let registry = Arc::new(FakeRegistry::new(vec![]));
         registry.complete();
-        let (orch, api, _output) = wake_orchestrator(registry.clone());
+        let (orch, api, _output) = wake_orchestrator(registry.clone(), false);
         orch.run_turn_streaming("a genuine user message")
             .await
             .unwrap();

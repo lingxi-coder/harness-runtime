@@ -156,7 +156,7 @@ fn render_import(
             {
                 return Err(invalid("invalid CLI message envelope"));
             }
-            has_user |= kind == "user";
+            has_user |= kind == "user" && raw.string_at("/turnOrigin") != Some("task_notification");
             for i in 0..raw.array_len("/message/content").unwrap_or(0) {
                 let prefix = format!("/message/content/{i}");
                 match raw.string_at(&format!("{prefix}/type")) {
@@ -190,24 +190,78 @@ fn render_import(
             )
         {
             return Err(invalid("unsupported system record in CLI history"));
-        } else if kind == "attachment"
-            && !matches!(
-                raw.string_at("/attachment/type"),
-                Some("date" | "session_context")
-            )
-        {
-            return Err(invalid("unsupported attachment in CLI history"));
         }
+        // Keep the chain UUID and parent but discard the other installation's
+        // prompt, catalog, token budget, rendered text and environment.
+        let context_marker = if kind == "attachment" {
+            match raw.string_at("/attachment/type") {
+                Some("date" | "session_context") => None,
+                Some(
+                    name @ ("prompt_snapshot"
+                    | "agent_listing_delta"
+                    | "model"
+                    | "environment"
+                    | "total_tokens_reminder"),
+                ) => Some(name),
+                _ => return Err(invalid("unsupported attachment in CLI history")),
+            }
+        } else {
+            None
+        };
         let fields = raw
             .object_entries()
             .ok_or_else(|| invalid("invalid transcript row"))?
             .into_iter()
             .map(|field| field.display_key)
             .filter(|f| HISTORY_FIELDS.contains(f))
+            .filter(|f| {
+                context_marker.is_none()
+                    || matches!(
+                        *f,
+                        "type"
+                            | "parentUuid"
+                            | "isSidechain"
+                            | "uuid"
+                            | "timestamp"
+                            | "cwd"
+                            | "sessionId"
+                            | "entrypoint"
+                            | "version"
+                            | "userType"
+                            | "gitBranch"
+                    )
+            })
             .collect::<Vec<_>>();
         let mut row = raw
             .pick_object_fields(&fields)
             .map_err(projection_branch_error)?;
+        if let Some(name) = context_marker {
+            row.set_field(
+                "attachment",
+                Row::plain(json!({"type":"imported_cli_context","sourceType":name})),
+            )
+            .map_err(projection_branch_error)?;
+        }
+        if kind == "user" && raw.string_at("/turnOrigin") == Some("task_notification") {
+            // Retain non-human provenance only. Never import a live run ID,
+            // delivery state, or other fields supplied by the origin object.
+            if raw.string_at("/origin/kind") != Some("task-notification")
+                || raw.string_at("/origin/producer") != Some("session-task")
+                || raw.string_at("/promptSource") != Some("system")
+                || raw.string_at("/message/content").is_none()
+                || raw.contains_property("sourceToolAssistantUUID")
+                || raw.contains_property("isCompactSummary")
+            {
+                return Err(invalid("invalid task notification in CLI history"));
+            }
+            row.set_field(
+                "origin",
+                Row::plain(json!({"kind":"task-notification","producer":"session-task"})),
+            )
+            .map_err(projection_branch_error)?;
+            row.set_field("isMeta", Row::plain(json!(true)))
+                .map_err(projection_branch_error)?;
+        }
         if kind == "assistant" {
             // Keep the actual historical model for display without selecting
             // it as the current provider, model, profile or reasoning effort.
@@ -313,6 +367,72 @@ mod tests {
             }
             assert_eq!(rows[1].get("forkedFrom").is_some(), target != id);
         }
+    }
+
+    #[test]
+    fn cli_import_retains_task_provenance_without_remote_runtime_state() {
+        let id = Uuid::new_v4();
+        let [user, mut marker] = history(id);
+        marker["type"] = json!("attachment");
+        marker["attachment"] = json!({"type":"prompt_snapshot","systemPrompt":"foreign"});
+        marker["rendered"] = json!([{"content":"foreign"}]);
+        let mut task = user.clone();
+        task["uuid"] = json!(Uuid::new_v4());
+        task["parentUuid"] = marker["uuid"].clone();
+        task["turnOrigin"] = json!("task_notification");
+        task["promptSource"] = json!("system");
+        task["origin"] =
+            json!({"kind":"task-notification","producer":"session-task","runId":"foreign"});
+        let import = |marker: &Value, task: &Value| {
+            render_import(
+                Path::new("/catalog"),
+                "/project",
+                id,
+                id,
+                &format!("{user}\n{marker}\n{task}"),
+            )
+        };
+        let out = import(&marker, &task).unwrap();
+        assert!(!out.content.contains("foreign"));
+        let rows = crate::jsonl::route_lines(&out.content).messages_in_order;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[1]
+                .attachment_projection
+                .as_ref()
+                .unwrap()
+                .string_at("/type"),
+            Some("imported_cli_context")
+        );
+        assert_eq!(
+            rows[2]
+                .origin_projection
+                .as_ref()
+                .unwrap()
+                .string_at("/producer"),
+            Some("session-task")
+        );
+        assert_eq!(
+            rows[2].extra.get_property("isMeta").unwrap().as_bool(),
+            Some(true)
+        );
+        let mut alone = task.clone();
+        alone["parentUuid"] = Value::Null;
+        assert!(matches!(
+            render_import(
+                Path::new("/catalog"),
+                "/project",
+                id,
+                id,
+                &alone.to_string()
+            ),
+            Err(BranchError::NoMessages)
+        ));
+        let mut unknown = marker.clone();
+        unknown["attachment"]["type"] = json!("unknown");
+        assert!(import(&unknown, &task).is_err());
+        task["origin"] = Value::Null;
+        assert!(import(&marker, &task).is_err());
     }
 
     #[test]

@@ -179,3 +179,50 @@ fn max_turn_notes_match_native_319_artifact() {
         }
     }
 }
+
+#[test]
+fn async_launch_matches_native_358_session_bytes() {
+    let row = include_str!("../../../../scripts/tests/fixtures/lifecycle_358.jsonl")
+        .lines()
+        .map(|line| Utf16JsonProjection::parse(line).unwrap())
+        .find(|row| row.string_at("/toolUseResult/status") == Some("async_launched"))
+        .unwrap();
+    let launch = row.subprojection("/toolUseResult").unwrap();
+    let rendered = render_async_model_content(
+        launch.string_at("/agentId").unwrap(),
+        launch.string_at("/outputFile").unwrap(),
+        false,
+        false,
+    );
+    assert_eq!(
+        Some(rendered.as_str()),
+        row.string_at("/message/content/0/content/0/text")
+    );
+}
+
+#[test]
+fn completed_report_matches_native_358_session_bytes() {
+    let row = Utf16JsonProjection::parse(include_str!(
+        "../../../../scripts/tests/fixtures/foreground_358.jsonl"
+    ))
+    .unwrap();
+    let result = row.subprojection("/toolUseResult").unwrap();
+    let report = [result.string_units("/content/0/text").unwrap()];
+    let hash = result_framing::section_hash(&report);
+    assert_eq!(Some(hash.as_str()), result.string_at("/harnessSectionHash"));
+    let rendered = render_completed_model_content(
+        &report,
+        result.string_at("/agentId").unwrap(),
+        "wire-child",
+        110,
+        0,
+        result.number_at("/totalDurationMs").unwrap() as u64,
+        None,
+        false,
+        Some((0, 0, Some(&hash))),
+    );
+    assert_eq!(
+        rendered.string_units(""),
+        row.string_units("/message/content/0/content/0/text")
+    );
+}

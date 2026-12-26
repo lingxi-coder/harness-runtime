@@ -1426,6 +1426,26 @@ fn rejoin_responses_phase(
     true
 }
 
+/// Standalone task delivery has its own turn, unlike a queued attachment
+/// accompanying human input. Never infer provenance from the prompt text.
+#[must_use]
+pub(crate) fn is_session_task_turn(row: &JsonlMessage) -> bool {
+    !row.is_sidechain
+        && row.message_type == "user"
+        && row.extra.string_at("/promptSource") == Some("system")
+        && row
+            .turn_origin_projection
+            .as_ref()
+            .and_then(|v| v.string_at(""))
+            == Some("task_notification")
+        && row.origin_projection.as_ref().is_some_and(|v| {
+            v.string_at("/kind") == Some("task-notification")
+                && v.string_at("/producer") == Some("session-task")
+        })
+        && !row.extra.contains_property("sourceToolAssistantUUID")
+        && !row.extra.contains_property("isCompactSummary")
+}
+
 /// Decode history with the same grouping and text projection for canonical and display rows.
 fn replay_message_rows<'a>(
     session_id: Uuid,
@@ -1462,14 +1482,25 @@ fn replay_message_rows<'a>(
                     tracing::warn!(uuid = %m.uuid, %error, "skipping invalid exact user history row");
                     continue;
                 }
+                // Native standalone task rows store raw XML. The model receives
+                // the provenance envelope, including on cold resume. Keep the
+                // stored scalar and its UTF-16 units intact for transcript reads.
+                let task_turn = is_session_task_turn(m);
+                if task_turn && m.message.string_at("/content").is_some() {
+                    let body = m.message.subprojection("/content").expect("scalar content");
+                    let wire = lingxi_core::host::task_notification::wrap_task_notification(&body);
+                    let envelope = Utf16JsonProjection::object(vec![("content".into(), wire)])
+                        .expect("notification");
+                    content_blocks = extract_content_blocks(&envelope, false, false);
+                }
                 // Restore the `isMeta` outer-envelope flag (claude-code persists
                 // it as a top-level field; we read it back from `extra`) so a
                 // resumed Stop-hook-feedback message stays meta/hidden.
-                let is_meta = m
-                    .extra
-                    .at_pointer("/isMeta")
-                    .and_then(JsonValueView::as_bool)
-                    .unwrap_or(false);
+                let is_meta = task_turn
+                    || m.extra
+                        .at_pointer("/isMeta")
+                        .and_then(JsonValueView::as_bool)
+                        .unwrap_or(false);
                 let interrupted_by_shutdown = m
                     .extra
                     .at_pointer("/interruptedByShutdown")
@@ -5060,6 +5091,107 @@ mod exact_history_string_tests {
         assert_eq!(snapshot.message_id, MessageId::from_uuid(over_id));
         assert_eq!(snapshot.context_tokens, 200_001.0);
         assert!(snapshot.context_tokens > 200_000.0);
+    }
+
+    #[test]
+    fn native_358_resumed_task_and_agent_result_content_bytes() {
+        use llm_runtime::convert::{
+            append_anthropic_tool_result_reminder, AnthropicToolResultReminderSuffix,
+        };
+        let rows = session::jsonl::route_lines(include_str!(
+            "../../../scripts/tests/fixtures/lifecycle_358.jsonl"
+        ));
+        let expected = include_str!("../../../scripts/tests/fixtures/resumed_results_358.jsonl");
+        let mut wires = expected.lines();
+        let mut count = 0;
+        for row in rows
+            .messages_in_order
+            .iter()
+            .filter(|m| m.tool_use_result_projection.is_some())
+        {
+            let wire = Utf16JsonProjection::parse(wires.next().unwrap()).unwrap();
+            let mut messages = state_from_messages(
+                Uuid::parse_str(&row.session_id).unwrap(),
+                std::slice::from_ref(row),
+            )
+            .history;
+            let id = MessageId::new();
+            let reminder = "<system-reminder>\n<total_tokens>14999890 tokens left</total_tokens>\n</system-reminder>";
+            messages.push(ConversationMessage::user_meta(id, reminder.into()));
+            let suffix = AnthropicToolResultReminderSuffix {
+                tool_use_id: lingxi_core::types::ToolUseId::from(
+                    wire.string_at("/tool_use_id").unwrap(),
+                ),
+                reminder_message_id: id,
+                text: reminder.into(),
+            };
+            assert!(append_anthropic_tool_result_reminder(
+                &mut messages,
+                &suffix
+            ));
+            assert_eq!(messages.len(), 1);
+            let ConversationMessage::User { content, .. } = &messages[0] else {
+                panic!("expected result")
+            };
+            let ContentBlock::ToolResult {
+                content,
+                content_blocks,
+                ..
+            } = &content[0]
+            else {
+                panic!("expected tool result")
+            };
+            assert_eq!(
+                content_blocks
+                    .as_ref()
+                    .unwrap_or(content)
+                    .to_json_string()
+                    .unwrap(),
+                wire.subprojection("/content")
+                    .unwrap()
+                    .to_json_string()
+                    .unwrap()
+            );
+            count += 1;
+        }
+        assert_eq!(count, 12);
+        assert!(wires.next().is_none());
+    }
+
+    #[test]
+    fn native_358_cold_resume_wraps_only_standalone_task_turns() {
+        let rows = session::jsonl::route_lines(include_str!(
+            "../../../scripts/tests/fixtures/lifecycle_358.jsonl"
+        ));
+        let mut row = rows
+            .messages_in_order
+            .into_iter()
+            .find(is_session_task_turn)
+            .unwrap();
+        let session_id = Uuid::parse_str(&row.session_id).unwrap();
+        let wire: Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/notification_358.json"
+        ))
+        .unwrap();
+        let restored = state_from_messages(session_id, std::slice::from_ref(&row));
+        assert!(matches!(
+            restored.history[0],
+            ConversationMessage::User { is_meta: true, .. }
+        ));
+        assert_eq!(
+            restored.history[0].text_content(),
+            wire["wire"].as_str().unwrap()
+        );
+        row.origin_projection = None;
+        let ordinary = state_from_messages(session_id, std::slice::from_ref(&row));
+        assert!(matches!(
+            ordinary.history[0],
+            ConversationMessage::User { is_meta: false, .. }
+        ));
+        assert_eq!(
+            ordinary.history[0].text_content(),
+            row.message.string_at("/content").unwrap()
+        );
     }
 
     #[test]
