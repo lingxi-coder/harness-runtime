@@ -2673,6 +2673,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_plan_approval_in_side_chat_does_not_exit_or_reprompt() {
+        use client::protocol::permission::PermissionResolutionDto;
+        use tool_api::test_support::{ctx_for_file_tools, fresh_ctx, fresh_tx, make_dummy_fs};
+        use tool_api::tool_trait::{Tool, ToolError};
+
+        let owner = parent();
+        let manager =
+            SideChatManager::new(owner.clone(), Arc::new(Factory), Arc::new(Sink::default()));
+        let id = manager
+            .create("plan".into(), None, None, None)
+            .await
+            .unwrap();
+        let side = manager.side(&id).await.unwrap();
+        let child = &side.session.orchestrator;
+        child.set_plan_mode(true).await.unwrap();
+        let original_mode = child.permission_mode();
+        let gate = &side.session.permission_gate;
+        let mut builtin = ctx_for_file_tools(
+            make_dummy_fs(),
+            Arc::new(telemetry::AnalyticsBus::new()),
+            vec![std::env::temp_dir()],
+        );
+        builtin.permission_gate = Some(gate.clone());
+        let exit = tool_plan::ExitPlanModeTool::new(builtin);
+        for (index, response) in [
+            PermissionResponseDto::AllowAlways,
+            PermissionResponseDto::AllowAuto,
+            PermissionResponseDto::AllowOnce,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut ctx = fresh_ctx();
+            ctx.options.is_non_interactive_session = false;
+            ctx.session = Some(child.session());
+            let input = Utf16JsonProjection::parse(r#"{"plan":"Side plan"}"#).unwrap();
+            let submit = async {
+                let request_id = loop {
+                    let replay = manager.snapshot(&id).await.unwrap();
+                    if let Some(request_id) = replay
+                        .iter()
+                        .filter_map(|event| match event {
+                            ClientEvent::SideChatPermission { request, .. } => {
+                                Some(request.request_id)
+                            }
+                            _ => None,
+                        })
+                        .nth(index)
+                    {
+                        break request_id;
+                    }
+                    tokio::task::yield_now().await;
+                };
+                manager
+                    .submit(
+                        &id,
+                        format!("reply-{index}"),
+                        ClientCommand::ApprovePermission {
+                            request_id,
+                            response,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                request_id
+            };
+            let (result, request_id) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(exit.call(input, ctx, fresh_tx()), submit)
+            })
+            .await
+            .expect("one response completes the plan dialog");
+            let approved = response == PermissionResponseDto::AllowOnce;
+            if approved {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(ToolError::PermissionDenied(_))));
+            }
+            assert_eq!(child.plan_mode().await, !approved);
+            assert!(!owner.plan_mode().await);
+            assert_eq!(child.permission_mode(), original_mode);
+            assert_eq!(gate.pending_count().await, 0);
+            assert!(gate.session_allow_rules().lock().await.is_empty());
+            let expected = if approved {
+                PermissionResolutionDto::Approved
+            } else {
+                PermissionResolutionDto::Denied
+            };
+            let replay = manager.snapshot(&id).await.unwrap();
+            assert!(replay.iter().any(|event| matches!(event,
+                ClientEvent::PermissionRequestResolved {request_id: resolved, resolution}
+                    if *resolved == request_id && *resolution == expected
+            )));
+        }
+        manager.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn side_plan_inherits_then_owns_permission_across_toggles_and_recovery() {
         use permission::{PermissionMode, PermissionPolicy, PolicyPermissionGate};
         let owner = parent_with_gate(Arc::new(PolicyPermissionGate::new(

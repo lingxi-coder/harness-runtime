@@ -28,6 +28,8 @@ pub struct SideChatParentSnapshot {
     pub permission_mode: String,
     /// The child owns its planning workflow after creation.
     pub plan_mode: bool,
+    /// A checkpoint can resume an undelivered exit reminder from this child only.
+    plan_mode_exit_pending: bool,
     /// Independent initial working directory.
     pub cwd: std::path::PathBuf,
     /// Fixed parent instruction-file context kept in RAM.
@@ -162,6 +164,7 @@ impl ConversationOrchestrator {
             reasoning: self.current_reasoning_selection(),
             permission_mode: self.permission_mode_or_default(),
             plan_mode: session.plan_mode,
+            plan_mode_exit_pending: self.side_chat && session.plan_mode_exit_pending,
             cwd: self.current_cwd(),
             memory_files: Vec::new(),
             restored: self.side_chat,
@@ -255,6 +258,8 @@ impl ConversationOrchestrator {
         session.user_model_setting = snapshot.user_model_setting.clone();
         session.user_model_setting_source = snapshot.user_model_setting_source;
         session.set_plan_mode(snapshot.plan_mode);
+        session.plan_mode_exit_pending =
+            snapshot.restored && !snapshot.plan_mode && snapshot.plan_mode_exit_pending;
         drop(session);
         if let Some(skills) = snapshot.child_skills.as_ref().filter(|_| snapshot.restored) {
             use lingxi_core::types::utf16_json::Utf16JsonProjection;
@@ -481,6 +486,32 @@ mod tests {
                 profile: Some("side-chat-profile".into()),
             },
         }
+    }
+
+    #[tokio::test]
+    async fn side_chat_recovers_its_own_pending_plan_exit_only() {
+        let parent = new_orchestrator(false);
+        parent.set_session_plan_mode(true).await.unwrap();
+        parent.set_session_plan_mode(false).await.unwrap();
+        let child = new_orchestrator(true);
+        child
+            .seed_side_chat(&parent.side_chat_parent_snapshot().await)
+            .await
+            .unwrap();
+        assert!(!child.session.lock().await.plan_mode_exit_pending);
+
+        child.set_session_plan_mode(true).await.unwrap();
+        child.set_session_plan_mode(false).await.unwrap();
+        let snapshot = child.side_chat_parent_snapshot().await;
+        let encoded = serde_json::to_string(&snapshot).unwrap();
+        let recovered = new_orchestrator(true);
+        recovered
+            .seed_side_chat(&serde_json::from_str(&encoded).unwrap())
+            .await
+            .unwrap();
+        let session = recovered.session.lock().await;
+        assert!(!session.plan_mode);
+        assert!(session.plan_mode_exit_pending);
     }
 
     #[tokio::test]

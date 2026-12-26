@@ -52,6 +52,47 @@ pub struct PreparedSession {
     preserve_boot_model: bool,
 }
 
+/// Only manual Plan controls are bounded by the selected physical row.
+/// An ancestor may have been written after its child, so a byte prefix
+/// would silently drop selected messages when rendering a fork.
+fn replay_source_at(
+    source: &Arc<str>,
+    session_id: Uuid,
+    entry: &JsonlMessage,
+) -> Result<Arc<str>, String> {
+    let mut end = source.len();
+    let mut omitted = Vec::new();
+    for line in source.split_inclusive('\n').rev() {
+        if session::jsonl::reader::may_contain_record_kind(
+            line,
+            &[entry.uuid.as_str(), "plan-workflow"],
+        ) {
+            if let Ok(row) = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(line) {
+                if row.string_at("/uuid") == Some(entry.uuid.as_str())
+                    && row.string_at("/type") == Some(entry.message_type.as_str())
+                {
+                    if omitted.is_empty() {
+                        return Ok(source.clone());
+                    }
+                    let mut replay = String::with_capacity(source.len());
+                    let mut start = 0;
+                    for (from, to) in omitted.into_iter().rev() {
+                        replay.push_str(&source[start..from]);
+                        start = to;
+                    }
+                    replay.push_str(&source[start..]);
+                    return Ok(replay.into());
+                }
+                if session::jsonl::reader::plan_workflow_marker(&row, session_id).is_some() {
+                    omitted.push((end - line.len(), end));
+                }
+            }
+        }
+        end -= line.len();
+    }
+    Err("selected resume entry is missing from the captured transcript".into())
+}
+
 /// Load and prepare the selected resume/continue session before runtime assembly.
 ///
 /// New sessions return `Ok(None)`. Existing sessions load their transcript once,
@@ -228,6 +269,11 @@ pub async fn prepare(
         .flatten()
         .filter(|workspace| workspace.is_dir());
     let messages = super::resume_truncation::apply_truncating_resume(messages, at, drops)?;
+    let replay_source = if at.is_some() {
+        replay_source_at(&content, source_id, messages.last().ok_or_else(missing)?)?
+    } else {
+        content.clone()
+    };
     let resume_cost = crate::desktop::session_state::capture_resume_cost(
         &config.lingxi_home,
         source_id,
@@ -280,7 +326,7 @@ pub async fn prepare(
             target_cwd: &cwd,
             source_session_id: source_id,
             target_session_id: session_id,
-            source_content: &content,
+            source_content: &replay_source,
             messages: &messages,
             custom_title: None,
             mode: config.initial_conversation_mode,
@@ -313,7 +359,7 @@ pub async fn prepare(
             branch_authority,
         )
     } else {
-        (content.clone(), messages, loaded.messages_in_order, None)
+        (replay_source, messages, loaded.messages_in_order, None)
     };
     config.session_id_override = Some(session_id.to_string());
     if let Some(workspace) = resumed_cwd {
@@ -1097,6 +1143,47 @@ mod tests {
             resume_session_at: None,
             resume_drops_turn: None,
             fork,
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_plan_resume_session_at_ignores_later_markers_for_forks_and_direct_resume() {
+        for fork in [false, true] {
+            for cut in [false, true] {
+                let (_root, mut config, id, path, _) = fixture().await;
+                let first = Uuid::new_v4();
+                let child = Uuid::new_v4();
+                let source = [
+                    serde_json::json!({"type":"fixed-session-mode","sessionId":id,"sessionMode":"code","instructionEpoch":0}),
+                    // The selected tip was committed before its delayed parent.
+                    serde_json::json!({"type":"assistant","uuid":child,"sessionId":id,"cwd":config.cwd,
+                        "timestamp":"2026-10-07T12:00:01.000Z","parentUuid":first,
+                        "message":{"role":"assistant","content":"answer"}}),
+                    serde_json::json!({"type":"user","uuid":first,"sessionId":id,"cwd":config.cwd,
+                        "timestamp":"2026-10-07T12:00:00.000Z",
+                        "parentUuid":null,"planActive":false,"message":{"role":"user","content":"first"}}),
+                    serde_json::json!({"type":"plan-workflow","sessionId":id,"planActive":true}),
+                ].into_iter().map(|row| format!("{row}\n")).collect::<String>();
+                std::fs::write(&path, &source).unwrap();
+                let start = SessionStart::Resume {
+                    session_id: id,
+                    fork,
+                    resume_session_at: cut.then(|| child.to_string()),
+                    resume_drops_turn: None,
+                };
+                let prepared = prepare(&mut config, &start, false).await.unwrap().unwrap();
+                assert_eq!(prepared.messages.len(), 2);
+                assert_eq!(prepared.messages[0].uuid, first.to_string());
+                assert_eq!(prepared.messages[1].uuid, child.to_string());
+                let restored = orchestrator::resume::state_from_messages_with_source(
+                    prepared.session_id,
+                    &prepared.messages,
+                    &prepared.mounted_content,
+                );
+                assert_eq!(restored.plan_mode, !cut, "fork={fork}, cut={cut}");
+                assert_eq!(prepared.source_content.as_ref(), source);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+            }
         }
     }
 

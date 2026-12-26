@@ -1,5 +1,5 @@
 mod permission_preference_tests {
-    use super::super::permission_preference;
+    use super::super::{model_preference, permission_preference};
     use super::*;
 
     #[test]
@@ -88,6 +88,236 @@ mod permission_preference_tests {
             );
             assert!(!orchestrator.plan_mode().await);
         });
+    }
+
+    #[test]
+    fn permission_preference_auto_uses_restored_model_before_controls() {
+        let supported = "claude-sonnet-5";
+        // Boot resolves the registered request ID, not the display alias.
+        let unsupported = "claude-haiku-4-5-20251001";
+        for (boot, historical, saved_auto, keep_model, effective) in [
+            (supported, unsupported, false, false, "default"),
+            (supported, unsupported, true, false, "default"),
+            (unsupported, supported, false, false, "auto"),
+            (unsupported, supported, true, false, "auto"),
+            (supported, unsupported, true, true, "auto"),
+            (unsupported, supported, true, true, "default"),
+        ] {
+            let target = if keep_model { boot } else { historical };
+            for cold in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let (id, _) = seed_replay_valid_session(tmp.path());
+                let mut cfg = test_config(tmp.path());
+                cfg.default_model = format!("anthropic/{boot}");
+                let path =
+                    session::jsonl::session_path(&cfg.lingxi_home, &cfg.cwd.to_string_lossy(), &id);
+                let transcript = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .lines()
+                    .map(|line| {
+                        let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+                        if row["type"] == "assistant" {
+                            row["message"]["model"] = historical.into();
+                            row["modelProfile"] = "anthropic".into();
+                        } else if row["type"] == "user" {
+                            row["planActive"] = true.into();
+                        }
+                        format!("{row}\n")
+                    })
+                    .collect::<String>();
+                std::fs::write(&path, transcript).unwrap();
+                if saved_auto {
+                    permission_preference::save(&cfg.lingxi_home, "auto").unwrap();
+                }
+                let saved_model = keep_model.then(|| format!("anthropic/{boot}"));
+                if let Some(model) = &saved_model {
+                    cfg.default_model = format!("anthropic/{historical}");
+                    model_preference::save(&cfg.lingxi_home, model).unwrap();
+                }
+                if cold {
+                    cfg.initial_session_id = Some(id.clone());
+                    cfg.initial_session_transcript_path = Some(path);
+                }
+                let home = cfg.lingxi_home.clone();
+                let (handle, listener) = build_submit_handle_with_config(cfg, tmp.path());
+                handle.runtime().block_on(async {
+                    let orch: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                        handle.inner().orchestrator.clone();
+                    if cold {
+                        handle
+                            .submit(ClientCommand::GetConversationControls)
+                            .await
+                            .unwrap();
+                    } else {
+                        assert_eq!(orch.get_status_snapshot().await.model, boot);
+                        listener.received.lock().await.clear();
+                        handle.resume_seeded_test_session(id.clone()).await.unwrap();
+                    }
+                    assert_eq!(orch.get_status_snapshot().await.model, target);
+                    assert_eq!(orch.permission_mode().await.as_deref(), Some(effective));
+                    assert_eq!(model_preference::load(&home), saved_model);
+                    let events = drained(&listener).await;
+                    let qualified = format!("anthropic/{target}");
+                    let controls_index = events
+                        .iter()
+                        .position(|event| {
+                            matches!(event,
+                                Ev::ConversationControlsChanged { controls }
+                                    if controls.qualified_model == qualified && controls.plan_active
+                                    && controls.permission.requested == "auto"
+                                    && controls.permission.effective == effective
+                            )
+                        })
+                        .expect("restored model, Plan, and effective permission");
+                    if !cold {
+                        let resumed = events
+                            .iter()
+                            .position(|event| {
+                                matches!(event,
+                                    Ev::SessionResumed { session_id, .. } if session_id == &id
+                                )
+                            })
+                            .unwrap();
+                        let model = events
+                            .iter()
+                            .position(|event| {
+                                matches!(event,
+                                    Ev::ModelChanged { model, .. } if model == &qualified
+                                )
+                            })
+                            .expect("publish the target model even without a saved preference");
+                        assert!(resumed < model && model < controls_index);
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn permission_preference_cold_resume_validates_full_access_before_replaying_plan() {
+        for (saved, disabled, expected) in [
+            (Some("bypassPermissions"), false, "bypassPermissions"),
+            (Some("bypassPermissions"), true, "default"),
+            (Some("acceptEdits"), false, "acceptEdits"),
+            (None, false, "default"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (id, _) = seed_replay_valid_session(tmp.path());
+            let mut cfg = test_config(tmp.path());
+            let path =
+                session::jsonl::session_path(&cfg.lingxi_home, &cfg.cwd.to_string_lossy(), &id);
+            let mut settings = serde_json::json!({"permissions":{"defaultMode":"default"}});
+            if disabled {
+                settings["permissions"]["disableBypassPermissionsMode"] = "disable".into();
+            }
+            std::fs::write(cfg.lingxi_home.join("settings.json"), settings.to_string()).unwrap();
+            if let Some(mode) = saved {
+                permission_preference::save(&cfg.lingxi_home, mode).unwrap();
+            }
+            let mut transcript = String::new();
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+                if row["type"] == "user" {
+                    let metadata = serde_json::json!({
+                        "type": "permission-mode", "sessionId": id,
+                        "permissionMode": "bypassPermissions",
+                    });
+                    transcript.push_str(&format!("{metadata}\n"));
+                    row["permissionMode"] = "bypassPermissions".into();
+                    row["planActive"] = true.into();
+                }
+                transcript.push_str(&format!("{row}\n"));
+            }
+            std::fs::write(&path, transcript).unwrap();
+            cfg.initial_session_id = Some(id.clone());
+            cfg.initial_session_transcript_path = Some(path);
+            let (handle, listener) = build_submit_handle_with_config(cfg, tmp.path());
+            handle.runtime().block_on(async {
+                let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                    handle.inner().orchestrator.clone();
+                assert_eq!(
+                    orchestrator.permission_mode().await.as_deref(),
+                    Some(expected)
+                );
+                assert!(orchestrator.plan_mode().await);
+                let events = drained(&listener).await;
+                assert!(events.iter().any(|event| matches!(event,
+                    Ev::SessionResumed { session_id, messages, .. }
+                        if session_id == &id && messages.len() == 2
+                )));
+                assert!(events.iter().any(|event| matches!(event,
+                    Ev::PermissionModeChanged { mode } if mode == expected
+                )));
+                // Switching sessions in the same process must enforce the
+                // same trust boundary even when the device has no choice.
+                handle
+                    .submit(ClientCommand::NewSession {
+                        cwd: None,
+                        model: None,
+                        mode: SessionModeDto::Code,
+                    })
+                    .await
+                    .unwrap();
+                handle.resume_seeded_test_session(id).await.unwrap();
+                assert_eq!(
+                    orchestrator.permission_mode().await.as_deref(),
+                    Some(expected)
+                );
+                assert!(orchestrator.plan_mode().await);
+            });
+        }
+    }
+
+    #[test]
+    fn empty_plan_toggle_survives_hot_and_cold_resume_without_a_prompt() {
+        for enabled in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut cfg = test_config(tmp.path());
+            let (handle, _) = build_submit_handle(tmp.path());
+            let state = handle.runtime().block_on(async {
+                let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                    handle.inner().orchestrator.clone();
+                handle
+                    .submit(ClientCommand::SetPlanMode { enabled: true })
+                    .await
+                    .unwrap();
+                if !enabled {
+                    handle
+                        .submit(ClientCommand::SetPlanMode { enabled })
+                        .await
+                        .unwrap();
+                }
+                let state = handle.workspace_state().await;
+                handle
+                    .submit(ClientCommand::NewSession {
+                        cwd: None,
+                        model: None,
+                        mode: SessionModeDto::Code,
+                    })
+                    .await
+                    .unwrap();
+                assert!(!orchestrator.plan_mode().await);
+                handle
+                    .resume_seeded_test_session(state.session_id.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(orchestrator.plan_mode().await, enabled);
+                state
+            });
+            drop(handle);
+            super::session_owner_tests::wait_for_session_release(
+                &cfg.lingxi_home,
+                &state.session_id,
+            );
+            cfg.initial_session_id = Some(state.session_id);
+            cfg.initial_session_transcript_path = Some(state.transcript_path.into());
+            let (restarted, _) = build_submit_handle_with_config(cfg, tmp.path());
+            restarted.runtime().block_on(async {
+                let orchestrator: Arc<dyn lingxi_core::host::OrchestratorHandle> =
+                    restarted.inner().orchestrator.clone();
+                assert_eq!(orchestrator.plan_mode().await, enabled);
+            });
+        }
     }
 
     #[test]

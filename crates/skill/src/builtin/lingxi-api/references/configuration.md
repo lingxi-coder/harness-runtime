@@ -79,11 +79,12 @@ For replies without @, also check the [Bot and conversation switches](teams.md).
 The default is manual (ask first). It prints no mode line. Shift+Tab cycles
 modes in the terminal. `--permission-mode` selects one launch. The hidden
 alias `default` means `manual`. Tool permission and OS sandboxing are separate.
+Planning uses the current permission mode. In the terminal, use `/plan`
+to enter planning and `/plan off` to leave.
 
 | Mode | Behavior |
 | --- | --- |
 | `acceptEdits` | Allows file edits without asking |
-| `plan` | Read-only planning |
 | `dontAsk` | Denies unmatched actions |
 | `auto` | Uses the classifier when available |
 | `bypassPermissions` | Skips ordinary prompts subject to policy and its kill switch |
@@ -92,7 +93,7 @@ Use `permissions.defaultMode` in settings. With no `--setting-sources`
 override, the session policy reads the user file, the project `settings.json`,
 then `settings.local.json`, then `--settings`, then managed policy. Later
 allowed values win. Project and private project settings may select
-`manual`, `acceptEdits`, `plan` or `dontAsk`. They cannot grant `auto` or `bypassPermissions`.
+`default` (alias `manual`), `acceptEdits` or `dontAsk`. They cannot grant `auto` or `bypassPermissions`.
 User settings, `--settings`, and managed policy can. If auto mode is
 unavailable, a stored auto preference can leave the session in manual.
 `--restricted` skips the three files for this selection, refuses

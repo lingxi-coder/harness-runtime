@@ -38,6 +38,8 @@ pub struct BgSessionSnapshot {
     pub model_context_excluded_messages: std::collections::HashSet<crate::types::MessageId>,
     /// The fixed profile captured for this independent task.
     pub mode: crate::host::session_context::ConversationMode,
+    /// Current planning workflow, independent of the worker's tool policy.
+    pub plan_mode: bool,
     /// Instruction provenance to preserve when copying the conversation.
     pub instruction_epoch: u64,
     /// Original payloads for retained durable model reminders.

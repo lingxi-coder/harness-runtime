@@ -75,7 +75,7 @@ pub fn is_mode_only_draft(source: &str, session_id: &str) -> bool {
             if row.string_at("/type") == Some("fixed-session-mode") {
                 return true;
             }
-            is_draft_metadata_row(&row)
+            is_draft_metadata_row(&row, target_id)
         });
     valid_rows && saw_row
 }
@@ -102,13 +102,7 @@ pub fn validated_empty_draft_cwd(source: &str, session_id: &str) -> Option<std::
             cwd = Some(value.to_owned());
         }
         if row.contains_property("mobileEmptySession") {
-            if row.string_at("/type") != Some("custom-title")
-                || row.string_at("/customTitle").is_none()
-                || row.number_at("/mobileEmptySession") != Some(1.0)
-                || !row
-                    .string_at("/cwd")
-                    .is_some_and(|value| std::path::Path::new(value).is_absolute())
-            {
+            if !is_draft_anchor(&row) {
                 return None;
             }
             anchored = true;
@@ -125,8 +119,23 @@ pub fn validated_empty_draft_cwd(source: &str, session_id: &str) -> Option<std::
     anchored.then_some(cwd?).map(std::path::PathBuf::from)
 }
 
+pub(super) fn is_draft_anchor(row: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
+    row.number_at("/mobileEmptySession") == Some(1.0)
+        && row
+            .string_at("/cwd")
+            .is_some_and(|value| std::path::Path::new(value).is_absolute())
+        && match row.string_at("/type") {
+            Some("custom-title") => row.string_at("/customTitle").is_some(),
+            Some("draft-anchor") => !row.contains_property("customTitle"),
+            _ => false,
+        }
+}
+
 /// Only recognize the known, typed metadata records emitted for a draft.
-fn is_draft_metadata_row(row: &lingxi_core::types::utf16_json::Utf16JsonProjection) -> bool {
+fn is_draft_metadata_row(
+    row: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    session_id: uuid::Uuid,
+) -> bool {
     let text = |pointer: &str| row.string_at(pointer).is_some();
     let text_or_null = |pointer: &str| {
         row.at_pointer(pointer)
@@ -138,6 +147,8 @@ fn is_draft_metadata_row(row: &lingxi_core::types::utf16_json::Utf16JsonProjecti
     };
     match row.string_at("/type") {
         Some("permission-mode") => text("/permissionMode"),
+        Some("plan-workflow") => super::reader::plan_workflow_marker(row, session_id).is_some(),
+        Some("draft-anchor") => is_draft_anchor(row),
         Some("mode") => text("/mode"),
         Some("custom-title") => text_or_null("/customTitle"),
         Some("ai-title") => text_or_null("/aiTitle"),
@@ -244,7 +255,7 @@ pub(crate) fn ensure_anchor_at(
     cwd: &std::path::Path,
     session_id: lingxi_core::types::SessionId,
     mode: lingxi_core::host::session_context::ConversationMode,
-    title: &str,
+    title: Option<&str>,
     authority: Option<&super::writer::TranscriptFileAuthority>,
 ) -> Result<(bool, super::writer::TranscriptFileAuthority), super::TranscriptWriterError> {
     use lingxi_core::host::rooted_fs::{
@@ -337,14 +348,11 @@ pub(crate) fn ensure_anchor_at(
             recorded_cwd = Some(row_cwd.to_owned());
         }
         if row.contains_property("mobileEmptySession")
-            && (row.string_at("/type") != Some("custom-title")
-                || row.string_at("/customTitle").is_none()
-                || row.number_at("/mobileEmptySession") != Some(1.0)
+            && (!is_draft_anchor(&row)
                 || row
                     .string_at("/sessionId")
                     .and_then(|value| uuid::Uuid::parse_str(value).ok())
-                    != Some(uuid)
-                || row.string_at("/cwd").is_none())
+                    != Some(uuid))
         {
             return Err(invalid("invalid scheduled empty-session anchor").into());
         }
@@ -374,16 +382,15 @@ pub(crate) fn ensure_anchor_at(
     let added = !has_conversation && !loaded.mobile_empty_sessions.contains(&session);
     if added {
         validate_open_file_single_link(&file)?;
-        let line = format!(
-            "{}\n",
-            serde_json::json!({
-                "type": "custom-title",
-                "customTitle": title,
-                "sessionId": session,
-                "mobileEmptySession": 1,
-                "cwd": cwd,
-            })
-        );
+        let mut anchor = serde_json::json!({
+            "type": "draft-anchor", "sessionId": session,
+            "mobileEmptySession": 1, "cwd": cwd,
+        });
+        if let Some(title) = title.filter(|_| !loaded.custom_titles.contains_key(&session)) {
+            anchor["type"] = "custom-title".into();
+            anchor["customTitle"] = title.into();
+        }
+        let line = format!("{anchor}\n");
         file.seek(SeekFrom::End(0))
             .map_err(|error| invalid(&error.to_string()))?;
         if let Err(error) = file.write_all(line.as_bytes()) {

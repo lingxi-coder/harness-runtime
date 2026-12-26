@@ -5987,7 +5987,7 @@ mod session_compact_mod_tests {
                 None,
             )
             .await;
-        orch.set_session_plan_mode(true).await;
+        orch.set_session_plan_mode(true).await.unwrap();
         let assistant_id = lingxi_core::types::MessageId::new();
         let request_history = vec![main_model_selection_assistant(assistant_id)];
         orch.restore_main_loop_latest_assistant_usage(Some(
@@ -6106,7 +6106,7 @@ mod session_compact_mod_tests {
             None,
         )
         .await;
-        orch.set_session_plan_mode(true).await;
+        orch.set_session_plan_mode(true).await.unwrap();
         orch.restore_main_loop_latest_assistant_usage(Some(cold.clone()));
         let request_history = vec![main_model_selection_assistant(cold.message_id)];
         let (model, profile) = orch

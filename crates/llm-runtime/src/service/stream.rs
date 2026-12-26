@@ -631,15 +631,13 @@ impl ApiService {
                     .string_at("/safeguards/0/type")
                     .as_deref()
                     == Some("dangerous_tool_use")
-                && matches!(
-                    prepared
-                        .provider_request
-                        .body_json
-                        .string_at("/safeguards/0/classifier_context/permission_mode")
-                        .as_deref(),
-                    Some("plan" | "auto")
-                );
-            let native_plan_classifier = if hosted_classifier {
+                && prepared
+                    .provider_request
+                    .body_json
+                    .string_at("/safeguards/0/classifier_context/permission_mode")
+                    .as_deref()
+                    == Some("auto");
+            let native_auto_classifier = if hosted_classifier {
                 prepared
                     .provider_request
                     .body_json
@@ -650,7 +648,7 @@ impl ApiService {
             let forward_native_frames = retain_native_stream_frames && first_party_messages;
             let native_stream_capture = if forward_native_frames {
                 Some(crate::native_stream_capture::AttemptCapture::default())
-            } else if native_plan_classifier.is_some() {
+            } else if native_auto_classifier.is_some() {
                 Some(crate::native_stream_capture::AttemptCapture::classifier_only())
             } else {
                 None
@@ -1401,12 +1399,8 @@ impl ApiService {
                     )?;
                     decoder.local_tool_search_admitted = prepared.local_tool_search_admitted;
                     decoder.classifier_only_capture =
-                        native_plan_classifier.is_some() && !forward_native_frames;
-                    if native_plan_classifier.is_some() {
-                        decoder.plan_classifier_fallback =
-                            prepared.plan_classifier_fallback.clone();
-                    }
-                    decoder.native_plan_classifier = native_plan_classifier;
+                        native_auto_classifier.is_some() && !forward_native_frames;
+                    decoder.native_auto_classifier = native_auto_classifier;
                     crate::history_projection::attach_output_budget(
                         &mut decoder.metadata,
                         prepared_output_budget_observation(&prepared, &req.input, allow_replay),

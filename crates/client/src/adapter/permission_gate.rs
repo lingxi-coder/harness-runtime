@@ -88,6 +88,10 @@ pub trait PermissionRequestSink: Send + Sync {
     async fn emit_request(&self, request: PermissionRequestDto);
 }
 
+fn is_plan_transition(name: &str) -> bool {
+    matches!(name, "EnterPlanMode" | "ExitPlanMode")
+}
+
 /// One parked permission round-trip: the oneshot the awaiting `check()` blocks
 /// on, plus the exact call input (so `resolve` can narrow an `AllowAlways`).
 struct ParkedRequest {
@@ -101,8 +105,8 @@ struct ParkedRequest {
     tool_name: String,
     /// Immutable owner used for targeted turn cancellation.
     owner: Option<PermissionOwnerScope>,
-    /// A suppressed request may be answered AllowAlways by an older or
-    /// malicious client, but that response must be downgraded to AllowOnce.
+    /// Plan confirmations reject combined replies. Other suppressed requests
+    /// may downgrade an older client's AllowAlways to a one-time approval.
     suppress_always_allow_rule: bool,
     auto_mode_prompt: Option<AutoModePrompt>,
     suggested_rule_set: Option<PermissionPersistenceRuleSet>,
@@ -374,19 +378,14 @@ impl AdapterPermissionGate {
             return false;
         };
 
-        let allow_always =
-            matches!(response, PermissionResponseDto::AllowAlways) && !suppress_always_allow_rule;
-        let persistence_enabled = self.persistence_enabled.load(Ordering::Acquire);
-        let permission_updates = if allow_always && persistence_enabled {
-            suggested_rule_set
-                .iter()
-                .map(|set| set.update.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
         let mapped = match response {
             PermissionResponseDto::AllowOnce => PermissionResponse::AllowOnce,
+            // Neither direction of the workflow switch accepts a combined action.
+            PermissionResponseDto::AllowAlways | PermissionResponseDto::AllowAuto
+                if is_plan_transition(&tool_name) =>
+            {
+                PermissionResponse::Deny
+            }
             PermissionResponseDto::AllowAlways if suppress_always_allow_rule => {
                 // A stale client may still submit the removed AllowAlways
                 // action. Preserve this explicit approval for the current call,
@@ -405,6 +404,16 @@ impl AdapterPermissionGate {
             PermissionResponseDto::AllowAuto => PermissionResponse::AllowOnce,
             // `#[non_exhaustive]` — any future/`Deny` response fails closed.
             _ => PermissionResponse::Deny,
+        };
+        let allow_always = mapped.persist();
+        let persistence_enabled = self.persistence_enabled.load(Ordering::Acquire);
+        let permission_updates = if allow_always && persistence_enabled {
+            suggested_rule_set
+                .iter()
+                .map(|set| set.update.clone())
+                .collect()
+        } else {
+            Vec::new()
         };
         // The parked receiver is the turn-ownership proof. A cancellation drain
         // or timeout drops it; in that case a late AllowAlways must not create a
@@ -458,7 +467,7 @@ impl AdapterPermissionGate {
             }
         }
 
-        let resolution = if matches!(response, PermissionResponseDto::Deny) {
+        let resolution = if matches!(mapped, PermissionResponse::Deny) {
             PermissionResolutionDto::Denied
         } else {
             PermissionResolutionDto::Approved
@@ -549,7 +558,8 @@ impl AdapterPermissionGate {
     ) -> PermissionOutcome {
         let worker = ctx.worker.clone();
         let background_owned = ctx.background_owned;
-        let auto_mode_prompt = ctx.auto_mode_prompt;
+        let plan_transition = is_plan_transition(name);
+        let auto_mode_prompt = ctx.auto_mode_prompt.filter(|_| !plan_transition);
         let suggested_rule_set = ctx
             .permission_suggestions
             .as_ref()
@@ -558,8 +568,8 @@ impl AdapterPermissionGate {
             || (ctx.mode_override.as_deref() == Some("plan")
                 && (matches!(name, "Bash" | "Shell")
                     || file_tool_kind(name) == FileToolKind::Editor));
-        // Each plan requires a separate decision.
-        let suppress_always_allow_rule = name == "ExitPlanMode"
+        // A policy or hook can require approval for entry as well as exit.
+        let suppress_always_allow_rule = plan_transition
             || ctx.suppress_always_allow_rule
             || (requires_suggestion
                 && (suggested_rule_set.is_none()
@@ -612,26 +622,19 @@ impl AdapterPermissionGate {
             }
         }
 
-        // Plan approvals carry the document and have no permission-mode action.
-        let (kind, auto_mode_prompt) = if name == "ExitPlanMode" {
-            (
-                PermissionKindDto::ExitPlanMode {
-                    plan: input.string_at("/plan").unwrap_or_default().to_owned(),
-                },
-                None,
-            )
+        // Only exit carries the plan document. Entry uses the usual tool card.
+        let kind = if name == "ExitPlanMode" {
+            PermissionKindDto::ExitPlanMode {
+                plan: input.string_at("/plan").unwrap_or_default().to_owned(),
+            }
         } else {
-            let default_allow = prompt_default_to_allow(permission::tool_default(name));
-            (
-                PermissionKindDto::ToolUseConfirm {
-                    tool_name: name.to_string(),
-                    tool_input_json: input
-                        .to_json_string()
-                        .expect("permission input projection must serialize as JSON"),
-                    default_allow,
-                },
-                auto_mode_prompt,
-            )
+            PermissionKindDto::ToolUseConfirm {
+                tool_name: name.to_string(),
+                tool_input_json: input
+                    .to_json_string()
+                    .expect("permission input projection must serialize as JSON"),
+                default_allow: prompt_default_to_allow(permission::tool_default(name)),
+            }
         };
 
         // Step 3: reserve a fresh id, park the oneshot, emit the request.
@@ -743,17 +746,9 @@ impl AdapterPermissionGate {
                     decision_classification: None,
                 }
             }
-            PermissionResponse::AllowAuto
-                if auto_mode_prompt.is_some() && !suppress_always_allow_rule =>
-            {
-                PermissionOutcome::AllowAuto {
-                    updated_input: None,
-                }
-            }
-            PermissionResponse::AllowAuto => PermissionOutcome::Allow {
+            // Eligibility was validated against the parked request in resolve().
+            PermissionResponse::AllowAuto => PermissionOutcome::AllowAuto {
                 updated_input: None,
-                permission_updates: Vec::new(),
-                decision_classification: None,
             },
             PermissionResponse::Deny => PermissionOutcome::Deny {
                 reason: "user denied via permission dialog".into(),
@@ -1024,17 +1019,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exit_plan_approval_neither_uses_nor_creates_persistent_grants() {
+    async fn enter_plan_approval_uses_one_time_tool_confirmation() {
         let sink = MockRequestSink::arc();
         let rules = Arc::new(Mutex::new(vec![PermissionRule::allow_tool_session(
-            "ExitPlanMode",
+            "EnterPlanMode",
         )]));
         let gate = Arc::new(AdapterPermissionGate::with_rules(
             sink.clone(),
             rules.clone(),
         ));
+        for reply in [
+            PermissionResponseDto::AllowAuto,
+            PermissionResponseDto::AllowAlways,
+            PermissionResponseDto::AllowOnce,
+        ] {
+            let g = gate.clone();
+            let task = tokio::spawn(async move {
+                g.check_with_context(
+                    "EnterPlanMode",
+                    &source_fixture(&json!({})),
+                    &PermissionCheckContext {
+                        auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
+                        ..Default::default()
+                    },
+                )
+                .await
+            });
+            wait_for_pending(&gate, 1).await;
+            let request = sink.last().await;
+            assert!(matches!(
+                request.kind,
+                PermissionKindDto::ToolUseConfirm { tool_name, .. } if tool_name == "EnterPlanMode"
+            ));
+            assert!(request.suppress_always_allow_rule);
+            assert_eq!(request.auto_mode_prompt, None);
+            assert!(gate.resolve(request.request_id, reply, "").await);
+            let outcome = task.await.unwrap();
+            if reply == PermissionResponseDto::AllowOnce {
+                assert!(
+                    matches!(outcome, PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty())
+                );
+            } else {
+                assert!(matches!(outcome, PermissionOutcome::Deny { .. }));
+            }
+            assert_eq!(rules.lock().await.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn exit_plan_approval_neither_uses_nor_creates_persistent_grants() {
+        let sink = MockRequestSink::arc();
+        let events = MockSink::arc();
+        let rules = Arc::new(Mutex::new(vec![PermissionRule::allow_tool_session(
+            "ExitPlanMode",
+        )]));
+        let cwd = std::env::temp_dir().join(format!("lx-plan-{}", uuid::Uuid::new_v4()));
+        let gate = Arc::new(
+            AdapterPermissionGate::with_rules(sink.clone(), rules.clone())
+                .with_event_sink(events.clone())
+                .with_persist(PermissionPaths {
+                    lingxi_home: cwd.join("home"),
+                    cwd: cwd.clone(),
+                }),
+        );
         for (index, reply) in [
             PermissionResponseDto::AllowAlways,
+            PermissionResponseDto::AllowAuto,
+            PermissionResponseDto::Deny,
             PermissionResponseDto::AllowOnce,
         ]
         .into_iter()
@@ -1042,8 +1093,14 @@ mod tests {
         {
             let g = gate.clone();
             let task = tokio::spawn(async move {
-                g.check_exit_plan_mode(&format!("Plan {index}"), &PermissionCheckContext::default())
-                    .await
+                g.check_exit_plan_mode(
+                    &format!("Plan {index}"),
+                    &PermissionCheckContext {
+                        auto_mode_prompt: Some(AutoModePrompt::WorkflowBash),
+                        ..Default::default()
+                    },
+                )
+                .await
             });
             wait_for_pending(&gate, 1).await;
             let request = sink.last().await;
@@ -1055,16 +1112,35 @@ mod tests {
             );
             assert!(request.suppress_always_allow_rule);
             assert_eq!(request.auto_mode_prompt, None);
+            // Both main and side chat route by id. A wrong tool-name hint
+            // must not change the decision or grant persistence.
+            assert!(gate.resolve(request.request_id, reply, "Bash").await);
+            let outcome = task.await.unwrap();
+            let expected = if reply == PermissionResponseDto::AllowOnce {
+                assert!(
+                    matches!(outcome, PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty())
+                );
+                PermissionResolutionDto::Approved
+            } else {
+                assert!(matches!(outcome, PermissionOutcome::Deny { .. }));
+                PermissionResolutionDto::Denied
+            };
+            assert!(matches!(
+                events.events().await.last(),
+                Some(ClientEvent::PermissionRequestResolved { request_id, resolution })
+                    if *request_id == request.request_id && *resolution == expected
+            ));
             assert!(
-                gate.resolve(request.request_id, reply, "ExitPlanMode")
+                !gate
+                    .resolve(request.request_id, PermissionResponseDto::AllowOnce, "")
                     .await
             );
-            assert!(
-                matches!(task.await.unwrap(), PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty())
-            );
+            assert_eq!(gate.pending_count().await, 0);
             assert_eq!(rules.lock().await.len(), 1);
+            assert!(!cwd.exists());
         }
-        assert_eq!(sink.requests().await.len(), 2);
+        assert_eq!(sink.requests().await.len(), 4);
+        assert_eq!(events.events().await.len(), 4);
     }
 
     /// `gate_skips_dialog_when_session_rule_matches` — a pre-seeded rule

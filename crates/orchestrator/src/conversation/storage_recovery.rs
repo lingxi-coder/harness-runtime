@@ -144,6 +144,29 @@ impl ConversationOrchestrator {
         self.emit_deferred_storage_notifications(notices).await;
     }
 
+    /// Preparing a user prompt may wait for Git or a checkpoint. A manual
+    /// Plan switch can commit in that interval. Sample again under the same
+    /// append lock as the switch, without rewriting imports or retained rows.
+    async fn refresh_plan_marker_locked(&self, row: &mut JsonlMessage) {
+        if row.message_type != "user"
+            || row.is_sidechain
+            || !row.extra.contains_property("planActive")
+        {
+            return;
+        }
+        let session = self.session.lock().await;
+        if row.session_id == session.session_id.as_uuid().to_string() {
+            row.extra
+                .set_field(
+                    "planActive",
+                    lingxi_core::types::utf16_json::Utf16JsonProjection::plain(
+                        serde_json::Value::Bool(session.plan_mode),
+                    ),
+                )
+                .expect("transcript metadata is an object");
+        }
+    }
+
     /// Append a linear row against the cursor selected by this transaction,
     /// never against a cursor sampled before an external callback or await.
     pub(crate) async fn append_transcript_row(
@@ -167,6 +190,7 @@ impl ConversationOrchestrator {
         let (result, notices) = self
             .with_deferred_storage_notifications(async {
                 let _append = self.transcript.storage_append_lock.lock().await;
+                self.refresh_plan_marker_locked(&mut row).await;
                 if !explicit_parent {
                     row.parent_uuid = self.transcript.last_jsonl_uuid.lock().await.clone();
                 }
@@ -306,6 +330,7 @@ impl ConversationOrchestrator {
                 let _append = self.transcript.storage_append_lock.lock().await;
                 let mut parent = self.transcript.last_jsonl_uuid.lock().await.clone();
                 for row in rows.iter_mut() {
+                    self.refresh_plan_marker_locked(row).await;
                     row.parent_uuid = parent;
                     parent = Some(row.uuid.clone());
                 }
@@ -387,6 +412,7 @@ impl ConversationOrchestrator {
         let (result, notices) = self
             .with_deferred_storage_notifications(async {
                 let _append = self.transcript.storage_append_lock.lock().await;
+                self.refresh_plan_marker_locked(&mut row).await;
                 let retained_parent = self.transcript.last_jsonl_uuid.lock().await.clone();
                 let pending = self
                     .transcript
@@ -1000,6 +1026,50 @@ mod tests {
         assert!(std::fs::read_to_string(path)
             .unwrap()
             .contains("original session only"));
+    }
+
+    #[tokio::test]
+    async fn manual_plan_change_precedes_commit_of_an_already_prepared_prompt() {
+        let (_dir, orch, writer, path) = fixture();
+        for (index, active) in [true, false, true].into_iter().enumerate() {
+            let mut prepared = row(&orch, "prepared before a manual switch").await;
+            prepared
+                .extra
+                .set_field(
+                    "planActive",
+                    Utf16JsonProjection::plain(serde_json::json!(!active)),
+                )
+                .unwrap();
+            orch.set_session_plan_mode(active).await.unwrap();
+            let id = prepared.uuid.clone();
+            match index {
+                0 => orch.append_transcript_row(&writer, prepared).await.unwrap(),
+                1 => {
+                    let mut rows = [prepared];
+                    orch.append_prepared_transcript_rows(&writer, &mut rows)
+                        .await
+                        .pop()
+                        .unwrap()
+                        .unwrap();
+                }
+                _ => {
+                    prepared.prompt_id = Some(uuid::Uuid::new_v4().to_string());
+                    orch.append_pending_transcript_row(&writer, prepared)
+                        .await
+                        .unwrap();
+                }
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let committed = source
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|row| row["uuid"] == id)
+                .unwrap();
+            assert_eq!(committed["planActive"], active);
+        }
+        orch.pause_for_disk_full().await;
+        assert!(orch.set_session_plan_mode(false).await.is_err());
+        assert!(orch.session.lock().await.plan_mode);
     }
 
     #[tokio::test]

@@ -414,7 +414,7 @@ impl ConversationOrchestrator {
         tool_use_id: &lingxi_core::types::ToolUseId,
         decision: lingxi_core::host::permission_gate::PermissionOutcome,
     ) -> Result<bool, OrchestratorError> {
-        self.run_orphaned_permission_owned(tool_use_id, decision, None)
+        self.run_orphaned_permission_for_tool(tool_use_id, |_| decision, None)
             .await
     }
 
@@ -427,14 +427,18 @@ impl ConversationOrchestrator {
         decision: lingxi_core::host::permission_gate::PermissionOutcome,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<bool, OrchestratorError> {
-        self.run_orphaned_permission_owned(tool_use_id, decision, Some(cancel))
+        self.run_orphaned_permission_for_tool(tool_use_id, |_| decision, Some(cancel))
             .await
     }
 
-    async fn run_orphaned_permission_owned(
+    /// Decode a recovered response against the tool identified by the live
+    /// transcript. A transport must not trust a name from a late reply or
+    /// discard fields before it knows whether this was a plan confirmation.
+    pub async fn run_orphaned_permission_for_tool(
         &self,
         tool_use_id: &lingxi_core::types::ToolUseId,
-        decision: lingxi_core::host::permission_gate::PermissionOutcome,
+        decode_decision: impl FnOnce(&str) -> lingxi_core::host::permission_gate::PermissionOutcome
+            + Send,
         cancel: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<bool, OrchestratorError> {
         use lingxi_core::types::{ContentBlock, ConversationMessage, MessageId};
@@ -532,8 +536,13 @@ impl ConversationOrchestrator {
         //    original (it will not run anyway).
         // Old clients could combine plan approval with a mode change.
         // Recovery must respect the same boundary as a live plan decision.
-        let plan_tool = matches!(name.as_str(), "EnterPlanMode" | "ExitPlanMode");
-        let (forced, final_input, mut permission_updates) = match decision {
+        let decision = decode_decision(&name);
+        let decision = if matches!(name.as_str(), "EnterPlanMode" | "ExitPlanMode") {
+            decision.validate_plan_approval()
+        } else {
+            decision
+        };
+        let (forced, final_input, permission_updates) = match decision {
             lingxi_core::host::permission_gate::PermissionOutcome::Allow {
                 updated_input,
                 permission_updates,
@@ -544,16 +553,14 @@ impl ConversationOrchestrator {
                 permission_updates,
             ),
             lingxi_core::host::permission_gate::PermissionOutcome::AllowAuto { updated_input } => {
-                if !plan_tool {
-                    if let Err(error) = self.perms.set_permission_mode("auto").await {
-                        // The current call was explicitly approved. Keep the one-shot
-                        // allow, but never claim the live mode switched when the
-                        // session-owned transition failed.
-                        tracing::warn!(
-                            %error,
-                            "orphaned permission approved Auto mode but mode switch failed"
-                        );
-                    }
+                if let Err(error) = self.perms.set_permission_mode("auto").await {
+                    // The current call was explicitly approved. Keep the one-shot
+                    // allow, but never claim the live mode switched when the
+                    // session-owned transition failed.
+                    tracing::warn!(
+                        %error,
+                        "orphaned permission approved Auto mode but mode switch failed"
+                    );
                 }
                 (
                     crate::test_support::PermissionDecision::Allow,
@@ -567,9 +574,6 @@ impl ConversationOrchestrator {
                 Vec::new(),
             ),
         };
-        if plan_tool {
-            permission_updates.retain(|update| update.string_at("/type") != Some("setMode"));
-        }
         if !permission_updates.is_empty() {
             self.perms.apply_permission_updates(&permission_updates);
             self.perms

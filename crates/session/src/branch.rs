@@ -513,10 +513,18 @@ async fn render_branch_with_prompt(
         .map(|message| message.uuid.as_str())
         .collect();
     let mut source_rows = HashMap::new();
+    // A manual toggle belongs before the next selected message. Moving it
+    // to the end could override a later user row or successful workflow tool.
+    let mut pending_plan = None;
+    let mut includes_last_turn = false;
     for line in crate::jsonl::reader::strip_transcript_bom(content).lines() {
         let Ok(row) = Utf16JsonProjection::parse(line) else {
             continue;
         };
+        if let Some(active) = crate::jsonl::reader::plan_workflow_marker(&row, source_session_id) {
+            pending_plan = Some(active);
+            continue;
+        }
         if !row
             .string_at("/type")
             .is_some_and(crate::jsonl::is_transcript_message_type)
@@ -524,11 +532,14 @@ async fn render_branch_with_prompt(
         {
             continue;
         }
-        if let Some(uuid) = row
+        let selected = row
             .string_at("/uuid")
-            .filter(|uuid| selected_ids.contains(uuid))
-        {
-            source_rows.insert(uuid.to_owned(), line);
+            .filter(|uuid| selected_ids.contains(uuid));
+        if matches!(row.string_at("/type"), Some("user" | "assistant")) {
+            includes_last_turn = selected.is_some();
+        }
+        if let Some(uuid) = selected {
+            source_rows.insert(uuid.to_owned(), (line, pending_plan.take()));
         }
     }
     let selected_rows: Vec<_> = messages
@@ -542,7 +553,7 @@ async fn render_branch_with_prompt(
     // below mutates the exact captured source row instead of these views.
     let messages: Vec<_> = selected_rows
         .iter()
-        .filter_map(|line| fork_prompt_message(line))
+        .filter_map(|(line, _)| fork_prompt_message(line))
         .collect();
     let src_sid = source_session_id.to_string();
     let profile = crate::jsonl::JsonlWriter::fixed_session_profile_from_source(content, &src_sid)
@@ -555,7 +566,7 @@ async fn render_branch_with_prompt(
     // remain historical evidence, never become instructions in the fork.
     let copied_epoch = selected_rows
         .iter()
-        .filter_map(|line| Utf16JsonProjection::parse(line).ok())
+        .filter_map(|(line, _)| Utf16JsonProjection::parse(line).ok())
         .filter(|row| row.string_at("/origin/type") == Some("skill_activation"))
         .filter_map(|row| row.number_at("/origin/context_epoch"))
         .filter(|epoch| epoch.is_finite() && *epoch >= 0.0 && epoch.fract() == 0.0)
@@ -650,7 +661,13 @@ async fn render_branch_with_prompt(
                 .map(str::to_owned),
         );
     }
-    for line in selected_rows {
+    let plan_record = |active: bool| {
+        json!({"type":"plan-workflow","sessionId":new_sid,"planActive":active}).to_string()
+    };
+    for (line, plan_before) in selected_rows {
+        if let Some(active) = plan_before {
+            lines.push(plan_record(active));
+        }
         let mut entry = Utf16JsonProjection::parse(line).map_err(projection_branch_error)?;
         let original_uuid = entry
             .string_at("/uuid")
@@ -737,6 +754,10 @@ async fn render_branch_with_prompt(
             .map_err(projection_branch_error)?;
         lines.push(entry.to_json_string().map_err(projection_branch_error)?);
         parent = Some(original_uuid);
+    }
+    // A truncated fork cannot inherit a toggle made after its selected tip.
+    if let Some(active) = pending_plan.filter(|_| includes_last_turn) {
+        lines.push(plan_record(active));
     }
 
     if !carried_replacements.values.is_empty() {
@@ -1295,6 +1316,81 @@ mod tests {
 
     fn fixed_header(sid: &str, mode: &str, epoch: u64) -> String {
         json!({"type":"fixed-session-mode", "sessionId":sid, "sessionMode":mode, "instructionEpoch":epoch}).to_string()
+    }
+
+    #[tokio::test]
+    async fn branch_keeps_manual_plan_changes_in_order_and_excludes_truncated_suffix() {
+        let home = tempfile::tempdir().unwrap();
+        let fs: Arc<dyn FileSystem> = Arc::new(NativeFileSystem::new(home.path().to_owned()));
+        let src = Uuid::new_v4();
+        let dst = Uuid::new_v4();
+        let first = Uuid::new_v4().to_string();
+        let second = Uuid::new_v4().to_string();
+        for active in [true, false] {
+            let marker = |id: Uuid, value: bool| {
+                json!({"type":"plan-workflow","sessionId":id,"planActive":value}).to_string()
+            };
+            let mut next: serde_json::Value = serde_json::from_str(&user_line(
+                &second,
+                &src.to_string(),
+                Some(&first),
+                "second",
+            ))
+            .unwrap();
+            next["planActive"] = json!(!active);
+            let content = [
+                fixed_header(&src.to_string(), "code", 0),
+                user_line(&first, &src.to_string(), None, "first"),
+                marker(src, active),
+                next.to_string(),
+                marker(src, active),
+                marker(Uuid::new_v4(), !active),
+                json!({"type":"plan-workflow","sessionId":src,"planActive":!active,"isSidechain":true}).to_string(),
+            ].join("\n") + "\n";
+            let loaded = route_lines(&content);
+            let options = CapturedBranch {
+                lingxi_home: home.path(),
+                source_cwd: "/tmp/proj",
+                target_cwd: "/tmp/proj",
+                source_session_id: src,
+                target_session_id: dst,
+                source_content: &content,
+                messages: &loaded.messages_in_order,
+                custom_title: Some("branch"),
+                mode: None,
+            };
+            for prompt in [None, Some(Uuid::new_v4())] {
+                let branch = render_branch_with_prompt(options, fs.clone(), prompt)
+                    .await
+                    .unwrap();
+                let timeline: Vec<_> = branch
+                    .content
+                    .lines()
+                    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                    .filter(|row| row["type"] == "user" || row["type"] == "plan-workflow")
+                    .collect();
+                assert_eq!(timeline.len(), 4);
+                assert_eq!(timeline[0]["uuid"], first);
+                assert_eq!(
+                    timeline[1],
+                    json!({"type":"plan-workflow","sessionId":dst,"planActive":active})
+                );
+                assert_eq!(timeline[2]["uuid"], second);
+                assert_eq!(timeline[2]["planActive"], !active);
+                assert_eq!(timeline[3], timeline[1]);
+                assert_eq!(branch.result.message_count, 2);
+            }
+            let truncated = render_branch_from_captured(
+                CapturedBranch {
+                    messages: &loaded.messages_in_order[..1],
+                    ..options
+                },
+                fs.clone(),
+            )
+            .await
+            .unwrap();
+            assert!(!truncated.content.contains("plan-workflow"));
+        }
     }
 
     #[tokio::test]

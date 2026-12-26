@@ -35,7 +35,8 @@
 //!
 //! Check 0's remaining three bullets — unparseable settings files, broken or
 //! colliding agent definitions, malformed skill frontmatter — map exactly and
-//! are kept. Checks 1-6 and 8-9 are unchanged apart from rebranding.
+//! are kept. Check 8 uses LingXi's user-selectable permissions and settings
+//! trust rules. Checks 1-6 and 9 are unchanged apart from rebranding.
 //!
 //! Removing check 7 means the cross-references had to move with it: the check
 //! list in the report format, the "checks 0 and 7" command note, the

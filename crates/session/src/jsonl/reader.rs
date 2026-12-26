@@ -14,6 +14,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
+/// A manual Plan selection belongs only to the named foreground session.
+/// Ignore malformed records and never derive workflow state from permissionMode.
+#[must_use]
+pub fn plan_workflow_marker(row: &Utf16JsonProjection, session_id: uuid::Uuid) -> Option<bool> {
+    if row.string_at("/type") != Some("plan-workflow")
+        || uuid::Uuid::parse_str(row.string_at("/sessionId")?).ok()? != session_id
+        || row
+            .at_pointer("/isSidechain")
+            .is_some_and(|flag| flag.as_bool() != Some(false))
+    {
+        return None;
+    }
+    row.at_pointer("/planActive")?.as_bool()
+}
+
 /// Quickly rule out a row without any of the requested ASCII record names.
 /// A positive match still requires the exact JSON parser and field checks.
 #[must_use]
@@ -756,7 +771,9 @@ impl JsonlReader {
                         return None;
                     }
                     let ty = row.string_at("/type")?;
-                    if !is_transcript_message_type(ty) && ty != "custom-title" {
+                    if !is_transcript_message_type(ty)
+                        && !matches!(ty, "custom-title" | "draft-anchor")
+                    {
                         return None;
                     }
                     Some((row.string_at("/cwd")?.to_owned(), ty.to_owned()))
@@ -973,6 +990,14 @@ pub(super) fn route_observed_lines<'a>(
                 (row.string_at("/leafUuid"), row.string_at("/summary"))
             {
                 out.summaries.insert(leaf.to_string(), summary.to_string());
+            }
+            continue;
+        }
+        if ty == "draft-anchor" && super::scheduled_anchor::is_draft_anchor(&row) {
+            if let (Some(sid), Some(cwd)) = (row.string_at("/sessionId"), row.string_at("/cwd")) {
+                let key = session_metadata_key(sid);
+                out.mobile_empty_sessions.insert(key.clone());
+                out.mobile_empty_session_cwds.insert(key, cwd.to_string());
             }
             continue;
         }

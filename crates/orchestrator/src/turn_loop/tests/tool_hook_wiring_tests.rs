@@ -175,7 +175,7 @@ async fn monitor_websocket_classifier_allow_does_not_ask_again() {
         PathBuf::from("/tmp"),
     );
     for planning in [false, true, false] {
-        orch.set_session_plan_mode(planning).await;
+        orch.set_session_plan_mode(planning).await.unwrap();
         let uses = vec![(
             ToolUseId::new(),
             "Monitor".into(),

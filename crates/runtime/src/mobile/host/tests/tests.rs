@@ -12035,6 +12035,22 @@ fn submit_resume_session_restores_anchored_empty_session_with_same_uuid() {
             expected,
         );
         let events = drained(&listener).await;
+        let resumed = events
+            .iter()
+            .position(|event| matches!(event, Ev::SessionResumed { .. }))
+            .unwrap();
+        let changed = events
+            .iter()
+            .enumerate()
+            .skip(resumed + 1)
+            .find_map(|(index, event)| match event {
+                Ev::ModelChanged { model, .. } => Some((index, model)),
+                _ => None,
+            })
+            .expect("publish the model when mounting an empty session");
+        assert!(events[changed.0 + 1..].iter().any(|event| matches!(event,
+            Ev::ConversationControlsChanged { controls } if &controls.qualified_model == changed.1
+        )));
         assert!(events.iter().any(|event| matches!(
             event,
             Ev::SessionResumed {
@@ -12055,7 +12071,7 @@ fn submit_resume_session_restores_its_persisted_permission_mode() {
         session::jsonl::session_path(&cfg.lingxi_home, &cfg.cwd.to_string_lossy(), &session_id);
     let record = serde_json::json!({
         "type": "permission-mode",
-        "permissionMode": "bypassPermissions",
+        "permissionMode": "acceptEdits",
         "sessionId": session_id,
     });
     let mut transcript = std::fs::read_to_string(&path).expect("read seeded transcript");
@@ -12073,7 +12089,7 @@ fn submit_resume_session_restores_its_persisted_permission_mode() {
         let orchestrator: Arc<dyn OrchestratorHandle> = handle.inner().orchestrator.clone();
         assert_eq!(
             orchestrator.permission_mode().await.as_deref(),
-            Some("bypassPermissions")
+            Some("acceptEdits")
         );
     });
 }

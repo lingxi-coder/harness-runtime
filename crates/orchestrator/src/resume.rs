@@ -619,6 +619,8 @@ impl ReplayedSession {
                 .runtime_metadata
                 .main_loop_latest_assistant_usage
                 .clone(),
+            plan_mode: self.state.plan_mode,
+            plan_mode_exit_pending: self.state.plan_mode_exit_pending,
             plan_slug: self.runtime_metadata.plan_slug.clone(),
             user_model_setting: None,
             user_model_setting_provenance: None,
@@ -840,7 +842,10 @@ fn replay_captured_session_inner(
 ) -> Result<ReplayedSession, ResumeError> {
     let sid_str = session_id.to_string();
     let (messages, _) = session::jsonl::build_conversation_chain(loaded, &sid_str);
-    if messages.is_empty() {
+    if messages.is_empty()
+        && !(session::jsonl::validated_empty_draft_cwd(source, &sid_str).is_some()
+            && manual_plan_mode_after(source, session_id, None).is_some())
+    {
         return Err(session::jsonl::LoaderError::EmptyDirectory.into());
     }
     let (agent_type, agent_definition) =
@@ -871,8 +876,12 @@ fn replay_captured_session_inner(
         .ok()
             == Some(session_id)
     };
-    let (mut state, last_uuid, mut runtime_metadata) =
-        build_state_from_jsonl_with_text_projection(session_id, &messages, !persistent_app_chat);
+    let (mut state, last_uuid, mut runtime_metadata) = build_state_from_jsonl_with_text_projection(
+        session_id,
+        &messages,
+        !persistent_app_chat,
+        source,
+    );
     runtime_metadata.last_achieved_goal =
         crate::conversation::LastAchievedGoal::from_entries(&sid_str, transcript_entries);
     // Rebuilding pre-compact display rows is independent of restoring model
@@ -1000,6 +1009,17 @@ fn replay_captured_session_inner(
 #[must_use]
 pub fn state_from_messages(session_id: Uuid, messages: &[JsonlMessage]) -> SessionState {
     build_state_from_jsonl(session_id, messages).0
+}
+
+/// Restore a selected message chain together with its non-message workflow
+/// controls. Both arguments must come from the same immutable capture.
+#[must_use]
+pub fn state_from_messages_with_source(
+    session_id: Uuid,
+    messages: &[JsonlMessage],
+    source: &str,
+) -> SessionState {
+    build_state_from_jsonl_with_text_projection(session_id, messages, true, source).0
 }
 
 /// Recover the runtime-only resume metadata without rebuilding the session
@@ -1274,24 +1294,45 @@ fn build_state_from_jsonl(
     session_id: Uuid,
     messages: &[JsonlMessage],
 ) -> (SessionState, Option<Uuid>, ResumeRuntimeMetadata) {
-    build_state_from_jsonl_with_text_projection(session_id, messages, true)
+    build_state_from_jsonl_with_text_projection(session_id, messages, true, "")
 }
 
 fn build_state_from_jsonl_with_text_projection(
     session_id: Uuid,
     messages: &[JsonlMessage],
     project_assistant_text: bool,
+    source: &str,
 ) -> (SessionState, Option<Uuid>, ResumeRuntimeMetadata) {
     let (mut state, last_uuid) = replay_message_rows(session_id, messages, project_assistant_text);
     state.native_request_history = native_request_history_from_messages(messages);
     todo_state::restore(&mut state);
     restore_thinking_stripped_ranges(&mut state, messages);
     let runtime_metadata = resume_runtime_metadata(messages);
-    if transcript_has_open_plan_segment(messages) {
-        state.plan_mode = true;
-        state.plan_reminder_shown = false;
+    let event = latest_plan_event(messages);
+    let manual = manual_plan_mode_after(source, session_id, event.map(|(row, _)| row));
+    let was_planning = event.is_some_and(|(_, active)| active);
+    state.plan_mode = manual.unwrap_or(was_planning);
+    // No reminder is needed for an untouched draft or after a later turn
+    // already consumed the manual exit. Startup hooks do not consume it.
+    if was_planning && manual == Some(false) {
+        let last_turn = messages.iter().rev().find(|row| {
+            !row.is_sidechain && matches!(row.message_type.as_str(), "user" | "assistant")
+        });
+        state.plan_mode_exit_pending =
+            manual_plan_mode_after(source, session_id, last_turn) == Some(false);
+        state.plan_mode_exited = state.plan_mode_exit_pending;
     }
     (state, last_uuid, runtime_metadata)
+}
+
+/// Mounting or clearing a session is not a workflow transition. Invalidate
+/// outgoing approvals and never deliver that session's reminders to the new one.
+pub(crate) fn adopt_plan_mode(state: &mut SessionState, active: bool, exit_pending: bool) {
+    state.plan_mode_generation = state.plan_mode_generation.wrapping_add(1);
+    state.plan_mode = active;
+    state.plan_reminder_shown = false;
+    state.plan_mode_exited = !active && exit_pending;
+    state.plan_mode_exit_pending = !active && exit_pending;
 }
 
 // The streaming writer can finish a fast tool while its assistant's final
@@ -3618,9 +3659,42 @@ fn resume_runtime_metadata(messages: &[JsonlMessage]) -> ResumeRuntimeMetadata {
     }
 }
 
+/// A manual marker is a side record, so it does not change the selected
+/// lineage, tip or visible history. Read only as far back as the latest
+/// workflow transition on that lineage. Older markers must not override a
+/// subsequent prompt, reminder or successful workflow tool.
+fn manual_plan_mode_after(
+    source: &str,
+    session_id: Uuid,
+    latest_event: Option<&JsonlMessage>,
+) -> Option<bool> {
+    for line in source.lines().rev() {
+        // The prefilter also admits any escaped JSON string, including an
+        // escaped UUID. A literal UUID only needs the cheaper substring test.
+        if !session::jsonl::reader::may_contain_record_kind(line, &["plan-workflow"])
+            && latest_event.is_none_or(|event| !line.contains(event.uuid.as_str()))
+        {
+            continue;
+        }
+        let Ok(row) = Utf16JsonProjection::parse(line) else {
+            continue;
+        };
+        if latest_event.is_some_and(|event| {
+            row.string_at("/uuid") == Some(event.uuid.as_str())
+                && row.string_at("/type") == Some(event.message_type.as_str())
+        }) {
+            break;
+        }
+        if let Some(active) = session::jsonl::reader::plan_workflow_marker(&row, session_id) {
+            return Some(active);
+        }
+    }
+    None
+}
+
 /// Recover the latest planning marker or successful workflow tool transition.
 /// The user's permission selection is independent of planning.
-fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
+fn latest_plan_event(messages: &[JsonlMessage]) -> Option<(&JsonlMessage, bool)> {
     let mut duplicate_tool_uses = HashSet::new();
     let mut seen_tool_uses = HashSet::new();
     for message in messages {
@@ -3648,7 +3722,7 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
         }
     }
 
-    let mut successful_tool_results = HashSet::new();
+    let mut successful_tool_results = std::collections::HashMap::new();
     let mut failed_tool_results = HashSet::new();
     for message in messages.iter().rev() {
         if message.message_type == "attachment" {
@@ -3657,8 +3731,8 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                 .as_ref()
                 .and_then(|attachment| attachment.string_at("/type"))
             {
-                Some("plan_mode" | "plan_mode_reentry") => return true,
-                Some("plan_mode_exit") => return false,
+                Some("plan_mode" | "plan_mode_reentry") => return Some((message, true)),
+                Some("plan_mode_exit") => return Some((message, false)),
                 _ => {}
             }
             continue;
@@ -3684,18 +3758,19 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                 let Some(name) = block.get_property("name").and_then(JsonValueView::as_str) else {
                     continue;
                 };
+                let Some(&result) = successful_tool_results.get(id) else {
+                    continue;
+                };
                 if name == "ExitPlanMode"
-                    && successful_tool_results.contains(id)
                     && !failed_tool_results.contains(id)
                     && !duplicate_tool_uses.contains(id)
                 {
-                    return false;
+                    return Some((result, false));
                 }
                 if name == "EnterPlanMode"
-                    && successful_tool_results.contains(id)
                     && (!failed_tool_results.contains(id) || duplicate_tool_uses.contains(id))
                 {
-                    return true;
+                    return Some((result, true));
                 }
             }
             continue;
@@ -3709,7 +3784,7 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
             .at_pointer("/planActive")
             .and_then(JsonValueView::as_bool)
         {
-            return active;
+            return Some((message, active));
         }
         if let Some(content) = message.message.at_pointer("/content") {
             if let Some(length) = content.array_len() {
@@ -3735,13 +3810,15 @@ fn transcript_has_open_plan_segment(messages: &[JsonlMessage]) -> bool {
                     {
                         failed_tool_results.insert(id.to_string());
                     } else {
-                        successful_tool_results.insert(id.to_string());
+                        successful_tool_results
+                            .entry(id.to_string())
+                            .or_insert(message);
                     }
                 }
             }
         }
     }
-    false
+    None
 }
 
 /// A native Peer report is meta input with one framed text block. The reader
@@ -4183,7 +4260,8 @@ impl ConversationOrchestrator {
         self.ensure_conversation_mode(persisted.mode)
             .await
             .map_err(|error| error.to_string())?;
-        let (replayed, last_uuid, metadata) = build_state_from_jsonl(session_id, messages);
+        let (replayed, last_uuid, metadata) =
+            build_state_from_jsonl_with_text_projection(session_id, messages, true, source);
         let model_recovered = messages.iter().any(|message| {
             carries_human_turn_settings(message)
                 && message.message.string_at("/model").is_some_and(|model| {
@@ -4214,10 +4292,11 @@ impl ConversationOrchestrator {
                 state.model = replayed.model;
                 state.model_profile = replayed.model_profile;
             }
-            state.set_plan_mode(replayed.plan_mode);
-            if state.plan_mode {
-                state.plan_reminder_shown = false;
-            }
+            adopt_plan_mode(
+                &mut state,
+                replayed.plan_mode,
+                replayed.plan_mode_exit_pending,
+            );
         }
         if let (Some(writer), Some(path)) = (&self.transcript.jsonl_writer, captured_path) {
             let mut cache = self.transcript.last_achieved_goal.lock().await;
