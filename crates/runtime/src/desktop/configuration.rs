@@ -670,7 +670,8 @@ pub struct DesktopConfig {
     /// `--strict-mcp-config` the host nulls the discovered paths, so these are
     /// the ONLY servers. Empty (the default) ⟶ none.
     pub cli_mcp_servers: Vec<mcp::McpServerConfig>,
-    /// Explicit MCP, Agent and SendMessage rules from the host's --allowedTools and --disallowedTools.
+    /// Explicit MCP, Read, Agent and SendMessage rules from the host's --allowedTools
+    /// and --disallowedTools, plus whole-tool denials for Bash, Glob and Grep.
     /// These are invocation-local and never persisted as settings.
     pub cli_mcp_permission_rules: Vec<permission::PermissionRule>,
     /// CLI `--strict-mcp-config` ("Only use MCP servers from --mcp-config,

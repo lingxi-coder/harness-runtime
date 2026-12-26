@@ -116,8 +116,8 @@ validated built-in registry. It includes the target, `bundle_id`,
 
 | Mode | Target | Bundle ID | Version |
 | --- | --- | --- | --- |
-| Code | Recognized Claude, all providers | `claude-code` | `2.1.358-lingxi.1` |
-| Chat | Recognized Claude, all providers | `claude-chat` | `2.1.358-lingxi.1` |
+| Code | Recognized Claude, all providers | `claude-code` | `2.1.358-lingxi.2` |
+| Chat | Recognized Claude, all providers | `claude-chat` | `2.1.358-lingxi.2` |
 | Code | Mode fallback | `generic-code-lean-v1` | `2` |
 | Chat | Mode fallback | `generic-chat-lean-v1` | `2` |
 

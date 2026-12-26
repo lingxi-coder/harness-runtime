@@ -258,34 +258,26 @@ mod tests {
         );
     }
 
-    // End-to-end `tengu_cedar_sundial` stale recovery: the file is modified on
-    // disk after the seeded Read (newer mtime + different content), but the
-    // edit still applies cleanly to the CURRENT content — with the flag on the
-    // call succeeds against the current content, appends the modified-on-disk
-    // note, and marks `staleRecovered: true` (conditional spread). With the
-    // flag off (default) the same setup yields the stale J2n error.
+    struct ReadGate(bool);
 
-    /// The `kq` probe for these tests. The real global is a `OnceLock`, so it can be
-    /// published only once per test binary; this one reads a switch the test flips,
-    /// which is how a single end-to-end test can exercise BOTH answers.
-    static KQ_ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-    struct SwitchableReadAutoAllow;
-
-    impl lingxi_core::host::read_auto_allow::ReadAutoAllow for SwitchableReadAutoAllow {
-        fn read_auto_allowed(&self, _path: &str) -> bool {
-            KQ_ANSWER.load(std::sync::atomic::Ordering::SeqCst)
+    #[async_trait::async_trait]
+    impl lingxi_core::host::permission_gate::PermissionGate for ReadGate {
+        fn allows_unprompted_read(&self, _: &std::path::Path) -> bool {
+            self.0
+        }
+        async fn check(
+            &self,
+            _: &str,
+            _: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+        ) -> lingxi_core::host::permission_gate::PermissionDecision {
+            panic!("read waivers must not trigger a permission dialog")
         }
     }
 
-    fn set_kq_answer(allowed: bool) {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            lingxi_core::host::read_auto_allow::set_read_auto_allow_probe(std::sync::Arc::new(
-                SwitchableReadAutoAllow,
-            ));
-        });
-        KQ_ANSWER.store(allowed, std::sync::atomic::Ordering::SeqCst);
+    fn with_reader() -> tool_api::context::ToolUseContext {
+        let mut ctx = fresh_ctx();
+        ctx.available_tool_names = Some(vec!["Edit".into(), "Read".into()]);
+        ctx
     }
 
     #[tokio::test]
@@ -306,7 +298,8 @@ mod tests {
             // The ONLY thing that differs between the two halves is `kq` —
             // whether the model could have read this file. `GKe` applies in
             // both.
-            set_kq_answer(read_auto_allowed);
+            let mut ctx = ctx;
+            ctx.permission_gate = Some(Arc::new(ReadGate(read_auto_allowed)));
             let tool = FileEditTool::new(ctx);
             let outcome = tool
                 .call(
@@ -315,7 +308,7 @@ mod tests {
                         "old_string": "world",
                         "new_string": "Rust"
                     })),
-                    fresh_ctx(),
+                    with_reader(),
                     fresh_tx(),
                 )
                 .await;
@@ -354,14 +347,10 @@ mod tests {
                 );
             }
         }
-        stale_recovery_preserves_match_representation_and_native_error_order().await;
     }
 
+    #[tokio::test]
     async fn stale_recovery_preserves_match_representation_and_native_error_order() {
-        // Called by the existing recovery test so only one test switches the
-        // global probe. Keep native error ordering and replacement bytes on
-        // the reachable recovery branch when the match result is reused.
-        set_kq_answer(true);
         for (name, initial, current, old, replacement, replace_all, expected) in [
             (
                 "curly.txt",
@@ -430,7 +419,8 @@ mod tests {
             let tmp = TempDir::new().unwrap();
             let target = tmp.path().join(name);
             std::fs::write(&target, initial).unwrap();
-            let (ctx, _) = make_ctx(&tmp);
+            let (mut ctx, _) = make_ctx(&tmp);
+            ctx.permission_gate = Some(Arc::new(ReadGate(true)));
             seed_full_read(&ctx, &target);
             std::fs::write(&target, current).unwrap();
             let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
@@ -444,7 +434,7 @@ mod tests {
                         "new_string": replacement,
                         "replace_all": replace_all,
                     })),
-                    fresh_ctx(),
+                    with_reader(),
                     fresh_tx(),
                 )
                 .await;

@@ -608,7 +608,12 @@ impl Tool for FileWriteTool {
         let snapshot_requested = requested_path.clone();
         let snapshot_canon = canon.clone();
         let snapshot_cancel = ctx.cancel.clone();
-        let waived = crate::read_requirement_waived(Some(&ctx.options.main_loop_model), &canon);
+        let waived = crate::read_requirement_waived(
+            Some(&ctx.options.main_loop_model),
+            &canon,
+            self.ctx.permission_gate.as_deref(),
+            ctx.available_tool_names.as_deref(),
+        );
         let prior_snapshot = match crate::mutation_io::prepare(ctx.cancel.as_ref(), move || {
             admitted_write_snapshot(
                 prior_file,
@@ -702,7 +707,12 @@ impl Tool for FileWriteTool {
                 &requested_path,
                 current_mtime_ms,
                 cmp_content,
-                crate::read_requirement_waived(Some(&ctx.options.main_loop_model), &canon),
+                crate::read_requirement_waived(
+                    Some(&ctx.options.main_loop_model),
+                    &canon,
+                    self.ctx.permission_gate.as_deref(),
+                    ctx.available_tool_names.as_deref(),
+                ),
             ) {
                 self.emit_failed(&invocation_id, "stale_read").await;
                 return Err(e);

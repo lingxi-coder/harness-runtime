@@ -201,7 +201,7 @@ const PORTABLE_REMINDERS: &[PromptTemplateOverride] = &[
 const BUNDLES: &[PromptBundle] = &[
     PromptBundle {
         id: "claude-code",
-        version: "2.1.358-lingxi.1",
+        version: "2.1.358-lingxi.2",
         system: SystemPromptBinding::ClaudeCode,
         tools: ToolPromptBinding::ClaudeNative,
         memory: MemoryPromptBinding::ClaudeNative,
@@ -209,7 +209,7 @@ const BUNDLES: &[PromptBundle] = &[
     },
     PromptBundle {
         id: "claude-chat",
-        version: "2.1.358-lingxi.1",
+        version: "2.1.358-lingxi.2",
         system: SystemPromptBinding::ClaudeChat,
         tools: ToolPromptBinding::ClaudeNative,
         memory: MemoryPromptBinding::ClaudeNative,

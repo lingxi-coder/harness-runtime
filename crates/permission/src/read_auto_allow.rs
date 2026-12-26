@@ -1,36 +1,14 @@
-//! The policy-backed answer to oracle `kq` — see
-//! [`lingxi_core::host::read_auto_allow`] for what it means and why its unset case
-//! is `false`.
-//!
-//! Both halves are pure functions taking their inputs, so the polarity is
-//! testable without a session: getting either backwards fails OPEN at the
-//! callers, and a gate that can only be exercised through a live policy is a
-//! gate nobody re-checks.
-
-use std::sync::Arc;
-
-use lingxi_core::host::read_auto_allow::ReadAutoAllow;
-use lingxi_core::types::utf16_json::Utf16JsonProjection;
-
-use crate::policy::PermissionPolicy;
+//! Live Read checks use the session policy and the request's actual tool set.
 use crate::result::{PermissionDecisionReason, PermissionResult};
 use crate::PermissionBehavior;
 use crate::PermissionMode;
 
-/// The editing tool `kq` is asked about (`Ft` in the oracle).
-const EDIT_TOOL: &str = "Edit";
-/// The two tools that count as "the model can read a file" (`rt`, `Ui`).
-const READER_TOOLS: [&str; 2] = ["Read", "REPL"];
-
-/// Oracle `mh(e, n)` — the model holds the EDITING tool and has no way to read.
-///
-/// Note the shape: this is true only when all three hold — the tool list has
-/// `Edit`, and has neither `Read` nor `REPL`. It is NOT "Read is missing", and
-/// `kq` negates it, so a session with no `Edit` at all is not penalised.
+/// Check the effective names used when assembling a prompt.
 #[must_use]
 pub fn edits_without_a_reader(tool_names: &[String]) -> bool {
-    let has = |name: &str| tool_names.iter().any(|t| t == name);
-    has(EDIT_TOOL) && !READER_TOOLS.iter().any(|r| has(r))
+    lingxi_core::host::read_auto_allow::edits_without_a_reader(
+        tool_names.iter().map(String::as_str),
+    )
 }
 
 /// Oracle `dh(e, n)`'s tail, given the policy's decision for a Read of the path.
@@ -61,56 +39,6 @@ pub fn decision_permits_read(result: &PermissionResult, mode: PermissionMode) ->
                     if rule.behavior == PermissionBehavior::Ask
             )
         }
-    }
-}
-
-/// `kq` over a live policy and the session's tool list.
-pub struct PolicyReadAutoAllow {
-    policy: Arc<PermissionPolicy>,
-    /// `None` means the session's tool list is UNKNOWN, which answers `false`
-    /// rather than skipping the `mh` half. An empty list is a different thing —
-    /// it is a real answer ("no tools"), and `mh` handles it.
-    tool_names: Option<Vec<String>>,
-}
-
-impl PolicyReadAutoAllow {
-    /// Bind the probe to the session's policy and tool list.
-    #[must_use]
-    pub fn new(policy: Arc<PermissionPolicy>, tool_names: Vec<String>) -> Self {
-        Self {
-            policy,
-            tool_names: Some(tool_names),
-        }
-    }
-
-    /// A probe bound to a policy whose tool list is not known here. It answers
-    /// `false` for everything — the fail-safe answer — so a host can publish
-    /// eagerly without accidentally granting the `mh` half by default.
-    #[must_use]
-    pub fn without_tool_list(policy: Arc<PermissionPolicy>) -> Self {
-        Self {
-            policy,
-            tool_names: None,
-        }
-    }
-}
-
-impl ReadAutoAllow for PolicyReadAutoAllow {
-    fn read_auto_allowed(&self, path: &str) -> bool {
-        let Some(tool_names) = self.tool_names.as_deref() else {
-            // Unknown tool list ⇒ cannot evaluate `mh` ⇒ not auto-allowed.
-            return false;
-        };
-        if edits_without_a_reader(tool_names) {
-            return false;
-        }
-        // `qE(e, n)` — the non-prompting evaluation of a Read of this path.
-        let empty =
-            Utf16JsonProjection::parse("{}").expect("generated empty Read input is valid JSON");
-        let input = crate::source_input::with_generated_string_field(&empty, "file_path", path)
-            .expect("generated UTF-8 Read path is a valid JSON field");
-        let result = self.policy.authorize("Read", &input);
-        decision_permits_read(&result, self.policy.mode)
     }
 }
 
@@ -230,25 +158,6 @@ mod tests {
         assert!(
             decision_permits_read(&by_allow_rule, PermissionMode::BypassPermissions),
             "only an ASK rule is excluded; another rule that merely led to ask is not"
-        );
-    }
-}
-
-#[cfg(test)]
-mod probe_tests {
-    use super::*;
-
-    /// An UNKNOWN tool list is not the same as an empty one: it answers `false`
-    /// for every path, so a host that publishes before it knows its tools
-    /// cannot accidentally grant the `mh` half.
-    #[test]
-    fn a_probe_without_a_tool_list_permits_nothing() {
-        let policy = Arc::new(PermissionPolicy::new(PermissionMode::BypassPermissions));
-        let probe = PolicyReadAutoAllow::without_tool_list(policy);
-        assert!(!probe.read_auto_allowed("/tmp/anything"));
-        assert!(
-            !probe.read_auto_allowed("/"),
-            "bypass mode does not rescue an unknown tool list"
         );
     }
 }

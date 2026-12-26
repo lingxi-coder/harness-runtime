@@ -561,6 +561,14 @@ impl ToolRegistry {
         self.builtin.push(tool);
     }
 
+    /// Omit an optional host capability at composition time, before publishing
+    /// the registry. Leave required, plugin and server tools untouched.
+    pub fn omit_optional_builtin(&mut self, name: &str) {
+        if !self.required_builtins.contains(name) {
+            self.builtin.retain(|tool| tool.name() != name);
+        }
+    }
+
     /// Register a tool required to fulfill explicit execution configuration.
     /// This bypasses builtin catalog and user-selection filters, but not the
     /// complete session capability allowlist or the tool's own enablement gate.

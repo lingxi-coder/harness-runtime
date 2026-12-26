@@ -267,15 +267,15 @@
       "identity": "You are powered by the model named Fable 5.2. The exact model ID is claude-fable-5-2. Assistant knowledge cutoff is June 2026.",
       "off": {
         "native_sha256": "1c9cf57e0f1247d9c713173828837824e55cf5decbaa4f4ed1702ac0e7a5da38",
-        "host_sha256": "0292cac4ec26d158766b3b53af9c80be6fb3e5d4aacbd57dcadff627ee672a7d"
+        "host_sha256": "2ae01847d63363009f597f964171ca99d2a2bb5c3dc151a3f1a0671586b15322"
       },
       "on": {
         "native_sha256": "c59e67b8b73799d500641a27dd3066794f320995ade6b914efb54832ac4662c7",
-        "host_sha256": "7d5c48d71d2a91f35cd5087c89f3a9fdbe2a7f75e8ecc90d7212b68826073eab"
+        "host_sha256": "532b2fad41486705e7e4a3397536212155f3f13f2ba11c8471625c04983d76a4"
       },
       "default": {
         "native_sha256": "2b906d233c86e90d0159fa7e149a5c0924910e558e6526327c78b95cb139e84f",
-        "host_sha256": "f367c1a8e887b67007850d51054af53803bf401147a384aad4ec381bb596782e"
+        "host_sha256": "3818e67f68f4044189cb4eb5fa139d0cdcf6c3cc0523097492ef1d6c302ef976"
       }
     },
     {
@@ -307,11 +307,11 @@
       "identity": "You are powered by the model named Mythos 5.2. The exact model ID is claude-mythos-5-2. Assistant knowledge cutoff is June 2026.",
       "off": {
         "native_sha256": "2086270ec6c90d9d0f56d11ebbba2c1e17c9451abbf337ebd8aebb9f1a2ae423",
-        "host_sha256": "315437e48fbf71d95555f4433f18ff09c9a7bb3bb55f9c392f731fa2039a5005"
+        "host_sha256": "ff6dbc2c7a1002f4e530853636345bcd8db9c0fa4534f473520327db9178c7c1"
       },
       "on": {
         "native_sha256": "642ff4d4c3cbd420d8a46df05f27ff6d7d3e3854ce1b3e5794d5414e81d86625",
-        "host_sha256": "e3ec67104ef74c8ad1dc400d0bfd70c2e1515108a8fe277979278e9adb64eca1"
+        "host_sha256": "48c950ca24871b78666a340d29f0e7e6daf435a48cb959ac4774dbc722e67f98"
       }
     }
   ],

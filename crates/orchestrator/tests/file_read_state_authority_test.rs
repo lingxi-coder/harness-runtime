@@ -1422,11 +1422,6 @@ fn cold_partial_edit_replay_preserves_write_fence_both_drivers() {
         ).with_roots(permission::FsRoots {
             cwd: root.clone(), home: Some(root.join("home")), lingxi_home: root.join(".lingxi"),
         }));
-        lingxi_core::host::read_auto_allow::set_read_auto_allow_probe(Arc::new(
-            permission::read_auto_allow::PolicyReadAutoAllow::new(
-                policy.clone(), vec!["Read".into(), "Edit".into(), "Write".into()],
-            ),
-        ));
         let gate = Arc::new(permission::PolicyPermissionGate::new(policy, Arc::new(NoOpPermissionGate)));
         for streaming in [false, true] {
             let temp = tempfile::tempdir_in(&root).unwrap();
@@ -1435,7 +1430,7 @@ fn cold_partial_edit_replay_preserves_write_fence_both_drivers() {
             let original = (0..220u32).map(|index| format!("line {index:05}\n"))
                 .collect::<String>();
             std::fs::write(&path, &original).unwrap();
-            assert!(tool_file::read_requirement_waived(Some("claude-sonnet-4-6"), &path));
+            assert!(tool_file::read_requirement_waived(Some("claude-sonnet-4-6"), &path, Some(gate.as_ref()), Some(&["Read".into(), "Edit".into(), "Write".into()])));
             let transcript = cwd.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
             let fs: Arc<dyn FileSystem> =
                 Arc::new(platform_posix::fs::PosixFileSystem::new(cwd.clone()));
@@ -1511,11 +1506,6 @@ fn stale_edit_keeps_unseen_content_write_protected_across_recovery_both_drivers(
         ).with_roots(permission::FsRoots {
             cwd: root.clone(), home: Some(root.join("home")), lingxi_home: root.join(".lingxi"),
         }));
-        lingxi_core::host::read_auto_allow::set_read_auto_allow_probe(Arc::new(
-            permission::read_auto_allow::PolicyReadAutoAllow::new(
-                policy.clone(), vec!["Read".into(), "Edit".into(), "Write".into()],
-            ),
-        ));
         let gate = Arc::new(permission::PolicyPermissionGate::new(policy, Arc::new(NoOpPermissionGate)));
         for streaming in [false, true] { for utf16 in [false, true] {
             let temp = tempfile::tempdir_in(&root).unwrap();
