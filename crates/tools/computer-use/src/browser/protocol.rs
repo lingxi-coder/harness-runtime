@@ -14,12 +14,17 @@ use tool_api::{
 };
 
 const SERVER: &str = "claude-in-chrome";
+// The signed 2.1.358 server still returns the exact 2.1.347 list, including
+// metadata and key order. Keep the same revision for persisted tool identities.
 const LIST: &str = include_str!("../../fixtures/browser-2.1.347.json");
 const LIST_SHA256: &str = "1ca002c3ea61a4a9b7609a8551aa7c8e45683713ef5329a708d6b45f4b50c74b";
 const BATCH: &str = "browser_batch";
 const TAB_CONTEXT: &str = "tabs_context_mcp";
 const NEW_TAB: &str = "tabs_create_mcp";
 const MAX_STEPS: usize = 64;
+const BATCH_ARRAY: &str = "browser_batch: actions must be an array";
+const BATCH_NAME: &str =
+    "browser_batch: every action needs a string tool name (and batches don't nest)";
 const INLINE_ONLY: &str = "Note: save_to_disk had no effect — screenshots are not persisted to disk in this session. The image is included inline above; refer to it directly. Do not retry with save_to_disk.";
 const MALFORMED_BATCH: &str = "This browser_batch was refused and none of its actions ran: a batch must be a list of named actions with no browser_batch inside it.";
 const MULTIPLE_TABS: &str = "Claude in Chrome: a browser_batch must act on one tab, so this call didn't run. Split it into browser_batch calls that each act on one tab. You can send them in one reply: they run in order, but a later one still runs if an earlier one fails.";
@@ -170,21 +175,29 @@ impl ChromeTool {
         }
         let value: Value = serde_json::from_str(&raw)
             .map_err(|_| invalid("Browser input contains unsupported Unicode."))?;
-        self.descriptor.validate(&value)?;
         if self.action() != BATCH {
+            self.descriptor.validate(&value)?;
             return Ok(vec![Step::new(self.action(), value, false, ctx)?]);
         }
+        // The Chrome server checks the whole list for missing names and
+        // recursion before dispatching any member, even an earlier valid one.
         let items = value["actions"]
             .as_array()
-            .filter(|a| !a.is_empty() && a.len() <= MAX_STEPS)
-            .ok_or_else(|| invalid(MALFORMED_BATCH))?;
+            .ok_or_else(|| invalid(BATCH_ARRAY))?;
+        if items.is_empty() || items.len() > MAX_STEPS {
+            return Err(invalid(MALFORMED_BATCH));
+        }
+        if items
+            .iter()
+            .any(|item| matches!(item["name"].as_str(), None | Some(BATCH)))
+        {
+            return Err(invalid(BATCH_NAME));
+        }
+        self.descriptor.validate(&value)?;
         let mut tab = None;
         let mut steps = Vec::with_capacity(items.len());
         for item in items {
-            let name = item["name"]
-                .as_str()
-                .filter(|name| *name != BATCH)
-                .ok_or_else(|| invalid(MALFORMED_BATCH))?;
+            let name = item["name"].as_str().ok_or_else(|| invalid(BATCH_NAME))?;
             if item.as_object().is_none_or(|object| object.len() != 2) {
                 return Err(invalid(MALFORMED_BATCH));
             }
@@ -504,6 +517,15 @@ impl Tool for ChromeTool {
     }
     fn input_schema(&self) -> &Utf16JsonProjection {
         &self.descriptor.schema
+    }
+    fn input_validation_schema(&self) -> &Utf16JsonProjection {
+        if self.action() == BATCH {
+            // Preserve the server's batch errors. plan() checks the signed
+            // schema and every member before host I/O.
+            &crate::protocol_tools::MCP_OBJECT_INPUT
+        } else {
+            self.input_schema()
+        }
     }
     fn input_schema_revision(&self) -> Option<String> {
         Some(self.descriptor.identity.definition_fingerprint.clone())
