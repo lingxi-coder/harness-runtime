@@ -216,10 +216,9 @@ async fn prompt_policy_invalidates_legacy_and_changed_snapshots_without_changing
         orch.prompt_runtime.prompt_snapshot.lock().await.as_ref(),
         Some(&snapshot)
     );
-    // Same route restored from the preceding host renderer must rebuild even
-    // though the pinned upstream Claude source remains 2.1.319.
+    // Same route restored from the preceding host renderer must rebuild.
     let mut old_native = native.as_ref().clone();
-    old_native.bundle_version = "2.1.319";
+    old_native.bundle_version = "2.1.319-lingxi.1";
     snapshot.prompt_policy = Some(old_native.metadata());
     *orch.prompt_runtime.prompt_snapshot.lock().await = Some(snapshot.clone());
     orch.prompt_runtime

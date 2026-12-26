@@ -1,4 +1,4 @@
-//! Model-specific Claude Code 2.1.319 prompt assembly and LingXi behavior modes.
+//! Model-specific Claude Code 2.1.358 prompt assembly and LingXi behavior modes.
 //!
 //! Entry point: [`assemble_system_prompt`].
 #![forbid(unsafe_code)]
@@ -220,8 +220,10 @@ pub(crate) fn prompt_section_slots(
         "communication",
         "pronouns",
         "action_caution",
+        "privacy",
         "task_continuity",
         "fable_identity",
+        "training",
         "tool_param_json",
         "session_guidance",
         "memory",
@@ -238,6 +240,9 @@ pub(crate) fn prompt_section_slots(
         "subagent_steer_delegation",
         "opus5_reduced_delegation",
         "original_games",
+        "user_judgment",
+        "finishing_work",
+        "memory_feedback",
         "heron_brook",
         "brook_heron",
         "willow_tern",
@@ -422,7 +427,7 @@ pub fn assemble_system_prompt(ctx: &SystemPromptContext) -> String {
 /// Assemble a system prompt, optionally injecting an active output-style
 /// section.
 ///
-/// Claude section order is locked to the Claude Code 2.1.319 artifact oracle:
+/// Claude section order is locked to the Claude Code 2.1.358 request captures.
 ///
 /// 1. `HEADER`
 /// 2. model-selected body and session guidance
@@ -584,9 +589,15 @@ pub(crate) fn named_prompt_sections_for_route(
         PromptSectionScope::Shared,
     )];
     let mut body_options = body_render_options(ctx, &policy);
-    body_options.headless = headless && matches!(policy.system, SystemPromptBinding::ClaudeCode);
     match policy.system {
         SystemPromptBinding::ClaudeCode => {
+            // The native print catalog folds search into Bash on Unix. An
+            // explicit Glob/Grep selection still uses dedicated search tools.
+            body_options.has_embedded_search = headless
+                && !ctx
+                    .tool_names
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "Glob" | "Grep"));
             let has_agent = ctx.tool_names.iter().any(|tool| tool == "Agent");
             let fork_mode = lingxi_core::host::fork_subagent::is_fork_subagent_enabled(
                 false,
@@ -666,12 +677,7 @@ pub(crate) fn named_prompt_sections_for_route(
             } else {
                 "env_info_simple"
             },
-            env_block::format_catalog_for_route(
-                &canonical_context,
-                false,
-                body_options.rewrite,
-                body_options.headless,
-            ),
+            env_block::format_catalog(&canonical_context, false, body_options.rewrite),
             PromptSectionScope::Session,
         ));
     }

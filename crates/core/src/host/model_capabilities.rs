@@ -1,4 +1,4 @@
-//! Current Claude Code 2.1.319 baked model capabilities. Native model/env/served
+//! Claude Code model capabilities, with prompt observations through 2.1.358. Native model/env/served
 //! lookups are separate consumers: an absent baked capability is not an explicit
 //! negative observation. The current table preserves every capability string.
 
@@ -259,10 +259,12 @@ const KNOWN_MODEL_IDS: &[&str] = &[
     "claude-sonnet-4-6",
     "claude-sonnet-5-6",
     "claude-sonnet-5-5",
+    "claude-mythos-5-2",
     "claude-mythos-5-1",
     "claude-3-5-haiku",
     "claude-haiku-4-5",
     "claude-haiku-5-5",
+    "claude-fable-5-2",
     "claude-fable-5-1",
     "claude-sonnet-5",
     "claude-opus-4-0",
@@ -281,7 +283,7 @@ const KNOWN_MODEL_IDS: &[&str] = &[
     "claude-3-haiku",
 ];
 
-/// Exact model ids in the pinned 2.1.319 baked catalog. Transport aliases
+/// Models with a baked service capability table. Transport aliases
 /// are normalized independently from the entries' capability observations.
 const NATIVE_BAKED_MODEL_CATALOG_IDS: &[&str] = &[
     "claude-3-5-haiku",
@@ -474,6 +476,16 @@ pub fn prompt_feature_enabled(
 ) -> bool {
     if let Some(observed) = prompt_capability(model_id, capability, environment, served) {
         return observed;
+    }
+    // The 2.1.358 prompt defaults vary independently of service capabilities.
+    if capability == "original_games_guidance" {
+        match normalize_model_id(model_id).as_str() {
+            "claude-opus-5-6" => return client_data.unwrap_or(false),
+            "claude-sonnet-5-6" | "claude-fable-5-2" | "claude-mythos-5-2" => {
+                return client_data.unwrap_or(true);
+            }
+            _ => {}
+        }
     }
     let family_default =
         (matches!(

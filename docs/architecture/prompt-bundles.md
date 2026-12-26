@@ -7,9 +7,9 @@ using the capabilities and context available to that request.
 
 This applies to Chat and Code conversations and their child Agents. Compaction,
 titles, suggestions and other dedicated tasks retain their separate prompts.
-The Claude bundles pin the upstream conversation-prompt baseline to Claude Code
-2.1.319. Their host revision is versioned separately in the bundle version; it
-does not declare parity for every Claude Code feature.
+The Claude bundles pin the conversation-prompt baseline to Claude Code
+2.1.358. The bundle version includes a separate host revision. Provider
+protocol versions are independent of prompt versions.
 
 ## Boundaries and data flow
 
@@ -116,8 +116,8 @@ validated built-in registry. It includes the target, `bundle_id`,
 
 | Mode | Target | Bundle ID | Version |
 | --- | --- | --- | --- |
-| Code | Recognized Claude, all providers | `claude-code` | `2.1.319-lingxi.1` |
-| Chat | Recognized Claude, all providers | `claude-chat` | `2.1.319-lingxi.1` |
+| Code | Recognized Claude, all providers | `claude-code` | `2.1.358-lingxi.1` |
+| Chat | Recognized Claude, all providers | `claude-chat` | `2.1.358-lingxi.1` |
 | Code | Mode fallback | `generic-code-lean-v1` | `2` |
 | Chat | Mode fallback | `generic-chat-lean-v1` | `2` |
 
@@ -304,10 +304,10 @@ PromptRule {
 
 ## Verification and acceptance
 
-The acceptance record is
-[`conversation-prompts-2.1.319.md`](../parity/conversation-prompts-2.1.319.md).
-It owns the fixed upstream artifact/SHA, accepted differences and final command
-results. Component evidence is also recorded in the
+The [2.1.358 capture record](../parity/conversation-prompts-2.1.358.md)
+identifies the executable, comparison scope and host differences.
+The [original bundle migration](../parity/conversation-prompts-2.1.319.md)
+documents the earlier source fixtures and component evidence in the
 [tool prompt report](../parity/tool-prompts-2.1.319.md) and
 [Agent/reminder report](../parity/agent-reminders-2.1.319.md).
 

@@ -5,12 +5,15 @@ use super::{PromptSection, PromptSectionScope};
 use lingxi_core::host::model_capabilities::{self, PromptProfile};
 
 macro_rules! template {
+    (current, $name:literal) => {
+        include_str!(concat!("templates/claude-code-2.1.358/", $name, ".md"))
+    };
     ($name:literal) => {
         include_str!(concat!("templates/claude-code-2.1.319/", $name, ".md"))
     };
 }
 
-const SYSTEM_SECTION: &str = template!("system-tags");
+const SYSTEM_SECTION: &str = template!(current, "system-tags");
 const DOING_TASKS_SECTION: &str = template!("doing-tasks");
 const EXECUTING_ACTIONS_SECTION: &str = template!("actions");
 const TONE_AND_STYLE_SECTION: &str = template!("tone");
@@ -24,8 +27,6 @@ const STANDARD_REMINDER_TAGS: &str = "Tool results and user messages may include
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BodyRenderOptions {
-    /// The pinned headless protocol on an admitted native Claude Code route.
-    pub headless: bool,
     pub lean: bool,
     pub rewrite: bool,
     pub explains_system_turns: bool,
@@ -40,7 +41,6 @@ impl BodyRenderOptions {
         use lingxi_core::host::prompt_policy::SystemPromptBinding;
         match policy.system {
             SystemPromptBinding::ClaudeCode | SystemPromptBinding::ClaudeChat => Self {
-                headless: false,
                 lean: model_capabilities::claude_lean_prompt_for(&policy.target.canonical_model),
                 rewrite: model_capabilities::lean_rewrite_for(&policy.target.canonical_model),
                 explains_system_turns: model_capabilities::prompt_system_turns_for(
@@ -50,7 +50,6 @@ impl BodyRenderOptions {
                 fork_runs_in_background: false,
             },
             SystemPromptBinding::Template(_) => Self {
-                headless: false,
                 lean: true,
                 rewrite: false,
                 explains_system_turns: false,
@@ -63,7 +62,6 @@ impl BodyRenderOptions {
     pub(crate) fn for_model(model: &str) -> Self {
         let claude = model_capabilities::prompt_profile_for(model) != PromptProfile::FullHarness;
         Self {
-            headless: false,
             lean: claude && model_capabilities::claude_lean_prompt_for(model),
             rewrite: claude && model_capabilities::lean_rewrite_for(model),
             explains_system_turns: claude && model_capabilities::prompt_system_turns_for(model),
@@ -155,11 +153,7 @@ fn lean_body(output_style_active: bool, options: BodyRenderOptions) -> String {
     } else {
         "You are an agent working with the user toward their goals, using your own judgment along the way."
     };
-    let body = if options.headless {
-        include_str!("templates/claude-code-2.1.346/lean.md")
-    } else {
-        template!("lean")
-    };
+    let body = include_str!("templates/claude-code-2.1.346/lean.md");
     body.replace("{{opening}}", opening).replace(
         "{{system_turns}}",
         if options.explains_system_turns {
@@ -456,27 +450,44 @@ pub(crate) fn named_sections_with_options(
             PRONOUNS_SECTION
         },
     );
+    let identity = model_capabilities::normalize_model_id(model);
+    let generation_56 = matches!(identity.as_str(), "claude-opus-5-6" | "claude-sonnet-5-6");
     if options.lean {
         push(
             format!("action_caution{suffix}"),
             if options.rewrite {
                 template!("action-caution-rewrite")
-            } else if options.headless {
-                include_str!("templates/claude-code-2.1.346/action-caution.md")
+            } else if generation_56 {
+                template!(current, "action-caution-5-6")
             } else {
                 template!("action-caution")
             },
         );
     }
-    let identity = model_capabilities::normalize_model_id(model);
+    if !options.rewrite {
+        push("privacy".to_owned(), template!(current, "privacy"));
+    }
     if identity.starts_with("claude-fable-") {
         push(
             "fable_identity".to_owned(),
-            if identity == "claude-fable-5-1" {
-                template!("fable-identity-5-1")
-            } else {
-                template!("fable-identity-5")
+            match identity.as_str() {
+                "claude-fable-5-2" => template!(current, "fable-identity-5-2"),
+                "claude-fable-5-1" if options.rewrite => template!("fable-identity-5-1"),
+                "claude-fable-5-1" => template!(current, "fable-identity-5-1"),
+                _ => template!("fable-identity-5"),
             },
+        );
+    }
+    let training = match identity.as_str() {
+        "claude-opus-5-6" => Some("Opus 5.6"),
+        "claude-sonnet-5-6" => Some("Sonnet 5.6"),
+        "claude-fable-5-2" | "claude-mythos-5-2" => Some("Fable 5.2 and Mythos 5.2"),
+        _ => None,
+    };
+    if let Some(name) = training {
+        push(
+            "training".to_owned(),
+            &template!(current, "training").replace("{model}", name),
         );
     }
     let tool_json = configured_bool("LINGXI_TOOL_PARAM_STRICTNESS") == Some(true)
@@ -597,8 +608,26 @@ pub(crate) fn post_context_named_sections_with_options(
     if capability(model, "opus_5_prompt_bundle") {
         push("opus5_reduced_delegation", template!("reduced-delegation"));
     }
+    let identity = model_capabilities::normalize_model_id(model);
     if feature(model, "original_games_guidance") {
-        push("original_games", template!("original-games"));
+        push(
+            "original_games",
+            if identity == "claude-sonnet-5-6" {
+                template!(current, "original-games-sonnet-5-6")
+            } else {
+                template!("original-games")
+            },
+        );
+    }
+    if identity == "claude-sonnet-5-6" {
+        push(
+            "user_judgment",
+            template!(current, "user-judgment-sonnet-5-6"),
+        );
+    }
+    if matches!(identity.as_str(), "claude-fable-5-2" | "claude-mythos-5-2") {
+        push("finishing_work", template!(current, "finishing-work"));
+        push("memory_feedback", template!(current, "memory-feedback"));
     }
     if feature(model, "haiku_5_5_early_stopping_guidance") {
         push("heron_brook", template!("early-stopping"));
@@ -635,6 +664,11 @@ pub(crate) fn named_chat_sections(tool_names: &[String]) -> Vec<PromptSection> {
         TONE_AND_STYLE_SECTION.to_owned(),
         PromptSectionScope::Shared,
     ));
+    sections.push(PromptSection::new(
+        "privacy",
+        template!(current, "privacy").to_owned(),
+        PromptSectionScope::Session,
+    ));
     sections
 }
 
@@ -652,33 +686,6 @@ mod tests {
     fn branded(text: &str) -> String {
         text.replace("Claude Code", "LingXi")
             .replace("CLAUDE.md", "LINGXI.md")
-    }
-
-    #[test]
-    fn all_baked_model_bodies_match_native_319_renderers() {
-        for case in fixture()["assemblies"].as_array().unwrap() {
-            let model = case["model"].as_str().unwrap();
-            let tools = case["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect::<Vec<_>>();
-            let mut actual =
-                named_sections(false, true, &tools, false, false, false, model, true, false);
-            actual.extend(post_context_named_sections(model, false));
-            let actual = actual
-                .iter()
-                .map(|section| section.text.as_str())
-                .collect::<Vec<_>>();
-            let expected = case["sections"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|section| branded(section["text"].as_str().unwrap()))
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "{model}");
-        }
     }
 
     #[test]
@@ -701,7 +708,6 @@ mod tests {
     fn rewrite_fragments_match_native_319_renderers() {
         let fixture = fixture();
         let options = BodyRenderOptions {
-            headless: false,
             lean: true,
             rewrite: true,
             explains_system_turns: true,
@@ -745,7 +751,6 @@ mod tests {
                 .map(|value| value.as_str().unwrap().to_owned())
                 .collect::<Vec<_>>();
             let options = BodyRenderOptions {
-                headless: false,
                 lean: true,
                 rewrite: true,
                 explains_system_turns: case["traits"]["systemTurns"].as_bool().unwrap(),

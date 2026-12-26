@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare production tool template bytes with the artifact-derived 2.1.319 oracle."""
+"""Check tool template bytes against the pinned 2.1.319 and 2.1.358 captures."""
 import difflib
 import json
 import re
@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = json.loads((ROOT / "scripts/tests/fixtures/tool_prompts_319.json").read_text())
+CURRENT = json.loads((ROOT / "crates/orchestrator/tests/fixtures/prompt_session_2_1_358.json").read_bytes())
 
 
 def strings(source):
@@ -101,10 +102,11 @@ def production(tool, lean):
 
 
 checked = 0
+files = {(row["tool"], row["lean"]): row["output"] for row in CURRENT["tools"]["file_and_task"]}
 for case in FIXTURE["cases"]:
     if case["tool"] == "Agent":
         continue
-    expected = normalize(case["tool"], case["output"])
+    expected = normalize(case["tool"], files.get((case["tool"], case["lean"]), case["output"]))
     actual = production(case["tool"], case["lean"])
     if actual != expected:
         diff = "".join(difflib.unified_diff(expected.splitlines(True), actual.splitlines(True), fromfile="native", tofile="production"))
@@ -125,6 +127,9 @@ for case in FIXTURE["taskCases"]:
     if case.get("swarms"):
         name += "_SWARM"
     actual = constant("crates/tools/task/src/task.rs", name)
+    if not case.get("swarms"):
+        for lean in (True, False):
+            assert actual == files[(case["tool"], lean)], (case["tool"], lean)
     assert actual == case["output"], "".join(difflib.unified_diff(case["output"].splitlines(True),actual.splitlines(True),fromfile=case["tool"],tofile=name))
 for case in FIXTURE["otherToolCases"]:
     if case["tool"] == "TaskStop":
@@ -177,6 +182,7 @@ for explicit in [False, True]:
         "COMMIT_STEP_SUFFIX": " ending with:\n   " + commit if explicit else ".",
         "COMMIT_HEREDOC_SUFFIX": "\n\n   " + commit if explicit else "",
         "PR_BODY_SUFFIX": "\n\n" + pr if explicit else "",
+        "PR_GUIDANCE": "",  # The 319 cases use the interactive Git template.
         "PRECOMMIT_SUGGESTION": "",
     }
     for key, value in values.items():

@@ -40,7 +40,7 @@ fn routed(mode: ConversationMode, provider: &str, model: &str) -> Arc<ResolvedPr
 }
 
 #[test]
-fn headless_code_templates_are_scoped_to_the_native_route() {
+fn native_code_templates_are_shared_across_hosts_and_scoped_to_claude() {
     let mut ctx = context("claude-sonnet-5-5");
     ctx.prompt_policy = Some(routed(ConversationMode::Code, "anthropic", &ctx.model));
     ctx.memory_dir = Some(PathBuf::from("/workspace/actual-memory"));
@@ -60,11 +60,12 @@ fn headless_code_templates_are_scoped_to_the_native_route() {
         "claude-fable-5-2",
     ] {
         assert!(headless.contains(token), "{token}");
-        assert!(!existing.contains(token), "{token}");
+        assert!(existing.contains(token), "{token}");
     }
     assert!(headless.contains("/workspace/actual-memory"));
     let generic = context("gpt-5.5");
     assert_eq!(render(&generic, true), render(&generic, false));
+    assert!(!render(&generic, true).contains("claude-fable-5-2"));
 }
 
 #[test]

@@ -48,6 +48,7 @@ pub fn marketing_name_for_model(model_id: &str) -> Option<&'static str> {
         "claude-sonnet-4-6" => Some("Sonnet 4.6"),
         "claude-sonnet-5" => Some("Sonnet 5"),
         "claude-sonnet-5-5" => Some("Sonnet 5.5"),
+        "claude-sonnet-5-6" => Some("Sonnet 5.6"),
         "claude-opus-4-0" => Some("Opus 4"),
         "claude-opus-4-1" => Some("Opus 4.1"),
         "claude-opus-4-5" => Some("Opus 4.5"),
@@ -56,15 +57,18 @@ pub fn marketing_name_for_model(model_id: &str) -> Option<&'static str> {
         "claude-opus-4-8" => Some("Opus 4.8"),
         "claude-opus-5" => Some("Opus 5"),
         "claude-opus-5-5" => Some("Opus 5.5"),
+        "claude-opus-5-6" => Some("Opus 5.6"),
         "claude-fable-5" => Some("Fable 5"),
         "claude-fable-5-1" => Some("Fable 5.1"),
+        "claude-fable-5-2" => Some("Fable 5.2"),
         "claude-mythos-5" => Some("Mythos 5"),
         "claude-mythos-5-1" => Some("Mythos 5.1"),
+        "claude-mythos-5-2" => Some("Mythos 5.2"),
         _ => None,
     }
 }
 
-/// Knowledge cutoff recorded by Claude Code 2.1.319's baked model catalog.
+/// Knowledge cutoffs from Claude Code model announcements.
 #[must_use]
 pub fn knowledge_cutoff_for_model(model_id: &str) -> Option<&'static str> {
     let canonical = lingxi_core::host::model_capabilities::normalize_model_id(model_id);
@@ -76,6 +80,8 @@ pub fn knowledge_cutoff_for_model(model_id: &str) -> Option<&'static str> {
         "claude-sonnet-4-6" => Some("August 2025"),
         "claude-sonnet-5" => Some("January 2026"),
         "claude-sonnet-5-5" => Some("June 2026"),
+        "claude-opus-5-6" | "claude-sonnet-5-6" => Some("October 2026"),
+        "claude-fable-5-2" | "claude-mythos-5-2" => Some("June 2026"),
         "claude-opus-4-0" => Some("January 2025"),
         "claude-opus-4-1" => Some("January 2025"),
         "claude-opus-4-5" => Some("May 2025"),
