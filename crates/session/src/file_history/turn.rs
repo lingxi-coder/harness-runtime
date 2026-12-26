@@ -261,7 +261,7 @@ impl Turn {
 
 // Retain the descriptor until publication or cleanup so an unrelated
 // replacement at the random name cannot be mistaken for this allocation.
-struct Staged {
+struct OwnedLeaf {
     path: PathBuf,
     file: std::fs::File,
 }
@@ -314,23 +314,38 @@ impl Edit {
         .map_err(|_| ())
     }
 
-    fn owns(&self, staged: &Staged) -> Result<bool, fs::FsError> {
+    fn owns(&self, leaf: &OwnedLeaf) -> Result<bool, fs::FsError> {
         let s = &self.source;
-        let named = fs::file_identity_pinned(&s.root, s.relative(&staged.path)?, &s.root_identity)?;
-        Ok(named == fs::FileIdentity::Existing(fs::opened_file_identity(&staged.file)?))
+        let named = fs::file_identity_pinned(&s.root, s.relative(&leaf.path)?, &s.root_identity)?;
+        Ok(named == fs::FileIdentity::Existing(fs::opened_file_identity(&leaf.file)?))
     }
 
-    fn cleanup(&self, path: &Path, staged: Option<&Staged>, paths: &mut Vec<PathBuf>) {
+    fn move_owned(&self, leaf: &OwnedLeaf) -> Result<(), ()> {
+        if !matches!(self.owns(leaf), Ok(true)) {
+            return Err(());
+        }
+        self.move_leaf(&leaf.path, &self.path)
+    }
+
+    fn hold_original(&self) -> Result<OwnedLeaf, ()> {
+        let file = self.source.open(&self.path).map_err(|_| ())?.ok_or(())?;
+        let path = self
+            .source
+            .root
+            .join(format!(".lingxi-recovery-{}", Uuid::new_v4()));
+        self.move_leaf(&self.path, &path)?;
+        Ok(OwnedLeaf { file, path })
+    }
+
+    fn cleanup(&self, leaf: &OwnedLeaf, phase: &'static str, paths: &mut Vec<PathBuf>) {
         let s = &self.source;
         let result = (|| {
-            if let Some(temp) = staged {
-                if !self.owns(temp)? {
-                    return Err(fs::FsError::OutsideWorkspace(
-                        "stage identity changed".into(),
-                    ));
-                }
+            if !self.owns(leaf)? {
+                return Err(fs::FsError::OutsideWorkspace(
+                    "temporary file identity changed".into(),
+                ));
             }
-            fs::remove_file_pinned(&s.root, s.relative(path)?, &s.root_identity)
+            fs::remove_file_pinned(&s.root, s.relative(&leaf.path)?, &s.root_identity)
         })();
         if let Err(error) = result {
             let category = match error {
@@ -339,22 +354,17 @@ impl Edit {
                 fs::FsError::OutsideWorkspace(_) => "identity",
                 _ => "io",
             };
-            let phase = if staged.is_some() {
-                "stage"
-            } else {
-                "recovery"
-            };
             tracing::warn!(phase, category, "turn snapshot cleanup failed");
-            paths.push(path.to_owned());
+            paths.push(leaf.path.clone());
         }
     }
 
-    fn stage(&self, bytes: &[u8]) -> Result<Staged, Vec<PathBuf>> {
+    fn stage(&self, bytes: &[u8]) -> Result<OwnedLeaf, Vec<PathBuf>> {
         let s = &self.source;
         let leaf = PathBuf::from(format!(".lingxi-stage-{}", Uuid::new_v4()));
         let file = fs::open_create_new_file_pinned(&s.root, &leaf, Some(&s.root_identity))
             .map_err(|_| vec![])?;
-        let mut staged = Staged {
+        let mut staged = OwnedLeaf {
             path: s.root.join(&leaf),
             file,
         };
@@ -371,7 +381,7 @@ impl Edit {
         })();
         if result.is_err() {
             let mut paths = Vec::new();
-            self.cleanup(&staged.path, Some(&staged), &mut paths);
+            self.cleanup(&staged, "stage", &mut paths);
             return Err(paths);
         }
         Ok(staged)
@@ -381,34 +391,36 @@ impl Edit {
     // put-back operations are exclusive, including rollback of a new file.
     fn replace(&self, undo: bool, scratch: &mut [u8]) -> Result<(), Vec<PathBuf>> {
         let mut staged = self.image(!undo).map(|data| self.stage(data)).transpose()?;
-        let held = self
-            .source
-            .root
-            .join(format!(".lingxi-recovery-{}", Uuid::new_v4()));
         let from = self.image(undo);
         let mut result = (|| {
-            if from.is_some() {
-                self.move_leaf(&self.path, &held).map_err(|_| vec![])?;
-            }
-            let published = (from.is_none() || self.matches(&held, from, scratch).is_ok())
-                && staged.as_ref().is_none_or(|temp| {
-                    matches!(self.owns(temp), Ok(true))
-                        && self.move_leaf(&temp.path, &self.path).is_ok()
-                });
+            let held = from
+                .map(|_| self.hold_original())
+                .transpose()
+                .map_err(|_| vec![])?;
+            let intact = |leaf: &OwnedLeaf, scratch: &mut [u8]| {
+                self.matches(&leaf.path, from, scratch).is_ok()
+                    && matches!(self.owns(leaf), Ok(true))
+            };
+            let published = held.as_ref().is_none_or(|leaf| intact(leaf, scratch))
+                && staged
+                    .as_ref()
+                    .is_none_or(|leaf| self.move_owned(leaf).is_ok());
             if !published {
-                if from.is_some() && self.move_leaf(&held, &self.path).is_err() {
-                    return Err(vec![self.path.clone(), held]);
+                if let Some(original) = held {
+                    if self.move_owned(&original).is_err() {
+                        return Err(vec![self.path.clone(), original.path]);
+                    }
                 }
                 return Err(vec![]);
             }
             // The stage name is no longer ours, even if recovery cleanup fails.
             drop(staged.take());
-            if from.is_some() {
-                if self.matches(&held, from, scratch).is_err() {
-                    return Err(vec![self.path.clone(), held]);
+            if let Some(original) = held {
+                if !intact(&original, scratch) {
+                    return Err(vec![self.path.clone(), original.path]);
                 }
                 let mut paths = Vec::new();
-                self.cleanup(&held, None, &mut paths);
+                self.cleanup(&original, "recovery", &mut paths);
                 if !paths.is_empty() {
                     paths.push(self.path.clone());
                     return Err(paths);
@@ -417,7 +429,7 @@ impl Edit {
             Ok(())
         })();
         if let (Some(temp), Err(paths)) = (&staged, &mut result) {
-            self.cleanup(&temp.path, Some(temp), paths);
+            self.cleanup(temp, "stage", paths);
         }
         result
     }
@@ -549,14 +561,36 @@ mod tests {
         let mut paths = Vec::new();
         disk::rename(&stage.path, root.join("moved")).unwrap();
         disk::write(&stage.path, b"other").unwrap();
-        edit.cleanup(&stage.path, Some(&stage), &mut paths);
+        edit.cleanup(&stage, "stage", &mut paths);
         assert_eq!(paths, [stage.path.clone()]);
         assert_eq!(disk::read(&stage.path).unwrap(), b"other");
         let good = edit.stage(b"ours").unwrap();
-        edit.cleanup(&good.path, Some(&good), &mut paths);
+        edit.cleanup(&good, "stage", &mut paths);
         drop(good.file);
         assert!(!good.path.exists());
         assert_eq!(paths.len(), 1);
+    }
+
+    #[test]
+    fn identical_replacement_of_recovery_file_is_never_restored_or_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = TurnSnapshots::default();
+        store.begin(&root);
+        commit(&store, &root, "file", "id", b"same");
+        store.finish();
+        let journal = store.0.lock().unwrap();
+        let edit = journal.history[0].files.values().next().unwrap();
+        let held = edit.hold_original().unwrap();
+        disk::rename(&held.path, root.join("moved")).unwrap();
+        disk::write(&held.path, b"same").unwrap();
+        assert!(edit.move_owned(&held).is_err());
+        let mut paths = Vec::new();
+        edit.cleanup(&held, "recovery", &mut paths);
+        assert_eq!(paths, [held.path.clone()]);
+        assert_eq!(disk::read(&held.path).unwrap(), b"same");
+        assert_eq!(disk::read(root.join("moved")).unwrap(), b"same");
+        assert!(!edit.path.exists());
     }
 
     #[test]
