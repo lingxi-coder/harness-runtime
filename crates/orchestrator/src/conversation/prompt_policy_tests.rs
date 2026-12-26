@@ -25,6 +25,10 @@ impl RoutingApi {
 
 #[async_trait]
 impl OrchestratorApiClient for RoutingApi {
+    fn uses_headless_system_prompt(&self, _model: &str, profile: Option<&str>) -> bool {
+        profile == Some("native-print")
+    }
+
     fn prompt_target(
         &self,
         model: &str,
@@ -95,6 +99,63 @@ fn task_registry() -> tool_api::registry::ToolRegistry {
     registry.register_builtin(Arc::new(tool_task::TaskCreateTool::new(context.clone())));
     registry.register_builtin(Arc::new(tool_task::TaskUpdateTool::new(context)));
     registry
+}
+
+#[tokio::test]
+async fn default_print_prompt_reaches_live_tools_without_changing_the_selected_catalog() {
+    async fn workflow(
+        selection: Option<&str>,
+        bare: bool,
+        profile: &str,
+    ) -> lingxi_core::host::SourceToolWireDefinition {
+        let mut registry = tool_api::registry::ToolRegistry::new();
+        registry.register_builtin(Arc::new(tool_workflow::WorkflowTool::new(None)));
+        if let Some(selection) = selection {
+            registry.set_restricted_builtin_filter(Some(&[selection.to_owned()]));
+        }
+        assert!(!registry.native_headless_defaults());
+        let orch = orchestrator_with_registry(
+            Arc::new(RoutingApi::new()),
+            OrchestratorConfig {
+                model: if profile == "openai" {
+                    "gpt-test"
+                } else {
+                    "claude-opus-5-6"
+                }
+                .into(),
+                print: true,
+                bare,
+                ..Default::default()
+            },
+            registry,
+        );
+        orch.session.lock().await.model_profile = Some(profile.into());
+        crate::request_context::scope_if_missing(&orch, async {
+            let (_, _, mut all, _) = orch.build_wire_tools_with_complete().await?;
+            assert_eq!(all.len(), 1);
+            let tool = all.pop().unwrap();
+            assert_eq!(tool.name, "Workflow");
+            Ok(tool)
+        })
+        .await
+        .unwrap()
+    }
+
+    let explicit = workflow(Some("Workflow"), false, "native-print").await;
+    let original = explicit.description.string_at("").unwrap();
+    let example = "  // parallel() takes functions, not promises: await parallel(items.map(x => () => agent(...)))\n";
+    assert!(!original.contains(example));
+    for selection in [None, Some("default")] {
+        let actual = workflow(selection, false, "native-print").await;
+        assert_eq!(actual.input_schema, explicit.input_schema);
+        let text = actual.description.string_at("").unwrap();
+        assert_eq!(text.matches(example).count(), 1);
+        assert_eq!(text.replacen(example, "", 1), original);
+    }
+    for (bare, profile) in [(true, "native-print"), (false, "openai")] {
+        let actual = workflow(None, bare, profile).await;
+        assert!(!actual.description.string_at("").unwrap().contains(example));
+    }
 }
 
 struct OnceTaskNotifications {

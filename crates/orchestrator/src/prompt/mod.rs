@@ -572,6 +572,22 @@ pub(crate) fn named_prompt_sections_for_route(
     mode: lingxi_core::host::session_context::ConversationMode,
     headless: bool,
 ) -> Vec<PromptSection> {
+    named_prompt_sections_with_read_access(
+        ctx,
+        output_style,
+        mode,
+        headless,
+        lingxi_core::host::read_auto_allow::read_auto_allowed,
+    )
+}
+
+fn named_prompt_sections_with_read_access(
+    ctx: &SystemPromptContext,
+    output_style: Option<ActiveOutputStyle<'_>>,
+    mode: lingxi_core::host::session_context::ConversationMode,
+    headless: bool,
+    can_read: impl FnOnce(&str) -> bool,
+) -> Vec<PromptSection> {
     use lingxi_core::host::session_context::ConversationMode;
     let mode = ctx
         .prompt_policy
@@ -710,8 +726,16 @@ pub(crate) fn named_prompt_sections_for_route(
         if mode == ConversationMode::Code {
             sections.extend(body_sections::post_context_named_sections_with_options(
                 model,
-                output_style.is_some(),
                 native_options,
+                || {
+                    // Edit checks the actual request ID, not its prompt family.
+                    ctx.tool_names.iter().any(|name| name == "Edit")
+                        && !permission::read_auto_allow::edits_without_a_reader(&ctx.tool_names)
+                        && tool_file::model_waives_read_requirement(Some(
+                            &policy.target.request_model,
+                        ))
+                        && can_read(&ctx.cwd.to_string_lossy())
+                },
             ));
             if let Some(text) = total_tokens::system_prompt_section(model) {
                 sections.push(PromptSection::new(

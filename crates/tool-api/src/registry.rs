@@ -624,6 +624,16 @@ impl ToolRegistry {
         self.native_headless_defaults
     }
 
+    /// A default selection may use the standard prompt wording. This does
+    /// not change the active tool set, permissions, or wire schemas.
+    #[must_use]
+    pub fn uses_default_builtin_selection(&self) -> bool {
+        self.builtin_filter.is_none()
+            && self.builtin_catalog.is_none()
+            && self.session_allowlist.is_none()
+            && self.session_tool_lease.is_none()
+    }
+
     /// Return all tools enabled for the given static context, in claude-code's
     /// wire order: builtins (gated on [`Tool::is_enabled`]) sorted by
     /// [`locale_cmp`] as a contiguous prefix, then the MCP + LSP + plugin tools

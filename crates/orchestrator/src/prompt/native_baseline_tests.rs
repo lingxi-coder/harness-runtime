@@ -1,7 +1,7 @@
 //! Complete UTF-8 bodies from scripts/tests/prompt_session_358.py.
 //! No whitespace folding, substring matching or model-dependent exclusions.
 use super::{
-    env_block, env_meta, named_prompt_sections_for_route, prompt_section_slots,
+    env_block, env_meta, named_prompt_sections_with_read_access, prompt_section_slots,
     render_prompt_sections, FileTree, SystemPromptContext,
 };
 use lingxi_core::host::session_context::ConversationMode;
@@ -58,8 +58,14 @@ fn assert_native_bodies(variant: &str, expected_count: usize) {
             if variant == "default" && !headless {
                 continue;
             }
-            let sections =
-                named_prompt_sections_for_route(&ctx, None, ConversationMode::Code, headless);
+            // The capture used a readable work directory with Read and Edit.
+            let sections = named_prompt_sections_with_read_access(
+                &ctx,
+                None,
+                ConversationMode::Code,
+                headless,
+                |_| true,
+            );
             assert_eq!(sections[0].id, "header");
             assert_eq!(
                 sections[0].text,

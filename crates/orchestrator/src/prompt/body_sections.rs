@@ -536,20 +536,16 @@ pub fn post_context_sections(model: &str, output_style_active: bool) -> Vec<Stri
 #[must_use]
 pub(crate) fn post_context_named_sections(
     model: &str,
-    output_style_active: bool,
+    _output_style_active: bool,
 ) -> Vec<PromptSection> {
-    post_context_named_sections_with_options(
-        model,
-        output_style_active,
-        BodyRenderOptions::for_model(model),
-    )
+    post_context_named_sections_with_options(model, BodyRenderOptions::for_model(model), || false)
 }
 
 #[must_use]
 pub(crate) fn post_context_named_sections_with_options(
     model: &str,
-    _output_style_active: bool,
     options: BodyRenderOptions,
+    edit_without_read: impl FnOnce() -> bool,
 ) -> Vec<PromptSection> {
     let mut sections = Vec::new();
     let mut push = |id: &str, text: &str| {
@@ -626,7 +622,18 @@ pub(crate) fn post_context_named_sections_with_options(
         );
     }
     if matches!(identity.as_str(), "claude-fable-5-2" | "claude-mythos-5-2") {
-        push("finishing_work", template!(current, "finishing-work"));
+        push(
+            "finishing_work",
+            if edit_without_read() {
+                concat!(
+                    template!(current, "finishing-work"),
+                    "\n\n",
+                    template!(current, "finishing-work-edit")
+                )
+            } else {
+                template!(current, "finishing-work")
+            },
+        );
         push("memory_feedback", template!(current, "memory-feedback"));
     }
     if feature(model, "haiku_5_5_early_stopping_guidance") {
@@ -761,7 +768,9 @@ mod tests {
                 style, true, &tools, false, false, false, model, true, false, options,
             );
             actual.extend(post_context_named_sections_with_options(
-                model, style, options,
+                model,
+                options,
+                || false,
             ));
             let expected = case["sections"]
                 .as_array()

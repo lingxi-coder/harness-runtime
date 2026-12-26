@@ -40,6 +40,34 @@ fn routed(mode: ConversationMode, provider: &str, model: &str) -> Arc<ResolvedPr
 }
 
 #[test]
+fn finishing_work_edit_advice_follows_the_real_model_and_tool_policy() {
+    for (model, names, can_read, advertised) in [
+        ("claude-fable-5-2", &["Edit", "Read"][..], true, true),
+        ("claude-mythos-5-2", &["Edit", "REPL"], true, true),
+        ("claude-fable-5-2", &["Edit", "Read"], false, false),
+        ("claude-fable-5-2", &["Edit"], true, false),
+        ("claude-fable-5-2", &["Read"], true, false),
+        ("anthropic/claude-fable-5.2", &["Edit", "Read"], true, false),
+    ] {
+        let mut ctx = context(model);
+        ctx.tool_names = names.iter().map(|s| s.to_string()).collect();
+        let text = render_prompt_sections(&named_prompt_sections_with_read_access(
+            &ctx,
+            None,
+            ConversationMode::Code,
+            true,
+            |_| can_read,
+        ));
+        assert!(text.contains("# Finishing work"));
+        assert_eq!(
+            text.contains("Edit works there without a prior Read"),
+            advertised,
+            "{model} {names:?}"
+        );
+    }
+}
+
+#[test]
 fn native_code_templates_are_shared_across_hosts_and_scoped_to_claude() {
     let mut ctx = context("claude-sonnet-5-5");
     ctx.prompt_policy = Some(routed(ConversationMode::Code, "anthropic", &ctx.model));
