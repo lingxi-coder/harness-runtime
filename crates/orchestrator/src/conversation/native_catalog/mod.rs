@@ -365,7 +365,15 @@ pub(super) fn project_desktop_skills(
                     .into();
             }
             Some("code-review") => {
-                entry.description = "Review the current diff, or a PR number/branch/path target, for correctness bugs and reuse/simplification/efficiency cleanups at the effort level given first, before any target (low|medium|high|xhigh|max: from few high-confidence findings to many, some uncertain). Pass --comment to post findings as inline PR comments, or --fix to apply them to the working tree after the review. - Use the max level only when the user, or instructions such as LINGXI.md or a skill, explicitly ask for it, never on your own judgment: it is the costliest level and starts many reviewer subagents.".into();
+                entry.description = branding::render_namespace_template(concat!(
+                    "Review the current diff, or a PR number/branch/path target, for correctness bugs ",
+                    "and reuse/simplification/efficiency cleanups at the effort level given first, before ",
+                    "any target (low|medium|high|xhigh|max: from few high-confidence findings to many, ",
+                    "some uncertain). Pass --comment to post findings as inline PR comments, or --fix ",
+                    "to apply them to the working tree after the review. - Use the max level only when ",
+                    "the user, or instructions such as {{memory_file}} or a skill, explicitly ask for it, ",
+                    "never on your own judgment: it is the costliest level and starts many reviewer subagents."
+                )).into();
             }
             _ => {}
         }
@@ -623,6 +631,7 @@ mod tests {
             .all(|item| item.description.string_at("") == Some("custom")));
         let review = desktop[2].description.string_at("").unwrap();
         assert!(review.contains("PR number/branch/path target"));
+        assert!(review.contains(branding::MEMORY_FILE));
         assert!(!review.contains("--max-findings"));
         let mut entries = vec![
             entry("init", "mcp"),
