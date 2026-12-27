@@ -197,6 +197,43 @@ impl MacOsKeychainStorage {
         Self::new(user, config_dir, default_config_dir, String::new())
     }
 
+    /// Desktop owns a separate broker namespace and record format. This is a
+    /// read-only request for one validated slot, never a native-store fallback.
+    #[cfg(target_os = "macos")]
+    pub async fn desktop_account_record(
+        &self,
+        account: &lingxi_core::host::provider_accounts::AccountMetadata,
+    ) -> Result<lingxi_core::types::Secret<String>, SecureStorageError> {
+        let unavailable = || {
+            SecureStorageError::BackendUnavailable(
+                "selected Desktop account is unavailable through the signed broker".into(),
+            )
+        };
+        let slot = format!("acct.{}", account.account_id);
+        if !account.enabled || account.credential_ref.secret_ref != slot {
+            return Err(unavailable());
+        }
+        let service = match broker_channel() {
+            "development" => "com.lingxi.provider-credentials.v1.development",
+            _ => "com.lingxi.provider-credentials.v1",
+        };
+        let response = self
+            .invoke_broker(&BrokerRequest {
+                op: "retrieve",
+                service: Some(service),
+                account: Some(&slot),
+                payload: None,
+            })
+            .await
+            .map_err(|_| unavailable())?;
+        require_success("retrieve", &response).map_err(|_| unavailable())?;
+        response
+            .payload
+            .filter(|_| response.present == Some(true))
+            .map(lingxi_core::types::Secret::new)
+            .ok_or_else(unavailable)
+    }
+
     pub(crate) fn keychain_service_name(&self, service_suffix: &str) -> String {
         let dir_hash = super::helpers::compute_dir_hash(
             self.config_dir.as_path(),
@@ -487,7 +524,8 @@ fn require_success(action: &str, response: &BrokerResponse) -> Result<(), Secure
     }
 }
 
-fn broker_channel() -> &'static str {
+/// Credential channel shared by the native store and Desktop account directory.
+pub fn broker_channel() -> &'static str {
     if cfg!(debug_assertions) {
         "development"
     } else {

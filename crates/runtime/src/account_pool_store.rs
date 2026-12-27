@@ -220,9 +220,24 @@ pub fn assemble_pool(
     snapshot: lingxi_core::host::provider_accounts::AccountSnapshot,
     data_root: PathBuf,
 ) -> Result<std::sync::Arc<llm_runtime::accounts::AccountPool>, String> {
+    assemble_session_pool(assembled, snapshot, data_root, true)
+}
+
+/// A single-account view must neither replace the full Desktop directory
+/// during health reconciliation nor expand on a later catalog refresh.
+/// Its claims still consult the current durable directory on every operation.
+pub(crate) fn assemble_session_pool(
+    assembled: &mut provider_config::Assembled,
+    snapshot: lingxi_core::host::provider_accounts::AccountSnapshot,
+    data_root: PathBuf,
+    authoritative_directory: bool,
+) -> Result<std::sync::Arc<llm_runtime::accounts::AccountPool>, String> {
     provider_config::assemble_account_profiles(assembled, &snapshot.accounts)?;
     let directory = std::sync::Arc::new(std::sync::RwLock::new(snapshot));
-    let store = FileAccountPoolStore::new(data_root).with_directory_authority(directory.clone());
+    let mut store = FileAccountPoolStore::new(data_root);
+    if authoritative_directory {
+        store = store.with_directory_authority(directory.clone());
+    }
     Ok(std::sync::Arc::new(
         llm_runtime::accounts::AccountPool::from_directory(directory, std::sync::Arc::new(store)),
     ))
