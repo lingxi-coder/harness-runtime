@@ -1720,14 +1720,17 @@ fn authored_stdio_env_keys_are_display_only_and_retain_javascript_order() {
 
 #[test]
 fn plugin_display_hides_secret_references_without_hiding_local_paths() {
-    let raw = r#"{
-        "paths":{"command":"${CLAUDE_PLUGIN_ROOT}/run","args":["${LINGXI_PROJECT_DIR}","${CLAUDE_PLUGIN_DATA}"]},
+    let raw = serde_json::json!({
+        "paths": {
+            "command": "${CLAUDE_PLUGIN_ROOT}/run",
+            "args": [format!("${{{}}}", branding::PROJECT_DIR_ENV), "${CLAUDE_PLUGIN_DATA}"]
+        },
         "fallback":{"command":"tool","args":["${CLAUDE_PLUGIN_ROOT:-secret}"]},
         "env":{"command":"tool","args":["--key=${TOKEN}"]},
         "url":{"type":"http","url":"https://example.org/${user_config.key}"},
         "header":{"type":"sse","url":"https://example.org","headers":{"foo":"${SECRET}"}}
-    }"#;
-    let configs = parse_plugin_mcp_json_string(raw, ConfigScope::Dynamic).unwrap();
+    });
+    let configs = parse_plugin_mcp_json_string(&raw.to_string(), ConfigScope::Dynamic).unwrap();
     assert_eq!(configs.len(), 5);
     for cfg in configs {
         assert_eq!(cfg.metadata.redact_plugin_details, cfg.name != "paths");
