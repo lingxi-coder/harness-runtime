@@ -432,10 +432,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_argument_name_surfaces_substitution_error() {
-        // ARGS.2: a frontmatter argument name that forms an invalid regex
-        // (`a[b` -> unterminated character class) aborts expansion with an
-        // error, mirroring the TS `new RegExp(...)` SyntaxError throw.
+    async fn named_arguments_treat_regex_metacharacters_literally() {
         let cmd = markdown_cmd("foo", "Hello $a[b", vec!["a[b".to_string()]);
         let parsed = parse_slash_command(&Utf16JsonProjection::from("/foo world")).unwrap();
         let runner = Arc::new(EchoRunner {
@@ -443,10 +440,8 @@ mod tests {
         });
         let sc = shell_ctx(runner);
         let ctx = make_ctx("s", &sc);
-        let err = expand_markdown_command(&cmd, &parsed, &ctx)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ExpandError::Substitution(_)), "got {err:?}");
+        let expanded = expand_markdown_command(&cmd, &parsed, &ctx).await.unwrap();
+        assert_eq!(expanded.string_at(""), Some("Hello world"));
     }
 
     #[tokio::test]

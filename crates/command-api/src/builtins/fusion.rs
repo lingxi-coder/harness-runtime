@@ -259,10 +259,9 @@ pub fn parse_fusion_slash(args: &ParsedSlashCommand) -> Result<FusionSlashArgs, 
     let raw = args.raw_args_utf8().ok_or_else(|| {
         format!("Fusion arguments must be valid Unicode text.\n{FUSION_SLASH_USAGE}")
     })?;
-    // The shared slash tokenizer drops globs/operators/comments. A dropped
-    // first prompt word could therefore promote later prompt text such as
-    // `--strategy` into a leading flag. Keep every raw word while decoding
-    // quoting only for flag values; the first positional word ends parsing.
+    // Fusion reads literal flag names from the original source. Keep every
+    // word and its boundaries so quoted or escaped prompt text can never
+    // promote a later `--strategy` into a leading flag.
     let tokens = fusion_prefix_tokens(raw);
     let mut cursor = 0usize;
     let mut i = 0;
@@ -719,11 +718,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_recovers_verbatim_text_shell_quote_would_mangle() {
-        // Bare `*` `?` are dropped as globs, `#` truncates as a comment and
-        // `(` `)` `|` etc. are operators in the shell-quote tokenizer that
-        // `positional_args` goes through — the prompt must NOT be rebuilt
-        // from those tokens, it must come back from `raw_args` verbatim.
+    fn prompt_preserves_shell_punctuation_verbatim() {
         let args = parse("/fusion what does foo(bar) do?").unwrap();
         assert_eq!(args.prompt, "what does foo(bar) do?");
 

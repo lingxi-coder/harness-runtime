@@ -1,4 +1,4 @@
-//! The `/dataviz` bundled skill shipped by Claude Code 2.1.252.
+//! The `/dataviz` bundled prompt from Claude Code 2.1.358.
 //!
 //! The skill is intentionally provider-neutral: it teaches a repeatable chart
 //! and dashboard design method without requiring a particular model, artifact
@@ -41,6 +41,10 @@ pub const DATAVIZ_REFERENCE_FILES: &[(&str, &str)] = &[
 pub struct DatavizPromptFn;
 
 impl BundledPromptFn for DatavizPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

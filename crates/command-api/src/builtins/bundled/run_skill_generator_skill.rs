@@ -1,30 +1,21 @@
-//! The `/run-skill-generator` bundled skill — a byte-faithful port of Claude
-//! Code 2.1.205's file-based bundled skill (registrar `hab`, `SKILL_MD` body-var
-//! `gYp`, description-var `mab`).
-//!
-//! Same file-based prompt shape as [`super::verify_skill`] / [`super::run_skill`]
-//! (frontmatter-stripped, `trimStart`ed body + `## User Request` on arg), but
-//! registered `disableModelInvocation:!0` — a USER-only slash command the model
-//! may not invoke.
-//!
-//! Branding: `.claude/` → `.lingxi/` and the one "Claude Code" (product) →
-//! "LingXi"; standalone "Claude" (the agent) is kept, matching LingXi's
-//! convention elsewhere (`init_verifiers`).
+//! User-only `/run-skill-generator` body from 2.1.358 with host paths and product name.
 
 use crate::model::{source_concat, BundledPromptFn, PromptPart};
 
-/// The frontmatter-stripped skill body (`$g(SKILL_MD).content.trimStart()`),
-/// verbatim from the 2.1.205 binary with the branding substitutions above.
 const RUN_SKILL_GENERATOR_BODY: &str = include_str!("run_skill_generator_body.md");
 
 /// The skill's `description` (binary var `mab`), verbatim.
-pub(crate) const RUN_SKILL_GENERATOR_DESCRIPTION: &str = "Author or improve the run-<unit> skill — a per-project skill that tells agents how to build, launch, and drive this project's app. Use when the user asks to set up the project, get it running, write run instructions, or verify build/run steps work from a clean environment.";
+pub(crate) const RUN_SKILL_GENERATOR_DESCRIPTION: &str = "Author or improve the run-<unit> skill - a per-project skill that tells agents how to build, launch, and drive this project's app. Use when the user asks to set up the project, get it running, write run instructions, or verify build/run steps work from a clean environment.";
 
 /// Dynamic prompt builder for `/run-skill-generator` (reference
 /// `getPromptForCommand`, identical to [`super::verify_skill`]).
 pub struct RunSkillGeneratorPromptFn;
 
 impl BundledPromptFn for RunSkillGeneratorPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

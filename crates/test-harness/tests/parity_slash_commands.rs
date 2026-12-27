@@ -614,7 +614,14 @@ fn core_command_description_matches_fixture() {
             .as_deref()
             .unwrap_or_else(|| panic!("core /{} missing description in fixture", entry.name));
         // Native HSo in 2.1.295 src_194447854.js uses Claude; /agents uses the current product name.
-        let expected = if entry.name == "agents" {
+        let expected = if matches!(entry.name.as_str(), "clear" | "status") {
+            let prefix = format!("/{}\t", entry.name);
+            include_str!("../src/parity/fixtures/interactive_commands_358.txt")
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .expect("updated 2.1.358 builtin label")
+                .to_owned()
+        } else if entry.name == "agents" {
             assert_eq!(
                 source_description,
                 format!(

@@ -1,83 +1,16 @@
-//! The native Claude Code 2.1.299 argument counter shared by client composers.
-//!
-//! Keep the parser in JavaScript: shell-word approximations disagree on command
-//! substitutions, declarations, incomplete quotes, and the first command. The
-//! checked-in source and differential corpus are pinned in `docs/parity/`.
+//! Composer argument counts use the same grammar as slash command expansion.
 
-use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+// The protocol-only client can be built without pulling in command handlers or
+// the orchestrator. Share only the dependency-free UTF-16 lexer.
+#[path = "../../command-api/src/argument_words.rs"]
+mod argument_words;
 
-struct NativeArgumentParser {
-    context: rquickjs::Context,
-    // The context must be dropped before its runtime.
-    _runtime: rquickjs::Runtime,
-    deadline: Arc<Mutex<Instant>>,
-    last_count: Option<(String, u32)>,
-}
-
-impl NativeArgumentParser {
-    fn new() -> Option<Self> {
-        let runtime = rquickjs::Runtime::new().ok()?;
-        runtime.set_memory_limit(32 * 1024 * 1024);
-        runtime.set_max_stack_size(512 * 1024);
-        let deadline = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(1)));
-        let guard = Arc::clone(&deadline);
-        runtime.set_interrupt_handler(Some(Box::new(move || {
-            guard.lock().map_or(true, |limit| Instant::now() >= *limit)
-        })));
-        let context = rquickjs::Context::full(&runtime).ok()?;
-        context
-            .with(|ctx| ctx.eval::<(), _>(include_str!("slash_argument_parser_299.js")))
-            .ok()?;
-        Some(Self {
-            context,
-            _runtime: runtime,
-            deadline,
-            last_count: None,
-        })
-    }
-
-    fn count(&mut self, args: &str) -> Option<u32> {
-        if let Some((previous, count)) = &self.last_count {
-            if previous == args {
-                return Some(*count);
-            }
-        }
-        *self.deadline.lock().ok()? = Instant::now() + Duration::from_secs(1);
-        let count = self.context.with(|ctx| {
-            let function: rquickjs::Function =
-                ctx.globals().get("slashCommandArgumentCount").ok()?;
-            function.call((args,)).ok()
-        })?;
-        self.last_count = Some((args.into(), count));
-        Some(count)
-    }
-}
-
-thread_local! {
-    static PARSER: RefCell<Option<NativeArgumentParser>> = const { RefCell::new(None) };
-}
-
-/// Count completed arguments using the exact native slash-hint parser.
-///
-/// This only parses text; it never executes the input or exposes host bindings.
-/// `None` suppresses the decorative hint if the bounded parser cannot run.
+/// Count typed command arguments to select the remaining positional hints.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 #[must_use]
 pub fn slash_command_argument_count(args: String) -> Option<u32> {
-    PARSER.with(|slot| {
-        let mut parser = slot.try_borrow_mut().ok()?;
-        if parser.is_none() {
-            *parser = NativeArgumentParser::new();
-        }
-        let count = parser.as_mut()?.count(&args);
-        if count.is_none() {
-            // Discard an interrupted/failed VM before the next keystroke.
-            *parser = None;
-        }
-        count
-    })
+    let units = args.encode_utf16().collect::<Vec<_>>();
+    u32::try_from(argument_words::split(&units).len()).ok()
 }
 
 #[cfg(test)]
@@ -85,39 +18,43 @@ mod tests {
     use super::slash_command_argument_count;
 
     #[test]
-    fn native_argument_counter_matches_extracted_oracle() {
+    fn native_358_argument_counter_matches_prompt_expansion() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docs/parity/slash-argument-hints-2.1.299.json"
+            "../../../docs/parity/slash-arguments-2.1.358.json"
         ))
         .unwrap();
-        let cases = fixture["argumentCases"]
-            .as_array()
-            .expect("native parser cases");
-        assert!(cases.len() >= 81);
-        for case in cases {
+        for case in fixture["argumentCases"].as_array().unwrap() {
             let input = case["input"].as_str().unwrap();
             let expected = case["count"].as_u64().unwrap() as u32;
             assert_eq!(
                 slash_command_argument_count(input.into()),
                 Some(expected),
-                "input length {}: {:?}",
-                input.len(),
-                input.chars().take(80).collect::<String>()
+                "{input:?}"
             );
         }
     }
 
     #[test]
-    fn native_argument_counter_reuses_context_without_state_leaks() {
-        for _ in 0..3 {
+    fn native_358_interactive_progressive_hints() {
+        // Remaining bracketed names observed in a clean 2.1.358 PTY with a
+        // six-argument skill after typing the final space.
+        for (typed, consumed) in [
+            ("", 0),
+            ("\u{00a0} ", 0),
+            ("abc\\ def ", 1),
+            ("one; two ", 2),
+            ("A=B foo ", 2),
+            ("a 'b c ", 2),
+            ("a && b ", 3),
+            ("a | b ", 3),
+            ("a # issue ", 3),
+            ("a >out b ", 3),
+            ("a *.ts foo ", 3),
+        ] {
             assert_eq!(
-                slash_command_argument_count("one 'two three' ".into()),
-                Some(2)
-            );
-            assert_eq!(slash_command_argument_count(String::new()), Some(0));
-            assert_eq!(
-                slash_command_argument_count("one; two three".into()),
-                Some(1)
+                slash_command_argument_count(typed.into()),
+                Some(consumed),
+                "{typed:?}"
             );
         }
     }

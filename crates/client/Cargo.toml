@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = []
-slash-hints = ["dep:rquickjs"]
+slash-hints = []
 presentation = [
     "slash-hints",
     "dep:unicode-width",
@@ -33,9 +33,6 @@ test-support = ["adapter"]
 uniffi = ["dep:uniffi", "slash-hints"]
 
 [dependencies]
-# `rquickjs` only re-exports `rquickjs-core`; its unused macro package would
-# still enter the lock file and the dependency review.
-rquickjs = { package = "rquickjs-core", version = "=0.15.0", optional = true }
 core = { path = "../core", optional = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -65,7 +62,3 @@ uniffi_meta = "=0.32.2"
 
 [lints]
 workspace = true
-
-# Match the existing workflow/hooks QuickJS mobile build configuration.
-[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
-rquickjs = { package = "rquickjs-core", version = "=0.15.0", optional = true, features = ["bindgen"] }

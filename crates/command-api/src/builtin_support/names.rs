@@ -333,8 +333,7 @@ pub const HOST_BOUND_DEFERRED_GAPS: &[(&str, &str)] = &[];
 /// `commands.filter(c => !c.isHidden && !$te(c))` (3 confirmed sites:
 /// `!ne.isHidden&&!$te(ne)`, `!S.isHidden&&!$te(S)`, `!Ur.isHidden&&!$te(Ur)`),
 /// so any `isHidden:!0` command is dropped from both surfaces.
-pub const HIDDEN_PALETTE_COMMANDS: &[&str] =
-    &["auto-mode-setup", "extra-usage", "rate-limit-options"];
+pub const HIDDEN_PALETTE_COMMANDS: &[&str] = &["agents", "extra-usage", "rate-limit-options"];
 
 /// **`bnr()`-gated, hidden-by-default named commands** — real, conditionally
 /// enabled builtin command objects whose `isEnabled` resolves to `false` in a
@@ -397,6 +396,7 @@ pub const COMMAND_ALIASES: &[(&str, &[&str])] = &[
     ("mobile", &["ios", "android"]),
     ("permissions", &["allowed-tools"]),
     ("plugin", &["plugins", "marketplace"]),
+    ("rename", &["name"]),
     ("resume", &["continue"]),
     ("rewind", &["checkpoint", "undo"]),
     ("session", &["remote"]),
@@ -413,6 +413,45 @@ pub fn command_aliases(name: &str) -> &'static [&'static str] {
         .map_or(&[], |(_, aliases)| *aliases)
 }
 
+/// Measured separately in the 2.1.358 terminal and the stream-json SDK.
+/// Dialog commands can accept an empty argument where the SDK needs a value.
+#[must_use]
+pub fn builtin_argument_hint(name: &str, sdk: bool) -> Option<&'static str> {
+    Some(match name {
+        "add-dir" | "cd" => "<path>",
+        "auto-mode-setup" if sdk => "[--request-id <uuid>] (--wizard posture=… scope=… depth=… --propose | --expect-sha256 <64-hex> --apply-file <path>)",
+        "autocompact" => "[auto|<tokens>]",
+        "background" | "fork" => "[prompt]",
+        "branch" | "clear" | "rename" => "[name]",
+        "btw" => "[question]",
+        "bug" | "feedback" => "[report]",
+        "color" => "[red|blue|green|yellow|purple|orange|pink|cyan|default]",
+        "compact" => "<optional custom summarization instructions>",
+        "config" if sdk => "key=value",
+        "config" => "[key=value]",
+        "context" if !sdk => "[all]",
+        "effort" if sdk => "<low|medium|high|xhigh|max|auto|ultracode [on|off]>",
+        "effort" => "[low|medium|high|xhigh|max|auto|ultracode [on|off]]",
+        "export" => "[filename]",
+        "fast" => "[on|off]",
+        "focus" if sdk => "[on|off]",
+        "goal" if !sdk => "[<condition> | clear]",
+        "help" => "[command]",
+        "ide" => "[open]",
+        "mcp" if sdk => "[reconnect|enable|disable [<server>|all]]",
+        "mcp" => "[reconnect|enable|disable (<server>|all)]",
+        "model" if sdk => "<model>",
+        "model" => "[model]",
+        "output-style" => "[style]",
+        "plan" => "[open|<description>]",
+        "reload-plugins" => "[--force]",
+        "resume" => "[session ID or search term]",
+        "subtask" => "<task>",
+        "tui" => "[classic|fullscreen]",
+        _ => return None,
+    })
+}
+
 /// Returns `true` if `name` is hidden or disabled in claude-code's default
 /// external build and therefore must NOT appear in the slash palette or the
 /// `/help` screen — mirroring claude-code's
@@ -426,7 +465,7 @@ pub fn command_aliases(name: &str) -> &'static [&'static str] {
 ///   statsig / remote gate is OFF by default, which also resolves `isHidden`
 ///   true and `isEnabled()` false); and
 /// - [`HIDDEN_PALETTE_COMMANDS`] — the 3 enabled-but-hidden named commands
-///   (`auto-mode-setup`, `extra-usage`, `rate-limit-options`); and
+///   (`agents`, `extra-usage`, `rate-limit-options`); and
 /// - [`USAGE_CREDITS_BNR_GATED`] — the 1 `bnr()`-gated command
 ///   (`usage-credits`), off-by-default in a fresh no-subscription session; and
 /// - [`STATICALLY_DISABLED_COMMANDS`] — the 1 command (`version`) whose every
@@ -538,6 +577,25 @@ macro_rules! branded_description {
     }};
 }
 
+/// Interactive labels that differ from a command's local/SDK description.
+/// Keep host-owned integrations and runtime-dependent model labels intact.
+pub(crate) fn menu_description(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "auto-mode-setup" => "Teach auto mode about your environment",
+        "btw" => branded_description!(
+            "Ask a side question without interrupting {}",
+            branding::PRODUCT_NAME
+        ),
+        "context" => "Show what fills the context",
+        "goal" => branded_description!(
+            "Set a goal {} checks before stopping",
+            branding::PRODUCT_NAME
+        ),
+        "usage" => "Show session cost, plan usage, and activity stats",
+        _ => return None,
+    })
+}
+
 /// One-line descriptions for the builtin commands, used for slash-palette +
 /// `/help` rendering. The first entries are the M5-10 core set; the remainder
 /// (cp-01) are the real per-command `description:` strings ported from each
@@ -566,7 +624,7 @@ pub fn core_description(name: &str) -> &'static str {
         // in 2.1.238.
         "auto-mode-setup" => "Teach auto mode about your environment, plus optional rule tweaks",
         "clear" => {
-            "Start a new session with empty context; previous session stays on disk (resumable with /resume)"
+            "Start a new session with empty context; loops carry over, and the old one stays in /resume"
         }
         "compact" => "Free up context by summarizing the conversation so far",
         "config" => "Open settings",
@@ -581,9 +639,7 @@ pub fn core_description(name: &str) -> &'static str {
         // Byte-exact from the 2.1.270 command object `QNt`.
         "output-style" => "List output styles or switch to one",
         "permissions" => "Manage allow and deny tool permission rules",
-        "status" => {
-            branded_description!("Show {} status including version, model, account, API connectivity, and tool statuses", branding::PRODUCT_NAME)
-        }
+        "status" => "Show version, account, model, MCP servers, and setup warnings",
         // claude-code v2.1.183 live `usage` command object
         // (`name:"usage",aliases:["cost","stats"],...`).
         "usage" => "Show session cost, plan usage, and what's contributing to your limits",
@@ -595,12 +651,10 @@ pub fn core_description(name: &str) -> &'static str {
         // two port registries now agree.
         "version" => "Show this session's version (autoupdate may have a newer one)",
         // (cp-01) Remaining visible builtins — real claude-code descriptions.
-        "add-dir" => "Add a new working directory",
+        "add-dir" => "Add a working directory",
         "advisor" => "Let Claude consult a stronger model at key moments",
-        // Net-new headless auto-compact-window reporter (see
-        // `command_api::builtins::autocompact`). Verbatim from the 2.1.198 binary's
-        // headless `type:"local"` autocompact command object.
-        "autocompact" => "Configure the auto-compact window size",
+        // The 2.1.358 interactive and print descriptors share this label.
+        "autocompact" => "Set how full the context gets before auto-summarizing",
         // (H-BIN-11 cc2.1.207) `local-jsx` command objects, descriptions
         // verbatim from the 2.1.207 binary.
         "background" => "Send this session to the background and free the terminal",
@@ -608,19 +662,17 @@ pub fn core_description(name: &str) -> &'static str {
         "brief" => "Toggle brief-only mode",
         "cd" => "Move this session to a new working directory",
         "btw" => "Ask a quick side question without interrupting the main conversation",
-        // SLASH-06: byte-exact from oracle 2.1.238 @248164336. No product name
-        // appears in this string, so there is nothing to rebrand.
-        "bug" => "Report a bug or share your conversation",
+        "bug" => "Report a bug or share your session",
         "chrome" => "Open Claude in Chrome settings",
         "color" => "Set the prompt bar color for this session",
         "commit" => "Create a git commit",
         "commit-push-pr" => "Commit, push, and open a PR",
         "context" => "Visualize current context usage as a colored grid",
-        "copy" => branded_description!("Copy {}'s last response to clipboard (or /copy N for the Nth-latest)", branding::PRODUCT_NAME),
+        "copy" => "Copy the last response to clipboard (/copy 2 for the one before)",
         "desktop" => "Continue the current session in Claude Desktop",
-        "diff" => "View uncommitted changes and per-turn diffs",
-        "effort" => "Set effort level for model usage",
-        "export" => "Export the current conversation to a file or clipboard",
+        "diff" => "Toggle the diff panel showing uncommitted changes",
+        "effort" => "Set the model's effort level",
+        "export" => "Export this session to a file or clipboard",
         "fast" => "Toggle fast mode",
         "feedback" => branded_description!("Submit feedback about {}", branding::PRODUCT_NAME),
         "files" => "List all files currently in context",
@@ -635,35 +687,27 @@ pub fn core_description(name: &str) -> &'static str {
         "keybindings" => "Open your keyboard shortcuts file",
         "mobile" => "Show QR code to download the Claude mobile app",
         "passes" => branded_description!("Share a free week of {} with friends and earn extra usage", branding::PRODUCT_NAME),
-        "plan" => "Enable plan mode or view the current session plan",
+        "plan" => "Turn on plan mode or view the plan",
         "plugin" => branded_description!("Manage {} plugins", branding::PRODUCT_NAME),
-        // SLASH-13. Oracle 2.1.238 @296124285:
-        //   Rkl={type:"local-jsx",name:"powerup",description:"Discover Claude
-        //        Code features through quick interactive lessons",
-        //        requires:{ink:!0}}
-        // Product-name substitution only, matching the rest of this table
-        // ("Order Claude Code stickers" -> "Order LingXi stickers", "Generate a
-        // report analyzing your Claude Code sessions" -> "... your LingXi
-        // sessions"), both of which are 2 / 4 raw hits in the same binary.
-        "powerup" => branded_description!("Discover {} features through quick interactive lessons", branding::PRODUCT_NAME),
+        "powerup" => branded_description!("Learn {} features in short lessons", branding::PRODUCT_NAME),
         "privacy-settings" => "View and update your privacy settings",
         "release-notes" => "View release notes",
         "reload-plugins" => "Activate pending plugin changes in the current session",
         "remote-env" => "Configure the default remote environment for teleport sessions",
         "rename" => "Rename the current conversation",
-        "resume" => "Resume a previous conversation",
-        "rewind" => "Restore the code and/or conversation to a previous point",
+        "resume" => "Resume a previous session",
+        "rewind" => "Restore earlier code, conversation, or both",
         "security-review" => {
             "Complete a security review of the pending changes on the current branch"
         }
         "session" => "Show remote session URL and QR code",
         "skills" => "List available skills",
-        "statusline" => branded_description!("Set up {}'s status line UI", branding::PRODUCT_NAME),
-        "stickers" => branded_description!("Order {} stickers", branding::PRODUCT_NAME),
-        "tasks" => "View and manage everything running in the background",
-        "terminal-setup" => "Install Shift+Enter key binding for newlines",
+        "statusline" => "Set up the status line",
+        "stickers" => branded_description!("Check {} sticker availability", branding::PRODUCT_NAME),
+        "tasks" => "View and manage this session's background work",
+        "terminal-setup" => "Set up Shift+Enter for newlines",
         "theme" => "Change the theme",
-        "tui" => "Set the terminal UI renderer (default | fullscreen)",
+        "tui" => "Set the terminal UI renderer (classic | fullscreen)",
         "ultraplan" => branded_description!("{} on the web drafts an advanced plan you can edit and approve", branding::PRODUCT_NAME),
         "upgrade" => "Upgrade to Max for higher rate limits and more Opus",
         "usage-credits" => {
@@ -712,13 +756,10 @@ mod tests {
     }
 
     #[test]
-    fn copy_description_names_the_current_product() {
+    fn copy_description_includes_the_numeric_shortcut() {
         assert_eq!(
             core_description("copy"),
-            format!(
-                "Copy {}'s last response to clipboard (or /copy N for the Nth-latest)",
-                branding::PRODUCT_NAME
-            )
+            "Copy the last response to clipboard (/copy 2 for the one before)"
         );
     }
 
@@ -812,7 +853,7 @@ mod tests {
         );
         assert_eq!(
             core_description("tui"),
-            "Set the terminal UI renderer (default | fullscreen)"
+            "Set the terminal UI renderer (classic | fullscreen)"
         );
         assert_eq!(
             core_description("usage-credits"),
@@ -868,10 +909,7 @@ mod tests {
         assert!(!is_palette_hidden("powerup"));
         assert_eq!(
             core_description("powerup"),
-            format!(
-                "Discover {} features through quick interactive lessons",
-                branding::PRODUCT_NAME
-            )
+            format!("Learn {} features in short lessons", branding::PRODUCT_NAME)
         );
         assert!(!BUILTIN_COMMAND_NAMES.contains(&"scroll-speed"));
         assert!(!BUILTIN_COMMAND_NAMES.contains(&"daemon"));
@@ -900,10 +938,7 @@ mod tests {
         for (name, want) in [
             ("hooks", "View hook configurations for tool events"),
             ("keybindings", "Open your keyboard shortcuts file"),
-            (
-                "tasks",
-                "View and manage everything running in the background",
-            ),
+            ("tasks", "View and manage this session's background work"),
             ("chrome", "Open Claude in Chrome settings"),
             (
                 "advisor",

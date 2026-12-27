@@ -803,7 +803,6 @@ dependencies = [
  "orchestrator",
  "permission",
  "pulldown-cmark",
- "rquickjs-core",
  "serde",
  "serde_json",
  "session",

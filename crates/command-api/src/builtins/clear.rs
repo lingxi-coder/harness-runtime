@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(h.name(), "clear");
         assert_eq!(
             h.description(),
-            "Start a new session with empty context; previous session stays on disk (resumable with /resume)"
+            "Start a new session with empty context; loops carry over, and the old one stays in /resume"
         );
     }
 }

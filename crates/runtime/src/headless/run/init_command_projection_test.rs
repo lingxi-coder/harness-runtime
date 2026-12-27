@@ -224,8 +224,18 @@ async fn assembled_init_projection_applies_off_and_preserves_native_pools_and_or
 
     {
         let visibility = runtime.command_visibility_snapshot().unwrap();
+        let session =
+            super::initialize_commands::Session::for_control(None, runtime.orchestrator.as_ref())
+                .await;
         let registry = registry.read().await;
-        let descriptors = super::initialize_commands::collect(&registry, &visibility);
+        let descriptors = super::initialize_commands::collect(&registry, &visibility, session);
+        assert!(!registry.uses_native_command_defaults());
+        assert!(descriptors
+            .iter()
+            .any(|row| row.string_at("/name") == Some("lingxi-api")));
+        assert!(!descriptors
+            .iter()
+            .any(|row| row.string_at("/name") == Some("claude-api")));
         let raw = descriptors
             .iter()
             .find(|command| command.string_units("/name") == Some(raw_visible_units.clone()))
@@ -242,6 +252,8 @@ async fn assembled_init_projection_applies_off_and_preserves_native_pools_and_or
         );
         assert_eq!(raw.string_units("/argumentHint"), Some(vec![0xdfff]));
         assert!(raw.at_pointer("/builtin").is_none());
+        assert_eq!(raw.string_at("/source"), Some("project"));
+        assert_eq!(raw.string_at("/descriptionEnding"), Some(" (project)"));
         let list_agents = descriptors
             .iter()
             .find(|command| command.string_at("/name") == Some("list-agents"))
@@ -275,5 +287,122 @@ async fn assembled_init_projection_applies_off_and_preserves_native_pools_and_or
             .shutdown_and_drain()
             .await
             .complete
+    );
+}
+
+/// Exact descriptor objects followed by the three arrays from the native SDK.
+/// Recheck against a local installation with scripts/tests/headless-fixtures/commands-358.mjs.
+const INITIALIZE_358: &str =
+    include_str!("../../../tests/fixtures/native_commands_358/initialize.jsonl");
+const PRODUCT_SKILLS: &[&str] = &[
+    "document-authoring",
+    "artifact-design",
+    "plan-artifact",
+    "create-bot",
+    "lingxi-api",
+];
+// The Rust runtime does not include Bun heap dumps or the upstream server's
+// internal launchers. Never advertise placeholder handlers just to match a row.
+const NATIVE_ONLY: &[&str] = &["heapdump", "__remote-workflow", "workflow-launch-exec"];
+
+fn expected_commands_358() -> (Vec<&'static str>, Vec<String>, &'static str, Vec<String>) {
+    let mut lines = INITIALIZE_358.lines().collect::<Vec<_>>();
+    let skills = lines.pop().unwrap();
+    let terminal = lines.pop().unwrap();
+    let slash = lines.pop().unwrap();
+    let with_product_skills = |line: &str| {
+        let mut names = serde_json::from_str::<Vec<String>>(line).unwrap();
+        names.retain(|name| !NATIVE_ONLY.contains(&name.as_str()));
+        let after_plugins = names
+            .iter()
+            .position(|name| name == "plugin-authoring")
+            .unwrap()
+            + 1;
+        names.splice(
+            after_plugins..after_plugins,
+            PRODUCT_SKILLS.iter().copied().map(String::from),
+        );
+        names
+    };
+    lines.retain(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        !NATIVE_ONLY.contains(&row["name"].as_str().unwrap())
+    });
+    (
+        lines,
+        with_product_skills(slash),
+        terminal,
+        with_product_skills(skills),
+    )
+}
+
+#[tokio::test]
+async fn sdk_358_preserves_descriptors_and_ranked_names_with_product_extensions() {
+    let root = tempfile::tempdir().unwrap();
+    let stream = Arc::new(
+        crate::headless::stream_json::StreamJsonStream::new_placeholder(
+            crate::headless::io::Output::new(tokio::io::sink()),
+        ),
+    );
+    // The effort hint depends on the model. Reproduce the captured profile
+    // without coupling this fixture to the current product default.
+    let runtime = super::tests::fixture_runtime_with_options(
+        stream,
+        root.path(),
+        Some(vec!["default".into()]),
+        Some("anthropic/claude-opus-5-6"),
+    )
+    .await;
+    let (slash, terminal, skills) = init_command_projections(&runtime).await.unwrap();
+    let descriptors = {
+        let visibility = runtime.command_visibility_snapshot().unwrap();
+        let session = super::initialize_commands::Session::for_control(
+            Some("sdk-cli"),
+            runtime.orchestrator.as_ref(),
+        )
+        .await;
+        let registry = runtime.dispatcher.registry();
+        let registry = registry.read().await;
+        assert!(registry.uses_native_command_defaults());
+        super::initialize_commands::collect(&registry, &visibility, session)
+    };
+    assert!(
+        runtime
+            .session_lifecycle
+            .shutdown_and_drain()
+            .await
+            .complete
+    );
+    let (expected, slash_names, terminal_names, skill_names) = expected_commands_358();
+    let encode = |values| {
+        Utf16JsonProjection::array(values)
+            .unwrap()
+            .to_json_string()
+            .unwrap()
+    };
+    assert_eq!(encode(slash), serde_json::to_string(&slash_names).unwrap());
+    assert_eq!(encode(terminal), terminal_names);
+    assert_eq!(encode(skills), serde_json::to_string(&skill_names).unwrap());
+    let descriptor_names = descriptors
+        .iter()
+        .map(|row| row.string_at("/name").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(descriptor_names, slash_names);
+    let shared = descriptors
+        .iter()
+        .filter(|row| !PRODUCT_SKILLS.contains(&row.string_at("/name").unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(shared.len(), expected.len());
+    let differences = shared
+        .iter()
+        .zip(expected)
+        .filter_map(|(row, reference)| {
+            let actual = row.to_json_string().unwrap();
+            (actual != reference).then_some((reference, actual))
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        differences.is_empty(),
+        "SDK byte differences (expected, actual): {differences:#?}"
     );
 }

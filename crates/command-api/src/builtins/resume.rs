@@ -56,7 +56,7 @@ impl BuiltinCommandHandler for ResumeHandler {
         "resume"
     }
     fn description(&self) -> &str {
-        "Resume a previous conversation"
+        "Resume a previous session"
     }
 }
 
@@ -157,6 +157,6 @@ mod tests {
         let mock = Arc::new(MockOrchestratorHandle::new());
         let h = ResumeHandler::new(mock);
         assert_eq!(h.name(), "resume");
-        assert_eq!(h.description(), "Resume a previous conversation");
+        assert_eq!(h.description(), "Resume a previous session");
     }
 }

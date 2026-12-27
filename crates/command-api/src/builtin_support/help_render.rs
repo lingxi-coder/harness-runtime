@@ -9,18 +9,13 @@
 //!   ... visible command lines, sorted ASCII-ascending ...
 //! ```
 //!
-//! Where `<description>` is `core_description(name)` — the real per-command
-//! one-liner for every visible builtin with a claude-code analogue (cp-01),
-//! falling back to the literal `"(unimplemented in v0.6.0)"` only for the few
-//! LingXi-specific / internal commands without one. The 8 hidden/disabled
-//! commands ([`is_palette_hidden`]) are filtered out to match claude-code's
-//! `commands.filter(c => !c.isHidden && !$te(c))` help/palette filter, so the
-//! default total is 1 header + 74 visible commands = 75 lines: 73 visible
-//! builtin rows plus the Native bundled `/doctor` prompt. The `/commit` bundled
-//! prompt is omitted while `tengu_cinder_relay` is at its default-off value.
+//! The compact interactive menu label takes priority over the full
+//! description. Static help lists 73 visible builtins and the bundled
+//! doctor. Live hosts can add skills, platform commands and model details.
 
 use crate::builtin_support::names::{
-    core_description, is_command_env_disabled, is_palette_hidden, BUILTIN_COMMAND_NAMES,
+    core_description, is_command_env_disabled, is_palette_hidden, menu_description,
+    BUILTIN_COMMAND_NAMES,
 };
 
 /// Render the locked `/help` output as a single `String`.
@@ -29,9 +24,8 @@ use crate::builtin_support::names::{
 /// as claude-code's `/help` and slash palette drop any command where
 /// `isHidden || isEnabled()===off`.
 ///
-/// The output is **byte-locked** — drift indicates the canonical surface
-/// changed and must be re-locked against the parity fixture
-/// `parity_help_screen.txt`.
+/// The parity test checks exact bytes against the 2.1.358 interactive
+/// command labels and the additional product rows.
 #[must_use]
 pub fn render_help_screen() -> String {
     let visible = visible_commands();
@@ -75,7 +69,12 @@ fn visible_commands() -> Vec<(&'static str, &'static str)> {
         .iter()
         .copied()
         .filter(|name| !is_palette_hidden(name) && !is_command_env_disabled(name))
-        .map(|name| (name, core_description(name)))
+        .map(|name| {
+            (
+                name,
+                menu_description(name).unwrap_or_else(|| core_description(name)),
+            )
+        })
         .collect::<Vec<_>>();
 
     // Native `Mo()` registers `/doctor` as an enabled bundled prompt unless
@@ -177,26 +176,18 @@ mod tests {
         // "/add-dir" (8 chars: `/`+`add-dir`) gets 12 spaces of right-padding
         // to reach col-1=20, then 2 spaces of separator before the description.
         // (cp-01) add-dir now carries its real claude-code description.
-        let expected = format!(
-            "  /add-dir{}  Add a new working directory",
-            " ".repeat(20 - 8)
-        );
+        let expected = format!("  /add-dir{}  Add a working directory", " ".repeat(20 - 8));
         assert_eq!(line2, expected);
     }
 
     #[test]
-    fn agents_line_uses_core_description() {
-        let s = render_help_screen();
-        let line = s.lines().find(|l| l.starts_with("  /agents ")).unwrap();
-        // "/agents" = 7 chars; pad 13 spaces to col1=20; then 2 separator
-        // spaces; then the (M4 cc2.1.198) removed-wizard description, verbatim
-        // from the binary's `name:"agents"` command object.
-        let expected = format!(
-            "  /agents{}  {}",
-            " ".repeat(20 - 7),
-            core_description("agents"),
-        );
-        assert_eq!(line, expected);
+    fn wizard_and_removed_command_follow_interactive_visibility() {
+        let screen = render_help_screen();
+        assert!(!screen.contains("  /agents "));
+        assert!(screen
+            .lines()
+            .any(|line| line.starts_with("  /auto-mode-setup ")
+                && line.ends_with("Teach auto mode about your environment")));
     }
 
     #[test]

@@ -154,6 +154,18 @@ pub(crate) fn render(
 pub struct DebugPromptFn;
 
 impl BundledPromptFn for DebugPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
+    fn try_build_at(
+        &self,
+        args: &Utf16JsonProjection,
+        context: crate::BundledPromptContext<'_>,
+    ) -> std::io::Result<Utf16JsonProjection> {
+        Ok(render(&lingxi_home_dir(), args, context.project_root))
+    }
+
     fn build(&self, args: &Utf16JsonProjection) -> Utf16JsonProjection {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         render(&lingxi_home_dir(), args, &cwd)
@@ -177,6 +189,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("debug")).unwrap();
         dir
+    }
+
+    #[test]
+    fn debug_uses_the_supplied_project_and_preserves_literal_text() {
+        let home = tempfile::tempdir().unwrap();
+        let root = Path::new("/session/project");
+        let body = render_display(home.path(), "inspect !`echo WORD`", root);
+        let expected = lingxi_core::settings::loader::project_settings_path(root);
+        assert!(body.contains(&expected.display().to_string()));
+        assert!(body.contains("inspect !`echo WORD`"));
+        assert!(DebugPromptFn.skip_shell_expansion());
     }
 
     fn seed_log(home: &Path, body: &str) -> PathBuf {

@@ -1,16 +1,7 @@
-//! The `/run` bundled skill — a byte-faithful port of Claude Code 2.1.205's
-//! bundled `run` skill (name-var in the binary's skill table). Like
-//! [`super::verify_skill`] it is a static, self-contained SKILL.md; the only
-//! branding substitution is `.claude/` → `.lingxi/`.
-//!
-//! Prompt = the frontmatter-stripped, `trimStart`ed body plus a `## User
-//! Request` block appended when invoked with an argument, mirroring the
-//! reference `getPromptForCommand` (see [`super::verify_skill`] for the shape).
+//! Claude Code 2.1.358 `/run` body, with the host skills path.
 
 use crate::model::{source_concat, BundledPromptFn, PromptPart};
 
-/// The frontmatter-stripped skill body (`$g(SKILL_MD).content.trimStart()`),
-/// verbatim from the 2.1.205 binary with `.claude/` rebranded to `.lingxi/`.
 const RUN_BODY: &str = include_str!("run_body.md");
 
 /// The skill's frontmatter `description`, verbatim from the binary.
@@ -20,6 +11,10 @@ pub(crate) const RUN_DESCRIPTION: &str = "Launch and drive this project's app to
 pub struct RunPromptFn;
 
 impl BundledPromptFn for RunPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

@@ -4,7 +4,7 @@
 //! command objects: an interactive `type:"local-jsx"` picker
 //! (`"Set how full the context gets before auto-summarizing"`) and a headless
 //! `type:"local",supportsNonInteractive:!0,thinClientDispatch:"post-text"`
-//! variant (`"Configure the auto-compact window size"`). This handler ports the
+//! variant. Both use the same label in 2.1.358. This handler ports the
 //! **headless** variant — the one that produces plain text — since LingXi's
 //! command registry is the non-interactive / bridge / headless dispatch path.
 //!
@@ -334,7 +334,7 @@ impl BuiltinCommandHandler for AutocompactHandler {
     }
 
     fn description(&self) -> &str {
-        "Configure the auto-compact window size"
+        "Set how full the context gets before auto-summarizing"
     }
 }
 
@@ -419,7 +419,10 @@ mod tests {
     fn name_and_description() {
         let h = AutocompactHandler::new();
         assert_eq!(h.name(), "autocompact");
-        assert_eq!(h.description(), "Configure the auto-compact window size");
+        assert_eq!(
+            h.description(),
+            "Set how full the context gets before auto-summarizing"
+        );
     }
 
     #[test]

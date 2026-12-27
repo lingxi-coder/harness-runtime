@@ -1,24 +1,7 @@
-//! The `/fewer-permission-prompts` bundled skill — a byte-faithful port of
-//! Claude Code 2.1.205's inline-body bundled skill (name-var literal, body-var
-//! `Ynb`). Default-on, `userInvocable:!0`, `requires:{workspace:!0}`.
-//!
-//! Its `getPromptForCommand` uses a DISTINCT append header —
-//! `## Additional instructions from the user` (contrast /verify's `## User
-//! Request`) — and the body is inline (no YAML frontmatter, used verbatim):
-//!
-//! ```js
-//! async getPromptForCommand(e){ let t=Ynb();
-//!   if(e) t+=`\n\n## Additional instructions from the user\n\n${e}`;
-//!   return [{type:"text", text:t}] }
-//! ```
-//!
-//! Branding: `.claude/` → `.lingxi/` and "Claude Code" → "LingXi" (body and
-//! description).
+//! The 2.1.358 `/fewer-permission-prompts` body with host paths and the runtime read-only command validator.
 
 use crate::model::{source_concat, BundledPromptFn, PromptPart};
 
-/// The inline skill body (`Ynb`), verbatim from the 2.1.205 binary with the
-/// branding substitutions above. Inline ⇒ no frontmatter strip, no `trimStart`.
 const FEWER_PERMISSION_PROMPTS_BODY: &str = include_str!("fewer_permission_prompts_body.md");
 
 /// The skill's `description`, verbatim (with `.claude/settings.json` rebranded).
@@ -28,6 +11,10 @@ pub(crate) const FEWER_PERMISSION_PROMPTS_DESCRIPTION: &str = "Scan your transcr
 pub struct FewerPermissionPromptsPromptFn;
 
 impl BundledPromptFn for FewerPermissionPromptsPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

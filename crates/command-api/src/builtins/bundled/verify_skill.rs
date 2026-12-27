@@ -31,6 +31,10 @@ pub(crate) const VERIFY_DESCRIPTION: &str = "Verify that a code change actually 
 pub struct VerifyPromptFn;
 
 impl BundledPromptFn for VerifyPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

@@ -1,0 +1,80 @@
+/add-dir	Add a working directory
+/auto-mode-setup	Teach auto mode about your environment
+/autocompact	Set how full the context gets before auto-summarizing
+/background	Send this session to the background and free the terminal
+/batch	Plan a large change; background agents each open a PR
+/branch	Create a branch of the current conversation at this point
+/btw	Ask a side question without interrupting Claude
+/bug	Report a bug or share your session
+/cd	Move this session to a new working directory
+/claude-api	Build and debug apps that use the Claude API
+/clear	Start a new session with empty context; loops carry over, and the old one stays in /resume
+/code-review	Review the current diff or a PR for bugs
+/color	Set the prompt bar color for this session
+/compact	Free up context by summarizing the conversation so far
+/config	Open settings
+/context	Show what fills the context
+/copy	Copy the last response to clipboard (/copy 2 for the one before)
+/dataviz	Chart and dashboard design guidance
+/debug	Turn on debug logging and investigate problems
+/deep-research	Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report. (dynamic workflow)
+/diff	Toggle the diff panel showing uncommitted changes
+/doctor	Health-check your setup and fix issues: installation, unused extensions, duplicated or bloated memory files, slow hooks, updates, permissions
+/effort	Set the model's effort level
+/exit	Exit the CLI
+/export	Export this session to a file or clipboard
+/fast	Toggle fast mode (Opus 5.5)
+/feedback	Send feedback to Anthropic or report a bug
+/fewer-permission-prompts	Pre-approve safe read-only commands based on your usage
+/focus	Toggle focus view: just your prompt, summary, and response
+/fork	Copy this conversation into a new background session and keep working here
+/goal	Set a goal Claude checks before stopping
+/help	Show help and available commands
+/hooks	View hook configurations for tool events
+/ide	Manage IDE integrations and show status
+/init	Initialize a new CLAUDE.md file with codebase documentation
+/insights	Generate a report analyzing your Claude Code sessions
+/keybindings	Open your keyboard shortcuts file
+/list-agents	List subagents, teammates, and other Claude sessions you can message
+/login	Switch Anthropic accounts
+/logout	Sign out from your Anthropic account
+/loop	Repeat a prompt or command on an interval (e.g. /loop 5m /foo)
+/mcp	Manage MCP servers
+/memory	Edit CLAUDE.md files and memory settings
+/mobile	Show QR code to download the Claude mobile app
+/model	Switch model (currently Opus 5.6)
+/output-style	List output styles or switch to one
+/permissions	Manage allow and deny tool permission rules
+/plan	Turn on plan mode or view the plan
+/plugin	Manage Claude Code plugins
+/plugin-authoring	Write a mod: a live pane, view or behaviour change in Claude Code
+/powerup	Learn Claude Code features in short lessons
+/radio	Listen to Claude FM lo-fi radio
+/recap	Generate a one-line session recap now
+/release-notes	View release notes
+/reload-plugins	Activate pending plugin changes in the current session
+/reload-skills	Pick up skills added or changed on disk during this session
+/rename	Rename the current conversation
+/resume	Resume a previous session
+/rewind	Restore earlier code, conversation, or both
+/run	Launch this project’s app to see your change working
+/run-skill-generator	Create a skill that knows how to run this project’s app
+/sandbox	◯ sandbox disabled (⏎ to configure)
+/scroll-speed	Adjust mouse wheel scroll speed
+/security-review	Complete a security review of the pending changes on the current branch
+/simplify	Clean up the changed code without changing behavior
+/skills	List available skills
+/status	Show version, account, model, MCP servers, and setup warnings
+/statusline	Set up the status line
+/stickers	Check Claude Code sticker availability
+/subtask	Send a subagent off with your full context; its result comes back here
+/tasks	View and manage this session's background work
+/team-onboarding	Help teammates ramp on Claude Code with a guide from your usage
+/terminal-setup	Set up Shift+Enter for newlines
+/theme	Change the theme
+/tui	Set the terminal UI renderer (classic | fullscreen)
+/update-config	Change settings: hooks, permissions, environment variables
+/usage	Show session cost, plan usage, and activity stats
+/verify	Try your change and report if it works
+/workflow-authoring	Load the reference for writing Workflow tool scripts
+/workflows	Browse running and completed workflows

@@ -103,7 +103,6 @@ G1	crates/command-api/src/builtins/powerup.rs	\.lingxi
 G1	crates/command-api/src/builtins/reload_skills.rs	\.lingxi
 G1	crates/command-api/src/builtins/skill_doctor.rs	\.lingxi
 G1	crates/command-api/src/builtins/skills.rs	\.lingxi
-G1	crates/command-api/src/builtins/status.rs	LingXi
 G1	crates/command-api/src/builtins/stop.rs	LINGXI
 G1	crates/command-api/src/builtins/templates.rs	LINGXI
 G1	crates/command-api/src/builtins/templates.rs	LingXi
@@ -558,6 +557,8 @@ G1	crates/runtime/tests/fixtures/native_commands_295/sessions/unicode-skill-name
 G1	crates/runtime/tests/fixtures/native_commands_295/sessions/unicode-skill-name.jsonl	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/runtime/tests/fixtures/native_commands_295/sessions/unknown-slash-command.jsonl	CLAUDE\.md
 G1	crates/runtime/tests/fixtures/native_commands_295/sessions/unknown-slash-command.jsonl	\.claude(?![A-Za-z0-9_.\-])
+G1	crates/runtime/tests/fixtures/native_commands_358/initialize.jsonl	CLAUDE\.md
+G1	crates/runtime/tests/fixtures/native_commands_358/initialize.jsonl	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/runtime/tests/local_app.rs	\.lingxi
 G1	crates/runtime/tests/mobile/skeleton_test.rs	\.lingxi
 G1	crates/sandbox-runtime/src/fs_args.rs	\.lingxi
@@ -644,7 +645,6 @@ G1	crates/test-harness/tests/parity_claude_2_1_198.rs	LingXi
 G1	crates/test-harness/tests/parity_claude_2_1_198.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/test-harness/tests/parity_full_v0_4_0_smoke.rs	LINGXI
 G1	crates/test-harness/tests/parity_full_v0_4_0_smoke.rs	\.lingxi
-G1	crates/test-harness/tests/parity_help_render.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/test-harness/tests/parity_prompt_byte_locks.rs	LINGXI
 G1	crates/test-harness/tests/parity_prompt_byte_locks.rs	LingXi
 G1	crates/test-harness/tests/parity_prompt_byte_locks.rs	\.lingxi

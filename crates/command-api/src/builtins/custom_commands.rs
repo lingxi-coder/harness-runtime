@@ -287,8 +287,6 @@ pub(crate) fn register_skill_files(
         if name_units.is_empty() {
             continue;
         }
-        let was_conflicting =
-            occupied.contains(&name_units) || reg.resolve_local(&command.name).is_some();
         let duplicated = duplicate_counts
             .get(&name_units)
             .copied()
@@ -301,6 +299,11 @@ pub(crate) fn register_skill_files(
             .filter(|root| project_roots.contains(root))
             .and_then(|_| native_additional_skill_scope(cwd, &file.skill_root, &project_roots))
             .filter(|scope| scope_can_be_native_namespace(scope, &name_units));
+        // Keep additional roots namespaced on collision. At the primary
+        // root an exact skill name outranks a shorthand such as /review.
+        let was_conflicting = (occupied.contains(&name_units)
+            || reg.resolve_local(&command.name).is_some())
+            && (scope.is_some() || !reg.disk_skill_can_shadow(&command.name));
 
         if !was_conflicting && !duplicated {
             if let Some(scope) = scope {
@@ -615,6 +618,89 @@ mod tests {
         assert!(matches!(cmd.kind, SlashCommandKind::Markdown { .. }));
 
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn disk_review_spelling_wins_over_the_alias_and_reload_restores_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let project = home.join("project");
+        let config = home.join(branding::DOT_DIR);
+        let skills = project.join(branding::DOT_DIR).join("skills");
+        let path = skills.join("review/SKILL.md");
+        write(&path, "# Project review\n\nproject instructions");
+        let mut reg = CommandRegistry::new();
+        crate::builtins::register_all_builtin_commands(&mut reg);
+        crate::builtins::register_bundled_skills(&mut reg, true);
+        for _ in 0..2 {
+            assert_eq!(
+                load_and_register_skill_commands(&mut reg, &project, &config, &home).await,
+                1
+            );
+            let review = reg.resolve(&"review".into()).unwrap();
+            assert_eq!(review.loaded_from.as_deref(), Some("skills"));
+            assert_eq!(review.name.string_at(""), Some("review"));
+            assert!(reg.aliases_for(&"code-review".into()).is_empty());
+            assert_eq!(reg.unregister_loaded_from("skills"), 1);
+            assert_eq!(
+                reg.resolve(&"review".into()).unwrap().name.string_at(""),
+                Some("code-review")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn native_disk_override_does_not_acquire_builtin_aliases_or_product_names() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let project = home.join("project");
+        let config = home.join(branding::DOT_DIR);
+        let skills = project.join(branding::DOT_DIR).join("skills");
+        for name in ["aaa", "code-review", "clear", "create-bot"] {
+            write(
+                &skills.join(name).join("SKILL.md"),
+                "# Local\n\nlocal instructions",
+            );
+        }
+        let mut reg = CommandRegistry::new();
+        crate::builtins::register_all_builtin_commands(&mut reg);
+        crate::builtins::bundled::register_for_host(&mut reg, true, true);
+        let names = |reg: &CommandRegistry| {
+            reg.native_source_ordered_commands()
+                .into_iter()
+                .map(|cmd| cmd.name.string_at("").unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let before = names(&reg);
+        assert_eq!(
+            load_and_register_skill_commands(&mut reg, &project, &config, &home).await,
+            3
+        );
+        assert_eq!(&names(&reg)[..3], ["aaa", "clear", "code-review"]);
+        assert_eq!(
+            reg.resolve(&"create-bot".into()).unwrap().source,
+            crate::CommandSource::Bundled
+        );
+        for (name, alias) in [("code-review", "review"), ("clear", "reset")] {
+            assert_eq!(
+                reg.resolve(&name.into()).unwrap().loaded_from.as_deref(),
+                Some("skills")
+            );
+            assert!(reg.aliases_for(&name.into()).is_empty());
+            assert!(crate::registry::is_native_builtin_factory(
+                reg.resolve(&alias.into()).unwrap()
+            ));
+        }
+        assert_eq!(reg.unregister_loaded_from("skills"), 3);
+        assert_eq!(names(&reg), before);
+        assert!(std::ptr::eq(
+            reg.resolve(&"review".into()).unwrap(),
+            reg.resolve(&"code-review".into()).unwrap()
+        ));
+        assert!(std::ptr::eq(
+            reg.resolve(&"reset".into()).unwrap(),
+            reg.resolve(&"clear".into()).unwrap()
+        ));
     }
 
     #[tokio::test]

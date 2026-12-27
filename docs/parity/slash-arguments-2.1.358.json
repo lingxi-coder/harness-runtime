@@ -1,0 +1,1019 @@
+{
+  "version": "2.1.358",
+  "binary_sha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+  "source": "Isolated local Claude Code -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --tools \"\" with a temporary /probe skill. Captured the final user content block at a dummy loopback provider. Unmatched indexed placeholders mark missing positions.",
+  "template": "PROBE $ARGUMENTS[0]␟$ARGUMENTS[1]␟$ARGUMENTS[2]␟$ARGUMENTS[3]␟$ARGUMENTS[4]␟$ARGUMENTS[5]␟$ARGUMENTS[6]␟$ARGUMENTS[7]␟$ARGUMENTS[8]␟$ARGUMENTS[9]",
+  "argumentCases": [
+    {
+      "input": "",
+      "parsed": [],
+      "count": 0
+    },
+    {
+      "input": "a",
+      "parsed": [
+        "a"
+      ],
+      "count": 1
+    },
+    {
+      "input": "a b",
+      "parsed": [
+        "a",
+        "b"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a   b c",
+      "parsed": [
+        "a",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a\tb c",
+      "parsed": [
+        "a",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a\rb c",
+      "parsed": [
+        "a",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "one; two three",
+      "parsed": [
+        "one;",
+        "two",
+        "three"
+      ],
+      "count": 3
+    },
+    {
+      "input": "*.ts foo",
+      "parsed": [
+        "*.ts",
+        "foo"
+      ],
+      "count": 2
+    },
+    {
+      "input": "#comment",
+      "parsed": [
+        "#comment"
+      ],
+      "count": 1
+    },
+    {
+      "input": "a #comment ignored",
+      "parsed": [
+        "a",
+        "#comment",
+        "ignored"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a #42 foo",
+      "parsed": [
+        "a",
+        "#42",
+        "foo"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a (b c)",
+      "parsed": [
+        "a",
+        "(b",
+        "c)"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a && b",
+      "parsed": [
+        "a",
+        "&&",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a > out.txt",
+      "parsed": [
+        "a",
+        ">",
+        "out.txt"
+      ],
+      "count": 3
+    },
+    {
+      "input": "A=B foo",
+      "parsed": [
+        "A=B",
+        "foo"
+      ],
+      "count": 2
+    },
+    {
+      "input": "foo \"a b\"",
+      "parsed": [
+        "foo",
+        "a b"
+      ],
+      "count": 2
+    },
+    {
+      "input": "abc\\ def",
+      "parsed": [
+        "abc def"
+      ],
+      "count": 1
+    },
+    {
+      "input": "\"foo\"bar",
+      "parsed": [
+        "foobar"
+      ],
+      "count": 1
+    },
+    {
+      "input": "\"abc def\" q",
+      "parsed": [
+        "abc def",
+        "q"
+      ],
+      "count": 2
+    },
+    {
+      "input": "\"double quoted\" end",
+      "parsed": [
+        "double quoted",
+        "end"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \"*.ts\" foo",
+      "parsed": [
+        "a",
+        "*.ts",
+        "foo"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a 'b c",
+      "parsed": [
+        "a",
+        "'b c"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \\t b",
+      "parsed": [
+        "a",
+        "\\t",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a *.ts foo",
+      "parsed": [
+        "a",
+        "*.ts",
+        "foo"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a | b",
+      "parsed": [
+        "a",
+        "|",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a # issue",
+      "parsed": [
+        "a",
+        "#",
+        "issue"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a; b",
+      "parsed": [
+        "a;",
+        "b"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a >out b",
+      "parsed": [
+        "a",
+        ">out",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "foo\"bar baz\" bar",
+      "parsed": [
+        "foobar baz",
+        "bar"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a b c",
+      "parsed": [
+        "a b",
+        "c"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \t  b",
+      "parsed": [
+        "a",
+        " ",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \\# b",
+      "parsed": [
+        "a",
+        "#",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"x y\" \"x\\\" y\" bar",
+      "parsed": [
+        "a",
+        "x y",
+        "x\\\" y",
+        "bar"
+      ],
+      "count": 4
+    },
+    {
+      "input": "a 😀 \"二 三\"",
+      "parsed": [
+        "a",
+        "😀",
+        "二 三"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a b c",
+      "parsed": [
+        "a",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"London bridge\" d",
+      "parsed": [
+        "a",
+        "London bridge",
+        "d"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a; b c",
+      "parsed": [
+        "a;",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "echo name | test arg",
+      "parsed": [
+        "echo",
+        "name",
+        "|",
+        "test",
+        "arg"
+      ],
+      "count": 5
+    },
+    {
+      "input": "foo\"bar\"baz two",
+      "parsed": [
+        "foobarbaz",
+        "two"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a || b",
+      "parsed": [
+        "a",
+        "||",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "foo>out b",
+      "parsed": [
+        "foo>out",
+        "b"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a\nb c",
+      "parsed": [
+        "a",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "${HOME} $HOME",
+      "parsed": [
+        "${HOME}",
+        "$HOME"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \"foo bar",
+      "parsed": [
+        "a",
+        "\"foo bar"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a $1 $0",
+      "parsed": [
+        "a",
+        "$1",
+        "$0"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a $ARGUMENTS $first",
+      "parsed": [
+        "a",
+        "$ARGUMENTS",
+        "$first"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a #32 hello",
+      "parsed": [
+        "a",
+        "#32",
+        "hello"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a ﻿bc",
+      "parsed": [
+        "a",
+        "﻿bc"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a b",
+      "parsed": [
+        "a b"
+      ],
+      "count": 1
+    },
+    {
+      "input": "A=B foo bar",
+      "parsed": [
+        "A=B",
+        "foo",
+        "bar"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a $(echo foo) foo",
+      "parsed": [
+        "a",
+        "$(echo",
+        "foo)",
+        "foo"
+      ],
+      "count": 4
+    },
+    {
+      "input": "a # text",
+      "parsed": [
+        "a",
+        "#",
+        "text"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"no glob\" \"#issue\"",
+      "parsed": [
+        "a",
+        "no glob",
+        "#issue"
+      ],
+      "count": 3
+    },
+    {
+      "input": "\"\" \"foo bar\"",
+      "parsed": [
+        "",
+        "foo bar"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \\* b",
+      "parsed": [
+        "a",
+        "*",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "--flag=foo --more \"escaped\"",
+      "parsed": [
+        "--flag=foo",
+        "--more",
+        "escaped"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a\\ b c",
+      "parsed": [
+        "a b",
+        "c"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \\$1",
+      "parsed": [
+        "a",
+        "$1"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a $$",
+      "parsed": [
+        "a",
+        "$$"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a $&",
+      "parsed": [
+        "a",
+        "$&"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a $`",
+      "parsed": [
+        "a",
+        "$`"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a $'",
+      "parsed": [
+        "a",
+        "$'"
+      ],
+      "count": 2
+    },
+    {
+      "input": "\"/tmp/a b\" \"c \\\" d\"",
+      "parsed": [
+        "/tmp/a b",
+        "c \\\" d"
+      ],
+      "count": 2
+    },
+    {
+      "input": "\"a\\b\" \"a\\#b\" \"a\\tb\" \"a\\ b\"",
+      "parsed": [
+        "a\\b",
+        "a\\#b",
+        "a\\tb",
+        "a\\ b"
+      ],
+      "count": 4
+    },
+    {
+      "input": "'a\\b' 'a\\ b' 'a\\#b'",
+      "parsed": [
+        "a\\b",
+        "a\\ b",
+        "a\\#b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "\"a\\\\b\" \"a\\$x\" \"a\\'b\"",
+      "parsed": [
+        "a\\\\b",
+        "a\\$x",
+        "a\\'b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "'a\\'b' end",
+      "parsed": [
+        "a\\b'",
+        "end"
+      ],
+      "count": 2
+    },
+    {
+      "input": "one\\;two /more\\a\\b\\c\\d",
+      "parsed": [
+        "one;two",
+        "/more\\a\\b\\c\\d"
+      ],
+      "count": 2
+    },
+    {
+      "input": "c:\\users\\testing\\file.txt",
+      "parsed": [
+        "c:\\users\\testing\\file.txt"
+      ],
+      "count": 1
+    },
+    {
+      "input": "end\\",
+      "parsed": [
+        "end\\"
+      ],
+      "count": 1
+    },
+    {
+      "input": "a\\\nb c",
+      "parsed": [
+        "ab",
+        "c"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a\\\tb c",
+      "parsed": [
+        "a\tb",
+        "c"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a\rb\tc\u000bd\fe",
+      "parsed": [
+        "a",
+        "b",
+        "c\u000bd\fe"
+      ],
+      "count": 3
+    },
+    {
+      "input": "name=\"value here\" last",
+      "parsed": [
+        "name=value here",
+        "last"
+      ],
+      "count": 2
+    },
+    {
+      "input": "prefix\"unfinished arg tail",
+      "parsed": [
+        "prefix\"unfinished",
+        "arg",
+        "tail"
+      ],
+      "count": 3
+    },
+    {
+      "input": "prefix\"done\"next\"unfinished tail",
+      "parsed": [
+        "prefixdonenext\"unfinished",
+        "tail"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a\"b'c\"d x",
+      "parsed": [
+        "ab'cd",
+        "x"
+      ],
+      "count": 2
+    },
+    {
+      "input": "x 'oops",
+      "parsed": [
+        "x",
+        "'oops"
+      ],
+      "count": 2
+    },
+    {
+      "input": "\"\" '' x",
+      "parsed": [
+        "",
+        "",
+        "x"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a\\\\b c",
+      "parsed": [
+        "a\\b",
+        "c"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \"b\nc\" zz",
+      "parsed": [
+        "a",
+        "b\nc",
+        "zz"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a ﻿ b 　 c",
+      "parsed": [
+        "a",
+        "﻿",
+        "b",
+        "　",
+        "c"
+      ],
+      "count": 5
+    },
+    {
+      "input": "a $'b c' d",
+      "parsed": [
+        "a",
+        "$b c",
+        "d"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a `b c` d",
+      "parsed": [
+        "a",
+        "`b",
+        "c`",
+        "d"
+      ],
+      "count": 4
+    },
+    {
+      "input": "a\\\"b x",
+      "parsed": [
+        "a\"b",
+        "x"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a\\'b x",
+      "parsed": [
+        "a'b",
+        "x"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a “b c” d",
+      "parsed": [
+        "a",
+        "“b",
+        "c”",
+        "d"
+      ],
+      "count": 4
+    },
+    {
+      "input": "a $0x $ARGUMENTS[1] $2",
+      "parsed": [
+        "a",
+        "$0x",
+        "$ARGUMENTS[1]",
+        "$2"
+      ],
+      "count": 4
+    },
+    {
+      "input": "p\\!q p\\\"q p\\#q p\\$q p\\%q p\\&q p\\'q p\\(q",
+      "parsed": [
+        "p!q",
+        "p\"q",
+        "p#q",
+        "p$q",
+        "p%q",
+        "p&q",
+        "p'q",
+        "p(q"
+      ],
+      "count": 8
+    },
+    {
+      "input": "p\\)q p\\*q p\\+q p\\,q p\\-q p\\.q p\\/q p\\:q",
+      "parsed": [
+        "p)q",
+        "p*q",
+        "p+q",
+        "p,q",
+        "p-q",
+        "p.q",
+        "p/q",
+        "p:q"
+      ],
+      "count": 8
+    },
+    {
+      "input": "p\\;q p\\<q p\\=q p\\>q p\\?q p\\@q p\\[q p\\\\q",
+      "parsed": [
+        "p;q",
+        "p<q",
+        "p=q",
+        "p>q",
+        "p?q",
+        "p@q",
+        "p[q",
+        "p\\q"
+      ],
+      "count": 8
+    },
+    {
+      "input": "p\\]q p\\^q p\\_q p\\`q p\\{q p\\|q p\\}q p\\~q",
+      "parsed": [
+        "p]q",
+        "p^q",
+        "p\\_q",
+        "p`q",
+        "p{q",
+        "p|q",
+        "p}q",
+        "p~q"
+      ],
+      "count": 8
+    },
+    {
+      "input": "p\\Aq p\\zq p\\0q p\\你q p\\好q p\\\rq p\\\tq p\\\u000bq",
+      "parsed": [
+        "p\\Aq",
+        "p\\zq",
+        "p\\0q",
+        "p你q",
+        "p好q",
+        "p\rq",
+        "p\tq",
+        "p\u000bq"
+      ],
+      "count": 8
+    },
+    {
+      "input": "p\\\fq p\\ q",
+      "parsed": [
+        "p\fq",
+        "p q"
+      ],
+      "count": 2
+    },
+    {
+      "input": "x \"foo bar baz",
+      "parsed": [
+        "x",
+        "\"foo bar baz"
+      ],
+      "count": 2
+    },
+    {
+      "input": "x \"foo bar baz\\",
+      "parsed": [
+        "x",
+        "\"foo bar baz\\"
+      ],
+      "count": 2
+    },
+    {
+      "input": "x 'foo bar baz",
+      "parsed": [
+        "x",
+        "'foo bar baz"
+      ],
+      "count": 2
+    },
+    {
+      "input": "x don't stop now",
+      "parsed": [
+        "x",
+        "don't",
+        "stop",
+        "now"
+      ],
+      "count": 4
+    },
+    {
+      "input": "x don't stop, we're fine",
+      "parsed": [
+        "x",
+        "dont stop, were",
+        "fine"
+      ],
+      "count": 3
+    },
+    {
+      "input": "ab\"cd ef\"gh",
+      "parsed": [
+        "abcd efgh"
+      ],
+      "count": 1
+    },
+    {
+      "input": "a\\\"x y\"z",
+      "parsed": [
+        "a\"x",
+        "y\"z"
+      ],
+      "count": 2
+    },
+    {
+      "input": "key=\"val ue\" \"foo bar\" \"baz\\\" tail\"",
+      "parsed": [
+        "key=val ue",
+        "foo bar",
+        "baz\\\" tail"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a\\\r\nb c",
+      "parsed": [
+        "a\r",
+        "b",
+        "c"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"c\\\nd\" b",
+      "parsed": [
+        "a",
+        "c\\\nd",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"c\\\rd\" b",
+      "parsed": [
+        "a",
+        "c\\\rd",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"x\\\\\" y",
+      "parsed": [
+        "a",
+        "x\\\\",
+        "y"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"a\\\\\" x\" y",
+      "parsed": [
+        "a",
+        "a\\\\",
+        "x\"",
+        "y"
+      ],
+      "count": 4
+    },
+    {
+      "input": "a \"unclosed \"ok\" arg",
+      "parsed": [
+        "a",
+        "unclosed ok\"",
+        "arg"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"\"'unfinished arg",
+      "parsed": [
+        "a",
+        "'unfinished",
+        "arg"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a ='unfinished arg",
+      "parsed": [
+        "a",
+        "='unfinished",
+        "arg"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"'unfinished arg",
+      "parsed": [
+        "a",
+        "\"'unfinished arg"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \"'unfinished arg\" b",
+      "parsed": [
+        "a",
+        "'unfinished arg",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a \"x'y'z\" b",
+      "parsed": [
+        "a",
+        "x'y'z",
+        "b"
+      ],
+      "count": 3
+    },
+    {
+      "input": "a '\"x\"'b",
+      "parsed": [
+        "a",
+        "\"x\"b"
+      ],
+      "count": 2
+    },
+    {
+      "input": "a \\ \t b",
+      "parsed": [
+        "a",
+        " ",
+        "b"
+      ],
+      "count": 3
+    }
+  ]
+}

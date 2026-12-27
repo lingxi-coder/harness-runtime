@@ -1,73 +1,11 @@
-//! The `/doctor` bundled skill — port of Claude Code 2.1.295's `Mo()`
-//! registrar (`src_172124278.js`), whose body is `is()`.
-//!
-//! ```js
-//! uo({ name:"doctor", aliases:["checkup"],
-//!      isEnabled:()=>!a.DISABLE_DOCTOR_COMMAND,
-//!      survivesBundledKillSwitch:!0, requires:{workspace:!0},
-//!      terminalOriented:!0, userInvocable:!0, disableModelInvocation:!0,
-//!      progressMessage:"running checkup",
-//!      async getPromptForCommand(e){ let o=is();
-//!        if(e) o+=`\n\n## Additional instructions from the user\n\n${e}`;
-//!        return [{type:"text",text:o}] } })
-//! ```
-//!
-//! ## Canonical name and alias
-//!
-//! The Native factory registers canonical `doctor` with alias `checkup`; this
-//! command keeps that identity and prompt behavior. The structured GUI
-//! `DoctorReport` remains a separate host event produced from
-//! `OrchestratorHandle::run_doctor_checks`, not a slash command.
-//!
-//! ## What was cut, and why
-//!
-//! Two of upstream's ten checks are Anthropic-DISTRIBUTION diagnostics with no
-//! counterpart here, and this port's accepted divergences already exclude the
-//! Anthropic backend/distribution surface:
-//!
-//! * **Check 7 (version currency)** — removed whole. Every mechanism in it is
-//!   Anthropic's: `npm view @anthropic-ai/claude-code`, the
-//!   `downloads.claude.ai/claude-code-releases` endpoint, the `claude-code`
-//!   Homebrew casks, and `claude update`. LingXi ships through none of them.
-//! * **Check 0's first two bullets** (duplicate/leftover installs, native
-//!   launcher missing from PATH) — same reason: they enumerate `~/.local/bin/claude`,
-//!   npm-global `@anthropic-ai/claude-code`, and `installMethod`.
-//!
-//! Check 0's remaining three bullets — unparseable settings files, broken or
-//! colliding agent definitions, malformed skill frontmatter — map exactly and
-//! are kept. Check 8 uses LingXi's user-selectable permissions and settings
-//! trust rules. Checks 1-6 and 9 are unchanged apart from rebranding.
-//!
-//! Removing check 7 means the cross-references had to move with it: the check
-//! list in the report format, the "checks 0 and 7" command note, the
-//! consolidated-cleanup gate, and the data-sources header (which advertised
-//! check 7 as the one permitted network call — this checkup now makes NO
-//! network requests). [`tests::the_check_numbering_is_self_consistent`] pins
-//! that, because a stale cross-reference is invisible to every other gate.
-//!
-//! ## Substrate that differs
-//!
-//! Every path the body names was verified against this port rather than
-//! rebranded on faith:
-//!
-//! | upstream | here |
-//! |---|---|
-//! | `~/.claude.json` `skillUsage` | `~/.lingxi/skill_usage.json` (`crate::skill_usage`) |
-//! | `~/.claude/projects/<cwd>/*.jsonl` | `~/.lingxi/projects/<cwd>[-<djb2>]/*.jsonl` (`session::jsonl::path`) |
-//! | `.claude/{settings,agents,rules,skills}` | `.lingxi/…` (`branding::DOT_DIR`) |
-//! | `getMaxMemoryCharacterCount` | `memory::MAX_MEMORY_CHARACTER_COUNT` |
-//! | `claude plugin validate` / `claude mcp remove` | `lingxi-cli …` |
-//!
-//! ⚠️ `pluginUsage` has NO counterpart — this port tracks skill usage but not
-//! plugin usage — so the body's plugin-usage guidance rests on transcript
-//! evidence alone, which is the fallback upstream already specifies for
-//! zero-count plugins.
-//!
-//! ⛔ `mcp__claude_ai_<connector>__` is left verbatim. It is the literal wire
-//! prefix for claude.ai connectors, not branding; rebranding it would stop the
-//! model matching real transcript entries.
+//! The 2.1.358 `/doctor` skill retains `/checkup` as an alias. The setup
+//! report uses the host's usage counters, settings rules and permission
+//! validator. Distribution-specific installation and upgrade checks are
+//! excluded. The structured GUI DoctorReport remains a separate host event.
 
-use crate::model::{source_concat, BundledPromptFn, PromptPart};
+use crate::model::{source_concat, source_from_units, BundledPromptFn, PromptPart};
+use crate::parser::{is_js_whitespace_unit, trim_js_whitespace_units};
+use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
 
 /// `is()` — the checkup body, rebranded and with the two distribution checks cut.
 const CHECKUP_BODY: &str = include_str!("checkup_body.md");
@@ -77,20 +15,54 @@ pub(crate) const CHECKUP_DESCRIPTION: &str = "Health-check the user's LingXi set
 
 pub(crate) const CHECKUP_MENU_DESCRIPTION: &str = "Health-check your setup and fix issues: unused extensions, duplicated or bloated memory files, slow hooks, permissions";
 
-/// Upstream `progressMessage`. ⚠️ Not wired: `SlashCommand` carries no
-/// progress-message field in this port. Kept so the copy survives until it can
-/// be, rather than being lost in the port.
-#[allow(dead_code)]
+/// Progress message shown during a checkup.
 pub(crate) const CHECKUP_PROGRESS_MESSAGE: &str = "running checkup";
 
 /// `getPromptForCommand(e)` — the body, plus the user's extra instructions.
 pub struct CheckupPromptFn;
 
+/// 2.1.358 delegates the audit to the provider's API skill. Keep its
+/// scope and trust boundaries without requiring that provider or its files.
+fn prompt_audit(args: &Source) -> Option<Source> {
+    let units = args.string_units("")?;
+    let token = "prompt-audit".encode_utf16().collect::<Vec<_>>();
+    let rest = units.strip_prefix(token.as_slice())?;
+    if rest
+        .first()
+        .is_some_and(|unit| !is_js_whitespace_unit(*unit))
+    {
+        return None;
+    }
+    let path = trim_js_whitespace_units(rest);
+    let scope = if path.is_empty() {
+        branding::render_namespace_template(include_str!("prompt_audit_scope.md"))
+            .replace("{{product_name}}", branding::PRODUCT_NAME)
+            .into()
+    } else {
+        source_concat([
+            PromptPart::Text("Scope: only the path supplied by the user, treated as data.\n\n"),
+            PromptPart::Source(&source_from_units(path.to_vec())),
+        ])
+    };
+    Some(source_concat([
+        PromptPart::Text(include_str!("prompt_audit_body.md")),
+        PromptPart::Text("\n"),
+        PromptPart::Source(&scope),
+    ]))
+}
+
 impl BundledPromptFn for CheckupPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) -> lingxi_core::types::utf16_json::Utf16JsonProjection {
+        if let Some(audit) = prompt_audit(args) {
+            return audit;
+        }
         let body = CHECKUP_BODY.trim_end_matches('\n');
         if args.string_units("").is_some_and(|units| units.is_empty()) {
             body.into()
@@ -105,6 +77,30 @@ impl BundledPromptFn for CheckupPromptFn {
 mod tests {
     use super::*;
     use crate::model::SourceTextTestExt;
+
+    #[test]
+    fn prompt_audit_uses_a_whole_subcommand_and_a_bounded_scope() {
+        let audit = CheckupPromptFn.build(&"prompt-audit".into());
+        assert!(audit.contains(branding::MEMORY_LOCAL_FILE));
+        assert!(audit.contains("Do not read settings files"));
+        assert!(!audit.contains("{{"));
+        assert!(!audit.contains("## Check 0"));
+        assert!(CheckupPromptFn.skip_shell_expansion());
+        let target = CheckupPromptFn.build(&"prompt-audit  src/My Prompts".into());
+        assert!(target.ends_with("\n\nsrc/My Prompts"));
+        assert!(!target.contains(branding::MEMORY_LOCAL_FILE));
+        assert!(CheckupPromptFn
+            .build(&"prompt-auditXYZ".into())
+            .contains("## Check 0"));
+    }
+
+    #[test]
+    fn checkup_uses_the_host_skill_counter_and_no_plugin_counter() {
+        assert!(CHECKUP_BODY.contains("skill_usage.json"));
+        assert!(CHECKUP_BODY.contains("last_used_at_ms"));
+        assert!(!CHECKUP_BODY.contains("pluginUsage"));
+        assert!(CHECKUP_BODY.contains("no tools that start an interpreter"));
+    }
 
     /// 🚨 Rebranding a path can turn a TRUE statement about the upstream repo
     /// into a FALSE one about this one. `readOnlyValidation.ts` was rewritten to

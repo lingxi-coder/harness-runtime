@@ -35,7 +35,7 @@ Call the `EnterPlanMode` tool now to enter plan mode, then:
    - The e2e test recipe (or "skip e2e because …" if the user chose that)
    - The exact worker instructions you will give each agent (the shared template)
 
-5. Call `${n1}` to present the plan for approval.
+5. Call `ExitPlanMode` to present the plan for approval.
 
 ## Phase 2: Spawn Workers (After Plan Approval)
 

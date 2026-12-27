@@ -3180,14 +3180,19 @@ pub async fn build_with_credential_stack(
     // Project approval remains scope-aware, so agent servers are not
     // incorrectly treated as `.mcp.json` candidates.
     mcp::apply_project_server_gate(&mut mcp_configs, &global_mcp_path, &cwd);
-    let native_defaults = cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli)
-        && cfg.anthropic_compatible_version.as_deref() == Some("2.1.347")
+    // The print command profile follows the CLI composition. Advancing the
+    // protocol version must not silently select the Desktop product catalog.
+    let native_command_defaults = cfg.composition
+        == Some(super::DesktopSessionComposition::HeadlessCli)
+        && cfg.anthropic_compatible_version.is_some()
         && !cfg.customization_gates.bare
         && !cfg.restricted
         && cfg
             .restricted_tools
             .as_deref()
             .is_some_and(|tools| matches!(tools, [name] if name == "default"));
+    let native_defaults =
+        native_command_defaults && cfg.anthropic_compatible_version.as_deref() == Some("2.1.347");
     if native_defaults && !agents.iter().any(|agent| agent.agent_type == "claude") {
         if let Some(mut fallback) = agent::builtin_agent_definitions()
             .into_iter()
@@ -7481,7 +7486,7 @@ pub async fn build_with_credential_stack(
     // M8: also wire the ChatGPT OAuth seam (`/connect chatgpt`).
     let mut reg = desktop_command_registry(
         cfg.session_skill_search,
-        native_defaults,
+        native_command_defaults,
         handle.clone(),
         &cfg.cwd,
         &cfg.lingxi_home,

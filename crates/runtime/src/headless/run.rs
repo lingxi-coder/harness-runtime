@@ -222,19 +222,20 @@ pub(super) async fn init_command_projections(
     let visibility = runtime
         .command_visibility_snapshot()
         .map_err(|error| error.to_string())?;
+    // The SDK and the init event use the same visible, ranked descriptors.
+    let session = initialize_commands::Session {
+        entrypoint: runtime
+            .native_catalog_user_agent
+            .as_ref()
+            .and_then(|ua| ua.entrypoint.as_deref()),
+        workflows: runtime.orchestrator.dynamic_workflows_enabled().await,
+        xhigh: None,
+    };
     let registry = runtime.dispatcher.registry();
     let registry = registry.read().await;
-
-    // Native init is `s7e({commands: obt(commands), skills})`: the slash list
-    // comes from the non-interactive command pool, then applies the
-    // user-invocable projection. Terminal metadata is taken from the same
-    // descriptors and keeps their source order.
     let mut slash_commands = Vec::new();
     let mut terminal_slash_commands = Vec::new();
-    for command in registry.headless_init_commands() {
-        if command.user_invocable == Some(false) || visibility.command_is_off(command) {
-            continue;
-        }
+    for command in initialize_commands::visible_commands(&registry, &visibility, session) {
         slash_commands.push(command.name.clone());
         if command.terminal_oriented {
             terminal_slash_commands.push(command.name.clone());
@@ -250,6 +251,7 @@ pub(super) async fn init_command_projections(
     let skills = registry
         .headless_init_skills()
         .into_iter()
+        .filter(|command| session.visible(command, registry.uses_native_command_defaults()))
         .filter(|command| !visibility.command_is_off(command))
         .filter(|command| {
             command
@@ -1604,6 +1606,10 @@ async fn run_stream_json_input_loop_inner(
     // Native Og invokes T5(getCommands()) for each initialize request.
     // Retain current registry/settings sources instead of a startup snapshot.
     let init_commands_registry = runtime.dispatcher.registry();
+    let init_entrypoint = runtime
+        .native_catalog_user_agent
+        .as_ref()
+        .and_then(|ua| ua.entrypoint.clone());
     let init_commands_dispatcher = runtime.dispatcher.clone_shared();
     let init_command_visibility = runtime.command_visibility_snapshot_loader();
 
@@ -1739,8 +1745,13 @@ async fn run_stream_json_input_loop_inner(
                         match init_command_visibility() {
                             Ok(visibility) => {
                                 init_commands_dispatcher.refresh_command_snapshot().await;
+                                let session = initialize_commands::Session::for_control(
+                                    init_entrypoint.as_deref(),
+                                    ctrl_orch.as_ref(),
+                                )
+                                .await;
                                 let registry = init_commands_registry.read().await;
-                                initialize_commands::collect(&registry, &visibility)
+                                initialize_commands::collect(&registry, &visibility, session)
                             }
                             Err(error) => {
                                 let request_source = frame

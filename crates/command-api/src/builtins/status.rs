@@ -147,7 +147,7 @@ Status:
         assert_eq!(h.name(), "status");
         assert_eq!(
             h.description(),
-            "Show LingXi status including version, model, account, API connectivity, and tool statuses"
+            "Show version, account, model, MCP servers, and setup warnings"
         );
     }
 }

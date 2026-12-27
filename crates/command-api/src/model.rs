@@ -57,6 +57,9 @@ pub type BundledPromptAvailabilityFuture =
 pub type BundledPromptAvailabilityProvider =
     Arc<dyn Fn() -> BundledPromptAvailabilityFuture + Send + Sync>;
 
+/// Render an instruction outside Git, given whether WorktreeCreate is configured.
+pub type OutsideWorktreePrompt = fn(&Utf16JsonProjection, bool) -> Utf16JsonProjection;
+
 /// A context-aware dynamic bundled skill prompt.
 pub trait BundledPromptFn: Send + Sync {
     /// Fingerprint a captured definition without executing the prompt builder.
@@ -84,6 +87,12 @@ pub trait BundledPromptFn: Send + Sync {
     /// their behavior unless their builder opts out.
     fn skip_shell_expansion(&self) -> bool {
         false
+    }
+
+    /// Opt into the host's live Git check for nonempty invocations. A host
+    /// without a Git context keeps the builder's ordinary expansion.
+    fn outside_worktree_prompt(&self) -> Option<OutsideWorktreePrompt> {
+        None
     }
 
     /// Whether expansion consumes the selected model. Stateless templates do

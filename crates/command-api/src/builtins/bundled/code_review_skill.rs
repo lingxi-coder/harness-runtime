@@ -58,7 +58,7 @@ pub(crate) const CODE_REVIEW_DESCRIPTION: &str = "Review the current diff for co
 /// The skill's `argumentHint` (binary var `Arb`, default form; `MGt()` false so
 /// no `|ultra`).
 pub(crate) const CODE_REVIEW_ARGUMENT_HINT: &str =
-    "[low|medium|high|xhigh|max] [--fix] [--comment] [<target>]";
+    "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--include-nits] [--include-pre-existing] [--stack] [--max-findings <n>|all]";
 
 fn is_level(s: &str) -> bool {
     matches!(s, "low" | "medium" | "high" | "xhigh" | "max")

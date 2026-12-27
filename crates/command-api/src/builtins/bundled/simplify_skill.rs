@@ -1,29 +1,7 @@
-//! The `/simplify` bundled skill — a byte-faithful port of Claude Code
-//! 2.1.205's inline-body bundled skill (registrar `eVp`, name-var
-//! `cUr="simplify"`, body-var `Sob`).
-//!
-//! Unlike the file-based [`super::verify_skill`] / [`super::run_skill`], this is
-//! an INLINE skill: its `getPromptForCommand` PREPENDS a `Review target:` line
-//! rather than appending a `## User Request` block —
-//!
-//! ```js
-//! async getPromptForCommand(e){ let t=e.trim();
-//!   return [{type:"text", text:`${t?`Review target: \`${t}\`\n\n`:""}${Sob}`}] }
-//! ```
-//!
-//! `Sob` is a template literal whose `${Hnr}` (Phase 0 preamble), `${fi}`
-//! (the agent-launching tool name — `"Agent"`, which is also LingXi's agent
-//! tool name, `tools::agent::AGENT_TOOL_NAME`), and `${Dnr}/${lst}/${cst}/${ust}`
-//! (the four review angles, shared with `/code-review`) are all resolved into
-//! `simplify_body.md`. No branding substitution is needed — the body has no
-//! `.claude` paths and no "Claude Code" prose.
+//! The 2.1.358 `/simplify` body takes a trimmed review target before its instructions.
 
 use crate::model::{source_concat, trim_source_text, BundledPromptFn, PromptPart};
 
-/// The fully-resolved skill body (`Sob` with every `${…}` interpolation
-/// substituted), verbatim from the 2.1.205 binary. `${fi}` resolved to the
-/// `Agent` tool name, which is also LingXi's agent tool, so the reference is
-/// correct as written.
 const SIMPLIFY_BODY: &str = include_str!("simplify_body.md");
 
 /// The skill's `description`, verbatim from the binary (`—` → `—`).
@@ -36,6 +14,10 @@ pub(crate) const SIMPLIFY_ARGUMENT_HINT: &str = "[<target>]";
 pub struct SimplifyPromptFn;
 
 impl BundledPromptFn for SimplifyPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

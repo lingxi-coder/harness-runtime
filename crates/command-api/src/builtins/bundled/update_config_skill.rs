@@ -53,6 +53,10 @@ fn settings_schema_json() -> String {
 pub struct UpdateConfigPromptFn;
 
 impl BundledPromptFn for UpdateConfigPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn build(
         &self,
         args: &lingxi_core::types::utf16_json::Utf16JsonProjection,

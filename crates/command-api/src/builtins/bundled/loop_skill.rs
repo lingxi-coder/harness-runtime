@@ -422,6 +422,10 @@ The user invoked `/loop` with no prompt (input was empty or just the interval `{
 pub struct LoopPromptFn;
 
 impl BundledPromptFn for LoopPromptFn {
+    fn skip_shell_expansion(&self) -> bool {
+        true
+    }
+
     fn needs_model_context(&self) -> bool {
         true
     }

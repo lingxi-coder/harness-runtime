@@ -712,6 +712,37 @@ impl RegistrySlashDispatcher {
         Ok(Some(aggregate))
     }
 
+    async fn build_bundled_prompt(
+        &self,
+        builder: &dyn crate::BundledPromptFn,
+        args: &Ujp,
+        context: crate::BundledPromptContext<'_>,
+    ) -> std::io::Result<Ujp> {
+        if let (Some(outside), Some(provider)) = (
+            builder.outside_worktree_prompt(),
+            self.shell_expansion.as_ref(),
+        ) {
+            // Usage takes precedence, even outside a repository. Test hook
+            // presence only. The actual worktree manager enforces trust and
+            // validates the path when a worker requests isolation.
+            if args.string_units("").is_some_and(|u| !u.is_empty())
+                && !provider.git_worktree_context().await.inside
+            {
+                let configured = match &self.expansion_hooks {
+                    Some(hooks) => {
+                        hooks
+                            .executor
+                            .has_hooks_for(&hooks::events::HookEventType::WorktreeCreate)
+                            .await
+                    }
+                    None => false,
+                };
+                return Ok(outside(args, configured));
+            }
+        }
+        builder.try_build_at(args, context)
+    }
+
     async fn transform_native_prompt_body(
         &self,
         command: &crate::model::SlashCommand,
@@ -1104,18 +1135,22 @@ impl RegistrySlashDispatcher {
                         Some(provider) => provider().await,
                         None => BundledPromptAvailability::default(),
                     };
-                    let content = match pf.try_build_at(
-                        &parsed.raw_args,
-                        crate::BundledPromptContext {
-                            project_root: &project_root,
-                            cwd: &cwd,
-                            is_preload: false,
-                            main_loop_model: model.as_deref(),
-                            available_tool_names: availability.available_tool_names.as_deref(),
-                            workflow_authoring_base_allowed: availability
-                                .workflow_authoring_base_allowed,
-                        },
-                    ) {
+                    let content = match self
+                        .build_bundled_prompt(
+                            pf.as_ref(),
+                            &parsed.raw_args,
+                            crate::BundledPromptContext {
+                                project_root: &project_root,
+                                cwd: &cwd,
+                                is_preload: false,
+                                main_loop_model: model.as_deref(),
+                                available_tool_names: availability.available_tool_names.as_deref(),
+                                workflow_authoring_base_allowed: availability
+                                    .workflow_authoring_base_allowed,
+                            },
+                        )
+                        .await
+                    {
                         Ok(content) => content,
                         Err(error) => {
                             return SlashDispatchResult::Handled {
@@ -4248,6 +4283,61 @@ mod tests {
 
         fn native_type(&self) -> Option<NativeCommandType> {
             Some(NativeCommandType::Prompt)
+        }
+    }
+
+    #[cfg(feature = "builtin-handlers")]
+    #[tokio::test]
+    async fn batch_checks_the_live_worktree_or_hook_only_for_nonempty_instructions() {
+        let mut registry = CommandRegistry::new();
+        crate::builtins::bundled::register_bundled_skills(&mut registry, true);
+        let registry = Arc::new(RwLock::new(registry));
+        for (inside, has_hook) in [(true, true), (true, false), (false, true), (false, false)] {
+            let provider = Arc::new(FakeProvider::with_worktree(true, inside, "/work"));
+            let mut hooks = HookRegistry::new();
+            if has_hook {
+                hooks.register(HookDefinition {
+                    events: vec![HookEventType::WorktreeCreate],
+                    ..user_prompt_expansion_hook()
+                });
+            }
+            let executor = HookExecutorImpl::new(
+                Arc::new(RwLock::new(hooks)),
+                Arc::new(UnusedHttp),
+                Arc::new(UnusedRuntime),
+            );
+            let dispatcher = RegistrySlashDispatcher::new(registry.clone())
+                .with_shell_expansion(provider.clone())
+                .with_expansion_hooks(
+                    Arc::new(executor),
+                    Arc::new(|| Box::pin(async { HookContext::default() })),
+                );
+            for query in ["/batch", "/batch inspect !`echo WORD`"] {
+                let result = dispatcher
+                    .dispatch(query.into(), CancellationToken::new())
+                    .await;
+                let SlashDispatchResult::RunSkillAsTurn { body, .. } = result else {
+                    panic!("expected a /batch prompt, got {result:?}");
+                };
+                let text = prompt_text(&body);
+                if query == "/batch" {
+                    assert!(text.starts_with("Provide an instruction"));
+                } else if inside || has_hook {
+                    assert!(text.contains("inspect !`echo WORD`"));
+                    assert_eq!(text.contains("## Version control"), !inside);
+                    assert!(text.contains("Call `ExitPlanMode`"));
+                } else {
+                    assert!(text.contains("no WorktreeCreate hook is configured"));
+                    assert!(!text.contains("## Phase 1:"));
+                }
+            }
+            assert_eq!(
+                provider
+                    .worktree_context_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+            assert!(provider.seen_allowed.lock().unwrap().is_empty());
         }
     }
 

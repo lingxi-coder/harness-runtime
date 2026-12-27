@@ -10,6 +10,14 @@ use std::sync::Arc;
 
 type SessionSkillFilter = Arc<dyn Fn(&SlashCommand) -> bool + Send + Sync>;
 
+/// Keep the original factory slot while an overriding disk skill occupies
+/// its own position in discovery order. Reload reactivates the old slot.
+#[derive(Clone)]
+struct Registration {
+    name: Vec<u16>,
+    shadowed: bool,
+}
+
 #[cfg(test)]
 use serde_json::{json, Value};
 
@@ -21,7 +29,7 @@ pub struct CommandRegistry {
     revision: Arc<()>,
     copied_from: Option<std::sync::Weak<()>>,
     commands: HashMap<Vec<u16>, SlashCommand>,
-    /// Retain the lower layer so removing a legacy command reveals its original builtin.
+    /// Retain the lower layer so removing a disk command reveals its original builtin.
     shadowed_bundled: HashMap<Vec<u16>, SlashCommand>,
     // Account prompts are a lower-priority, replaceable in-memory source. None
     // means that the host has not authorized this source for this session.
@@ -34,7 +42,7 @@ pub struct CommandRegistry {
     dynamic_workflow_order: Vec<Vec<u16>>,
     /// Physical registration order, retained for operations whose contract
     /// depends on assembly history.
-    registration_order: Vec<Vec<u16>>,
+    registration_order: Vec<Registration>,
     aliases: HashMap<Vec<u16>, Vec<u16>>,
     builtin_handlers: HashMap<Vec<u16>, Arc<dyn BuiltinCommandHandler>>,
     plugin_commands: HashMap<PluginId, Vec<Vec<u16>>>,
@@ -48,6 +56,7 @@ pub struct CommandRegistry {
     managed_mcp_servers: HashSet<Vec<u16>>,
     mod_commands: HashMap<Vec<u16>, (String, bool)>,
     native_headless_context: Option<NativeHeadlessCatalogContext>,
+    native_command_defaults: bool,
 }
 
 /// Host facts used only for Native Headless command-availability predicates.
@@ -104,6 +113,7 @@ impl CommandRegistry {
             managed_mcp_servers: HashSet::new(),
             mod_commands: HashMap::new(),
             native_headless_context: None,
+            native_command_defaults: false,
         }
     }
 
@@ -111,6 +121,39 @@ impl CommandRegistry {
     /// This does not affect interactive palette behavior or command ordering.
     pub fn set_native_headless_context(&mut self, context: NativeHeadlessCatalogContext) {
         self.native_headless_context = Some(context);
+    }
+
+    /// The native print profile uses SDK command labels and argument syntax.
+    /// A desktop, mobile, or product-specific host keeps its own presentation.
+    #[must_use]
+    pub fn uses_native_command_defaults(&self) -> bool {
+        self.native_command_defaults
+    }
+
+    #[cfg(feature = "builtin-handlers")]
+    pub(crate) fn set_native_command_defaults(&mut self, enabled: bool) {
+        if self.native_command_defaults == enabled {
+            return;
+        }
+        self.invalidate_snapshot();
+        self.native_command_defaults = enabled;
+        // The initial builtin pass precedes host selection. Later handler
+        // replacements take the same path in register_builtin_handler.
+        for (key, command) in &mut self.commands {
+            if command.source == CommandSource::Builtin && command.native_catalog_order.is_some() {
+                let Some(name) = command.name.string_at("") else {
+                    continue;
+                };
+                if let Some(handler) = self.builtin_handlers.get(key) {
+                    command.argument_hint = handler
+                        .argument_hint()
+                        .or_else(|| {
+                            crate::builtin_support::names::builtin_argument_hint(name, enabled)
+                        })
+                        .map(Into::into);
+                }
+            }
+        }
     }
 
     /// Gate a host-provided bundled skill without rebuilding or reordering the catalog.
@@ -329,7 +372,10 @@ impl CommandRegistry {
         ) {
             cmd.native_type = Some(NativeCommandType::Prompt);
         }
-        if cmd.loaded_from.as_deref() == Some("commands_DEPRECATED") {
+        if matches!(
+            cmd.loaded_from.as_deref(),
+            Some("commands_DEPRECATED" | "skills")
+        ) {
             if let Some(prior) = self.commands.get(&name_units).filter(|prior| {
                 matches!(
                     prior.source,
@@ -340,8 +386,16 @@ impl CommandRegistry {
                 if self.bundled_capability_gates.contains_key(&name_units) {
                     return;
                 }
+                if let Some(slot) = self
+                    .registration_order
+                    .iter_mut()
+                    .find(|slot| slot.name == name_units)
+                {
+                    slot.shadowed = true;
+                }
                 self.shadowed_bundled
                     .insert(name_units.clone(), prior.clone());
+                self.commands.remove(&name_units);
             }
         }
         self.index_aliases(&name_units, &cmd.aliases);
@@ -350,7 +404,10 @@ impl CommandRegistry {
 
     fn insert_command(&mut self, name_units: Vec<u16>, command: SlashCommand) {
         if !self.commands.contains_key(&name_units) {
-            self.registration_order.push(name_units.clone());
+            self.registration_order.push(Registration {
+                name: name_units.clone(),
+                shadowed: false,
+            });
         }
         self.invalidate_snapshot();
         self.commands.insert(name_units, command);
@@ -360,7 +417,8 @@ impl CommandRegistry {
         self.invalidate_snapshot();
         self.commands.remove(name_units);
         self.registration_order
-            .retain(|registered| registered.as_slice() != name_units);
+            .retain(|slot| slot.name != name_units);
+        self.shadowed_bundled.remove(name_units);
     }
 
     /// Point each alias at `target` in the alias map (used by
@@ -388,7 +446,7 @@ impl CommandRegistry {
             return;
         }
         let handler_native_type = h.native_type();
-        let handler_aliases = h.aliases();
+        let mut handler_aliases = h.aliases();
         // A host extension explicitly supporting non-interactive execution
         // without a Native type owns its metadata. In particular, a local
         // `/cron` handler must not inherit its replaced prompt facade's type.
@@ -399,6 +457,28 @@ impl CommandRegistry {
         } else {
             handler_native_type.or_else(|| existing_native.and_then(|command| command.native_type))
         };
+        // Keep declared alias order on the descriptor itself. The separately
+        // registered host aliases are for lookup only, and may be unordered.
+        let builtin = native_type.is_some()
+            && crate::builtin_support::BUILTIN_COMMAND_NAMES
+                .binary_search(&name.as_str())
+                .is_ok();
+        if builtin && handler_aliases.is_empty() {
+            handler_aliases = crate::builtin_support::names::command_aliases(&name)
+                .iter()
+                .map(|alias| (*alias).into())
+                .collect();
+        }
+        let hint = h.argument_hint().or_else(|| {
+            if builtin {
+                crate::builtin_support::names::builtin_argument_hint(
+                    &name,
+                    self.native_command_defaults,
+                )
+            } else {
+                None
+            }
+        });
         let disable_non_interactive = if handler_native_type.is_some() {
             h.disable_non_interactive()
         } else {
@@ -437,7 +517,7 @@ impl CommandRegistry {
         let cmd = SlashCommand {
             name: name.clone().into(),
             description: h.description().into(),
-            argument_hint: h.argument_hint().map(Into::into),
+            argument_hint: hint.map(Into::into),
             aliases: handler_aliases.clone(),
             source: CommandSource::Builtin,
             kind: SlashCommandKind::Builtin {
@@ -504,8 +584,52 @@ impl CommandRegistry {
         if let Some(command) = self.resolve_units(&name_units) {
             return Some(command);
         }
-        let canon = self.aliases.get(&name_units).unwrap_or(&name_units);
+        let canon = self.aliases.get(&name_units)?;
+        // A disk command may replace a builtin's canonical spelling. Its
+        // aliases still belong to the original descriptor (e.g. a project
+        // /code-review does not silently take ownership of /review).
+        if let Some(original) = self.shadowed_bundled.get(canon) {
+            if original.aliases.contains(name) {
+                return Some(original);
+            }
+        }
         self.resolve_units(canon)
+    }
+
+    /// Unscoped disk skills can claim the exact spelling of a native alias.
+    /// Only native print mode also gives them priority over canonical native
+    /// commands. Never displace host capabilities, Mods, or plugin namespaces.
+    #[cfg(feature = "builtin-handlers")]
+    pub(crate) fn disk_skill_can_shadow(&self, name: &Utf16JsonProjection) -> bool {
+        let Some(owner) = self.resolve_local(name) else {
+            return false;
+        };
+        if !is_native_builtin_factory(owner)
+            || owner.native_slash_kind.is_some()
+            || self
+                .bundled_capability_gates
+                .contains_key(&string_units(&owner.name))
+            || self.mod_owner_of(&owner.name).is_some()
+        {
+            return false;
+        }
+        if owner.name != *name {
+            return owner.aliases.contains(name);
+        }
+        self.native_command_defaults
+            && (owner.native_catalog_order.is_some()
+                || (owner.loaded_from.as_deref() == Some("bundled")
+                    && !matches!(
+                        projection_text(name),
+                        Some(
+                            "document-authoring"
+                                | "artifact-design"
+                                | "plan-artifact"
+                                | "create-bot"
+                                | "lingxi-api"
+                                | "decision"
+                        )
+                    )))
     }
 
     fn resolve_units(&self, name: &[u16]) -> Option<&SlashCommand> {
@@ -802,7 +926,9 @@ impl CommandRegistry {
         let mut commands = self
             .registration_order
             .iter()
-            .filter_map(|name| {
+            .filter(|slot| !slot.shadowed)
+            .filter_map(|slot| {
+                let name = &slot.name;
                 let registered = self.commands.get(name)?;
                 let selected = self.resolve_units(name)?;
                 std::ptr::eq(registered, selected).then_some(registered)
@@ -1193,6 +1319,16 @@ impl CommandRegistry {
             .map(|command| {
                 let mut command = command.clone();
                 command.aliases = self.aliases_for(&command.name);
+                if command.source == CommandSource::Builtin
+                    && command.native_catalog_order.is_some()
+                    && command.menu_description.is_none()
+                {
+                    command.menu_description = command
+                        .name
+                        .string_at("")
+                        .and_then(crate::builtin_support::names::menu_description)
+                        .map(str::to_owned);
+                }
                 command
             })
             .collect()
@@ -1203,22 +1339,25 @@ impl CommandRegistry {
     #[must_use]
     pub fn aliases_for(&self, target: &Utf16JsonProjection) -> Vec<Utf16JsonProjection> {
         let target_units = string_units(target);
-        let mut aliases = self
-            .resolve(target)
-            .map_or_else(Vec::new, |command| command.aliases.clone());
-        if let Some(target_text) = projection_text(target) {
-            for alias in crate::builtin_support::names::command_aliases(target_text) {
-                let projection: Utf16JsonProjection = (*alias).into();
-                if !aliases
-                    .iter()
-                    .any(|existing| string_units(existing) == string_units(&projection))
-                {
-                    aliases.push(projection);
-                }
-            }
-        }
+        let command = self.resolve(target);
+        let mut aliases = command.map_or_else(Vec::new, |command| command.aliases.clone());
+        // A typed canonical name always wins over a declared alias. Do not
+        // suggest a shortcut that would execute a different command.
+        aliases.retain(|alias| {
+            self.resolve(alias)
+                .zip(command)
+                .is_some_and(|(a, b)| std::ptr::eq(a, b))
+        });
+        let declared = aliases.len();
         for (alias, canonical) in &self.aliases {
             if canonical == &target_units
+                && self.resolve_units(alias).is_none()
+                && !self.shadowed_bundled.get(canonical).is_some_and(|prior| {
+                    prior
+                        .aliases
+                        .iter()
+                        .any(|original| string_units(original) == *alias)
+                })
                 && !aliases
                     .iter()
                     .any(|existing| string_units(existing) == *alias)
@@ -1226,7 +1365,16 @@ impl CommandRegistry {
                 aliases.push(projection_from_units(alias.clone()));
             }
         }
-        aliases.sort_by_key(string_units);
+        // Preserve source order for native aliases (e.g. /reset then /new).
+        // Dynamic host additions and custom commands keep deterministic sorting.
+        let first_unsorted = if command
+            .is_some_and(|cmd| cmd.native_type.is_some() && is_native_builtin_factory(cmd))
+        {
+            declared
+        } else {
+            0
+        };
+        aliases[first_unsorted..].sort_by_key(string_units);
         aliases
     }
 
@@ -1322,16 +1470,19 @@ impl CommandRegistry {
         if !names.is_empty() {
             self.invalidate_snapshot();
             self.commands.retain(|name, _| !names.contains(name));
-            self.registration_order.retain(|name| !names.contains(name));
+            self.registration_order.retain_mut(|slot| {
+                if !names.contains(&slot.name) {
+                    return true;
+                }
+                let restore = slot.shadowed;
+                slot.shadowed = false;
+                restore
+            });
             self.aliases.retain(|_, target| !names.contains(target));
-            if loaded_from == "commands_DEPRECATED" {
-                let mut restore = names
-                    .iter()
-                    .filter_map(|key| self.shadowed_bundled.remove(key))
-                    .collect::<Vec<_>>();
-                restore.sort_by_key(|command| command.name.string_units(""));
-                for command in restore {
-                    self.register_command(command);
+            for key in &names {
+                if let Some(command) = self.shadowed_bundled.remove(key) {
+                    self.index_aliases(key, &command.aliases);
+                    self.commands.insert(key.clone(), command);
                 }
             }
         }
@@ -3631,6 +3782,32 @@ mod tests {
             weak.upgrade().is_none(),
             "retired handler destruction is controlled by the caller"
         );
+    }
+
+    #[cfg(feature = "builtin-handlers")]
+    #[test]
+    fn native_aliases_keep_declaration_order_and_respect_project_shadowing() {
+        let mut reg = CommandRegistry::new();
+        crate::builtins::register_all_builtin_commands(&mut reg);
+        crate::builtins::register_bundled_skills(&mut reg, true);
+        assert_eq!(
+            reg.aliases_for(&"clear".into()),
+            vec![
+                Utf16JsonProjection::from("reset"),
+                Utf16JsonProjection::from("new")
+            ]
+        );
+        assert_eq!(
+            reg.resolve(&"review".into()).unwrap().name.string_at(""),
+            Some("code-review")
+        );
+        reg.register_command(markdown_cmd("review", vec![]));
+        assert_eq!(
+            reg.resolve(&"review".into()).unwrap().name.string_at(""),
+            Some("review")
+        );
+        assert!(reg.aliases_for(&"code-review".into()).is_empty());
+        assert!(reg.resolve(&"code-review".into()).is_some());
     }
 
     #[test]

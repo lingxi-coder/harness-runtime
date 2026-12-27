@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(handler.name(), "powerup");
         assert_eq!(
             handler.description(),
-            "Discover LingXi features through quick interactive lessons"
+            "Learn LingXi features in short lessons"
         );
     }
 

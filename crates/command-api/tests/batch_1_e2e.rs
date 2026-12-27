@@ -71,13 +71,8 @@ async fn help_dispatch() {
         SlashDispatchResult::Handled { display } => {
             let text = display.string_at("").unwrap();
             assert!(text.starts_with("Commands:\n"));
-            // (M4 cc2.1.198) /agents carries the removed-wizard description.
-            let agents_description = format!(
-                "(removed) Ask {} to create/manage subagents, or edit {}/agents/",
-                branding::PRODUCT_NAME,
-                branding::DOT_DIR
-            );
-            assert!(text.contains(agents_description.as_str()));
+            assert!(!text.contains("  /agents "));
+            assert!(text.contains("  /auto-mode-setup "));
             // Current product catalog: one header plus 74 visible command rows
             // (81 builtins minus 8 hidden commands, plus bundled `/doctor`).
             // The Native team-onboarding row is visible; hidden/disabled rows stay out.

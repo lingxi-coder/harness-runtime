@@ -1353,11 +1353,24 @@ pub(super) async fn fixture_runtime(
     stream: Arc<StreamJsonStream>,
     root: &std::path::Path,
 ) -> Runtime {
+    fixture_runtime_with_options(stream, root, None, None).await
+}
+
+pub(super) async fn fixture_runtime_with_options(
+    stream: Arc<StreamJsonStream>,
+    root: &std::path::Path,
+    tools: Option<Vec<String>>,
+    model: Option<&str>,
+) -> Runtime {
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
     let services = Arc::new(FixtureHost);
     let mut config = crate::desktop::DesktopConfig::default();
     config.lingxi_home = root.join("home");
+    config.restricted_tools = tools;
+    if let Some(model) = model {
+        config.default_model = model.to_owned();
+    }
     config.cwd = project;
     config.isolated_credential_storage = true;
     config.use_noop_permission_gate = true;

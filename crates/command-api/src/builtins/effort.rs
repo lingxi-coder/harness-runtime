@@ -407,7 +407,7 @@ impl BuiltinCommandHandler for EffortHandler {
         "effort"
     }
     fn description(&self) -> &str {
-        "Set the effort level for the model"
+        "Set the model's effort level"
     }
 }
 

@@ -39,6 +39,7 @@ pub fn register_bundled_skills(reg: &mut CommandRegistry, cron_enabled: bool) {
 
 /// Build the native print catalog at registration, before user and plugin overrides.
 pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_defaults: bool) {
+    reg.set_native_command_defaults(native_defaults);
     // Native 2.1.295 Kbo puts workflow commands before v9's bundledSkills,
     // then builtin-plugin skills afterwards. SEe/Ws append order is retained
     // before the independent user/model invocation projections.
@@ -52,7 +53,7 @@ pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_d
     register_simplify_skill(reg);
     register_batch_skill(reg);
     register_fewer_permission_prompts_skill(reg);
-    register_checkup_skill(reg);
+    register_checkup_skill(reg, native_defaults);
     register_explain_usage_skill(reg);
     register_loop_skill(reg, cron_enabled);
     if native_defaults {
@@ -63,11 +64,16 @@ pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_d
     register_workflow_authoring_skill(reg);
     register_run_skill(reg);
     register_run_skill_generator_skill(reg);
-    register_plugin_authoring_skill(reg);
+    register_plugin_authoring_skill(reg, native_defaults);
     register_document_authoring_skill(reg);
     register_artifact_design_skill(reg);
     register_plan_artifact_skill(reg);
     register_desktop_prompt_skill(reg, "create-bot", "[what your Bot should do]");
+    if native_defaults {
+        // The SDK's provider reference occupies the shared slot above. Keep
+        // the host API guide callable alongside the other product commands.
+        register_lingxi_api_skill(reg);
+    }
 
     // LingXi's explicit scheduler extension is outside Native's factory list.
     register_cron_skill(reg, cron_enabled);
@@ -117,6 +123,7 @@ fn register_claude_api_skill(reg: &mut CommandRegistry) {
     reg.register_command(SlashCommand {
         name: "claude-api".into(),
         description: "Reference for the Claude API and Anthropic SDK".into(),
+        menu_description: Some("Build and debug apps that use the Claude API".into()),
         source: CommandSource::Bundled,
         native_source: Some("built-in".into()),
         native_type: Some(crate::model::NativeCommandType::Prompt),
@@ -212,11 +219,19 @@ fn register_desktop_prompt_skill(
 }
 
 /// Register the desktop plugin-authoring reference as a prompt skill.
-fn register_plugin_authoring_skill(reg: &mut CommandRegistry) {
+fn register_plugin_authoring_skill(reg: &mut CommandRegistry, native_defaults: bool) {
     let skill = skill::desktop_builtin_skill("plugin-authoring")
         .expect("plugin-authoring is registered as a desktop builtin Skill");
     reg.register_command(SlashCommand {
         name: skill.name.into(),
+        menu_description: Some(format!(
+            "Write a mod: a live pane, view or behaviour change in {}",
+            if native_defaults {
+                branding::NATIVE_AGENT_HOST
+            } else {
+                branding::PRODUCT_NAME
+            }
+        )),
         description: skill.description,
         source: CommandSource::Bundled,
         native_source: Some("built-in".into()),
@@ -310,9 +325,8 @@ fn register_dataviz_skill(reg: &mut CommandRegistry) {
 
 /// Register the `/batch` bundled skill — parallel-work orchestration
 /// (`userInvocable:!0`, `disableModelInvocation:!0`, `argumentHint:"<instruction>"`).
-/// The reference's `isEnabled` is an is-git-repo runtime check; we register
-/// unconditionally (the prompt itself, and the `await BE()` guard it replaces,
-/// have no static equivalent — see [`batch_skill`]).
+/// Availability of a worktree or WorktreeCreate hook is checked at dispatch,
+/// since the session can change its working directory after registration.
 fn register_batch_skill(reg: &mut CommandRegistry) {
     reg.register_command(SlashCommand {
         name: "batch".into(),
@@ -336,10 +350,7 @@ fn register_batch_skill(reg: &mut CommandRegistry) {
     });
 }
 
-/// Register the `/code-review` bundled skill — the reference's assembler skill
-/// (registrar over name-var `Lee`, `userInvocable:!0`, no `isEnabled` gate,
-/// `argumentHint:"[low|medium|high|xhigh|max] [--fix] [--comment] [<target>]"`).
-/// Distinct from the builtin `/review` (GitHub PRs); see [`code_review_skill`].
+/// Both review spellings share the same background runner.
 fn register_code_review_skill(reg: &mut CommandRegistry) {
     let frontmatter = CommandFrontmatter {
         context: Some("fork".into()),
@@ -349,8 +360,9 @@ fn register_code_review_skill(reg: &mut CommandRegistry) {
     };
     reg.register_command(SlashCommand {
         name: "code-review".into(),
+        aliases: vec!["review".into()],
         description: code_review_skill::CODE_REVIEW_DESCRIPTION.into(),
-        menu_description: Some("Review the current diff for bugs and cleanups".into()),
+        menu_description: Some("Review the current diff or a PR for bugs".into()),
         source: CommandSource::Bundled,
         native_source: Some("built-in".into()),
         native_type: Some(crate::model::NativeCommandType::Prompt),
@@ -450,12 +462,17 @@ fn register_debug_skill(reg: &mut CommandRegistry) {
 /// `Mo()` — the Native `/doctor` bundled prompt, retaining `/checkup` as its
 /// declared alias. The structured GUI DoctorReport remains a separate host
 /// event and is not a slash command.
-fn register_checkup_skill(reg: &mut CommandRegistry) {
+fn register_checkup_skill(reg: &mut CommandRegistry, native_defaults: bool) {
     reg.register_command(SlashCommand {
         name: "doctor".into(),
         terminal_oriented: true,
         description: checkup_skill::CHECKUP_DESCRIPTION.into(),
-        menu_description: Some(checkup_skill::CHECKUP_MENU_DESCRIPTION.into()),
+        menu_description: Some(if native_defaults {
+            "Health-check your setup and fix issues: installation, unused extensions, duplicated or bloated memory files, slow hooks, updates, permissions".into()
+        } else {
+            checkup_skill::CHECKUP_MENU_DESCRIPTION.into()
+        }),
+        argument_hint: Some("[prompt-audit [<path>]]".into()),
         source: CommandSource::Bundled,
         native_source: Some("built-in".into()),
         native_type: Some(crate::model::NativeCommandType::Prompt),
@@ -470,10 +487,7 @@ fn register_checkup_skill(reg: &mut CommandRegistry) {
         // prompt, but Headless model-fallback names omit it.
         disable_model_invocation: true,
         has_user_specified_description: true,
-        // ⚠️ Upstream also sets `progressMessage:"running checkup"`.
-        // `SlashCommand` has no such field in this port, so the spinner keeps
-        // its generic text. Recorded rather than dropped silently: the constant
-        // stays in `checkup_skill` so the copy is not lost if the field lands.
+        progress_message: Some(checkup_skill::CHECKUP_PROGRESS_MESSAGE.into()),
         ..SlashCommand::default()
     });
 }
@@ -555,6 +569,7 @@ fn register_verify_skill(reg: &mut CommandRegistry) {
     reg.register_command(SlashCommand {
         name: "verify".into(),
         description: verify_skill::VERIFY_DESCRIPTION.into(),
+        menu_description: Some("Try your change and report if it works".into()),
         source: CommandSource::Bundled,
         native_source: Some("built-in".into()),
         native_type: Some(crate::model::NativeCommandType::Prompt),
@@ -712,6 +727,39 @@ fn register_explain_usage_skill(reg: &mut CommandRegistry) {
 mod tests {
     use super::*;
     use crate::model::SourceTextTestExt;
+
+    #[test]
+    fn native_and_product_registries_keep_their_own_help_and_extensions() {
+        for native in [false, true] {
+            let mut reg = CommandRegistry::new();
+            crate::builtins::register_all_builtin_commands(&mut reg);
+            register_for_host(&mut reg, true, native);
+            assert_eq!(reg.uses_native_command_defaults(), native);
+            for name in [
+                "lingxi-api",
+                "cron",
+                "create-bot",
+                "document-authoring",
+                "artifact-design",
+                "plan-artifact",
+                "review",
+                "checkup",
+            ] {
+                assert!(reg.resolve(&name.into()).is_some(), "missing /{name}");
+            }
+            assert_eq!(reg.resolve(&"claude-api".into()).is_some(), native);
+            assert!(reg.resolve(&"decision".into()).is_none());
+            let model = reg.resolve(&"model".into()).unwrap();
+            assert_eq!(
+                model.argument_hint.as_ref().unwrap().string_at(""),
+                Some(if native { "<model>" } else { "[model]" })
+            );
+            assert_eq!(
+                model.description.string_at(""),
+                Some(crate::builtin_support::core_description("model"))
+            );
+        }
+    }
 
     /// Lock exact membership as well as individual behavior. Desktop Skill API
     /// entries exposed through slash invocation use the same body as the
@@ -1091,13 +1139,12 @@ mod tests {
             cmd.argument_hint
                 .as_ref()
                 .and_then(|hint| hint.string_at("")),
-            Some("[low|medium|high|xhigh|max] [--fix] [--comment] [<target>]")
+            Some(code_review_skill::CODE_REVIEW_ARGUMENT_HINT)
         );
         assert!(cmd
             .description
             .starts_with("Review the current diff for correctness bugs"));
-        // Distinct command from the builtin `/review`.
-        assert!(reg.resolve(&"review".into()).is_none());
+        assert!(std::ptr::eq(cmd, reg.resolve(&"review".into()).unwrap()));
         match &cmd.kind {
             SlashCommandKind::Bundled { prompt_fn, .. } => {
                 let f = prompt_fn.as_ref().expect("prompt_fn set");
