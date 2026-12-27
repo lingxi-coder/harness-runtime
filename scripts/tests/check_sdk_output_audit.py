@@ -7,12 +7,13 @@ from hashlib import sha256
 from pathlib import Path
 
 from output_format_358 import DECODER, field, frames, read_process, require
+from prompt_session_319_fixture import BRANDING
 
 EXPLICIT = ('max-turns', 'probe-client-markers-max-turns', 'probe-client-markers-success')
 REJECTED = ('permission-deny-none', 'print-json-verbose-tools')
 CASES = ((EXPLICIT[0], *REJECTED), (*EXPLICIT[1:], *(case + '-read-only' for case in EXPLICIT)),
          ('permission-deny-none',))
-MODE = 'LINGXI_SDK_OUTPUT_COMPATIBILITY'
+MODE = dict(BRANDING)['Claude Code'].upper() + '_SDK_OUTPUT_COMPATIBILITY'
 TOOL_ID = 'tool_headless_1'
 
 
