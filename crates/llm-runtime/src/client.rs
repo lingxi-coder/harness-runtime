@@ -489,9 +489,7 @@ fn reconcile_per_turn_effort(
 /// An initial announcement is real message content. Empty control records
 /// still defer to the SDK's usual last user / tool-result breakpoint.
 fn cache_headless_announcement(request: &mut LlmRequest) -> bool {
-    use lingxi_llm_client::protocol::{
-        CacheBreakpoint, CachePosition, CacheTtl, ContentBlock, MessageRole,
-    };
+    use lingxi_llm_client::protocol::{ContentBlock, MessageRole};
     let Some((index, last)) = request.input.messages.iter().enumerate().next_back() else {
         return false;
     };
@@ -506,6 +504,12 @@ fn cache_headless_announcement(request: &mut LlmRequest) -> bool {
     {
         return false;
     }
+    cache_message_start(request, index);
+    true
+}
+
+fn cache_message_start(request: &mut LlmRequest, index: usize) {
+    use lingxi_llm_client::protocol::{CacheBreakpoint, CachePosition, CacheTtl};
     let position = CachePosition::Message { index, block: 0 };
     let points = &mut request.input.prompt_cache.breakpoints;
     if !points.iter().any(|point| point.position == position) {
@@ -515,7 +519,6 @@ fn cache_headless_announcement(request: &mut LlmRequest) -> bool {
             scope: None,
         });
     }
-    true
 }
 
 fn native_message_effort(
@@ -2767,6 +2770,23 @@ impl ModelRuntime {
                     && caching_enabled
                     && cache_headless_announcement(request_for_encoding))
             {
+                // A memory selector caches its manifest across queries,
+                // independently of the last query's usual breakpoint.
+                if caching_enabled
+                    && effective_protocol == ProtocolFamily::AnthropicMessages
+                    && request.execution.query_source.as_deref() == Some("memdir_relevance")
+                    && request.input.messages.len() >= 2
+                    && request.input.messages[..2].iter().all(|row| {
+                        use lingxi_llm_client::protocol::{ContentBlock, MessageRole};
+                        row.role == MessageRole::User
+                            && matches!(
+                                row.content.as_slice(),
+                                [ContentBlock::Text { .. } | ContentBlock::TextJsUtf16 { .. }]
+                            )
+                    })
+                {
+                    cache_message_start(request_for_encoding, 0);
+                }
                 lingxi_llm_client::providers::anthropic::system_prompt::apply_last_message_breakpoint(
                     &mut request_for_encoding.input,
                     caching_enabled,

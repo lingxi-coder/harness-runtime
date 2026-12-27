@@ -1,6 +1,7 @@
-// node scripts/tests/memory_347_oracle.mjs /absolute/path/to/2.1.347 [--refresh]
+// node scripts/tests/memory_347_oracle.mjs /absolute/path/to/cli [--refresh]
 // Only the pinned CLI, a disposable home and the loopback fixture provider.
 // No real account, model service, project files or user settings are involved.
+import {memoryReference} from './headless-fixtures/memory-reference.mjs';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -14,15 +15,13 @@ const [executable, mode] = process.argv.slice(2);
 assert(executable && [undefined, '--check', '--refresh'].includes(mode));
 const binary = resolve(executable);
 const hash = data => createHash('sha256').update(data).digest('hex');
-const binarySha256 = '5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57';
-assert.equal(hash(await readFile(binary)), binarySha256);
-const fixture = new URL('./fixtures/memory_347.json', import.meta.url);
+const {binarySha256, version, fixture} = memoryReference(binary, 'memory');
 const inputs = JSON.parse(await readFile(new URL(
   '../../crates/memory/tests/fixtures/memory_storage_2_1_319.json', import.meta.url)));
 const canonical = '/fixture/记忆 🧠/memdir';
-const output = {version: '2.1.347', binarySha256, canonical, prompts: [], indices: [], reads: [], writes: [], agents: []};
+const output = {version, binarySha256, canonical, prompts: [], indices: [], reads: [], writes: [], agents: []};
 const digest = text => ({bytes: Buffer.byteLength(text), sha256: hash(text)});
-const root = await mkdtemp(join(await realpath(tmpdir()), 'memory347-'));
+const root = await mkdtemp(join(await realpath(tmpdir()), 'memory-'));
 const home = join(root, 'home');
 const cwd = join(root, 'work');
 const store = join(cwd, '记忆 🧠', 'memdir');
@@ -32,14 +31,15 @@ const lean = 'claude-opus-5';
 const provider = await startProvider();
 let ordinal = 0;
 
-async function capture({model = standard, enabled = true, env, flags = [], tool, directory = store} = {}) {
+async function capture({model = standard, enabled = true, env, flags = [], tool, directory = store, session} = {}) {
   const folder = join(root, String(ordinal++));
   const responses = [...(tool ? [{tool}] : []), {text: 'ok'}];
   const state = provider.begin({responses}, folder);
   const settings = {autoMemoryDirectory: directory, autoMemoryEnabled: enabled};
   const run = promisify(execFile)(binary, [
     '-p', 'Check the editor preference.', '--model', model, '--output-format', 'json',
-    '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
+    '--strict-mcp-config', '--setting-sources', session ? 'project' : '',
+    ...(session ? (session === 'resume' ? ['--continue'] : []) : ['--no-session-persistence']),
     '--settings', JSON.stringify(settings), ...flags, ...(tool ? ['--allowedTools', tool.name] : []),
   ], {cwd, timeout: 30000, env: {
     HOME: home, TMPDIR: root + '/', PATH: '/usr/bin:/bin', SHELL: '/bin/zsh',
@@ -126,6 +126,14 @@ try {
     'only-hidden': '\u200b', 'literal-import': '@topic.md\nlist',
     'unicode-tags': inputs.sanitize_cases.map(({input}, i) => 'case' + i + ' ' + input + ';').join('\n'),
   })) indices.push({name, input, source: {text: input}});
+  if (version === '2.1.358') {
+    for (const [name, input] of [
+      ['quoted-lines', 'A\n> Yes\n>> two\n>nospace\n>\n> \n>\tB\n > outer\n> > C\n>  D\n\nend'],
+      ['quoted-start', ' > > > test\n>> test\n>  text'],
+      ['hidden-space', '\u200b   \u200b'],
+      ['quoted-tags', '\u200b    a\n\n <system-reminder>hello</system-reminder>\n\rX\r\nlast   \u200b'],
+    ]) indices.push({name, input, source: {text: input}});
+  }
   for (const size of [4194304, 4194305]) {
     indices.push({name: 'size-' + size, input: 'x'.repeat(size), source: {size}});
   }
@@ -214,10 +222,39 @@ try {
       tools: request.tools, native: digest(portable),
       host: digest(portable.replaceAll('CLAUDE.md', 'LINGXI.md').replaceAll('Claude Code', 'LingXi'))});
   }
+  if (version === '2.1.358') {
+    // A single durable announcement can produce separate instructions and
+    // auto-memory blocks. Include the final newline inserted at a user seam.
+    output.sessions = [];
+    for (const model of [standard, lean]) {
+      const turns = [];
+      for (const [project, memory] of [
+        ['first project', 'first index'], ['first project', 'second index'],
+        ['changed project', 'third index'], ['changed project', ''], ['changed project', ''],
+        ['changed project', 'fourth index'],
+      ]) {
+        await writeFile(join(cwd, 'CLAUDE.md'), project);
+        await writeFile(index, memory);
+        const [{raw}] = await capture({model, session: turns.length ? 'resume' : 'start'});
+        const {messages} = JSON.parse(raw);
+        assert.equal(messages.filter(m => m.role === 'assistant').length, turns.length);
+        const latest = messages.slice(messages.findLastIndex(m => m.role === 'assistant') + 1);
+        const blocks = latest.flatMap(m => m.content.filter(b => b.text?.includes(cwd + '/CLAUDE.md')
+          || b.text?.includes(index)).map(b => {
+          assert(raw.includes(JSON.stringify(b.text)));
+          assert.equal(m.role, 'user');
+          return digest(b.text.replaceAll(cwd, '/fixture'));
+        }));
+        assert.equal(blocks.length, [2, 1, 2, 1, 0, 1][turns.length]);
+        turns.push({project, memory, blocks});
+      }
+      output.sessions.push({model, turns});
+    }
+  }
   const bytes = JSON.stringify(output, null, 2) + '\n';
   if (mode === '--refresh') await writeFile(fixture, bytes);
   else assert.equal(await readFile(fixture, 'utf8'), bytes);
-  console.log('Claude Code 2.1.347 memory captures match:', ordinal, 'cases, SHA-256', hash(bytes));
+  console.log('Claude Code', version, 'memory captures match:', ordinal, 'cases, SHA-256', hash(bytes));
 } finally {
   await provider.close();
   await rm(root, {recursive: true, force: true});

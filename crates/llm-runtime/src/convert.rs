@@ -72,8 +72,8 @@ fn project_memory_system_row(message: &mut ConversationMessage, units: &[u16]) {
     );
 }
 
-/// Choose the route's envelope for a typed worker update or a successful
-/// index write on the API copy. The next retry may use a different route.
+/// Choose the route's envelope for a typed memory notice on the API copy.
+/// The next retry may use a different route.
 pub fn project_memory_notices(
     messages: &mut Vec<ConversationMessage>,
     typed: &HashSet<MessageId>,
@@ -90,6 +90,8 @@ pub fn project_memory_notices(
             id,
             is_meta,
             origin,
+            content,
+            api_message_override,
             ..
         } = message
         else {
@@ -120,6 +122,45 @@ pub fn project_memory_notices(
             continue;
         };
         match origin.string_at("/type") {
+            Some("relevant_memories") => {
+                // Each path keeps its own source ID until normalization.
+                if content.len() != 1 || !is_text_block(&content[0]) {
+                    continue;
+                }
+                if *supports_system {
+                    // A typed token notice for this same batch precedes
+                    // recall. Keep both in a single API-system row.
+                    if let Some(token) = prior.last_mut().filter(|row| {
+                        matches!(row, ConversationMessage::User {
+                            id, is_meta: true, origin: Some(origin), ..
+                        } if typed.contains(id) && origin.string_at("/type") == Some("total_tokens_reminder"))
+                    }) {
+                        if let Some(units) = single_text_message_units(token) {
+                            project_memory_system_row(token, &units);
+                        }
+                    }
+                    *api_message_override = Some(lingxi_core::types::messages::ApiSystemMessage {
+                        content: content.clone(),
+                        output_config: None,
+                    });
+                } else {
+                    let mut wrapped = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+                    match &content[0] {
+                        ProtoBlock::Text { text, .. } => wrapped.extend(text.encode_utf16()),
+                        ProtoBlock::TextJsUtf16 {
+                            utf16_code_units, ..
+                        } => wrapped.extend(utf16_code_units),
+                        _ => unreachable!("validated recall text"),
+                    }
+                    wrapped.extend("\n</system-reminder>".encode_utf16());
+                    content[0] = ProtoBlock::TextJsUtf16 {
+                        text: String::from_utf16_lossy(&wrapped),
+                        utf16_code_units: wrapped,
+                        citations: None,
+                    };
+                }
+                continue;
+            }
             Some("background_memory_update") => {
                 if *supports_system {
                     if let Some(units) = single_text_message_units(message) {
@@ -479,6 +520,7 @@ pub(crate) fn normalize_messages_for_api_with_tool_search_and_sources(
     // Native Mo consumes a delivery UUID at most once within this request.
     // The durable source map remains untouched and is reconsidered next time.
     let mut consumed_deliveries = HashSet::new();
+    let mut previous_recall = false;
     for (mut msg, mut block_sources) in messages
         .messages
         .into_iter()
@@ -486,6 +528,12 @@ pub(crate) fn normalize_messages_for_api_with_tool_search_and_sources(
         .skip(start)
     {
         let carrier_id = msg.id();
+        let is_recall = matches!(&msg, ConversationMessage::User {
+            is_meta: true, origin: Some(origin), ..
+        } if typed_attachment_ids.contains(&carrier_id)
+            && origin.string_at("/type") == Some("relevant_memories"));
+        let continues_recall = is_recall && previous_recall;
+        previous_recall = is_recall;
         if consumed_deliveries.contains(&carrier_id) {
             continue;
         }
@@ -591,6 +639,7 @@ pub(crate) fn normalize_messages_for_api_with_tool_search_and_sources(
                         prev_sources,
                         new_content,
                         new_sources,
+                        is_recall,
                     );
                 } else {
                     join_text_at_seam(prev_content, prev_sources, new_content, new_sources);
@@ -614,6 +663,7 @@ pub(crate) fn normalize_messages_for_api_with_tool_search_and_sources(
                     previous_sources,
                     next.content,
                     next_sources,
+                    continues_recall,
                 );
             }
             // `mergeAssistantMessages` (claude-code `messages.ts`): the
@@ -824,6 +874,7 @@ fn join_typed_attachment_content(
     previous_sources: &mut Vec<HashSet<lingxi_core::types::MessageId>>,
     mut incoming: Vec<ProtoBlock>,
     mut incoming_sources: Vec<HashSet<lingxi_core::types::MessageId>>,
+    is_recall: bool,
 ) {
     let incoming_ids = incoming_sources
         .iter()
@@ -854,7 +905,7 @@ fn join_typed_attachment_content(
         .is_some_and(|id| id.starts_with("gettask_") || id.starts_with("poll_"))
         || incoming_text
             .as_ref()
-            .is_none_or(|blocks| blocks.iter().any(is_protected_tool_result_text))
+            .is_none_or(|blocks| !is_recall && blocks.iter().any(is_protected_tool_result_text))
     {
         previous.append(&mut incoming);
         previous_sources.append(&mut incoming_sources);
@@ -1024,13 +1075,14 @@ fn trim_native_text_units(units: &[u16]) -> &[u16] {
     &units[start..end]
 }
 
-/// Native adjacent API-system rows coalesce their text with two LF while
-/// retaining block order and every contributing accepted message identity.
+/// Native adjacent API-system rows coalesce with two LF. Items in a
+/// single recall attachment share one LF and retain all contributing IDs.
 fn join_api_system_content(
     a: &mut Vec<ProtoBlock>,
     a_sources: &mut Vec<HashSet<lingxi_core::types::MessageId>>,
     mut b: Vec<ProtoBlock>,
     mut b_sources: Vec<HashSet<lingxi_core::types::MessageId>>,
+    continues_recall: bool,
 ) {
     if let (Some(left), Some(right)) = (a.last(), b.first()) {
         if matches!(
@@ -1048,7 +1100,10 @@ fn join_api_system_content(
                 _ => unreachable!("text seam contains text blocks"),
             };
             let mut units = text_units(left);
-            units.extend([10, 10]);
+            units.push(10);
+            if !continues_recall {
+                units.push(10);
+            }
             units.extend(text_units(right));
             let block = match String::from_utf16(&units) {
                 Ok(text) => ProtoBlock::Text {

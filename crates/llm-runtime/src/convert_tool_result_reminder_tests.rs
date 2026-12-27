@@ -102,6 +102,66 @@ fn memory_updates_stay_ordered_without_crossing_results_or_moving_other_attachme
 }
 
 #[test]
+fn memory_recall_follows_the_token_notice_and_keeps_native_line_breaks() {
+    let token_text =
+        "<system-reminder>\n<total_tokens>14999997 tokens left</total_tokens>\n</system-reminder>";
+    let token = reminder_message(MessageId::new(), &token_text.into())
+        .with_origin(Utf16JsonProjection::parse(r#"{"type":"total_tokens_reminder"}"#).unwrap());
+    let suffix = AnthropicToolResultReminderSuffix {
+        tool_use_id: ToolUseId::from("read"),
+        reminder_message_id: token.id(),
+        text: token_text.into(),
+    };
+    let recall = |text: &str| {
+        reminder_message(MessageId::new(), &text.into())
+            .with_origin(Utf16JsonProjection::parse(r#"{"type":"relevant_memories"}"#).unwrap())
+    };
+    let input = vec![
+        tool_result_message(MessageId::new(), "read", "result".into()),
+        token,
+        recall("A"),
+        recall("B"),
+    ];
+    let ids = input[1..].iter().map(ConversationMessage::id).collect();
+    let mut untyped = input.clone();
+    super::project_memory_notices(&mut untyped, &Default::default(), || panic!("untyped"));
+    assert_eq!(untyped, input);
+    for system in [false, true] {
+        let mut messages = input.clone();
+        super::project_memory_notices(&mut messages, &ids, || system);
+        assert_eq!(
+            append_anthropic_tool_result_reminder(&mut messages, &suffix),
+            !system
+        );
+        let (normalized, _) = crate::test_support::normalize_typed_attachments(messages, &ids);
+        let ConversationMessage::User { content, .. } = &normalized[0] else {
+            panic!("user")
+        };
+        let [ContentBlock::ToolResult { content, .. }] = content.as_slice() else {
+            panic!("extra blocks")
+        };
+        if system {
+            assert_eq!(content.string_at(""), Some("result"));
+            let ConversationMessage::System {
+                api_system: Some(row),
+                ..
+            } = &normalized[1]
+            else {
+                panic!("system")
+            };
+            assert_eq!(row.content.len(), 1);
+            assert_eq!(
+                row.content[0].visible_text(),
+                Some("<total_tokens>14999997 tokens left</total_tokens>\n\nA\nB")
+            );
+        } else {
+            assert_eq!(normalized.len(), 1);
+            assert_eq!(content.string_at(""), Some(format!("result\n\n{token_text}\n\n<system-reminder>\nA\n</system-reminder>\n\n<system-reminder>\nB\n</system-reminder>").as_str()));
+        }
+    }
+}
+
+#[test]
 fn memory_notice_requires_a_typed_row_and_a_matching_success_in_the_same_batch() {
     let id = MessageId::new();
     let origin =

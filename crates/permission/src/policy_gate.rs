@@ -70,6 +70,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// An unavailable Read has the same private worker result whether the
+/// session excluded the tool or a blanket rule denied it at dispatch.
+pub const MEMORY_READ_DISABLED: &str = "<tool_use_error>Error: No such tool available: Read. Read is disabled for this session, in subagents as well as here.</tool_use_error>";
+
 /// Live model/provider inputs read by the auto-mode permission gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveModelContext {
@@ -3887,10 +3891,59 @@ impl PermissionGate for PolicyPermissionGate {
             .unwrap_or_else(|| self.effective_mode_for_tool(name));
         let result =
             self.authorize_with_layers(name, input, mode, &folded, PermissionCheckPhase::Execution);
-        self.decide_outcome_with_context(mode, result, name, input, ctx, &|| {
-            self.accept_edits_fast_path(name, input, &folded)
-        })
-        .await
+        // Only the private memory worker's exact Read may project the native
+        // result. Retain rule identity before the transport flattens it, then
+        // leave all side effects, approvals and host-supplied denials intact.
+        let memory_rule = match &result {
+            PermissionResult::Deny {
+                reason: PermissionDecisionReason::MatchedRule { rule },
+                ..
+            }
+            | PermissionResult::Ask {
+                reason: PermissionDecisionReason::MatchedRule { rule },
+                ..
+            } if name == "Read"
+                && rule.value.tool_name == "Read"
+                && ctx.is_non_interactive_session
+                && lingxi_core::host::memory_tool_scope::memory_tool_scope_directory(
+                    name, input,
+                )
+                .is_some() =>
+            {
+                Some((rule.behavior, rule.value.rule_content.is_some()))
+            }
+            _ => None,
+        };
+        let outcome = self
+            .decide_outcome_with_context(mode, result, name, input, ctx, &|| {
+                self.accept_edits_fast_path(name, input, &folded)
+            })
+            .await?;
+        let (Some((behavior, scoped)), PermissionOutcome::Deny { reason }) =
+            (memory_rule, &outcome)
+        else {
+            return Ok(outcome);
+        };
+        let reason = match behavior {
+            PermissionBehavior::Deny if scoped => "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>".into(),
+            PermissionBehavior::Deny => MEMORY_READ_DISABLED.into(),
+            PermissionBehavior::Ask
+                if reason.string_at("") == Some(headless_deny_message(name).as_str()) =>
+            {
+                let generic = format!(
+                    "{} requested permissions to use Read, but you haven't granted it yet.",
+                    branding::PRODUCT_NAME
+                )
+                .into();
+                if scoped {
+                    self.native_unanswered_ask(name, input, ctx, None).unwrap_or(generic)
+                } else {
+                    generic
+                }
+            }
+            _ => return Ok(outcome),
+        };
+        Ok(PermissionOutcome::Deny { reason })
     }
 
     fn apply_permission_updates(&self, updates: &[Utf16JsonProjection]) {

@@ -49,7 +49,7 @@ impl QuerySource {
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
-            Self::MemorySelector => "memory_selector",
+            Self::MemorySelector => "memdir_relevance",
             Self::PermissionExplainer => "permission_explainer",
             Self::SessionSearch => "session_search",
             Self::Classifier => "classifier",

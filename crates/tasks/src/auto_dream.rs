@@ -1271,9 +1271,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn memory_347_dream_admission_matches_interactive_turns() {
+    async fn memory_358_dream_admission_matches_interactive_turns() {
         let captures: Value = serde_json::from_str(include_str!(
-            "../../../scripts/tests/fixtures/memory_workers_347.json"
+            "../../../scripts/tests/fixtures/memory_workers_358.json"
         ))
         .unwrap();
         let local = LocalAutoDreamStorage::new(Arc::new(|_| false));

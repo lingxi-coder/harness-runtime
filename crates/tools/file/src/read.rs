@@ -4215,11 +4215,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_memory_347_read_age_is_model_only() {
+    async fn native_memory_358_read_age_is_model_only() {
         use filetime::{set_file_mtime, FileTime};
         use lingxi_core::host::instructions::InstructionContext;
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../scripts/tests/fixtures/memory_347.json"
+            "../../../../scripts/tests/fixtures/memory_358.json"
         ))
         .unwrap();
         let temp = TempDir::new().unwrap();

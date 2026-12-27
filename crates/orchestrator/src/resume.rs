@@ -2361,6 +2361,10 @@ fn hook_attachment_message_for_api(
             MessageId::from_uuid(message_uuid),
             attachment,
         ),
+        "critical_system_reminder" => ConversationOrchestrator::memory_toggle_projection(
+            MessageId::from_uuid(message_uuid),
+            attachment,
+        ),
         "instructions" | "session_context" | "context_sections" | "date" => Some(
             crate::conversation::context_announcements_impl::context_attachment_projection(
                 MessageId::from_uuid(message_uuid),
@@ -5414,6 +5418,32 @@ mod exact_history_string_tests {
             refused_message_id.string_units(""),
             Some(vec![65, 0xd800, 66])
         );
+    }
+
+    #[test]
+    fn memory_358_cold_resume_recognizes_only_the_two_typed_toggle_notices() {
+        let captures: Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/memory_toggle_358.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for turn in captures["cases"][0]["turns"].as_array().unwrap() {
+            if turn["attachment"].is_null() {
+                continue;
+            }
+            let session = Uuid::new_v4();
+            let id = Uuid::new_v4();
+            let mut attachment = turn["attachment"].clone();
+            let row = hook_attachment_row(session, id, attachment.clone());
+            let message = hook_attachment_message_for_api(&row, id).unwrap();
+            assert_eq!(message.id(), MessageId::from_uuid(id));
+            assert_eq!(message.text_content() + "\n", turn["notice"]["text"]);
+            attachment["autoMemory"] = Value::Bool(!attachment["autoMemory"].as_bool().unwrap());
+            let invalid = hook_attachment_row(session, id, attachment);
+            assert!(hook_attachment_message_for_api(&invalid, id).is_none());
+            checked += 1;
+        }
+        assert_eq!(checked, 2);
     }
 
     #[test]

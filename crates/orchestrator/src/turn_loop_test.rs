@@ -12745,10 +12745,10 @@ mod memdir_index_cap_tests {
     }
 
     #[tokio::test]
-    async fn native_memory_347_write_notices_reach_their_own_result_once() {
+    async fn native_memory_358_write_notices_reach_their_own_result_once() {
         use lingxi_core::types::{ConversationMessage, MessageId};
         let oracle: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../scripts/tests/fixtures/memory_347.json"
+            "../../../scripts/tests/fixtures/memory_358.json"
         ))
         .unwrap();
         let temp = tempfile::tempdir().unwrap();

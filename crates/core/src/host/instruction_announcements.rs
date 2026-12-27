@@ -6,6 +6,7 @@ use super::instructions::{
     InstructionContext, InstructionFile, InstructionFileType, InstructionRendering,
 };
 use crate::types::utf16_json::Utf16JsonProjection;
+use crate::types::{ContentBlock, ConversationMessage, MessageId};
 
 #[cfg(test)]
 #[path = "instruction_announcements_tests.rs"]
@@ -426,10 +427,39 @@ pub fn clip_instruction_start(
     root_string_units(result)
 }
 
+/// The index is quoted when shown to the model, never when stored in an
+/// attachment or read back from disk. Re-quoting an already quoted line
+/// must leave a single prefix, including on the truncation warning.
+#[must_use]
+pub fn auto_memory_body(file: &InstructionFile, changed: bool) -> Vec<u16> {
+    debug_assert_eq!(file.kind, InstructionFileType::AutoMem);
+    let mut body = "Auto-memory is shown below.\n\n"
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    if changed {
+        body.extend("This replaces any earlier copy of the file.\n".encode_utf16());
+    }
+    body.extend("Contents of ".encode_utf16());
+    body.extend(file.path_units());
+    body.extend(" (user's auto-memory, persists across conversations):\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n".encode_utf16());
+    let sanitized =
+        super::instruction_memory_sanitize::sanitize_memory_body_utf16(&file.content_units());
+    let quote = [u16::from(b'>'), u16::from(b' ')];
+    for mut line in trimmed_units(&sanitized).split(|unit| *unit == u16::from(b'\n')) {
+        while let Some(rest) = line.strip_prefix(&quote) {
+            line = rest;
+        }
+        body.push(u16::from(b'\n'));
+        body.extend(quote);
+        body.extend_from_slice(line);
+    }
+    body
+}
+
 fn file_blocks(files: &[InstructionFile]) -> Vec<u16> {
     let blocks = files
         .iter()
-        .map(|file| {
+        .filter_map(|file| {
             let suffix = match file.kind {
                 InstructionFileType::Managed => " (organization-managed policy instructions)",
                 InstructionFileType::User => {
@@ -441,21 +471,15 @@ fn file_blocks(files: &[InstructionFile]) -> Vec<u16> {
                 InstructionFileType::Local => {
                     " (user's private project instructions, not checked in)"
                 }
-                InstructionFileType::AutoMem => {
-                    " (user's auto-memory, persists across conversations)"
-                }
+                InstructionFileType::AutoMem => return None,
             };
-            let mut content_units = file.content_units();
-            if file.kind == InstructionFileType::AutoMem {
-                content_units =
-                    super::instruction_memory_sanitize::sanitize_memory_body_utf16(&content_units);
-            }
+            let content_units = file.content_units();
             let mut block = "Contents of ".encode_utf16().collect::<Vec<_>>();
             block.extend(file.path_units());
             block.extend(suffix.encode_utf16());
             block.extend(":\n\n".encode_utf16());
             block.extend(trimmed_units(&content_units));
-            block
+            Some(block)
         })
         .collect::<Vec<_>>();
     let mut output = Vec::new();
@@ -486,19 +510,23 @@ fn refresh_reason(reason: &str) -> Option<&'static str> {
     })
 }
 
-fn render_instructions(value: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
+fn parse_rendered_instructions(value: &Utf16JsonProjection) -> Option<InstructionsAttachment> {
     // Native rendering treats an unrecognized/non-string refresh reason as a
     // generic change. Baseline validation remains strict in parse_instructions.
-    let mut render_value = value.clone();
     if value.at_pointer("/reason").is_some()
         && value
             .string_units("/reason")
             .and_then(|units| String::from_utf16(&units).ok())
             .is_none()
     {
+        let mut render_value = value.clone();
         render_value.remove_field("reason").ok()?;
+        return parse_instructions(&render_value);
     }
-    let attachment = parse_instructions(&render_value)?;
+    parse_instructions(value)
+}
+
+fn regular_instructions(attachment: &InstructionsAttachment) -> Option<Utf16JsonProjection> {
     let blocks = file_blocks(&attachment.files);
     if !attachment.changed {
         if blocks.is_empty() {
@@ -607,18 +635,33 @@ fn render_session_context(value: &Utf16JsonProjection) -> Option<Utf16JsonProjec
     Some(root_string_units(units))
 }
 
-/// Project one native attachment into its outgoing model message. The typed
-/// attachment is the durable row; this rendered reminder is its projection.
-#[must_use]
-pub fn render_instruction_attachment(value: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
-    // The instructions renderer accepts an unknown reason as a generic change;
-    // it validates the remaining fields itself. Other families retain their
-    // strict baseline guard, which is also unchanged for history selection.
-    if value.string_at("/type") != Some("instructions") && !is_valid_context_attachment(value) {
+fn wrap_reminder(body: &[u16]) -> Vec<u16> {
+    let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
+    units.extend_from_slice(body);
+    units.extend("\n</system-reminder>".encode_utf16());
+    units
+}
+
+// One typed row remains one history cursor. Its instruction block precedes
+// the independent memory blocks, without an extra user-message seam.
+fn reminder_blocks(value: &Utf16JsonProjection) -> Option<Vec<Vec<u16>>> {
+    if value.string_at("/type") == Some("instructions") {
+        let attachment = parse_rendered_instructions(value)?;
+        let mut blocks = Vec::new();
+        if let Some(body) = regular_instructions(&attachment) {
+            blocks.push(wrap_reminder(&body.string_units("")?));
+        }
+        for file in &attachment.files {
+            if file.kind == InstructionFileType::AutoMem {
+                blocks.push(wrap_reminder(&auto_memory_body(file, attachment.changed)));
+            }
+        }
+        return (!blocks.is_empty()).then_some(blocks);
+    }
+    if !is_valid_context_attachment(value) {
         return None;
     }
     let body = match value.string_at("/type")? {
-        "instructions" => render_instructions(value)?,
         "session_context" => render_session_context(value)?,
         "context_sections" => {
             let sections = value.at_pointer("/sections")?;
@@ -681,10 +724,35 @@ pub fn render_instruction_attachment(value: &Utf16JsonProjection) -> Option<Utf1
         }
         _ => return None,
     };
-    let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
-    units.extend(body.string_units("").expect("rendered body is a string"));
-    units.extend("\n</system-reminder>".encode_utf16());
-    Some(root_string_units(units))
+    Some(vec![wrap_reminder(&body.string_units("")?)])
+}
+
+/// Scalar view of the rendered attachment. Model requests use
+/// [instruction_attachment_message] to retain individual block boundaries.
+#[must_use]
+pub fn render_instruction_attachment(value: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
+    let blocks = reminder_blocks(value)?;
+    Some(root_string_units(blocks.into_iter().flatten().collect()))
+}
+
+/// Render a durable context attachment into one meta user message.
+#[must_use]
+pub fn instruction_attachment_message(
+    id: MessageId,
+    value: &Utf16JsonProjection,
+) -> Option<ConversationMessage> {
+    let mut blocks = reminder_blocks(value)?.into_iter();
+    let first = blocks.next()?;
+    let mut message =
+        ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&first), first);
+    if let ConversationMessage::User { content, .. } = &mut message {
+        content.extend(blocks.map(|units| ContentBlock::TextJsUtf16 {
+            text: String::from_utf16_lossy(&units),
+            utf16_code_units: units,
+            citations: None,
+        }));
+    }
+    Some(message)
 }
 
 /// Normal Or / Br routing for the shared userContext fields. `date` is the

@@ -1461,9 +1461,7 @@ impl ConversationOrchestrator {
     /// fence, retaining tool descriptions and rendering metadata for its
     /// replacement. Repeated changes before the next request coalesce.
     pub(crate) async fn retire_memory_prompt_snapshot(&self) {
-        self.prompt_runtime
-            .memory_prompt_dirty
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.invalidate_memory_prefix();
         let mut pending = self
             .prompt_runtime
             .pending_memory_prompt_snapshot
@@ -1475,14 +1473,22 @@ impl ConversationOrchestrator {
             }
         }
         *self.prompt_runtime.frozen_prompt_source_vector.lock().await = None;
-        self.prompt_runtime
-            .memory_prompt_generation
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         *self
             .prompt_runtime
             .pending_prompt_source_vector
             .lock()
             .await = None;
+    }
+
+    /// A change in the live memory policy must fence older worker requests
+    /// even when the main prompt keeps its frozen native instructions.
+    pub(super) fn invalidate_memory_prefix(&self) {
+        self.prompt_runtime
+            .memory_prompt_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.prompt_runtime
+            .memory_prompt_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// An existing snapshot can be replaced on resume; a missing resumed

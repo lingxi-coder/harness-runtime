@@ -12,6 +12,7 @@ pub mod auto_memory_extract;
 pub mod file;
 pub mod gate;
 pub mod index_cap;
+pub mod inventory;
 pub mod lingxi_md;
 pub mod memdir;
 pub mod prefetch;

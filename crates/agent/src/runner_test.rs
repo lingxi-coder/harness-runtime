@@ -7712,6 +7712,69 @@ async fn loop_refuses_tool_outside_allowed_list_without_dispatching() {
     assert_eq!(result.string_at("/stop_reason"), Some("end_turn"));
 }
 
+#[tokio::test]
+async fn memory_358_disabled_read_matches_worker_result_without_dispatch() {
+    let capture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../scripts/tests/fixtures/memory_worker_read_358.json"
+    ))
+    .unwrap();
+    let row = capture["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "no-read")
+        .unwrap();
+    assert_eq!(row["advertised"], false);
+    assert_eq!(row["isError"], true);
+    let expected = row["content"].as_str().unwrap();
+    for source in ["auto_dream", "extract_memories"] {
+        let api = StreamingMockApiClient::new(vec![
+            streamed_tool_use_turn("Read", "tool_use"),
+            streamed_text_turn("done", "end_turn"),
+        ]);
+        let invoker = CountingInvoker::new();
+        let mut ctx = loop_ctx(api.clone(), Some(invoker.clone()), 4);
+        ctx.allowed_tools = row["tools"]
+            .as_str()
+            .unwrap()
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+        ctx.query_source_label = Some(source.into());
+        ctx.memory_fork_wire = Some(Arc::new(crate::memory_fork::MemoryForkProjection {
+            tool_results: None,
+            tool_invoker: None,
+            system_prompt_input: None,
+            tools: ctx
+                .allowed_tools
+                .iter()
+                .map(|name| source_tool(name, "", serde_json::json!({"type":"object"})))
+                .collect(),
+            typed_attachment_ids: Default::default(),
+            task_deliveries: Default::default(),
+            model_source: None,
+        }));
+        let missing = lingxi_core::host::tool_invoker::ToolInvokerError::NotFound("Read".into());
+        assert_eq!(
+            tool_error_content(&ctx, "Read", &missing).string_at(""),
+            Some(expected)
+        );
+        let (_tx, event_rx) = mpsc::channel(8);
+        let (out_tx, out_rx) = mpsc::channel(32);
+        run_subagent(ctx, event_rx, out_tx).await;
+        one_completed(&drain(out_rx).await);
+        assert_eq!(invoker.call_count(), 0);
+        let calls = api.physical_calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].request.messages.iter().any(|message| matches!(
+            message, ConversationMessage::User {content, ..} if content.iter().any(|block| matches!(
+                block, ContentBlock::ToolResult {content, is_error: Some(true), ..}
+                    if content.string_at("") == Some(expected)
+            ))
+        )), "{source}");
+    }
+}
+
 // ── companion note (yyo / nke) tests ──────────────────────────────────
 
 /// Unit test for `companion_note_for_disallowed_tool` (pure function, no

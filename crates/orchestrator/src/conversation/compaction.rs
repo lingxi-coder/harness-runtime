@@ -3756,6 +3756,9 @@ impl ConversationOrchestrator {
         // `read_state_map`. Drop in-flight pre-compact queries as well so stale
         // selections cannot be injected against the new history.
         self.discard_pending_surfacing();
+        if let Some(prefetch) = &self.prompt_runtime.memory_prefetch {
+            prefetch.reset_replay();
+        }
         self.prompt_runtime
             .surfaced_memory_paths
             .lock()

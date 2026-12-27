@@ -1,6 +1,26 @@
 //! Scripted fixtures for SDK Transport. Never enabled in production builds.
 use crate::{BoxFuture, LlmError, ProviderRequest, ProviderResponse};
 pub use async_trait::async_trait;
+
+/// Run the API's typed-attachment fold and return the contributing source IDs.
+pub fn normalize_typed_attachments(
+    messages: Vec<lingxi_core::types::ConversationMessage>,
+    typed: &std::collections::HashSet<lingxi_core::types::MessageId>,
+) -> (
+    Vec<lingxi_core::types::ConversationMessage>,
+    std::collections::HashSet<lingxi_core::types::MessageId>,
+) {
+    let normalized = crate::convert::normalize_messages_for_api_with_tool_search_and_sources(
+        crate::convert::ConversationMessagesWithSources::new(messages),
+        typed,
+        &Default::default(),
+        true,
+        None,
+    );
+    let ids = normalized.contributing_message_ids();
+    (normalized.messages, ids)
+}
+
 /// Raw streaming frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawStreamFrame {

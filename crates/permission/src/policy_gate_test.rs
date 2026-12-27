@@ -247,6 +247,117 @@ mod tests {
         )
     }
 
+    fn memory_read_context() -> PermissionCheckContext {
+        // RegistryToolInvoker adds these layers after the worker admits a Read.
+        PermissionCheckContext {
+            is_non_interactive_session: true,
+            permission_layers: vec![
+                PermissionLayer::WorkingDirectory("/proj/notes".into()).to_wire(),
+                PermissionLayer::AllowedTools(vec!["Read".into()]).to_wire(),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_358_private_read_errors_keep_the_original_permission_outcome() {
+        use lingxi_core::host::memory_tool_scope::with_memory_tool_scope;
+        let capture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/memory_worker_read_358.json"
+        ))
+        .unwrap();
+        let ctx = memory_read_context();
+        let mut checked = 0;
+        for row in capture["records"].as_array().unwrap() {
+            // The --tools exclusion never reaches the gate.
+            let Some(rule) = row["rule"][1].as_str() else {
+                continue;
+            };
+            let kind = row["rule"][0].as_str().unwrap();
+            let path = if row["name"] == "outside" {
+                "/proj/input.txt"
+            } else {
+                "/proj/notes/blocked.md"
+            };
+            let input = json!({"file_path":path});
+            let expected = row["content"]
+                .as_str()
+                .unwrap()
+                .replace(capture["directory"].as_str().unwrap(), "/proj/notes")
+                .replacen(
+                    "Claude requested",
+                    &format!("{} requested", branding::PRODUCT_NAME),
+                    1,
+                );
+            assert_eq!(row["isError"], true);
+            let settings = serde_json::json!({"permissions":{(kind):[rule]}});
+            let policy = local_settings_policy(&settings.to_string());
+            let gate =
+                PolicyPermissionGate::new(policy, Arc::new(crate::headless_gate::DenyOnAskGate));
+            let decision = || gate.check_with_context("Read", &input, &ctx);
+            let scoped = with_memory_tool_scope(
+                "Read".into(),
+                input.clone(),
+                "/proj/notes".into(),
+                Arc::new(AtomicBool::new(true)),
+                decision(),
+            )
+            .await;
+            let PermissionOutcome::Deny { reason } = scoped else {
+                panic!("unexpected approval: {rule}")
+            };
+            assert_eq!(
+                reason.string_at(""),
+                Some(expected.as_str()),
+                "{kind} {rule}"
+            );
+            let PermissionOutcome::Deny { reason } = decision().await else {
+                panic!("ordinary call allowed")
+            };
+            let original = if kind == "ask" {
+                headless_deny_message("Read")
+            } else {
+                format!("Permission to read {path} has been denied.")
+            };
+            assert_eq!(reason.string_at(""), Some(original.as_str()));
+            checked += 1;
+        }
+        assert_eq!(checked, 5);
+    }
+
+    #[tokio::test]
+    async fn memory_358_read_ask_preserves_the_host_reply() {
+        for decision in [
+            PermissionDecision::Allow,
+            PermissionDecision::Deny {
+                reason: "custom denial".into(),
+            },
+        ] {
+            let policy = local_settings_policy(r#"{"permissions":{"ask":["Read"]}}"#);
+            let inner = RecordingInner::new(decision.clone());
+            let gate = PolicyPermissionGate::new(policy, inner.clone());
+            let input = json!({"file_path":"/proj/notes/blocked.md"});
+            let ctx = memory_read_context();
+            let outcome = lingxi_core::host::memory_tool_scope::with_memory_tool_scope(
+                "Read".into(),
+                input.clone(),
+                "/proj/notes".into(),
+                Arc::new(AtomicBool::new(true)),
+                gate.check_with_context("Read", &input, &ctx),
+            )
+            .await;
+            assert_eq!(inner.calls(), 1);
+            match decision {
+                PermissionDecision::Allow => {
+                    assert!(matches!(outcome, PermissionOutcome::Allow { .. }))
+                }
+                PermissionDecision::Deny { reason } => assert!(
+                    matches!(outcome, PermissionOutcome::Deny {reason:actual} if reason == actual)
+                ),
+            }
+        }
+    }
+
     /// The measured device bug: the model names files in GUEST coordinates
     /// while every permission root is a HOST path, so `Edit(./**)` — the rule
     /// the host itself writes into a managed workspace — matches nothing

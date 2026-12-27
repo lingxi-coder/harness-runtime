@@ -775,13 +775,13 @@ fn resumed_agent_with_model(model: agent::AgentModel) -> agent::AgentDefinition 
 }
 
 #[tokio::test]
-async fn native_memory_347_named_role_and_resumed_scope_match_captures() {
+async fn native_memory_358_named_role_and_resumed_scope_match_captures() {
     use super::memory_update_reminder_tests::test_memory_prefetch;
     use lingxi_core::types::WritableScope;
     use sha2::{Digest, Sha256};
 
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../scripts/tests/fixtures/memory_347.json"
+        "../../../../../scripts/tests/fixtures/memory_358.json"
     ))
     .unwrap();
     for row in fixture["agents"].as_array().unwrap() {

@@ -201,10 +201,10 @@ fn actual_route_system_turn_support_overrides_model_defaults() {
 }
 
 #[test]
-fn native_memory_347_system_bytes_and_activation() {
+fn native_memory_358_system_bytes_and_activation() {
     use sha2::{Digest, Sha256};
     let oracle: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../scripts/tests/fixtures/memory_347.json"
+        "../../../../scripts/tests/fixtures/memory_358.json"
     ))
     .unwrap();
     let directory = oracle["canonical"].as_str().unwrap();

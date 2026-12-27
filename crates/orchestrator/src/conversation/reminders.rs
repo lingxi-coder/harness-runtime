@@ -3583,20 +3583,8 @@ message with multiple tool uses so they run concurrently."
         messages
     }
 
-    /// P0.1: arm the memory-selector prefetch for THIS turn, firing it
-    /// CONCURRENTLY with the main API call (claude-code's `wAo` prefetch
-    /// side-channel). Called at the START of each turn in BOTH drivers, BEFORE
-    /// the snapshot is assembled, so the in-flight handle is ready for
-    /// [`Self::relevant_memory_reminder_messages`] to await. A strict no-op when
-    /// no prefetch is wired ([`Self::memory_prefetch`] is `None`) — then the slot
-    /// stays empty and the surfacing reminder list is empty, keeping the locked
-    /// fixtures byte-identical.
-    ///
-    /// The prefetch query is the latest NON-meta user-message text in the
-    /// session history (mirroring TS `e.findLast(m => m.type==="user" &&
-    /// !m.isMeta)` in `wAo`). The memdir directory is derived from the cwd; the
-    /// stub prefetch ignores both for now (it resolves to an empty set) so this
-    /// is inert by default.
+    /// Drop unfinished queries from the previous user turn. An unconsumed
+    /// memory selection never enters the next selector request's history.
     pub(super) async fn discard_stale_prefetches(&self) {
         *self.prompt_runtime.pending_memory_prefetch.lock().await = None;
         *self.prompt_runtime.pending_skill_prefetch.lock().await = None;
@@ -3666,6 +3654,13 @@ message with multiple tool uses so they run concurrently."
         (query, last_assistant_tools)
     }
 
+    pub(crate) fn uses_memory_selector(&self) -> bool {
+        self.prompt_runtime
+            .memory_prefetch
+            .as_ref()
+            .is_some_and(|prefetch| prefetch.uses_selector())
+    }
+
     pub(crate) async fn start_memory_prefetch(&self) {
         let Some(prefetch) = self.prompt_runtime.memory_prefetch.as_ref() else {
             return; // no prefetch wired ⇒ surfacing channel stays inert
@@ -3701,10 +3696,7 @@ message with multiple tool uses so they run concurrently."
                 s.session_id.to_string(),
             )
         };
-        // Task 5 (worktree 206 session-cwd plumbing): the live cwd, so a future
-        // non-stub prefetch derives the memdir from the post-swap worktree, not
-        // the frozen boot cwd. Currently inert (the stub prefetch ignores its
-        // cwd argument), so this is a no-behavior-change correctness fix.
+        // The side query follows the active session's route and store.
         let (model, profile) = self.current_prompt_route().await;
         let pending = prefetch
             .start_for_session(
@@ -3718,30 +3710,18 @@ message with multiple tool uses so they run concurrently."
         *self.prompt_runtime.pending_memory_prefetch.lock().await = Some(pending);
     }
 
-    /// P0.1: the per-turn, transient `relevant_memories` SURFACING reminders — the
-    /// memory-selector/prefetch result rendered as one meta user message per
-    /// surfaced memory. Returns an empty list when no prefetch was armed this turn
-    /// ([`Self::start_memory_prefetch`] left the slot empty / no prefetch wired),
-    /// the prefetch resolved to an empty set, or every surfaced memory was
-    /// already injected (the SHARED dedup below).
-    ///
-    /// 1:1 with claude-code v2.1.181's `relevant_memories` attachment
-    /// (`normalizeAttachmentForAPI` case `"relevant_memories"`, messages.ts —
-    /// see [`memory::surfacing::render_surfacing_messages`] for the exact shape):
-    /// the em-dash idx-0 preamble + per-memory `Memory: {path}:` header (with a
-    /// `>1`-day staleness prefix), preserving each memory's message boundary.
-    ///
-    /// SHARED DEDUP: a memory is skipped when its path is in EITHER
-    /// [`Self::surfaced_memory_paths`] (already surfaced a prior turn) OR
-    /// [`Self::read_state_map`] (already loaded as a nested/conditional P3.2
-    /// attachment OR read by a file tool) — so a file can never be double-injected
-    /// across the surfacing + nested channels. Surfaced paths are recorded so each
-    /// memory injects ONCE (TS prefetch consume-once + `loadedNestedMemoryPaths`).
-    ///
-    /// Like every other per-turn reminder, the message is appended ONLY to the
-    /// per-turn OUTGOING snapshot (never `session.history` / JSONL), so it is
-    /// recomputed each turn and never accumulates.
+    #[cfg(test)]
     pub(crate) async fn relevant_memory_reminder_messages(&self) -> Vec<ConversationMessage> {
+        self.relevant_memory_reminders_for_step(false).await
+    }
+
+    /// Acknowledge each surfaced path independently after a successful step.
+    /// Skip files already read by a tool or surfaced in the current context.
+    /// The request adapter chooses the wrapper and placement for its route.
+    pub(crate) async fn relevant_memory_reminders_for_step(
+        &self,
+        is_regular_user_prompt: bool,
+    ) -> Vec<ConversationMessage> {
         if self
             .prompt_runtime
             .memory_prefetch
@@ -3770,6 +3750,12 @@ message with multiple tool uses so they run concurrently."
             Vec::new()
         };
         let surfaced = if retained.is_empty() {
+            // A fast selector must not race its way into the first request.
+            // Collect its reply after the model uses a tool. Pre-selected
+            // host entries and unacknowledged reminders are already admitted.
+            if is_regular_user_prompt && self.uses_memory_selector() {
+                return Vec::new();
+            }
             let pending = {
                 let mut slot = self.prompt_runtime.pending_memory_prefetch.lock().await;
                 let Some(pending) = slot.take() else {
@@ -3815,12 +3801,17 @@ message with multiple tool uses so they run concurrently."
             return Vec::new();
         }
 
+        // Preserve one acknowledgement per recalled path. The API copy can
+        // choose a different envelope on a retry with a different model.
+        let origin = lingxi_core::types::utf16_json::Utf16JsonProjection::plain(
+            serde_json::json!({"type": "relevant_memories"}),
+        );
         let messages = memory::surfacing::render_surfacing_messages(&fresh)
             .into_iter()
             .zip(&fresh)
             .map(|(content, memory)| {
                 let message = ConversationMessage::user_meta(MessageId::new(), content);
-                if staged {
+                let reminder = if staged {
                     self.retain_pending_step_reminder(
                         "relevant_memories",
                         message,
@@ -3828,7 +3819,8 @@ message with multiple tool uses so they run concurrently."
                     )
                 } else {
                     message
-                }
+                };
+                reminder.with_origin(origin.clone())
             })
             .collect();
         if !staged {

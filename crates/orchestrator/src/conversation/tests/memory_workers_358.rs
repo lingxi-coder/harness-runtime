@@ -5,10 +5,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 fn captures() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../../scripts/tests/fixtures/memory_workers_347.json"
+    let captures: Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/memory_workers_358.json"
     ))
-    .unwrap()
+    .unwrap();
+    assert_eq!(captures["version"], "2.1.358");
+    assert_eq!(captures["records"].as_array().unwrap().len(), 64);
+    captures
 }
 
 fn assert_matches(label: &str, body: &str, expected: &Value) {
@@ -70,7 +73,7 @@ fn seed_inventory(root: &Path, case: &Value, epoch: u64) {
 }
 
 #[tokio::test]
-async fn memory_347_file_fork_uses_live_inventory_cadence_and_cursor() {
+async fn memory_358_file_fork_uses_live_inventory_cadence_and_cursor() {
     let captures = captures();
     let mut checked = 0;
     for row in captures["records"].as_array().unwrap() {
@@ -171,7 +174,7 @@ async fn memory_347_file_fork_uses_live_inventory_cadence_and_cursor() {
 }
 
 #[test]
-fn memory_347_dream_directives_include_the_exact_session_catalog() {
+fn memory_358_dream_directives_include_the_exact_session_catalog() {
     use tasks::auto_dream::{scheduler_additional_context, AutoDreamRunContext};
     use tasks::handlers::dream::{render_consolidation_prompt, DREAM_MAX_TURNS};
     let captures = captures();
@@ -212,7 +215,7 @@ fn memory_347_dream_directives_include_the_exact_session_catalog() {
 }
 
 #[tokio::test]
-async fn memory_347_worker_denials_and_successful_index_writes_match_the_model() {
+async fn memory_358_worker_denials_and_successful_index_writes_match_the_model() {
     let captures = captures();
     let mut checked = 0;
     for row in captures["records"].as_array().unwrap() {

@@ -1165,6 +1165,20 @@ async fn append_unmatched_stream_tool_results(
     }
 }
 
+// Only format an existing refusal. The agent allowlist and the ordinary
+// permission gate continue to decide whether a call can run.
+fn memory_read_disabled(ctx: &SubagentContext, name: &str) -> bool {
+    name == "Read"
+        && matches!(
+            ctx.query_source_label.as_deref(),
+            Some("extract_memories" | "auto_dream")
+        )
+        && ctx
+            .memory_fork_wire
+            .as_ref()
+            .is_some_and(|wire| !wire.tools.iter().any(|tool| tool.name == "Read"))
+}
+
 fn tool_error_content(
     ctx: &SubagentContext,
     name: &str,
@@ -1176,6 +1190,9 @@ fn tool_error_content(
         Some("extract_memories" | "auto_dream")
     ) {
         match error {
+            ToolInvokerError::NotFound(_) if memory_read_disabled(ctx, name) => {
+                return permission::policy_gate::MEMORY_READ_DISABLED.into();
+            }
             // The file tool performs Edit precondition checks inside call().
             ToolInvokerError::InvalidInput(text) if name == "Edit" => {
                 return ToolInvokerError::Validation(text.clone()).model_tool_result_content();
@@ -6261,12 +6278,18 @@ async fn run_subagent_loop(
                             // is in the `nke` external companion set, append the byte-exact
                             // guidance suffix so the model knows the tool is a subagent
                             // boundary, not a typo.
-                            let note = companion_note_for_disallowed_tool(name).unwrap_or_default();
+                            let content = if memory_read_disabled(&ctx, name) {
+                                plain_json_string(permission::policy_gate::MEMORY_READ_DISABLED)
+                            } else {
+                                let note =
+                                    companion_note_for_disallowed_tool(name).unwrap_or_default();
+                                plain_json_string(format!(
+                                    "tool {name:?} is not in this agent's allowed tools{note}"
+                                ))
+                            };
                             tool_results.push(ContentBlock::ToolResult {
                                 tool_use_id: tool_use_id.clone(),
-                                content: plain_json_string(format!(
-                                    "tool {name:?} is not in this agent's allowed tools{note}"
-                                )),
+                                content,
                                 is_error: Some(true),
                                 provider_tool_use_id: provider_id.clone(),
                                 content_blocks: None,
@@ -8059,7 +8082,7 @@ async fn announce_instruction_context(
     out_tx: &mpsc::Sender<SubagentEvent>,
 ) {
     use lingxi_core::host::instruction_announcements::{
-        context_attachments, render_instruction_attachment,
+        context_attachments, instruction_attachment_message,
     };
     if ctx.instruction_context.rendering
         == lingxi_core::host::instructions::InstructionRendering::Inline
@@ -8077,14 +8100,8 @@ async fn announce_instruction_context(
                 .as_ref()
                 .is_some_and(|state| state.seeded_context.includes_date(history, &date));
         let message = (!seeded_date)
-            .then(|| render_instruction_attachment(&attachment))
-            .flatten()
-            .map(|text| {
-                let units = text
-                    .string_units("")
-                    .expect("rendered instruction attachment is a root string");
-                ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&units), units)
-            });
+            .then(|| instruction_attachment_message(id, &attachment))
+            .flatten();
         flush_transcript(transcript, history, written).await;
         if let Some(writer) = transcript {
             if *written == history.len()

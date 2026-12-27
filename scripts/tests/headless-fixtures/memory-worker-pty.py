@@ -52,13 +52,18 @@ def pause(seconds):
 
 
 try:
-    until(lambda: "❯".encode() in screen, 12)
+    until(lambda: "❯".encode() in screen, 30)
     pause(0.28)
     for i, prompt in enumerate(turns):
+        # On a busy host the CLI can read the prompt and Return together
+        # as a multi-line paste. Wait for the editor to draw our input first.
+        start = len(screen)
         os.write(master, prompt.encode())
+        first_word = prompt.split()[0].encode()
+        until(lambda: screen.find(first_word, start) != -1, 15)
         pause(0.16)
         os.write(master, b"\r")
-        until(lambda: (root / ("done-" + str(i))).exists(), 18)
+        until(lambda: (root / ("done-" + str(i))).exists(), 40)
         pause(0.32)
 finally:
     try:

@@ -1,0 +1,356 @@
+{
+  "version": "2.1.358",
+  "binarySha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+  "directory": "/fixture/memory",
+  "transcripts": "/fixture/transcripts",
+  "epoch": 4102444800000,
+  "records": [
+    {
+      "name": "selector-standard",
+      "model": "claude-sonnet-4-6",
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations.",
+        "Please check the other editor preference now."
+      ],
+      "files": [
+        [
+          "alpha.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 0\n---\nbody"
+        ],
+        [
+          "β beta.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 1\n---\nbody"
+        ],
+        [
+          ".hidden.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 2\n---\nbody"
+        ],
+        [
+          ".hidden/sub.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 3\n---\nbody"
+        ],
+        [
+          "x/.hidden.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 4\n---\nbody"
+        ],
+        [
+          "AGENTS.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 5\n---\nbody"
+        ],
+        [
+          "nested/MEMORY.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 6\n---\nbody"
+        ],
+        [
+          "MEMORY.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 7\n---\nbody"
+        ],
+        [
+          "upper.MD",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 8\n---\nbody"
+        ],
+        [
+          "plain.txt",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 9\n---\nbody"
+        ],
+        [
+          "a/b/c/d/e/topic.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 10\n---\nbody"
+        ],
+        [
+          "sessions/x.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 11\n---\nbody"
+        ],
+        [
+          "sessions/sub/y.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 12\n---\nbody"
+        ],
+        [
+          "agents/note.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 13\n---\nbody"
+        ],
+        [
+          "skills/foo.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 14\n---\nbody"
+        ],
+        [
+          "team/t.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 15\n---\nbody"
+        ],
+        [
+          "inner/sessions/x.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 16\n---\nbody"
+        ],
+        [
+          "node_modules/info.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 17\n---\nbody"
+        ],
+        [
+          "session-memory/ok.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 18\n---\nbody"
+        ]
+      ],
+      "picks": [
+        [
+          "alpha.md",
+          "inner/sessions/x.md",
+          "β beta.md"
+        ],
+        [
+          "AGENTS.md"
+        ]
+      ],
+      "requests": [
+        {
+          "system": "You are selecting memories that will be useful to Claude Code as it processes a user's query. The first message lists the available memory files with their filenames and descriptions; subsequent messages each contain one user query.\n\nReturn a list of filenames for the memories that will clearly be useful to Claude Code as it processes the user's query (up to 5). Only include memories that you are certain will be helpful based on their name and description.\n- If you are unsure if a memory will be useful in processing the user's query, then do not include it in your list. Be selective and discerning.\n- If there are no memories in the list that would clearly be useful, feel free to return an empty list.\n- Be especially conservative with user-profile and project-overview memories ([user], [project]). These describe the user's ongoing focus, not what every question is about. A profile saying \"works on DB performance\" is NOT relevant to a question that merely contains the word \"performance\" unless the question is actually about that DB work. Match on what the question IS ABOUT, not on surface keyword overlap with who the user is.\n- Do not re-select memories you already returned for an earlier query in this conversation.\n\nReply with only a JSON object of the form {\"selected_memories\": [\"<filename>\", ...]}.\n",
+          "maxTokens": 2560,
+          "format": {
+            "type": "json_schema",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "selected_memories": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "selected_memories"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "messages": [
+            {
+              "role": "user",
+              "text": "Available memories:\n- [feedback] session-memory/ok.md (2100-01-01T00:00:18.000Z): Example 18\n- [feedback] node_modules/info.md (2100-01-01T00:00:17.000Z): Example 17\n- [feedback] inner/sessions/x.md (2100-01-01T00:00:16.000Z): Example 16\n- [feedback] team/t.md (2100-01-01T00:00:15.000Z): Example 15\n- [feedback] skills/foo.md (2100-01-01T00:00:14.000Z): Example 14\n- [feedback] agents/note.md (2100-01-01T00:00:13.000Z): Example 13\n- [feedback] a/b/c/d/e/topic.md (2100-01-01T00:00:10.000Z): Example 10\n- [feedback] AGENTS.md (2100-01-01T00:00:05.000Z): Example 5\n- [feedback] β beta.md (2100-01-01T00:00:01.000Z): Example 1\n- [feedback] alpha.md (2100-01-01T00:00:00.000Z): Example 0"
+            },
+            {
+              "role": "user",
+              "text": "Select memories relevant to:\nI prefer a dark editor theme. Remember my preference for future conversations."
+            }
+          ]
+        },
+        {
+          "system": "You are selecting memories that will be useful to Claude Code as it processes a user's query. The first message lists the available memory files with their filenames and descriptions; subsequent messages each contain one user query.\n\nReturn a list of filenames for the memories that will clearly be useful to Claude Code as it processes the user's query (up to 5). Only include memories that you are certain will be helpful based on their name and description.\n- If you are unsure if a memory will be useful in processing the user's query, then do not include it in your list. Be selective and discerning.\n- If there are no memories in the list that would clearly be useful, feel free to return an empty list.\n- Be especially conservative with user-profile and project-overview memories ([user], [project]). These describe the user's ongoing focus, not what every question is about. A profile saying \"works on DB performance\" is NOT relevant to a question that merely contains the word \"performance\" unless the question is actually about that DB work. Match on what the question IS ABOUT, not on surface keyword overlap with who the user is.\n- Do not re-select memories you already returned for an earlier query in this conversation.\n\nReply with only a JSON object of the form {\"selected_memories\": [\"<filename>\", ...]}.\n",
+          "maxTokens": 2560,
+          "format": {
+            "type": "json_schema",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "selected_memories": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "selected_memories"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "messages": [
+            {
+              "role": "user",
+              "text": "Available memories:\n- [feedback] session-memory/ok.md (2100-01-01T00:00:18.000Z): Example 18\n- [feedback] node_modules/info.md (2100-01-01T00:00:17.000Z): Example 17\n- [feedback] inner/sessions/x.md (2100-01-01T00:00:16.000Z): Example 16\n- [feedback] team/t.md (2100-01-01T00:00:15.000Z): Example 15\n- [feedback] skills/foo.md (2100-01-01T00:00:14.000Z): Example 14\n- [feedback] agents/note.md (2100-01-01T00:00:13.000Z): Example 13\n- [feedback] a/b/c/d/e/topic.md (2100-01-01T00:00:10.000Z): Example 10\n- [feedback] AGENTS.md (2100-01-01T00:00:05.000Z): Example 5\n- [feedback] β beta.md (2100-01-01T00:00:01.000Z): Example 1\n- [feedback] alpha.md (2100-01-01T00:00:00.000Z): Example 0"
+            },
+            {
+              "role": "user",
+              "text": "Select memories relevant to:\nI prefer a dark editor theme. Remember my preference for future conversations."
+            },
+            {
+              "role": "assistant",
+              "text": "{\"selected_memories\":[\"alpha.md\",\"inner/sessions/x.md\",\"β beta.md\"]}"
+            },
+            {
+              "role": "user",
+              "text": "Select memories relevant to:\nPlease check the other editor preference now."
+            }
+          ]
+        }
+      ],
+      "reminder": {
+        "role": "user",
+        "text": "\n\n<system-reminder>\nRetrieved for possible relevance — use only if it actually applies to what the user asked.\n\nMemory: /fixture/memory/alpha.md:\n\n---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 0\n---\nbody\n</system-reminder>\n\n<system-reminder>\nMemory: /fixture/memory/inner/sessions/x.md:\n\n---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 16\n---\nbody\n</system-reminder>\n\n<system-reminder>\nMemory: /fixture/memory/β beta.md:\n\n---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 1\n---\nbody\n</system-reminder>"
+      }
+    },
+    {
+      "name": "selector-lean",
+      "model": "claude-opus-5",
+      "prompts": [
+        "I prefer a dark editor theme. Remember my preference for future conversations."
+      ],
+      "files": [
+        [
+          "entry0.md",
+          "---\ntype: user\ndescription: Foo\n---\nBody"
+        ],
+        [
+          "entry1.md",
+          "---\nmetadata:\n  type: user\ntype: feedback\ndescription: new\n---\nBody"
+        ],
+        [
+          "entry2.md",
+          "---\nname: title-only\n---\nBody"
+        ],
+        [
+          "entry3.md",
+          "---\ntype: invalid\ndescription: false\n---\nBody"
+        ],
+        [
+          "entry4.md",
+          "---\ntype: feedback\ndescription: \"a\\nb\"\n---\nBody"
+        ],
+        [
+          "entry5.md",
+          "---\ntype: project\ndescription: \"  a&b <file>  \"\n---\nBody"
+        ],
+        [
+          "entry6.md",
+          "---\ntype: project\ndescription: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n---\nBody"
+        ],
+        [
+          "entry7.md",
+          "---\ntype: project\ndescription: one\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n# comment\n\n---\nBody"
+        ]
+      ],
+      "picks": [
+        [
+          "entry5.md",
+          "entry3.md"
+        ]
+      ],
+      "requests": [
+        {
+          "system": "You are selecting memories that will be useful to Claude Code as it processes a user's query. The first message lists the available memory files with their filenames and descriptions; subsequent messages each contain one user query.\n\nReturn a list of filenames for the memories that will clearly be useful to Claude Code as it processes the user's query (up to 5). Only include memories that you are certain will be helpful based on their name and description.\n- If you are unsure if a memory will be useful in processing the user's query, then do not include it in your list. Be selective and discerning.\n- If there are no memories in the list that would clearly be useful, feel free to return an empty list.\n- Be especially conservative with user-profile and project-overview memories ([user], [project]). These describe the user's ongoing focus, not what every question is about. A profile saying \"works on DB performance\" is NOT relevant to a question that merely contains the word \"performance\" unless the question is actually about that DB work. Match on what the question IS ABOUT, not on surface keyword overlap with who the user is.\n- Do not re-select memories you already returned for an earlier query in this conversation.\n\nReply with only a JSON object of the form {\"selected_memories\": [\"<filename>\", ...]}.\n",
+          "maxTokens": 2560,
+          "format": {
+            "type": "json_schema",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "selected_memories": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "selected_memories"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "messages": [
+            {
+              "role": "user",
+              "text": "Available memories:\n- entry7.md (2100-01-01T00:00:07.000Z)\n- [project] entry6.md (2100-01-01T00:00:06.000Z): xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n- [project] entry5.md (2100-01-01T00:00:05.000Z):   a&b <file>  \n- [feedback] entry4.md (2100-01-01T00:00:04.000Z): a\nb\n- entry3.md (2100-01-01T00:00:03.000Z)\n- entry2.md (2100-01-01T00:00:02.000Z)\n- [user] entry1.md (2100-01-01T00:00:01.000Z): new\n- [user] entry0.md (2100-01-01T00:00:00.000Z): Foo"
+            },
+            {
+              "role": "user",
+              "text": "Select memories relevant to:\nI prefer a dark editor theme. Remember my preference for future conversations."
+            }
+          ]
+        }
+      ],
+      "reminder": {
+        "role": "system",
+        "text": "Retrieved for possible relevance — use only if it actually applies to what the user asked.\n\nMemory: /fixture/memory/entry5.md:\n\n---\ntype: project\ndescription: \"  a&b <file>  \"\n---\nBody\nMemory: /fixture/memory/entry3.md:\n\n---\ntype: invalid\ndescription: false\n---\nBody"
+      }
+    },
+    {
+      "name": "selector-single-word",
+      "model": "claude-sonnet-4-6",
+      "prompts": [
+        "hello",
+        "你好世界"
+      ],
+      "files": [
+        [
+          "alpha.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 0\n---\nbody"
+        ],
+        [
+          "β beta.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 1\n---\nbody"
+        ],
+        [
+          ".hidden.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 2\n---\nbody"
+        ],
+        [
+          ".hidden/sub.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 3\n---\nbody"
+        ],
+        [
+          "x/.hidden.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 4\n---\nbody"
+        ],
+        [
+          "AGENTS.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 5\n---\nbody"
+        ],
+        [
+          "nested/MEMORY.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 6\n---\nbody"
+        ],
+        [
+          "MEMORY.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 7\n---\nbody"
+        ],
+        [
+          "upper.MD",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 8\n---\nbody"
+        ],
+        [
+          "plain.txt",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 9\n---\nbody"
+        ],
+        [
+          "a/b/c/d/e/topic.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 10\n---\nbody"
+        ],
+        [
+          "sessions/x.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 11\n---\nbody"
+        ],
+        [
+          "sessions/sub/y.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 12\n---\nbody"
+        ],
+        [
+          "agents/note.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 13\n---\nbody"
+        ],
+        [
+          "skills/foo.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 14\n---\nbody"
+        ],
+        [
+          "team/t.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 15\n---\nbody"
+        ],
+        [
+          "inner/sessions/x.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 16\n---\nbody"
+        ],
+        [
+          "node_modules/info.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 17\n---\nbody"
+        ],
+        [
+          "session-memory/ok.md",
+          "---\ntype: project\nmetadata:\n  type: feedback\ndescription: Example 18\n---\nbody"
+        ]
+      ],
+      "picks": [],
+      "requests": []
+    }
+  ]
+}

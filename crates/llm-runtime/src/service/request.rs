@@ -724,8 +724,42 @@ impl ApiService {
                 }
             }
         }
+        // The selector's first row is a reusable memory manifest. The next
+        // user row begins its query history. Merging those rows would add a
+        // newline to the manifest and lose its independent cache boundary.
+        // Other routes (including Bedrock) keep their own role normalization.
+        let selector_history = family == crate::ProtocolFamily::AnthropicMessages
+            && matches!(
+                query_source,
+                PromptCacheQuerySource::Named("memdir_relevance")
+            )
+            && tools.is_empty()
+            && typed_attachment_ids.is_empty()
+            && task_deliveries.is_empty()
+            && matches!(
+                msgs.as_slice(),
+                [
+                    ConversationMessage::User { .. },
+                    ConversationMessage::User { .. },
+                    ..
+                ]
+            )
+            && msgs.iter().all(|message| match message {
+                ConversationMessage::User {
+                    content,
+                    api_message_override: None,
+                    ..
+                }
+                | ConversationMessage::Assistant { content, .. } => matches!(
+                    content.as_slice(),
+                    [ContentBlock::Text { .. } | ContentBlock::TextJsUtf16 { .. }]
+                ),
+                _ => false,
+            });
+        // Determine this before the main prompt can insert a synthetic
+        // effort row. The selector sends only its text history.
         let mut per_message_effort = false;
-        if self.native_per_turn_effort_route(model, profile) {
+        if !selector_history && self.native_per_turn_effort_route(model, profile) {
             let mut admitted = LlmRequest::new(model);
             admitted.profile = profile.map(str::to_owned);
             admitted.execution.resolve_native_effort = true;
@@ -789,15 +823,18 @@ impl ApiService {
         } else {
             strip_excess_media_with_sources(messages, MAX_MEDIA_PER_REQUEST)
         };
-        let messages = ensure_tool_result_pairing_with_sources(
+        let messages = if selector_history {
+            messages
+        } else {
             normalize_messages_for_api_with_tool_search_and_sources(
                 messages,
                 typed_attachment_ids,
                 task_deliveries,
                 tool_search_enabled,
                 Some(&available_tool_names),
-            ),
-        );
+            )
+        };
+        let messages = ensure_tool_result_pairing_with_sources(messages);
         let messages = if let Some(limits) = native_media_limits {
             strip_native_media_with_sources(messages, limits)
         } else {

@@ -1,0 +1,154 @@
+{
+  "version": "2.1.358",
+  "binarySha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+  "cases": [
+    {
+      "model": "claude-sonnet-4-6",
+      "initial": true,
+      "turns": [
+        {
+          "enabled": true,
+          "systemMemory": true,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": false,
+          "systemMemory": true,
+          "notice": {
+            "role": "user",
+            "text": "<system-reminder>\nAuto-memory was turned off, so the instructions in your system prompt to save memories no longer apply. Saved memories are kept: if the user asks, look them up, edit them or delete them.\n</system-reminder>\n"
+          },
+          "attachment": {
+            "type": "critical_system_reminder",
+            "content": "Auto-memory was turned off, so the instructions in your system prompt to save memories no longer apply. Saved memories are kept: if the user asks, look them up, edit them or delete them.",
+            "autoMemory": false
+          }
+        },
+        {
+          "enabled": false,
+          "systemMemory": true,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": true,
+          "systemMemory": true,
+          "notice": {
+            "role": "user",
+            "text": "<system-reminder>\nAuto-memory was turned back on, so the instructions in your system prompt to save memories apply again to what comes from here on. Do not save what was said while it was off unless the user asks.\n</system-reminder>\n"
+          },
+          "attachment": {
+            "type": "critical_system_reminder",
+            "content": "Auto-memory was turned back on, so the instructions in your system prompt to save memories apply again to what comes from here on. Do not save what was said while it was off unless the user asks.",
+            "autoMemory": true
+          }
+        }
+      ]
+    },
+    {
+      "model": "claude-sonnet-4-6",
+      "initial": false,
+      "turns": [
+        {
+          "enabled": false,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": true,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": true,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": false,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        }
+      ]
+    },
+    {
+      "model": "claude-opus-5",
+      "initial": true,
+      "turns": [
+        {
+          "enabled": true,
+          "systemMemory": true,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": false,
+          "systemMemory": true,
+          "notice": {
+            "role": "system",
+            "text": "Auto-memory was turned off, so the instructions in your system prompt to save memories no longer apply. Saved memories are kept: if the user asks, look them up, edit them or delete them."
+          },
+          "attachment": {
+            "type": "critical_system_reminder",
+            "content": "Auto-memory was turned off, so the instructions in your system prompt to save memories no longer apply. Saved memories are kept: if the user asks, look them up, edit them or delete them.",
+            "autoMemory": false
+          }
+        },
+        {
+          "enabled": false,
+          "systemMemory": true,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": true,
+          "systemMemory": true,
+          "notice": {
+            "role": "system",
+            "text": "Auto-memory was turned back on, so the instructions in your system prompt to save memories apply again to what comes from here on. Do not save what was said while it was off unless the user asks."
+          },
+          "attachment": {
+            "type": "critical_system_reminder",
+            "content": "Auto-memory was turned back on, so the instructions in your system prompt to save memories apply again to what comes from here on. Do not save what was said while it was off unless the user asks.",
+            "autoMemory": true
+          }
+        }
+      ]
+    },
+    {
+      "model": "claude-opus-5",
+      "initial": false,
+      "turns": [
+        {
+          "enabled": false,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": true,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": true,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        },
+        {
+          "enabled": false,
+          "systemMemory": false,
+          "notice": null,
+          "attachment": null
+        }
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 
 use super::*;
 use lingxi_core::host::instruction_announcements::{
-    context_attachments, render_instruction_attachment,
+    context_attachments, instruction_attachment_message,
 };
 use lingxi_core::host::instructions::InstructionRendering;
 use lingxi_core::types::utf16_json::Utf16JsonProjection as Source;
@@ -42,23 +42,15 @@ pub(crate) fn context_attachment_projection(
     id: MessageId,
     attachment: &lingxi_core::types::utf16_json::Utf16JsonProjection,
 ) -> ConversationMessage {
-    match render_instruction_attachment(attachment) {
-        Some(body) => {
-            let units = body
-                .string_units("")
-                .expect("rendered attachment is a string");
-            ConversationMessage::user_meta_js_utf16(id, String::from_utf16_lossy(&units), units)
-        }
-        None => ConversationMessage::System {
-            api_system: None,
-            id,
-            content: "".into(),
-            subtype: Some("model_reminder_attachment".into()),
-            compact_metadata: None,
-            model_fallback: None,
-            refusal_fallback: None,
-        },
-    }
+    instruction_attachment_message(id, attachment).unwrap_or_else(|| ConversationMessage::System {
+        api_system: None,
+        id,
+        content: "".into(),
+        subtype: Some("model_reminder_attachment".into()),
+        compact_metadata: None,
+        model_fallback: None,
+        refusal_fallback: None,
+    })
 }
 
 /// The typed sidecar, never the spelling of a user's message, authorizes
@@ -611,8 +603,11 @@ impl ConversationOrchestrator {
         }
         let mut context = self.instruction_context_snapshot().await;
         context.announcement_history = self.context_attachment_history(history);
+        let toggle = self
+            .memory_toggle_announcement(&context.announcement_history)
+            .await;
         if context.rendering == InstructionRendering::Inline {
-            return Vec::new();
+            return toggle.into_iter().collect();
         }
         // Jn freezes the git snapshot already announced in this history chain.
         // A new chain uses the existing host git-status seam.
@@ -672,6 +667,25 @@ impl ConversationOrchestrator {
         {
             stored.user_context.clone_from(&context.user_context);
         }
+        if matches!(reason, "auto_memory_off" | "auto_memory_back_on")
+            && self.frozen_native_memory_protocol().await.is_some()
+        {
+            // Toggling the store is not a file edit. Compare only the
+            // instruction files that can actually have changed. This copy is
+            // used for deltas only; the live context still honors the switch.
+            use lingxi_core::host::instruction_announcements::recover_instruction_files;
+            use lingxi_core::host::instructions::InstructionFileType;
+            if let Some(files) = &mut context.eager_instructions {
+                files.retain(|file| file.kind != InstructionFileType::AutoMem);
+                if let Some(previous) = recover_instruction_files(&context.announcement_history) {
+                    files.extend(
+                        previous
+                            .into_iter()
+                            .filter(|file| file.kind == InstructionFileType::AutoMem),
+                    );
+                }
+            }
+        }
         context_attachments(&context, &date, reason)
             .into_iter()
             .map(|attachment| {
@@ -680,6 +694,7 @@ impl ConversationOrchestrator {
                     attachment,
                 )
             })
+            .chain(toggle)
             .collect()
     }
 }

@@ -24,15 +24,16 @@
 //! EMPTY set, so the surfacing reminder is a strict no-op and the locked
 //! fixtures stay byte-identical.
 
-use crate::file::MemoryFile;
-use crate::memdir::{scan_memdir, MemdirRoots};
-use crate::selector::{memory_entry_to_memory_file_with_frontmatter, MemorySelector};
+use crate::inventory::{scan_topics, Topic};
+use crate::memdir::MemdirRoots;
+use crate::selector::{Candidate, MemorySelector, SelectorHistory};
 use crate::surfacing::SurfacedMemory;
+use lingxi_core::host::effort::{javascript_whitespace, trim_js_whitespace};
 use lingxi_core::host::RuntimeSpawner;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
 
 /// Side-channel that fires the memory selector concurrently with the
@@ -53,12 +54,51 @@ pub struct MemoryPrefetch {
     /// to this set instead of running the selector. `None` ⇒ the selector path
     /// (or, with no selector/roots, an empty inert result).
     fixed_result: Option<Vec<SurfacedMemory>>,
+    /// Only consumed results contribute to this session's selector exchange.
+    replay: Arc<Mutex<Replay>>,
+}
+
+#[derive(Default)]
+struct Replay {
+    generation: u64,
+    scope: Option<(String, String, Option<String>)>,
+    history: SelectorHistory,
+}
+
+struct Selection {
+    files: Vec<SurfacedMemory>,
+    replay: Option<(Arc<Mutex<Replay>>, u64, SelectorHistory)>,
+}
+
+impl Selection {
+    fn fixed(files: Vec<SurfacedMemory>) -> Self {
+        Self {
+            files,
+            replay: None,
+        }
+    }
+
+    fn consume(self) -> Vec<SurfacedMemory> {
+        if let Some((owner, generation, mut history)) = self.replay {
+            let mut replay = owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if generation != replay.generation {
+                return Vec::new();
+            }
+            history
+                .surfaced
+                .extend(self.files.iter().map(|file| file.path.clone()));
+            replay.history = history;
+        }
+        self.files
+    }
 }
 
 /// Handle awaiting an in-flight prefetch.
 pub struct PendingMemoryPrefetch {
     /// Receiver that produces the surfaced-memory set (ready to render).
-    pub rx: tokio::sync::Mutex<Option<oneshot::Receiver<Vec<SurfacedMemory>>>>,
+    rx: tokio::sync::Mutex<Option<oneshot::Receiver<Selection>>>,
 }
 
 impl PendingMemoryPrefetch {
@@ -70,7 +110,7 @@ impl PendingMemoryPrefetch {
     pub async fn take(&self) -> Vec<SurfacedMemory> {
         let rx = self.rx.lock().await.take();
         match rx {
-            Some(rx) => rx.await.unwrap_or_default(),
+            Some(rx) => rx.await.map(Selection::consume).unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -116,6 +156,7 @@ impl MemoryPrefetch {
             runtime,
             roots: Some(RwLock::new(roots)),
             fixed_result: None,
+            replay: Arc::default(),
         }
     }
 
@@ -154,18 +195,42 @@ impl MemoryPrefetch {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .user_memdir = directory;
+            self.reset_replay();
         }
     }
 
     /// Update the live gate after resolving the current admitted settings.
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            self.reset_replay();
+        }
+    }
+
+    /// Forget the private query exchange on clear or resume. An outstanding
+    /// prefetch owned by the old context cannot restore that exchange.
+    pub fn reset_replay(&self) {
+        let mut replay = self
+            .replay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *replay = Replay {
+            generation: replay.generation.wrapping_add(1),
+            ..Replay::default()
+        };
     }
 
     /// Whether this store currently participates in recall and prompt assembly.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire)
+    }
+
+    /// Live selections are collected after a tool result. Preselected
+    /// out-of-band memories are available at the beginning of the turn.
+    #[must_use]
+    pub fn uses_selector(&self) -> bool {
+        self.selector.is_some()
     }
 
     /// Construct a prefetcher that resolves to a PRE-SELECTED surfaced set,
@@ -184,6 +249,7 @@ impl MemoryPrefetch {
             runtime,
             roots: None,
             fixed_result: Some(result),
+            replay: Arc::default(),
         }
     }
 
@@ -227,41 +293,54 @@ impl MemoryPrefetch {
         let (tx, rx) = oneshot::channel();
 
         if !self.is_enabled() {
-            let _ = tx.send(Vec::new());
+            let _ = tx.send(Selection::fixed(Vec::new()));
             return PendingMemoryPrefetch {
                 rx: tokio::sync::Mutex::new(Some(rx)),
             };
         }
 
         if let Some(fixed) = self.fixed_result.clone() {
-            let _ = tx.send(fixed);
+            let _ = tx.send(Selection::fixed(fixed));
             return PendingMemoryPrefetch {
                 rx: tokio::sync::Mutex::new(Some(rx)),
             };
         }
 
-        // Real path requires BOTH a selector and memdir roots; otherwise inert.
-        let roots = self.roots.as_ref().map(|roots| {
-            roots
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        });
-        let (Some(selector), Some(roots)) = (self.selector.clone(), roots) else {
-            let _ = self
-                .runtime
-                .spawn(
-                    "memory-prefetch",
-                    Box::pin(async move {
-                        let _ = tx.send(Vec::new());
-                    }),
-                )
-                .await;
+        // The native relevance query requires an interior ECMAScript
+        // whitespace separator. This check does not apply to injected results.
+        if !trim_js_whitespace(&query).contains(javascript_whitespace) {
+            let _ = tx.send(Selection::fixed(Vec::new()));
+            return PendingMemoryPrefetch {
+                rx: tokio::sync::Mutex::new(Some(rx)),
+            };
+        }
+
+        let (Some(selector), Some(roots)) = (self.selector.clone(), self.roots.as_ref()) else {
+            let _ = tx.send(Selection::fixed(Vec::new()));
             return PendingMemoryPrefetch {
                 rx: tokio::sync::Mutex::new(Some(rx)),
             };
         };
 
+        let owner = self.replay.clone();
+        let (roots, generation, mut history) = {
+            let mut replay = owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let roots = roots
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let scope = current_session_id
+                .as_ref()
+                .map(|session| (session.clone(), model.clone(), profile.clone()));
+            if scope.is_none() || scope != replay.scope {
+                replay.scope = scope;
+                replay.history = SelectorHistory::default();
+            }
+            replay.generation = replay.generation.wrapping_add(1);
+            (roots, replay.generation, replay.history.clone())
+        };
         let _ = self
             .runtime
             .spawn(
@@ -275,6 +354,7 @@ impl MemoryPrefetch {
                         &model,
                         profile.as_deref(),
                         current_session_id.as_deref(),
+                        &mut history,
                     );
                     // Disabling or retargeting drops the owning pending
                     // receiver. Stop its old selection, including model work.
@@ -283,7 +363,10 @@ impl MemoryPrefetch {
                         _ = tx.closed() => return,
                         surfaced = selection => surfaced,
                     };
-                    let _ = tx.send(surfaced);
+                    let _ = tx.send(Selection {
+                        files: surfaced,
+                        replay: current_session_id.map(|_| (owner, generation, history)),
+                    });
                 }),
             )
             .await;
@@ -382,13 +465,59 @@ pub fn load_memory_index(content: &str) -> crate::MemoryIndexView {
     view
 }
 
-/// Scan the memdir, ask the selector which entries are relevant to `query`, and
-/// map the chosen entries to the renderable [`SurfacedMemory`] shape.
-///
-/// Any failure — a missing/unreadable memdir, or a side-query error — resolves
-/// to an EMPTY set: a failed prefetch must never break the turn. The orchestrator
-/// dedups the result against already-surfaced + already-read paths, so this path
-/// passes an empty `already` set (no double-select within one prefetch).
+/// The local topic inventory has the extraction worker's ordering and
+/// exclusions. Keep the host's separate session and team tiers shallow and
+/// age-limited. Never traverse a path returned by the model.
+async fn scan_snapshot(roots: MemdirRoots, session: Option<String>) -> Vec<(Candidate, Topic)> {
+    tokio::task::spawn_blocking(move || {
+        let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
+        let live = session.map(|id| {
+            roots.session_memdir.join(format!(
+                "{}.md",
+                crate::session_memory::sanitize_session_id(&id)
+            ))
+        });
+        for root in [
+            Some(&roots.user_memdir),
+            Some(&roots.session_memdir),
+            roots.team_memdir.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for topic in scan_topics(root, root == &roots.user_memdir) {
+                let path = root.join(&topic.relative);
+                if live.as_ref() == Some(&path) || !seen.insert(path.clone()) {
+                    continue;
+                }
+                if root != &roots.user_memdir
+                    && age_in_days(topic.modified) > crate::MEMORY_AGE_HARD_DROP_DAYS
+                {
+                    continue;
+                }
+                let name = topic.relative.to_string_lossy().replace('\\', "/");
+                let candidate = Candidate::new(
+                    path,
+                    name,
+                    topic.modified,
+                    topic.metadata.memory_type.as_deref(),
+                    topic.metadata.description.as_deref(),
+                );
+                candidates.push((candidate, topic));
+            }
+        }
+        candidates.sort_by_key(|(_, topic)| std::cmp::Reverse(topic.modified));
+        candidates
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn age_in_days(modified: std::time::SystemTime) -> u64 {
+    modified.elapsed().unwrap_or_default().as_secs() / 86_400
+}
+
 async fn select_surfaced(
     selector: &MemorySelector,
     roots: &MemdirRoots,
@@ -396,84 +525,40 @@ async fn select_surfaced(
     model: &str,
     profile: Option<&str>,
     current_session_id: Option<&str>,
+    history: &mut SelectorHistory,
 ) -> Vec<SurfacedMemory> {
-    let Some(mut snapshot) = scan_snapshot(roots.clone()).await else {
-        return Vec::new();
-    };
-    // The native recall inventory excludes the eager index and only lists
-    // Markdown memory files; the general four-tier scanner has other callers.
-    snapshot.entries.retain(|entry| {
-        entry
-            .path
-            .extension()
-            .is_some_and(|extension| extension == "md")
-            && entry
-                .path
-                .file_name()
-                .is_some_and(|name| name != "MEMORY.md")
-    });
-    if let Some(session_id) = current_session_id {
-        let current_session_path = roots.session_memdir.join(format!(
-            "{}.md",
-            crate::session_memory::sanitize_session_id(session_id)
-        ));
-        snapshot
-            .entries
-            .retain(|entry| entry.path != current_session_path);
-        snapshot.frontmatter.remove(&current_session_path);
-        snapshot.recall_content.remove(&current_session_path);
-    }
-    if snapshot.entries.is_empty() {
-        return Vec::new();
-    }
-    let files: Vec<MemoryFile> = snapshot
-        .entries
-        .iter()
-        .map(|entry| {
-            memory_entry_to_memory_file_with_frontmatter(
-                entry,
-                snapshot.frontmatter.get(&entry.path),
-            )
-        })
-        .collect();
-    let already: HashSet<PathBuf> = HashSet::new();
+    let (candidates, topics): (Vec<_>, Vec<_>) =
+        scan_snapshot(roots.clone(), current_session_id.map(str::to_owned))
+            .await
+            .into_iter()
+            .unzip();
     let Ok(selected) = selector
-        .select_relevant(query, model, profile, &files, &[], &already)
+        .choose(query, model, profile, &candidates, history)
         .await
     else {
         return Vec::new();
     };
-    // Map each selected path back to its memdir entry → SurfacedMemory.
-    selected
-        .iter()
-        .filter_map(|p| {
-            snapshot.entries.iter().find(|e| &e.path == p).map(|e| {
-                let f = memory_entry_to_memory_file_with_frontmatter(
-                    e,
-                    snapshot.frontmatter.get(&e.path),
-                );
-                SurfacedMemory {
-                    path: e.path.clone(),
-                    content: truncate_surfaced_content(
-                        snapshot
-                            .recall_content
-                            .get(&e.path)
-                            .map_or(f.content.as_str(), String::as_str),
-                        &e.path,
-                    ),
-                    age_days: e.age_days,
-                    mtime: f.mtime,
-                }
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    tokio::task::spawn_blocking(move || {
+        selected
+            .into_iter()
+            .filter_map(|path| {
+                let index = candidates.iter().position(|entry| entry.path == path)?;
+                let topic = &topics[index];
+                let content = truncate_surfaced_content(&topic.read_redacted()?, &path);
+                Some(SurfacedMemory {
+                    path,
+                    content,
+                    age_days: age_in_days(topic.modified),
+                    mtime: topic.modified,
+                })
             })
-        })
-        .collect()
-}
-
-async fn scan_snapshot(roots: MemdirRoots) -> Option<crate::memdir::MemdirSnapshot> {
-    tokio::task::spawn_blocking(move || scan_memdir(&roots).ok())
-        .await
-        .ok()
-        .flatten()
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -487,7 +572,7 @@ mod tests {
     /// A runtime that actually RUNS the spawned future, so the prefetch's
     /// one-shot resolves (the production posix runtime does this; the test needs
     /// the task to execute inline on the current tokio runtime).
-    struct InlineRuntime;
+    pub(super) struct InlineRuntime;
 
     struct BlockedSelection {
         started: tokio::sync::Notify,
@@ -562,7 +647,7 @@ mod tests {
         }
     }
 
-    /// A `SideQueryClient` that returns a canned `{"filenames": [...]}` selection
+    /// A `SideQueryClient` that returns a canned `{"selected_memories": [...]}` selection
     /// (the shape `MemorySelector` parses), ignoring the request — so the test
     /// drives the scan → select → surface pipeline deterministically with no LLM.
     struct PickClient {
@@ -584,7 +669,7 @@ mod tests {
                 text: None,
                 structured: Some(
                     Utf16JsonProjection::from_serde_value(
-                        &serde_json::json!({ "filenames": self.names }),
+                        &serde_json::json!({ "selected_memories": self.names }),
                     )
                     .expect("test response is valid JSON"),
                 ),
@@ -613,7 +698,12 @@ mod tests {
         assert_eq!(prefetch.configured_user_memdir(), Some(directory.clone()));
         assert!(prefetch.user_memdir().is_none());
         let dormant = prefetch
-            .start("question".into(), "model".into(), None, "/project".into())
+            .start(
+                "current question".into(),
+                "model".into(),
+                None,
+                "/project".into(),
+            )
             .await;
         assert!(dormant.is_ready());
         assert!(dormant.take().await.is_empty());
@@ -633,7 +723,12 @@ mod tests {
         prefetch.set_enabled(true);
         assert_eq!(prefetch.user_memdir(), Some(directory.clone()));
         let recalled = prefetch
-            .start("question".into(), "model".into(), None, "/project".into())
+            .start(
+                "current question".into(),
+                "model".into(),
+                None,
+                "/project".into(),
+            )
             .await
             .take()
             .await;
@@ -652,7 +747,12 @@ mod tests {
         assert_eq!(prefetch.configured_user_memdir(), Some(replacement.clone()));
         prefetch.set_enabled(true);
         let retargeted = prefetch
-            .start("question".into(), "model".into(), None, "/project".into())
+            .start(
+                "current question".into(),
+                "model".into(),
+                None,
+                "/project".into(),
+            )
             .await
             .take()
             .await;
@@ -668,7 +768,12 @@ mod tests {
 
         prefetch.set_enabled(false);
         assert!(prefetch
-            .start("question".into(), "model".into(), None, "/project".into())
+            .start(
+                "current question".into(),
+                "model".into(),
+                None,
+                "/project".into()
+            )
             .await
             .take()
             .await
@@ -788,7 +893,7 @@ mod tests {
         let prompts = prompts.lock().unwrap();
         assert_eq!(prompts.len(), 1);
         assert!(
-            prompts[0].contains("fd.md: shell helper"),
+            prompts[0].contains("fd.md (") && prompts[0].ends_with("): shell helper"),
             "selector prompt must retain frontmatter metadata: {}",
             prompts[0]
         );
@@ -960,7 +1065,10 @@ mod tests {
         std::fs::write(memdir.join("fd.md"), "USE FD NOT FIND").expect("write fd");
         let roots = memdir_path(home.path(), std::path::Path::new("/proj"), false);
 
-        let snapshot = scan_snapshot(roots).await.expect("snapshot");
-        assert_eq!(snapshot.entries.len(), 1);
+        let snapshot = scan_snapshot(roots, None).await;
+        assert_eq!(snapshot.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod selector_358_tests;

@@ -1,6 +1,7 @@
-// node scripts/tests/memory_workers_347_oracle.mjs /path/to/2.1.347 [--check|--refresh]
+// node scripts/tests/memory_workers_347_oracle.mjs /path/to/cli [--check|--refresh] [--selector|--worker-read]
 // Interactive post-turn capture. All homes, transcripts, preferences, replies
 // and the only writable test store are disposable. No real model is called.
+import {memoryReference} from './headless-fixtures/memory-reference.mjs';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -13,16 +14,19 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {dummyApiKey, providerBody} from './headless-fixtures/loopback-provider.mjs';
 
-const [path, mode = '--check'] = process.argv.slice(2);
+const [path, mode = '--check', suite] = process.argv.slice(2);
 assert(path && ['--check', '--refresh'].includes(mode));
+assert(suite === undefined || suite === '--selector' || suite === '--worker-read');
+const selector = suite === '--selector';
+const workerRead = suite === '--worker-read';
 const binary = resolve(path);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const digest = value => ({bytes: Buffer.byteLength(value), sha256: hash(value)});
-const binarySha256 = '5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57';
-assert.equal(hash(readFileSync(binary)), binarySha256);
+const fixtureName = selector ? 'memory_selector' : workerRead ? 'memory_worker_read' : 'memory_workers';
+const {binarySha256, version, fixture} = memoryReference(binary, fixtureName);
+if (suite) assert.equal(version, '2.1.358');
 const driver = fileURLToPath(new URL('./headless-fixtures/memory-worker-pty.py', import.meta.url));
-const fixture = new URL('./fixtures/memory_workers_347.json', import.meta.url);
-const root = mkdtempSync(join(realpathSync(tmpdir()), 'workers347-'));
+const root = mkdtempSync(join(realpathSync(tmpdir()), 'workers-'));
 const mkdir = folder => { mkdirSync(folder, {recursive: true}); return folder; };
 const save = (file, bytes, time) => {
   mkdir(dirname(file));
@@ -37,7 +41,8 @@ const third = 'I usually use short command names.';
 const again = [first, second];
 const directory = '/fixture/memory';
 const transcripts = '/fixture/transcripts';
-const epoch = 1700000000000;
+// Future mtimes keep the native, whole-day age hint off without rewriting any reminder text.
+const epoch = selector ? 4102444800000 : 1700000000000;
 const id = i => '12345678-1234-4123-8567-' + String(123456789000 + i);
 const extract = 'You are now acting as the memory extraction subagent.';
 const dream = '# Dream: Memory Consolidation';
@@ -58,7 +63,21 @@ const metadata = ['type: user\ndescription: Foo', 'metadata:\n  type: user\ntype
 
 // Each letter names the initial request we must actually observe per turn.
 // Subsequent tool-result requests are checked separately.
-const cases = [
+const recallOptions = {extractOn: false, flag: null, action: 'main-read'};
+const cases = workerRead ? [
+  ['deny', 'ED', {rule: ['deny', 'Read']}],
+  ['ask', 'ED', {rule: ['ask', 'Read']}],
+  ['deny-path', 'ED', {rule: ['deny', 'Read(./notes/blocked.md)']}],
+  ['ask-path', 'ED', {rule: ['ask', 'Read(./notes/blocked.md)']}],
+  ['outside', 'ED', {action: 'outside', rule: ['deny', 'Read(./input.txt)']}],
+  ['no-read', 'ED', {tools: 'Bash,Write,Edit'}],
+] : selector ? [
+  ['selector-standard', '- -', {...recallOptions, files: inventory, prompts: again,
+    picks: [['alpha.md', 'inner/sessions/x.md', 'β beta.md'], ['AGENTS.md']]}],
+  ['selector-lean', '-', {...recallOptions, model: lean, files: metadata,
+    picks: [['entry5.md', 'entry3.md']]}],
+  ['selector-single-word', '- -', {...recallOptions, prompts: ['hello', '你好世界'], files: inventory, picks: []}],
+] : [
   ['stock', '-', {extractOn: false, flag: null}],
   ['standard', 'ED'], ['lean', 'ED', {model: lean}],
   ['custom', 'ED', {custom: true}],
@@ -136,6 +155,9 @@ function response(kind, ordinal, action, cwd, store) {
   }
   if (action === 'cap') return requestFor('Read', {file_path: join(store, 'file.md')});
   if (ordinal === 0) {
+    if (workerRead) return requestFor('Read', {
+      file_path: action === 'outside' ? join(cwd, 'input.txt') : join(store, 'blocked.md'),
+    });
     if (action === 'deny') return requestFor('Write', {file_path: join(cwd, 'outside.md'), content: 'fixture'});
     if (action === 'shell-deny') return requestFor('Bash', {command: 'echo fixture > probe.txt'});
     if (action === 'background-deny') return requestFor('Bash', {command: 'pwd', run_in_background: true});
@@ -170,16 +192,21 @@ async function capture([name, schedule, options = {}]) {
       message: {role: 'user', content: 'Fixture preference'}}) + '\n', mtime);
   }
   save(join(project, 'not-a-session.jsonl'), '{}\n', now);
-  if (action === 'main-read') save(join(cwd, 'input.txt'), 'Fixture');
+  if (action === 'main-read' || action === 'outside') save(join(cwd, 'input.txt'), 'Fixture');
+  if (workerRead) {
+    save(join(store, 'blocked.md'), '---\ndescription: BLOCKED\n---\nprivate', epoch);
+    save(join(store, 'open.md'), '---\ndescription: OPEN\n---\npublic', epoch + 1000);
+  }
   if (action === 'cap' || action === 'prune') files.push(['file.md', 'Read me']);
   for (let i = 0; i < mass; i++) save(join(store, i + '.md'), 'body', epoch + i * 1000);
   files.forEach(([file, body], i) => save(join(store, file), body, epoch + i * 1000));
   const features = {};
+  if (selector) features.tengu_moth_copse = true;
   if (extractOn !== false) features.tengu_passport_quail = extractOn;
   if (every !== 1) features.tengu_bramble_lintel = every;
   if (flag !== null) features.tengu_onyx_plover = flag;
   save(join(cfg, '.claude.json'), JSON.stringify({
-    hasCompletedOnboarding: true, lastOnboardingVersion: '2.1.347', numStartups: 23,
+    hasCompletedOnboarding: true, lastOnboardingVersion: version, numStartups: 23,
     hasAcknowledgedCostThreshold: true, customApiKeyResponses: {approved: [dummyApiKey.slice(-20)]},
     projects: {[cwd]: {hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true}},
     [legacy ? 'cachedGrowthBookFeatures' : 'cachedFeatureFlags']: features,
@@ -192,9 +219,11 @@ async function capture([name, schedule, options = {}]) {
     '--permission-mode', 'default', '--debug-file', join(out, 'debug.log'),
     '--settings', JSON.stringify(settings)];
   if (custom) args.push('--system-prompt', 'Test role.');
+  if (options.tools) args.push('--tools', options.tools);
   if (action === 'main-write') args.push('--allowedTools', 'Write');
   if (action === 'main-read') args.push('--allowedTools', 'Read');
-  const observed = [], counts = {main: 0, extract: 0, dream: 0, other: 0};
+  const observed = [], counts = {main: 0, extract: 0, dream: 0, other: 0, selector: 0};
+  const ready = options.picks?.map(() => Promise.withResolvers());
   const turns = schedule.split(' ');
   let parent = -1, completed = 0, current = '', settled = new Set();
   const caps = {extract: 5, dream: 50};
@@ -209,10 +238,18 @@ async function capture([name, schedule, options = {}]) {
     const body = JSON.parse(raw);
     const messages = body.messages;
     const blocks = messages.flatMap(text);
-    const kind = blocks.some(t => t.startsWith(extract)) ? 'extract' :
+    const kind = selector && body.system?.some(b => b.text.startsWith('You are selecting memories')) ? 'selector' :
+      blocks.some(t => t.startsWith(extract)) ? 'extract' :
       blocks.some(t => t.startsWith(dream)) ? 'dream' : body.tools?.length ? 'main' : 'other';
     const n = counts[kind]++;
-    const answer = response(kind, n, action, cwd, store);
+    const answer = kind === 'selector'
+      ? {text: JSON.stringify({selected_memories: options.picks[n]})}
+      : response(kind, n, action, cwd, store);
+    if (selector && kind === 'main' && n !== 1 && ready[parent + 1]) {
+      // A completed selector is collected only after a tool. Keep the first
+      // main response pending until the side request has received its reply.
+      await Promise.race([ready[parent + 1].promise, new Promise(resolve => setTimeout(resolve, 3000))]);
+    }
     if (kind === 'main' && !answer.tool) {
       parent++;
       current = '';
@@ -243,6 +280,7 @@ async function capture([name, schedule, options = {}]) {
     const result = providerBody(body, answer, observed.length);
     res.writeHead(200, {'content-type': result.contentType, 'content-length': result.bytes.length});
     res.end(result.bytes);
+    if (kind === 'selector' && ready[n]) setTimeout(ready[n].resolve, 80);
     if (parent >= 0 && completed === parent) {
       const wanted = turns[parent];
       if (wanted === '-' || (settled.size === wanted.length && current.length === wanted.length)) {
@@ -256,7 +294,7 @@ async function capture([name, schedule, options = {}]) {
     const command = sdk ? binary : '/usr/bin/python3';
     const params = sdk ? ['-p', first, '--output-format', 'json', ...args] :
       [driver, out, JSON.stringify(prompts), binary, ...args];
-    const run = promisify(execFile)(command, params, {cwd, timeout: 80000, env: {
+    const run = promisify(execFile)(command, params, {cwd, timeout: 40000 + prompts.length * 60000, env: {
       HOME: home, TMPDIR: out + '/', CLAUDE_CONFIG_DIR: cfg,
       SHELL: '/bin/zsh', TERM: 'xterm-256color', LANG: 'en_US.UTF-8', PATH: '/usr/bin:/bin',
       ANTHROPIC_API_KEY: dummyApiKey, ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + server.address().port,
@@ -273,6 +311,56 @@ async function capture([name, schedule, options = {}]) {
     assert.equal(parent + 1, prompts.length, name);
     assert.equal(completed, turns.length, name);
     const portable = s => s.replaceAll(project, transcripts).replaceAll(store, directory);
+    if (workerRead) {
+      const results = ['extract', 'dream'].map(kind => {
+        const requests = observed.filter(event => event.kind === kind);
+        assert.equal(requests.length, 2, name + ' ' + kind);
+        const {body, raw} = requests[1];
+        const call = body.messages.at(-2).content.find(block => block.type === 'tool_use');
+        const result = tools(body.messages.at(-1))[0];
+        assert.equal(call.name, 'Read');
+        assert.equal(result.tool_use_id, call.id);
+        assert.equal(result.is_error, true);
+        assert(raw.includes(JSON.stringify(result.content)));
+        const normalize = s => portable(s).replaceAll(cwd, '/fixture/work');
+        return {tool: call.name, advertised: body.tools.some(t => t.name === 'Read'),
+          isError: result.is_error, content: normalize(result.content)};
+      });
+      assert.deepEqual(results[0], results[1], name);
+      return {name, rule, tools: options.tools, ...results[0]};
+    }
+    if (selector) {
+      const requests = observed.filter(event => event.kind === 'selector').map(({body, raw}) => {
+        const system = body.system.at(-1);
+        assert(raw.includes(JSON.stringify(system)));
+        assert(raw.includes(JSON.stringify(body.messages)));
+        assert(raw.includes(JSON.stringify(body.output_config.format)));
+        assert.equal(system.cache_control.type, 'ephemeral');
+        assert.equal(body.messages[0].content[0].cache_control.type, 'ephemeral');
+        assert.equal(body.messages.at(-1).content[0].cache_control.type, 'ephemeral');
+        assert(!body.temperature && !body.tools?.length);
+        return {system: system.text, maxTokens: body.max_tokens, format: body.output_config.format,
+          messages: body.messages.map(m => {
+            assert.equal(text(m).length, 1);
+            return {role: m.role, text: text(m)[0]};
+          })};
+      });
+      assert.equal(requests.length, options.picks.length, name);
+      const postTool = observed.find(event => event.kind === 'main' && event.n === 1);
+      const rows = postTool.body.messages;
+      const result = rows.flatMap(tools).at(-1);
+      const system = rows.filter(m => m.role === 'system').flatMap(text)
+        .find(t => t.startsWith('Retrieved for possible relevance'));
+      assert(result && !result.is_error && postTool.raw.includes(JSON.stringify(result.content)));
+      const marker = result.content.indexOf('\n\n<system-reminder>');
+      let reminder;
+      if (requests.length) {
+        assert((marker >= 0) !== Boolean(system), name);
+        if (system) assert(postTool.raw.includes(JSON.stringify(system)));
+        reminder = {role: system ? 'system' : 'user', text: portable(system ?? result.content.slice(marker))};
+      } else assert(marker === -1 && !system);
+      return {name, model, prompts, files, picks: options.picks, requests, reminder};
+    }
     const record = {name, model, features, cache, flagsOff, legacy, setting, enabled, disabled, sdk, sdkEntry, rule, hours,
       live, sessions, stale, prompts, files, mass, action, extraction: [], dreams: [], reminders: []};
     const events = prompts.map(() => []);
@@ -356,7 +444,7 @@ async function capture([name, schedule, options = {}]) {
     if (action === 'prune') assert(!existsSync(join(store, 'file.md')));
     return record;
   } catch (error) {
-    throw new Error(name + ' ' + JSON.stringify(counts) + ' ' + error.message.slice(0, 380));
+    throw new Error(name + ' ' + JSON.stringify(counts) + ' ' + (error.stderr || error.message).slice(-420));
   } finally {
     server.closeAllConnections();
     server.close();
@@ -365,18 +453,20 @@ async function capture([name, schedule, options = {}]) {
 
 try {
   const records = [];
-  for (let i = 0; i < cases.length; i += 2) {
-    const jobs = await Promise.allSettled(cases.slice(i, i + 2).map(capture));
+  const concurrency = workerRead ? 1 : 2;
+  for (let i = 0; i < cases.length; i += concurrency) {
+    const jobs = await Promise.allSettled(cases.slice(i, i + concurrency).map(capture));
     for (const job of jobs) {
       if (job.status === 'rejected') throw job.reason;
       records.push(job.value);
     }
   }
-  const bytes = JSON.stringify({version: '2.1.347', binarySha256, directory, transcripts, epoch, records}, null, 2) + '\n';
+  const bytes = JSON.stringify({version, binarySha256, directory, transcripts, epoch, records}, null, 2) + '\n';
   assert(!bytes.includes(root));
   if (mode === '--refresh') writeFileSync(fixture, bytes);
   else assert.equal(hash(bytes), hash(readFileSync(fixture)));
-  console.log('Claude Code 2.1.347 memory workers', records.length, 'cases, SHA-256', hash(bytes));
+  console.log('Claude Code', version, fixtureName.replaceAll('_', ' '),
+    records.length, 'cases, SHA-256', hash(bytes));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

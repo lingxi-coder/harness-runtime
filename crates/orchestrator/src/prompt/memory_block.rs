@@ -707,15 +707,13 @@ fn append_auto_memory_index(
         .user_context_value(&key)
         .and_then(|value| value.string_units(""))
         .unwrap_or_default();
-    if instructions.is_empty() {
-        instructions.extend(MEMORY_INSTRUCTION_PROMPT.encode_utf16());
+    let descriptor =
+        InstructionFile::new(path_projection(path), InstructionFileType::AutoMem, content);
+    if !instructions.is_empty() {
+        instructions.extend("\n\n".encode_utf16());
     }
-    instructions.extend("\n\nContents of ".encode_utf16());
-    instructions.extend(path.to_string_lossy().encode_utf16());
-    instructions.extend(" (user's auto-memory, persists across conversations):\n\n".encode_utf16());
-    // Sanitizing can expose whitespace at either end. Keep the original
-    // descriptor for announcements and trim only the inline projection.
-    instructions.extend(trim_instruction_content(&units));
+    instructions
+        .extend(lingxi_core::host::instruction_announcements::auto_memory_body(&descriptor, false));
     context
         .set_user_context_value(
             &key,
@@ -726,11 +724,7 @@ fn append_auto_memory_index(
     context
         .eager_instructions
         .get_or_insert_with(Vec::new)
-        .push(InstructionFile::new(
-            path_projection(path),
-            InstructionFileType::AutoMem,
-            content,
-        ));
+        .push(descriptor);
 }
 
 fn context_from_instruction_files(

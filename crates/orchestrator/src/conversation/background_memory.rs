@@ -42,10 +42,32 @@ impl MemoryWorkerFlags {
 fn background_update_message(
     update: &crate::prompt::memory_update::MemoryUpdate,
 ) -> ConversationMessage {
-    let body = crate::prompt::memory_update::render_memory_update(update);
-    source_user_meta(MessageId::new(), wrap_system_reminder_source(&body)).with_origin(
-        Utf16JsonProjection::plain(serde_json::json!({"type":"background_memory_update"})),
+    memory_notice(
+        MessageId::new(),
+        &crate::prompt::memory_update::render_memory_update(update),
     )
+}
+
+fn memory_notice(id: MessageId, body: &Utf16JsonProjection) -> ConversationMessage {
+    source_user_meta(id, wrap_system_reminder_source(body)).with_origin(Utf16JsonProjection::plain(
+        serde_json::json!({"type":"background_memory_update"}),
+    ))
+}
+
+fn memory_toggle_body(enabled: bool) -> &'static str {
+    if enabled {
+        "Auto-memory was turned back on, so the instructions in your system prompt to save memories apply again to what comes from here on. Do not save what was said while it was off unless the user asks."
+    } else {
+        "Auto-memory was turned off, so the instructions in your system prompt to save memories no longer apply. Saved memories are kept: if the user asks, look them up, edit them or delete them."
+    }
+}
+
+fn memory_toggle_state(attachment: &Utf16JsonProjection) -> Option<bool> {
+    if attachment.string_at("/type")? != "critical_system_reminder" {
+        return None;
+    }
+    let enabled = attachment.at_pointer("/autoMemory")?.as_bool()?;
+    (attachment.string_at("/content")? == memory_toggle_body(enabled)).then_some(enabled)
 }
 
 /// One admitted settings snapshot for the active local-memory store.
@@ -131,11 +153,168 @@ mod tests {
         }
     }
 
+    fn assert_memory_notice_row(
+        row: ConversationMessage,
+        model: &str,
+        expected: &serde_json::Value,
+        name: &str,
+    ) {
+        let user = ConversationMessage::user(MessageId::new(), "next turn".into());
+        let mut messages = vec![row.clone(), user.clone()];
+        let typed = [row.id()].into_iter().collect();
+        llm_runtime::convert::project_memory_notices(&mut messages, &typed, || {
+            lingxi_core::host::model_capabilities::prompt_system_turns_for(model)
+        });
+        let wire = llm_runtime::convert::normalize_messages_for_api(messages);
+        let actual = if expected["role"] == "system" {
+            assert_eq!(wire[0].id(), user.id(), "{name}");
+            let ConversationMessage::System {
+                api_system: Some(body),
+                ..
+            } = &wire[1]
+            else {
+                panic!("missing system notice in {name}");
+            };
+            body.content[0].visible_text().unwrap()
+        } else {
+            assert_eq!(wire.len(), 1, "{name}");
+            let ConversationMessage::User { content, .. } = &wire[0] else {
+                panic!("{name}")
+            };
+            assert_eq!(content[1].visible_text(), Some("next turn"));
+            content[0].visible_text().unwrap()
+        };
+        assert_eq!(actual, expected["text"], "{name}");
+    }
+
     #[tokio::test]
-    async fn memory_347_update_envelopes_match_the_next_user_turn() {
+    async fn memory_358_native_toggles_keep_the_original_protocol_and_announce_changes_once() {
+        for resumed in [false, true] {
+            check_native_memory_toggles(resumed).await;
+        }
+    }
+
+    async fn check_native_memory_toggles(resumed: bool) {
+        use lingxi_core::host::instructions::InstructionRendering;
+        let captures: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../scripts/tests/fixtures/memory_toggle_358.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for case in captures["cases"].as_array().unwrap() {
+            let model = case["model"].as_str().unwrap();
+            let initial = case["initial"].as_bool().unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let mut roots = memory::memdir::paths::memdir_roots_at(temp.path(), temp.path(), false);
+            let directory = temp.path().join("memory");
+            roots.user_memdir = directory.clone();
+            std::fs::create_dir(&directory).unwrap();
+            if !resumed {
+                std::fs::write(directory.join("MEMORY.md"), "fixture memory index").unwrap();
+            }
+            let prefetch = Arc::new(memory::prefetch::MemoryPrefetch::new(
+                Arc::new(memory::selector::MemorySelector::new(Arc::new(NoQueries))),
+                Arc::new(NoBackgroundRuntime),
+                roots,
+            ));
+            prefetch.set_enabled(initial);
+            let preferences = Arc::new(std::sync::Mutex::new(MemoryPreferences {
+                directory,
+                enabled: Some(initial),
+                auto_dream_enabled: None,
+            }));
+            let state = preferences.clone();
+            let mut orch = orchestrator(prefetch.clone()).with_memory_preferences_provider(
+                Arc::new(move |_| {
+                    let value = state.lock().unwrap().clone();
+                    Box::pin(async move { Ok(value) })
+                }),
+            );
+            orch.session.lock().await.model = model.into();
+            orch.config.context_rendering = InstructionRendering::Announced;
+            for (i, turn) in case["turns"].as_array().unwrap().iter().enumerate() {
+                let enabled = turn["enabled"].as_bool().unwrap();
+                preferences.lock().unwrap().enabled = Some(enabled);
+                if resumed && i > 0 {
+                    // A new host already loaded the new setting when the
+                    // saved session's prompt and attachment chain mount.
+                    prefetch.set_enabled(enabled);
+                    orch.prompt_runtime
+                        .prompt_snapshot_resume
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    orch.prompt_runtime
+                        .memory_resume_prompt_checked
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    orch.refresh_instruction_context(
+                        lingxi_core::host::instructions::InstructionRefreshReason::SessionStart,
+                    );
+                }
+                // A preview sees the change but cannot consume its notice.
+                let _ = orch.provider_system_prompt().await.unwrap();
+                let system = orch
+                    .provider_system_prompt_for_main_request()
+                    .await
+                    .unwrap();
+                orch.record_prompt_snapshot_if_needed(Some(&system), &[])
+                    .await;
+                assert_eq!(prefetch.is_enabled(), enabled);
+                assert_eq!(orch.active_memory_path().is_some(), enabled);
+                let text = system.display_text();
+                assert_eq!(
+                    text.contains("# auto memory\n") || text.contains("# Memory\n"),
+                    turn["systemMemory"],
+                    "{model} initial={initial} turn={i}"
+                );
+                let announcements = orch.context_announcement_messages().await;
+                assert_eq!(
+                    announcements
+                        .iter()
+                        .any(|message| message.text_content().contains("fixture memory index")),
+                    !resumed && initial && i == 0
+                );
+                if !turn["notice"].is_null() {
+                    let [notice] = announcements.as_slice() else {
+                        panic!("{model} turn={i} unexpected announcements: {announcements:?}")
+                    };
+                    assert_memory_notice_row(notice.clone(), model, &turn["notice"], model);
+                    let history = orch.session.lock().await.model_context_history();
+                    let attachments = orch.context_attachment_history(&history);
+                    let payload = attachments.last().unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<serde_json::Value>(
+                            &payload.to_json_string().unwrap()
+                        )
+                        .unwrap(),
+                        turn["attachment"]
+                    );
+                    let restored =
+                        ConversationOrchestrator::memory_toggle_projection(notice.id(), payload)
+                            .unwrap();
+                    assert_eq!(&restored, notice);
+                } else if i > 0 {
+                    assert!(
+                        announcements.is_empty(),
+                        "unexpected file announcement: {announcements:?}"
+                    );
+                }
+                assert!(orch.context_announcement_messages().await.is_empty());
+                checked += 1;
+            }
+            // Two previews that cancel each other need no model notice.
+            for enabled in [!initial, initial] {
+                preferences.lock().unwrap().enabled = Some(enabled);
+                orch.refresh_memory_activation().await;
+            }
+            assert!(orch.context_announcement_messages().await.is_empty());
+        }
+        assert_eq!(checked, 16);
+    }
+
+    #[tokio::test]
+    async fn memory_358_update_envelopes_match_the_next_user_turn() {
         use crate::prompt::memory_update::{MemoryUpdate, MemoryUpdateSource};
         let captures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../scripts/tests/fixtures/memory_workers_347.json"
+            "../../../../scripts/tests/fixtures/memory_workers_358.json"
         ))
         .unwrap();
         let root = PathBuf::from(captures["directory"].as_str().unwrap());
@@ -175,33 +354,7 @@ mod tests {
                     .map(|p| p.to_string_lossy().into_owned())
                     .collect(),
             });
-            let user = ConversationMessage::user(MessageId::new(), "next turn".into());
-            let mut messages = vec![row.clone(), user.clone()];
-            let typed = [row.id()].into_iter().collect();
-            let model = case["model"].as_str().unwrap();
-            llm_runtime::convert::project_memory_notices(&mut messages, &typed, || {
-                lingxi_core::host::model_capabilities::prompt_system_turns_for(model)
-            });
-            let wire = llm_runtime::convert::normalize_messages_for_api(messages);
-            let actual = if expected["role"] == "system" {
-                assert_eq!(wire[0].id(), user.id(), "{name}");
-                let ConversationMessage::System {
-                    api_system: Some(body),
-                    ..
-                } = &wire[1]
-                else {
-                    panic!("missing system notice in {name}");
-                };
-                body.content[0].visible_text().unwrap()
-            } else {
-                assert_eq!(wire.len(), 1, "{name}");
-                let ConversationMessage::User { content, .. } = &wire[0] else {
-                    panic!("{name}")
-                };
-                assert_eq!(content[1].visible_text(), Some("next turn"));
-                content[0].visible_text().unwrap()
-            };
-            assert_eq!(actual, expected["text"], "{name}");
+            assert_memory_notice_row(row, case["model"].as_str().unwrap(), expected, name);
             checked += 1;
         }
         assert_eq!(checked, 7);
@@ -816,6 +969,84 @@ impl ConversationOrchestrator {
         ))
     }
 
+    /// Restore only the two native auto-memory notices. Other critical
+    /// reminders and arbitrary transcript text are not memory-toggle events.
+    pub(crate) fn memory_toggle_projection(
+        id: MessageId,
+        attachment: &Utf16JsonProjection,
+    ) -> Option<ConversationMessage> {
+        let enabled = memory_toggle_state(attachment)?;
+        Some(memory_notice(id, &memory_toggle_body(enabled).into()))
+    }
+
+    /// Compare against durable, visible attachments. Previews, cancellation
+    /// before persistence, and request retries cannot consume a pending change.
+    pub(super) async fn memory_toggle_announcement(
+        &self,
+        history: &[Utf16JsonProjection],
+    ) -> Option<(ConversationMessage, Utf16JsonProjection)> {
+        let enabled = self.prompt_runtime.memory_prefetch.as_ref()?.is_enabled();
+        let previous = history
+            .iter()
+            .rev()
+            .find_map(memory_toggle_state)
+            .unwrap_or(true);
+        if enabled == previous || self.frozen_native_memory_protocol().await != Some(true) {
+            return None;
+        }
+        let body = memory_toggle_body(enabled);
+        let attachment = Utf16JsonProjection::object(vec![
+            ("type".into(), "critical_system_reminder".into()),
+            ("content".into(), body.into()),
+            (
+                "autoMemory".into(),
+                Utf16JsonProjection::plain(enabled.into()),
+            ),
+        ])
+        .expect("static attachment has unique keys");
+        Some((memory_notice(MessageId::new(), &body.into()), attachment))
+    }
+
+    /// The SDK keeps a native session's initial instructions when toggling
+    /// the same store. A session started without the protocol has no advice
+    /// to retract. Other bindings and changed roots rebuild the prompt.
+    pub(super) async fn frozen_native_memory_protocol(&self) -> Option<bool> {
+        use crate::prompt::memory_section::snapshot_matches_directory;
+        use lingxi_core::host::prompt_policy::MemoryPromptBinding;
+        if !self.prompt_snapshot_eligible()
+            || self.config.bare
+            || self.is_persistent_app_chat()
+            || self.config.exclude_dynamic_system_prompt_sections
+            || self
+                .lifecycle_runtime
+                .main_thread_agent
+                .read()
+                .await
+                .is_some()
+        {
+            return None;
+        }
+        let policy = self.current_prompt_policy().await.ok()?;
+        if !matches!(policy.memory, MemoryPromptBinding::ClaudeNative) {
+            return None;
+        }
+        let directory = self
+            .prompt_runtime
+            .memory_prefetch
+            .as_ref()?
+            .configured_user_memdir()?;
+        let slot = self.prompt_runtime.prompt_snapshot.lock().await;
+        let snapshot = slot.as_ref().filter(|snapshot| {
+            snapshot.prompt_policy.as_ref() == Some(&policy.metadata())
+                && !snapshot.system_prompt.is_empty()
+        })?;
+        if snapshot_matches_directory(snapshot, Some(&directory), false, &policy) {
+            Some(true)
+        } else {
+            snapshot_matches_directory(snapshot, None, false, &policy).then_some(false)
+        }
+    }
+
     /// Refresh the admitted memory switch before assembling an outer prompt.
     /// Dormant stores retain their configured root without reading or creating it.
     pub(crate) async fn refresh_memory_activation(&self) {
@@ -884,8 +1115,22 @@ impl ConversationOrchestrator {
             }
         }
         if retargeted || enabled != prefetch.is_enabled() {
-            self.retire_memory_prompt_snapshot().await;
+            if !retargeted {
+                if settings_available && self.frozen_native_memory_protocol().await.is_some() {
+                    self.invalidate_memory_prefix();
+                } else {
+                    self.retire_memory_prompt_snapshot().await;
+                }
+            }
             prefetch.set_enabled(enabled);
+            self.discard_pending_step_reminder("relevant_memories");
+            if retargeted {
+                self.prompt_runtime
+                    .surfaced_memory_paths
+                    .lock()
+                    .await
+                    .clear();
+            }
             *self.prompt_runtime.pending_memory_prefetch.lock().await = None;
             self.refresh_instruction_context(if retargeted {
                 lingxi_core::host::instructions::InstructionRefreshReason::SettingsSync
@@ -916,7 +1161,11 @@ impl ConversationOrchestrator {
                 .filter(|agent| agent.system_prompt.is_some())
                 .map(|agent| agent.memory);
             let policy = self.current_prompt_policy().await.ok();
+            // A same-store native resume also retains its initial protocol.
+            // The durable toggle row, not the current setting, records which
+            // of those instructions the model was last told to follow.
             if self.config.system_prompt_override.is_none()
+                && (!settings_available || self.frozen_native_memory_protocol().await.is_none())
                 && snapshot.as_ref().is_some_and(|snapshot| {
                     // Scoped indices are embedded in the role, so a cold
                     // resume must bind the current root and contents once.

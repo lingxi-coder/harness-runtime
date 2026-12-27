@@ -1323,22 +1323,11 @@ pub(crate) struct PromptRuntime {
     /// new type appears, [`Self::agent_listing_reminder_message`] returns `None`.
     /// Updated when the current Agent catalog reminder is rendered.
     pub(crate) sent_agent_names: Mutex<std::collections::HashSet<String>>,
-    /// P0.1: the memory-selector prefetcher, fired at turn start to score +
-    /// rank the available memdir set CONCURRENTLY with the main API call (1:1
-    /// with claude-code's `tengu_memdir_prefetch_collected` side-channel,
-    /// `wAo`/`Y$p`). `None` when no prefetch is wired (every test + any binary
-    /// without a memory selector) — then [`Self::start_memory_prefetch`] +
-    /// [`Self::relevant_memory_reminder_messages`] are strict no-ops, keeping the
-    /// surfacing channel inert and the ~4000 locked fixtures byte-identical. The
-    /// LingXi gate is purely `memory_prefetch.is_some()` at the composition root
-    /// (no new env flag), mirroring claude-code's `tengu_moth_copse`-default-false
-    /// gate. Wired (when a real selector lands) via [`Self::with_memory_prefetch`].
+    /// The host supplies a selector which runs alongside the main request,
+    /// or provides a preselected set for immediate delivery.
     pub(crate) memory_prefetch: Option<Arc<memory::prefetch::MemoryPrefetch>>,
-    /// P0.1 per-turn slot holding the in-flight prefetch handle armed by
-    /// [`Self::start_memory_prefetch`] at turn start and consumed by
-    /// [`Self::relevant_memory_reminder_messages`] before snapshot assembly.
-    /// `None` between turns / when no prefetch is wired. Mirrors the
-    /// pending-handle slot pattern of the recovery / cache-safe slots.
+    /// Only a continuation may consume a live selector result. A new user
+    /// turn drops an unused handle before starting its own query.
     pub(crate) pending_memory_prefetch: Mutex<Option<memory::prefetch::PendingMemoryPrefetch>>,
     /// P0.1 surfacing dedup: paths already surfaced via the
     /// `relevant_memories` channel this session, so a memory surfaced once is
@@ -1702,6 +1691,9 @@ impl PromptRuntime {
         self.sent_skill_versions.lock().await.clear();
         self.sent_agent_names.lock().await.clear();
         self.surfaced_memory_paths.lock().await.clear();
+        if let Some(prefetch) = &self.memory_prefetch {
+            prefetch.reset_replay();
+        }
         self.surfaced_skill_names.lock().await.clear();
         *self.plan_reminder_cadence.lock().await = PlanReminderCadence::default();
         *self.current_turn_system_prompt.lock().await = None;

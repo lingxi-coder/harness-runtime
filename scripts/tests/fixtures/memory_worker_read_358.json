@@ -1,0 +1,72 @@
+{
+  "version": "2.1.358",
+  "binarySha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+  "directory": "/fixture/memory",
+  "transcripts": "/fixture/transcripts",
+  "epoch": 1700000000000,
+  "records": [
+    {
+      "name": "deny",
+      "rule": [
+        "deny",
+        "Read"
+      ],
+      "tool": "Read",
+      "advertised": false,
+      "isError": true,
+      "content": "<tool_use_error>Error: No such tool available: Read. Read is disabled for this session, in subagents as well as here.</tool_use_error>"
+    },
+    {
+      "name": "ask",
+      "rule": [
+        "ask",
+        "Read"
+      ],
+      "tool": "Read",
+      "advertised": true,
+      "isError": true,
+      "content": "Claude requested permissions to use Read, but you haven't granted it yet."
+    },
+    {
+      "name": "deny-path",
+      "rule": [
+        "deny",
+        "Read(./notes/blocked.md)"
+      ],
+      "tool": "Read",
+      "advertised": true,
+      "isError": true,
+      "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "name": "ask-path",
+      "rule": [
+        "ask",
+        "Read(./notes/blocked.md)"
+      ],
+      "tool": "Read",
+      "advertised": true,
+      "isError": true,
+      "content": "Claude requested permissions to read from /fixture/memory/blocked.md, but you haven't granted it yet."
+    },
+    {
+      "name": "outside",
+      "rule": [
+        "deny",
+        "Read(./input.txt)"
+      ],
+      "tool": "Read",
+      "advertised": true,
+      "isError": true,
+      "content": "<tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>"
+    },
+    {
+      "name": "no-read",
+      "tools": "Bash,Write,Edit",
+      "tool": "Read",
+      "advertised": false,
+      "isError": true,
+      "content": "<tool_use_error>Error: No such tool available: Read. Read is disabled for this session, in subagents as well as here.</tool_use_error>"
+    }
+  ]
+}

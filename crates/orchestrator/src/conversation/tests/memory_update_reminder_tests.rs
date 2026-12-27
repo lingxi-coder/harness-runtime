@@ -81,7 +81,7 @@ fn orch_with_memdir(memdir: &std::path::Path) -> ConversationOrchestrator {
 }
 
 #[tokio::test]
-async fn native_memory_347_eager_index_matches_full_reminders() {
+async fn native_memory_358_eager_index_matches_full_reminders() {
     use lingxi_core::host::instruction_announcements::{
         instructions_delta, render_instruction_attachment,
     };
@@ -89,9 +89,11 @@ async fn native_memory_347_eager_index_matches_full_reminders() {
     use sha2::{Digest, Sha256};
 
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../scripts/tests/fixtures/memory_347.json"
+        "../../../../../scripts/tests/fixtures/memory_358.json"
     ))
     .unwrap();
+    assert_eq!(fixture["version"], "2.1.358");
+    assert_eq!(fixture["indices"].as_array().unwrap().len(), 49);
     let corpus = Utf16JsonProjection::parse(include_str!(
         "../../../../memory/tests/fixtures/memory_storage_2_1_319.json"
     ))
@@ -143,6 +145,86 @@ async fn native_memory_347_eager_index_matches_full_reminders() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn native_memory_358_resume_separates_memory_from_instructions_and_keeps_one_cursor() {
+    use lingxi_core::host::instruction_announcements::{
+        instructions_delta, recover_instruction_files,
+    };
+    use lingxi_core::host::instructions::{InstructionFile, InstructionFileType};
+    use lingxi_core::types::utf16_json::Utf16JsonProjection;
+    use lingxi_core::types::{ConversationMessage, MessageId};
+    use sha2::{Digest, Sha256};
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/tests/fixtures/memory_358.json"
+    ))
+    .unwrap();
+    let index = format!("{}/MEMORY.md", fixture["canonical"].as_str().unwrap());
+    let mut checked = 0;
+    for session in fixture["sessions"].as_array().unwrap() {
+        let mut history = Vec::new();
+        for (i, turn) in session["turns"].as_array().unwrap().iter().enumerate() {
+            let mut files = vec![InstructionFile::new(
+                format!("/fixture/{}", branding::NATIVE_INSTRUCTION_FILE),
+                InstructionFileType::Project,
+                turn["project"].as_str().unwrap(),
+            )];
+            let memory = turn["memory"].as_str().unwrap();
+            if !memory.is_empty() {
+                files.push(InstructionFile::new(
+                    index.as_str(),
+                    InstructionFileType::AutoMem,
+                    memory,
+                ));
+            }
+            let prior = recover_instruction_files(&history);
+            let delta = instructions_delta(&files, prior.as_deref(), Some("session_start"));
+            let mut messages = Vec::new();
+            if let Some(raw) = delta {
+                // Recover the same typed attachment that a cold resume reads.
+                let saved = Utf16JsonProjection::parse(&raw.to_json_string().unwrap()).unwrap();
+                let message =
+                    crate::conversation::context_announcements_impl::context_attachment_projection(
+                        MessageId::new(),
+                        &saved,
+                    );
+                messages.push(message);
+                history.push(saved);
+            }
+            let recovered = recover_instruction_files(&history).unwrap();
+            assert_eq!(recovered, files, "unquoted source at turn {i}");
+            if i > 0 {
+                // On the opening turn a typed date follows the index. On
+                // resume the next row is a user text, which adds one LF.
+                messages.push(ConversationMessage::user(MessageId::new(), "next".into()));
+            }
+            let wire = llm_runtime::convert::normalize_messages_for_api(messages);
+            let [ConversationMessage::User { content, .. }] = wire.as_slice() else {
+                panic!("missing user row for turn {i}")
+            };
+            let mut blocks: Vec<_> = content
+                .iter()
+                .map(|block| block.visible_text().unwrap())
+                .collect();
+            if i > 0 {
+                assert_eq!(blocks.pop(), Some("next"));
+            }
+            let expected = turn["blocks"].as_array().unwrap();
+            assert_eq!(blocks.len(), expected.len(), "turn {i}");
+            for (text, digest) in blocks.into_iter().zip(expected) {
+                assert_eq!(text.len(), digest["bytes"], "turn {i}");
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(text.as_bytes())),
+                    digest["sha256"],
+                    "turn {i}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 12);
 }
 
 #[tokio::test]

@@ -480,13 +480,14 @@ impl ConversationOrchestrator {
         // admission has succeeded, before any request snapshot is captured.
         self.consume_main_reports().await?;
         self.refresh_effective_skill_projection().await?;
-        // Arm both prefetches CONCURRENTLY with this turn (claude-code `wAo` /
-        // `startSkillDiscoveryPrefetch`), so their handles are ready when
-        // `relevant_memory_reminder_messages` and
-        // `skill_discovery_reminder_message` consume them below — both of which
-        // run before the blocking-limit estimate, so their tokens are counted.
+        // Start side queries concurrently with the main request. Include any
+        // consumed results in this step's context budget.
         if !persistent_app_chat {
-            self.start_memory_prefetch().await;
+            // The selector receives one query per user turn, never a second
+            // query for the same text on a tool-result continuation.
+            if is_regular_user_prompt || !self.uses_memory_selector() {
+                self.start_memory_prefetch().await;
+            }
             self.start_skill_discovery_prefetch().await;
             self.maybe_extract_session_memory().await;
         }
@@ -1810,7 +1811,11 @@ impl ConversationOrchestrator {
                     self.acknowledge_consumed_reminder_ids(&[id]).await;
                 }
             }
-            for reminder in self.relevant_memory_reminder_messages().await {
+            let recall_position = transient.len();
+            for reminder in self
+                .relevant_memory_reminders_for_step(is_regular_user_prompt)
+                .await
+            {
                 self.push_engine_attachment(
                     &mut transient,
                     &mut engine_reminder_sources,
@@ -1819,6 +1824,7 @@ impl ConversationOrchestrator {
                 )
                 .await;
             }
+            let has_recall = transient.len() > recall_position;
             if let Some(reminder) = self.output_style_reminder_message().await {
                 self.push_engine_attachment(
                     &mut transient,
@@ -1843,8 +1849,8 @@ impl ConversationOrchestrator {
             } else {
                 None
             };
-            if let Some(reminder) = staged("total_tokens_reminder") {
-                model_reminders.push((transient.len(), reminder));
+            let token_notice = if let Some(reminder) = staged("total_tokens_reminder") {
+                Some(reminder)
             } else if let Some(reminder) = total_tokens {
                 let content = reminder.text_content();
                 let text = content
@@ -1857,10 +1863,21 @@ impl ConversationOrchestrator {
                         &attachment,
                     )
                     .expect("generated total-token reminder attachment is valid JSON");
-                model_reminders.push((
-                    transient.len(),
-                    self.persist_model_reminder(reminder, attachment).await,
-                ));
+                Some(self.persist_model_reminder(reminder, attachment).await)
+            } else {
+                None
+            };
+            if let Some(reminder) = token_notice {
+                if has_recall && !is_regular_user_prompt {
+                    // The token notice precedes the first recalled file on
+                    // both routes. Tag only this step's API copy.
+                    let origin = lingxi_core::types::utf16_json::Utf16JsonProjection::plain(
+                        serde_json::json!({"type":"total_tokens_reminder"}),
+                    );
+                    model_reminders.push((recall_position, reminder.with_origin(origin)));
+                } else {
+                    model_reminders.push((transient.len(), reminder));
+                }
             }
             if let Some(reminder) = staged("budget_usd") {
                 model_reminders.push((transient.len(), reminder));

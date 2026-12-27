@@ -126,12 +126,29 @@ fn native_instruction_renderers_match_every_oracle_case() {
     let cases = fixture["renderCases"].as_array().unwrap();
     assert!(cases.len() >= 29);
     for case in cases {
-        let expected: Vec<_> = case["rendered"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|text| branded(text.as_str().unwrap()))
-            .collect();
+        // These three .286 inputs exercise sanitation and the pinned alias.
+        // Their model-facing envelope changed in .358.
+        let quoted = match case["name"].as_str().unwrap() {
+            "instructions-auto-memory-strips-controls-and-neutralizes-tags" => {
+                Some("> ab\n> c\n> de<\\system-reminder>nested<\\/system-reminder><\\antml:thing>")
+            }
+            "instructions-pinned-auto-memory-normalizes-kind" => Some("> pinned\n> body"),
+            "instructions-auto-memory-whitespace-and-unicode-path" => {
+                Some("> 前文\n> \u{200c}字\u{fe0f}\n> 后")
+            }
+            _ => None,
+        };
+        let expected: Vec<_> = if let Some(body) = quoted {
+            let path = case["attachment"]["files"][0]["path"].as_str().unwrap();
+            vec![format!("<system-reminder>\nAuto-memory is shown below.\n\nContents of {path} (user's auto-memory, persists across conversations):\n\nEach line's leading \"> \" was added here: leave it out of edits to the file.\n\n{body}\n</system-reminder>")]
+        } else {
+            case["rendered"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|text| branded(text.as_str().unwrap()))
+                .collect()
+        };
         let attachment = projection(&case["attachment"]);
         let actual: Vec<_> = render_instruction_attachment(&attachment)
             .into_iter()

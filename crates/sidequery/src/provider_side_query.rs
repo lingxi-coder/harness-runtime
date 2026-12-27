@@ -17,8 +17,9 @@
 //! `Some` session [`llm_runtime::model::thinking::ThinkingConfig`] resolves
 //! through the SAME `reasoning_for_request` rules as the main loop, so the
 //! isolated call inherits the supplied extended-thinking config.
-//! `output_format` drives the structured-text decode (not a server-side
-//! `response_format`). Session calls cap physical attempts at `max_retries + 1`
+//! `output_format` drives structured-text decoding. Memory selection also
+//! requests a JSON schema on supported session routes.
+//! Session calls cap physical attempts at `max_retries + 1`
 //! while also spending from a supplied operation budget.
 //!
 //! ## System forwarding fix
@@ -643,6 +644,85 @@ fn apply_native_side_query_prompt_context(
     Ok(())
 }
 
+/// Selection remains a best-effort, non-streaming side query. Only opt into
+/// server-side JSON schema when the selected route and codec both support it.
+/// The same projection must be used for estimation and dispatch.
+fn apply_memory_selector_format(
+    service: &ApiService,
+    request: &mut LlmRequest,
+    source: &crate::QuerySource,
+    format: Option<&serde_json::Value>,
+) -> Result<(), LlmError> {
+    if source != &crate::QuerySource::MemorySelector {
+        return Ok(());
+    }
+    let Some(schema) = format
+        .filter(|format| format["type"] == "json_schema")
+        .and_then(|format| format.get("schema"))
+        .filter(|schema| schema.is_object())
+    else {
+        return Ok(());
+    };
+    if !request
+        .execution
+        .input_protocol
+        .is_some_and(|protocol| protocol.encodes_response_format())
+    {
+        return Ok(());
+    }
+    let route = service
+        .resolve_media_route(&request.input.model, request.profile.as_deref())?
+        .main;
+    if !route.capabilities.structured_output {
+        return Ok(());
+    }
+    let format = lingxi_llm_client::protocol::OutputFormat::JsonSchema {
+        name: "response".into(),
+        schema: SdkJsonPayload::from_generated_value(schema).map_err(|error| {
+            LlmError::InvalidRequest {
+                message: format!("memory selector schema could not be encoded: {error}"),
+            }
+        })?,
+        strict: true,
+    };
+    if let Some(profile) = request.execution.prompt_projection_profile.as_ref() {
+        if !selector_codec_accepts_schema(profile, &route.request_model, &format) {
+            return Ok(());
+        }
+    }
+    request.input.output_format = format;
+    Ok(())
+}
+
+// Some compatible routes support JSON objects but reject strict JSON schemas.
+// Probe the SDK locally with a tiny input, without replaying private memory
+// or spending another provider attempt. Claude route gates run at projection.
+fn selector_codec_accepts_schema(
+    profile: &lingxi_llm_client::protocol::ProviderProfile,
+    model: &str,
+    format: &lingxi_llm_client::protocol::OutputFormat,
+) -> bool {
+    use lingxi_llm_client::{
+        protocol as wire, CodecContext, EncodeRequest, RequestMode, WireCodec,
+    };
+    let codec: &dyn WireCodec = match profile.protocol {
+        ProtocolFamily::OpenAiChat => &lingxi_llm_client::OpenAiChatCodec,
+        ProtocolFamily::OpenAiResponses => &lingxi_llm_client::OpenAiResponsesCodec,
+        _ => return true,
+    };
+    let mut probe = wire::ChatRequest::new(model);
+    probe
+        .messages
+        .push(wire::ConversationMessage::user_text("Return JSON."));
+    probe.output_format = format.clone();
+    codec
+        .encoded_body_len(
+            EncodeRequest::new(&probe),
+            &CodecContext::new(profile, model, RequestMode::Complete),
+        )
+        .is_ok()
+}
+
 fn apply_exact_model_source(
     request: &mut llm_runtime::LlmRequest,
     model_source: Option<&Utf16JsonProjection>,
@@ -750,6 +830,12 @@ impl ProviderSideQueryClient {
                         request.task_deliveries,
                     )?;
                     apply_exact_model_source(&mut canonical, model_source.as_ref())?;
+                    apply_memory_selector_format(
+                        service,
+                        &mut canonical,
+                        &request.query_source,
+                        request.output_format.as_ref(),
+                    )?;
                     canonical.execution.enable_prompt_caching = Some(request.enable_prompt_caching);
                     canonical.execution.model_attempt = request.model_attempt;
                     // Insights has no per-call override. Its retry budget comes from
@@ -958,6 +1044,12 @@ impl SideQueryClient for ProviderSideQueryClient {
                     request.task_deliveries,
                 )?;
                 apply_exact_model_source(&mut canonical, model_source.as_ref())?;
+                apply_memory_selector_format(
+                    service,
+                    &mut canonical,
+                    &request.query_source,
+                    request.output_format.as_ref(),
+                )?;
                 canonical.execution.enable_prompt_caching = Some(request.enable_prompt_caching);
                 apply_native_side_query_prompt_context(
                     &mut canonical,
@@ -2885,6 +2977,212 @@ mod tests {
             service
         };
         ProviderSideQueryClient::from_service(Arc::new(service))
+    }
+
+    fn memory_selector_request(model: &str, capture: &serde_json::Value) -> SideQueryRequest {
+        let mut request = req(Some(capture["format"].clone()));
+        request.model = model.into();
+        request.profile = Some("anthropic".into());
+        request.temperature = None;
+        request.max_tokens = Some(capture["maxTokens"].as_u64().unwrap() as u32);
+        request.enable_prompt_caching = true;
+        request.skip_system_prompt_prefix = true;
+        request.system_prompt = Some(capture["system"].as_str().unwrap().into());
+        request.messages = capture["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let text = row["text"].as_str().unwrap().to_owned();
+                match row["role"].as_str().unwrap() {
+                    "user" => ConversationMessage::user(MessageId::new(), text),
+                    "assistant" => ConversationMessage::Assistant {
+                        id: MessageId::new(),
+                        content: vec![lingxi_core::types::ContentBlock::Text {
+                            text,
+                            citations: None,
+                        }],
+                        stop_reason: None,
+                        resumable: None,
+                        per_turn_effort: None,
+                    },
+                    other => panic!("unexpected selector role {other}"),
+                }
+            })
+            .collect();
+        request
+    }
+
+    fn memory_selector_transport(model: &str) -> Arc<StubTransport> {
+        Arc::new(StubTransport::new(
+            serde_json::json!({
+                "id":"msg_selector", "type":"message", "role":"assistant", "model":model,
+                "content":[{"type":"text","text":r#"{"selected_memories":["alpha.md"]}"#}],
+                "stop_reason":"end_turn", "usage":{"input_tokens":7,"output_tokens":3}
+            })
+            .to_string(),
+        ))
+    }
+
+    #[test]
+    fn memory_selector_358_distinguishes_object_only_and_strict_schema_codecs() {
+        let profile = serde_json::from_value(serde_json::json!({
+            "provider_id":"openai", "profile_name":"selection",
+            "base_url":"https://api.openai.com/v1", "protocol":"open_ai_chat", "auth":"none",
+            "models":[]
+        }))
+        .unwrap();
+        let schema = lingxi_llm_client::protocol::OutputFormat::JsonSchema {
+            name: "response".into(),
+            schema: SdkJsonPayload::parse(
+                r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#,
+            )
+            .unwrap(),
+            strict: true,
+        };
+        assert!(!selector_codec_accepts_schema(
+            &profile,
+            "gpt-4o-2024-05-13",
+            &schema
+        ));
+        assert!(selector_codec_accepts_schema(
+            &profile,
+            "gpt-4o-2024-08-06",
+            &schema
+        ));
+    }
+
+    #[tokio::test]
+    async fn memory_selector_358_session_wire_matches_native_requests() {
+        use lingxi_llm_client::providers::anthropic::system_prompt::NativeSystemPrefix;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/memory_selector_358.json"
+        ))
+        .unwrap();
+        assert_eq!(QuerySource::MemorySelector.as_str(), "memdir_relevance");
+        let mut checked = 0;
+        for record in fixture["records"].as_array().unwrap() {
+            let model = record["model"].as_str().unwrap();
+            let transport = memory_selector_transport(model);
+            let client =
+                structured_session_client_for_model(transport.clone(), None, true, false, model);
+            let ProviderSideQueryBackend::Session(service) = client.backend else {
+                unreachable!()
+            };
+            let service =
+                Arc::into_inner(service)
+                    .unwrap()
+                    .with_native_system_prefix(NativeSystemPrefix {
+                        compatibility_version: "2.1.358".into(),
+                        entrypoint: "cli".into(),
+                        host_identity: PromptText::from_string("Must not appear in selector"),
+                        attribution_enabled: true,
+                        assume_first_party_base_url: false,
+                    });
+            let client = ProviderSideQueryClient::from_service(Arc::new(service));
+            for capture in record["requests"].as_array().unwrap() {
+                let request = memory_selector_request(model, capture);
+                let answer = client.query(request).await.unwrap();
+                assert_eq!(
+                    answer.structured.unwrap().string_at("/selected_memories/0"),
+                    Some("alpha.md")
+                );
+                let sent = transport.received.lock().unwrap().pop().unwrap();
+                let body: serde_json::Value =
+                    serde_json::from_str(sent.body.as_deref().unwrap()).unwrap();
+                assert_eq!(body["model"], model);
+                assert_eq!(body["max_tokens"], capture["maxTokens"]);
+                assert_eq!(body["output_config"]["format"], capture["format"]);
+                assert!(body.get("tools").is_none() && body.get("tool_choice").is_none());
+                assert!(body.get("temperature").is_none());
+                let system = body["system"].as_array().unwrap();
+                assert_eq!(system.len(), 2);
+                assert!(system[0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("x-anthropic-billing-header:"));
+                assert_eq!(system[1]["text"], capture["system"]);
+                assert_eq!(system[1]["cache_control"]["type"], "ephemeral");
+                let messages = body["messages"].as_array().unwrap();
+                let expected = capture["messages"].as_array().unwrap();
+                assert_eq!(
+                    messages.len(),
+                    expected.len(),
+                    "{model}, request {checked}: {messages:?}"
+                );
+                for (i, (row, reference)) in messages.iter().zip(expected).enumerate() {
+                    assert_eq!(row["role"], reference["role"]);
+                    let blocks = row["content"].as_array().unwrap();
+                    assert_eq!(blocks.len(), 1);
+                    assert_eq!(blocks[0]["text"], reference["text"]);
+                    assert_eq!(
+                        blocks[0]["cache_control"]["type"] == "ephemeral",
+                        i == 0 || i + 1 == messages.len()
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3);
+    }
+
+    #[tokio::test]
+    async fn memory_selector_358_keeps_unsupported_routes_and_other_queries_compatible() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/memory_selector_358.json"
+        ))
+        .unwrap();
+        let record = &fixture["records"][0];
+        let model = record["model"].as_str().unwrap();
+        let capture = &record["requests"][0];
+        let transport = memory_selector_transport(model);
+        let client =
+            structured_session_client_for_model(transport.clone(), None, false, false, model);
+        let mut request = memory_selector_request(model, capture);
+        request.query_source = QuerySource::Classifier;
+        client.query(request).await.unwrap();
+        let sent = transport.received.lock().unwrap().pop().unwrap();
+        let body: serde_json::Value = serde_json::from_str(sent.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert!(body["output_config"]["format"].is_null());
+
+        // Reuse the utility catalog's schema-disabled model, but drive it
+        // through the same session path as an ordinary memory selection.
+        let utility = ProviderSideQueryClient::new("fixture-only", None, transport.clone());
+        let ProviderSideQueryBackend::Direct {
+            client,
+            transport: socket,
+        } = utility.backend
+        else {
+            unreachable!()
+        };
+        let client = ProviderSideQueryClient::from_service(Arc::new(ApiService::new(
+            Arc::new(client),
+            socket,
+            Default::default(),
+            Default::default(),
+            "test",
+            None,
+            None,
+        )));
+        let mut request = memory_selector_request(model, capture);
+        request.enable_prompt_caching = false;
+        let response = client.query(request).await.unwrap();
+        assert_eq!(
+            response
+                .structured
+                .unwrap()
+                .string_at("/selected_memories/0"),
+            Some("alpha.md")
+        );
+        let sent = transport.received.lock().unwrap().pop().unwrap();
+        let body: serde_json::Value = serde_json::from_str(sent.body.as_deref().unwrap()).unwrap();
+        assert!(body["output_config"]["format"].is_null());
+        let rows = body["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|row| row["content"][0].get("cache_control").is_none()));
     }
 
     #[tokio::test]
