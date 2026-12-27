@@ -650,6 +650,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_opted_in_precommit_skills_override_bundled_prompts_across_reloads() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let project = home.join("project");
+        let config = home.join(branding::DOT_DIR);
+        let skills = project.join(branding::DOT_DIR).join("skills");
+        for name in ["verify", "simplify", "code-review", "create-bot"] {
+            write(
+                &skills.join(name).join("SKILL.md"),
+                "# Local\n\nlocal instructions",
+            );
+        }
+        let mut reg = CommandRegistry::new();
+        crate::builtins::register_bundled_skills(&mut reg, true);
+        assert_eq!(
+            load_and_register_skill_commands(&mut reg, &project, &config, &home).await,
+            0
+        );
+        reg.prefer_custom_precommit_skills();
+        for _ in 0..2 {
+            assert_eq!(
+                load_and_register_skill_commands(&mut reg, &project, &config, &home).await,
+                2
+            );
+            crate::builtins::register_bundled_skills(&mut reg, true);
+            for name in ["verify", "simplify"] {
+                assert_eq!(
+                    reg.resolve(&name.into()).unwrap().loaded_from.as_deref(),
+                    Some("skills")
+                );
+                assert_eq!(
+                    reg.list_all()
+                        .iter()
+                        .filter(|cmd| cmd.name.string_at("") == Some(name))
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(reg.unregister_loaded_from("skills"), 2);
+            for name in ["verify", "simplify", "code-review", "create-bot"] {
+                assert_eq!(
+                    reg.resolve(&name.into()).unwrap().source,
+                    crate::CommandSource::Bundled
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn native_disk_override_does_not_acquire_builtin_aliases_or_product_names() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");

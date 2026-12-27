@@ -57,6 +57,7 @@ pub struct CommandRegistry {
     mod_commands: HashMap<Vec<u16>, (String, bool)>,
     native_headless_context: Option<NativeHeadlessCatalogContext>,
     native_command_defaults: bool,
+    prefer_custom_precommit_skills: bool,
 }
 
 /// Host facts used only for Native Headless command-availability predicates.
@@ -114,6 +115,7 @@ impl CommandRegistry {
             mod_commands: HashMap::new(),
             native_headless_context: None,
             native_command_defaults: false,
+            prefer_custom_precommit_skills: false,
         }
     }
 
@@ -154,6 +156,20 @@ impl CommandRegistry {
                 }
             }
         }
+    }
+
+    /// Mobile loads disk skills before seeding the bundled catalog. Keep its
+    /// custom precommit prompts authoritative across later catalog reloads.
+    pub fn prefer_custom_precommit_skills(&mut self) {
+        if !self.prefer_custom_precommit_skills {
+            self.invalidate_snapshot();
+            self.prefer_custom_precommit_skills = true;
+        }
+    }
+
+    fn custom_precommit_slot(&self, name: &Utf16JsonProjection) -> bool {
+        self.prefer_custom_precommit_skills
+            && matches!(projection_text(name), Some("verify" | "simplify"))
     }
 
     /// Gate a host-provided bundled skill without rebuilding or reordering the catalog.
@@ -353,6 +369,18 @@ impl CommandRegistry {
             return;
         }
         if self.mod_commands.contains_key(&name_units) {
+            return;
+        }
+        // Reseeding must not create a second registration for a disk skill.
+        if cmd.source == CommandSource::Bundled
+            && self.custom_precommit_slot(&cmd.name)
+            && self.commands.get(&name_units).is_some_and(|current| {
+                matches!(
+                    current.loaded_from.as_deref(),
+                    Some("skills" | "commands_DEPRECATED")
+                )
+            })
+        {
             return;
         }
         // Plugin names are qualified namespaces. A later project/user reload
@@ -597,8 +625,9 @@ impl CommandRegistry {
     }
 
     /// Unscoped disk skills can claim the exact spelling of a native alias.
-    /// Only native print mode also gives them priority over canonical native
-    /// commands. Never displace host capabilities, Mods, or plugin namespaces.
+    /// Native print mode also prioritizes canonical names. Mobile opts in
+    /// only for its two precommit prompts. Host capabilities, Mods, and
+    /// plugin namespaces always retain their names.
     #[cfg(feature = "builtin-handlers")]
     pub(crate) fn disk_skill_can_shadow(&self, name: &Utf16JsonProjection) -> bool {
         let Some(owner) = self.resolve_local(name) else {
@@ -615,6 +644,9 @@ impl CommandRegistry {
         }
         if owner.name != *name {
             return owner.aliases.contains(name);
+        }
+        if owner.loaded_from.as_deref() == Some("bundled") && self.custom_precommit_slot(name) {
+            return true;
         }
         self.native_command_defaults
             && (owner.native_catalog_order.is_some()
