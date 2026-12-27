@@ -789,7 +789,7 @@ impl PoolSubagentSpawner {
         &self,
         agent_def: &AgentDefinition,
         child_selection: Option<&crate::model_resolution::ResolvedModelSelection>,
-        prompt_policy: Option<Arc<lingxi_core::host::prompt_policy::ResolvedPromptPolicy>>,
+        prompt_target: Option<&crate::handle::SubagentPromptTarget>,
         // The resolved subagent's own recursion depth — gates its `Agent` tool
         // against Claude's configured maximum spawn depth. Threaded from
         // `request.depth`.
@@ -826,26 +826,13 @@ impl PoolSubagentSpawner {
             .coordinator_mode
             .get()
             .is_some_and(|mode| mode.is_enabled());
-        let native_headless = prompt_policy
-            .as_ref()
-            .is_some_and(|policy| policy.tools.is_native())
-            && self
-                .api_client
-                .as_ref()
-                .zip(child_selection)
-                .is_some_and(|(api, selection)| {
-                    api.uses_headless_system_prompt(
-                        &selection.model,
-                        selection.model_profile.as_deref(),
-                    )
-                });
         crate::tool_resolver::resolve_subagent_tools_for_route(
             registry.as_ref(),
             agent_def,
             &deny_context,
             child_selection,
-            prompt_policy,
-            native_headless,
+            prompt_target.map(|target| target.policy.clone()),
+            prompt_target.and_then(|target| target.headless_reminder_format()),
             depth,
             coordinator_mode,
             agent_mcp_tools,
@@ -1571,7 +1558,7 @@ impl PoolSubagentSpawner {
                 );
             }
         }
-        ctx.prompt_policy = Some(prompt_target.policy);
+        ctx.prompt_policy = Some(prompt_target.policy.clone());
         ctx.prompt_state = Some(Arc::new(prompt_state));
         // Hand the child the parent's tool invoker + budget enforcer + our model
         // API seam (recursion-lock / budget-inheritance invariants).
@@ -1751,7 +1738,7 @@ impl PoolSubagentSpawner {
             .resolve_tools_with_handback(
                 &ctx.agent_definition,
                 child_selection.as_ref(),
-                ctx.prompt_policy.clone(),
+                Some(&prompt_target),
                 request.depth,
                 &agent_mcp.tools,
                 handback_tool.as_ref(),

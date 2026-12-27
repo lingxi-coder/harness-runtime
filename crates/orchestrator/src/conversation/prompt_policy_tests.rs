@@ -137,7 +137,14 @@ async fn desktop_announcements_respect_route_model_and_typed_source_boundaries()
                 .await
                 .unwrap();
             let mut rows = vec![meta.clone(), user.clone()];
-            orch.project_request_announcements(&mut rows, &source, model, Some(profile), &policy);
+            orch.project_request_announcements(
+                &mut rows,
+                &source,
+                model,
+                Some(profile),
+                &policy,
+                &[],
+            );
             assert_eq!(rows.len(), 2);
             let (prompt, user_index) = if grouped {
                 let ConversationMessage::System {
@@ -210,7 +217,7 @@ async fn desktop_side_catalog_keeps_the_parent_user_and_system_turn_in_order() {
         let mut rows = vec![user.clone(), catalog.clone(), assistant.clone()];
         orch.project_typed_attachment_order(&mut rows, &[], &[], grouped)
             .await;
-        orch.project_request_announcements(&mut rows, &[], model, profile, &policy);
+        orch.project_request_announcements(&mut rows, &[], model, profile, &policy, &[]);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2], assistant);
         if grouped {

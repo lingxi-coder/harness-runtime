@@ -41,6 +41,24 @@ pub const RESTRICTED_DEFAULT_BUILTIN_DENY: &[&str] = &[
     "Workflow",
 ];
 
+/// Session-owned presentation for native headless children. The host supplies
+/// the same settings and built-in template updates as on its main requests.
+pub trait HeadlessChildPrompts: Send + Sync {
+    /// Resolve Git guidance using the owning session's effective settings.
+    fn git_instructions(&self) -> bool;
+    /// Render the model-specific Git lines for a child that can run Bash.
+    fn git_attribution(&self, model: &str) -> Option<lingxi_core::types::ContentBlock>;
+    /// Update the description of a registered, admitted built-in only.
+    fn project_builtin(
+        &self,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+        options: &crate::tool_trait::PromptOptions,
+        system_turns: bool,
+        monitor: bool,
+        shell_search: bool,
+    );
+}
+
 /// Registry of all [`Tool`] instances available to the dispatcher.
 ///
 /// Cloning is not supported; share via `Arc<ToolRegistry>` instead.
@@ -73,6 +91,7 @@ pub struct ToolRegistry {
     /// behavior; restricted sessions install this before sharing the registry.
     builtin_filter: Option<BuiltinToolFilter>,
     native_headless_defaults: bool,
+    headless_child_prompts: Option<Arc<dyn HeadlessChildPrompts>>,
     /// Builtins needed to fulfill explicit execution configuration. These
     /// bypass selection and composition filters, but still obey the complete
     /// session capability allowlist.
@@ -137,6 +156,7 @@ impl ToolRegistry {
             tool_search_view: Arc::new(SharedToolSearchView::new()),
             builtin_filter: None,
             native_headless_defaults: false,
+            headless_child_prompts: None,
             required_builtins: std::collections::HashSet::new(),
             builtin_catalog: None,
             session_allowlist: None,
@@ -145,6 +165,16 @@ impl ToolRegistry {
             bash_precommit_skills_provider: RwLock::new(None),
             bash_precommit_session_generation: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Install the headless CLI's request presentation before sharing the registry.
+    pub fn set_headless_child_prompts(&mut self, prompts: Arc<dyn HeadlessChildPrompts>) {
+        self.headless_child_prompts = Some(prompts);
+    }
+
+    /// Return the owning CLI's presentation, if this host configured it.
+    pub fn headless_child_prompts(&self) -> Option<&dyn HeadlessChildPrompts> {
+        self.headless_child_prompts.as_deref()
     }
 
     /// Share a live skill projection with subagents using this registry.

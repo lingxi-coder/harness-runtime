@@ -488,7 +488,7 @@ fn reconcile_per_turn_effort(
 
 /// An initial announcement is real message content. Empty control records
 /// still defer to the SDK's usual last user / tool-result breakpoint.
-fn cache_headless_announcement(request: &mut LlmRequest) -> bool {
+fn cache_headless_announcement(request: &mut LlmRequest, model: &str) -> bool {
     use lingxi_llm_client::protocol::{ContentBlock, MessageRole};
     let Some((index, last)) = request.input.messages.iter().enumerate().next_back() else {
         return false;
@@ -498,9 +498,20 @@ fn cache_headless_announcement(request: &mut LlmRequest) -> bool {
             last.content.as_slice(),
             [ContentBlock::Text { .. } | ContentBlock::TextJsUtf16 { .. }]
         )
-        || !last
-            .anthropic_options()
-            .is_some_and(|o| o.effort.is_some() && o.clear_at.is_none())
+    {
+        return false;
+    }
+    // Some admitted models carry the environment and token countdown
+    // in a system turn without an effort marker. Preserve fork history.
+    let text_only = !request
+        .execution
+        .headless_agent
+        .is_some_and(|agent| agent.fork)
+        && lingxi_llm_client::providers::anthropic::supports_system_text(model)
+        && !lingxi_llm_client::providers::anthropic::supports_per_message_effort(model);
+    let options = last.anthropic_options();
+    if options.is_some_and(|o| o.clear_at.is_some())
+        || !(text_only || options.is_some_and(|o| o.effort.is_some()))
     {
         return false;
     }
@@ -2768,7 +2779,7 @@ impl ModelRuntime {
                     && request.execution.classifier_cache_layout.is_some())
                 && !(headless_messages
                     && caching_enabled
-                    && cache_headless_announcement(request_for_encoding))
+                    && cache_headless_announcement(request_for_encoding, &resolved_route.request_model))
             {
                 // A memory selector caches its manifest across queries,
                 // independently of the last query's usual breakpoint.

@@ -2593,7 +2593,7 @@ No need to announce the new date \u{2014} the user's own clock shows it.\n</syst
                 .collect();
             // Oracle `c.sort()` — plain lexicographic (UTF-16 code-unit) order,
             // deliberately NOT the `localeCompare` used on the added list.
-            removed.sort();
+            removed.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
             for t in &removed {
                 sent.remove(t);
             }

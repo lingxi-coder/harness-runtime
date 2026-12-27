@@ -131,7 +131,7 @@ pub const SUBAGENT_BUDGET_DENIED_PREFIX: &str = "Budget exceeded ($";
 /// `SendMessage`s back to continue them. claude-code `ONE_SHOT_BUILTIN_AGENT_TYPES`
 /// (`constants.ts:9-12`). The model-facing `tool_result` for these skips the
 /// `agentId`/SendMessage/`<usage>` trailer (`AgentTool.tsx:1356`), saving tokens.
-pub const ONE_SHOT_BUILTIN_AGENT_TYPES: &[&str] = &["Explore", "Plan"];
+pub use tool_api::agent_report::ONE_SHOT_BUILTIN_AGENT_TYPES;
 
 /// claude `maxResultSizeChars` for the Agent tool (`AgentTool.tsx:229`): a flat
 /// `100_000`, NOT the shared `MAX_TOOL_OUTPUT_LENGTH`.
@@ -1575,42 +1575,18 @@ fn render_completed_model_content(
             result_framing::frame_content(&content_or_marker, note_count, tail_count, section_hash);
     }
 
-    // One-shot built-ins skip the trailer when there is no worktree info
-    // (AgentTool.tsx:1356). A KEPT worktree (the agent made changes) appends its
-    // path + branch (byte-exact `\nworktreePath: …\nworktreeBranch: …`,
-    // AgentTool.tsx:1368-1370) right before the `<usage>` block; `None` (no
-    // worktree, or a clean one that was removed) keeps the trailer empty.
-    let worktree_info_text = match worktree_info {
-        Some((path, branch)) if !path.is_empty() => {
-            let branch = if branch.is_empty() {
-                String::new()
-            } else {
-                format!("\nworktreeBranch: {branch}")
-            };
-            format!("\nworktreePath: {path}{branch}")
-        }
-        _ => String::new(),
-    };
-    let is_one_shot = ONE_SHOT_BUILTIN_AGENT_TYPES.contains(&agent_type);
-    if is_one_shot && worktree_info_text.is_empty() {
-        return source_text_projection_units(&join_utf16_lines(&content_or_marker));
-    }
-
-    // Trailer (AgentTool.tsx:1366-1372): agentId/SendMessage hint + worktree +
-    // <usage> block, appended after the content blocks. v2.1.185 renamed the
-    // token key `total_tokens` → `subagent_tokens` (binary off 202120031;
-    // confirmed live in subagent result trailers); the leaked TS still shows the
-    // old `total_tokens`, so the binary is canonical here.
-    let continuation = if can_continue_agent {
-        format!(" (use SendMessage with to: '{agent_id}', summary: '<5-10 word recap>' to continue this agent)")
-    } else {
-        String::new()
-    };
-    let trailer = format!(
-        "agentId: {agent_id}{continuation}{worktree_info_text}\n<usage>subagent_tokens: {total_tokens}\ntool_uses: {total_tool_use_count}\nduration_ms: {total_duration_ms}</usage>"
-    );
     let mut blocks = content_or_marker;
-    blocks.push(trailer.encode_utf16().collect());
+    if let Some(trailer) = tool_api::agent_report::completed_trailer(
+        agent_id,
+        agent_type,
+        total_tokens,
+        total_tool_use_count,
+        total_duration_ms,
+        worktree_info,
+        can_continue_agent,
+    ) {
+        blocks.push(trailer.encode_utf16().collect());
+    }
     source_text_projection_units(&join_utf16_lines(&blocks))
 }
 

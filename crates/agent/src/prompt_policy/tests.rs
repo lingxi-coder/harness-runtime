@@ -428,6 +428,40 @@ fn agent_system_groups_follow_user_attachments_without_crossing_turns() {
 }
 
 #[test]
+fn headless_child_keeps_host_identity_and_separates_listing_from_environment() {
+    let mut target = resolve_target(
+        Some(&Routes),
+        "claude-opus-4-8",
+        None,
+        ConversationMode::Code,
+    )
+    .unwrap();
+    target.native_headless = true;
+    assert_eq!(target.headless_reminder_format(), Some(false));
+    for role in ["Explore", "Plan", "general-purpose"] {
+        let def = crate::builtin_agent_definitions()
+            .into_iter()
+            .find(|def| def.agent_type == role)
+            .unwrap();
+        let rendered = state(&target).render(&target.clone().for_definition(&def, None));
+        assert!(rendered.system_turns);
+        let body = rendered.system.unwrap();
+        let text = body.string_at("").unwrap();
+        assert!(text
+            .lines()
+            .next()
+            .unwrap()
+            .contains(branding::PRODUCT_NAME));
+        assert!(text.contains(branding::MEMORY_FILE));
+        assert!(!text.contains(branding::NATIVE_AGENT_HOST));
+    }
+    target.supports_system_turns = false;
+    assert!(!state(&target).render(&target).system_turns);
+    target.native_headless = false;
+    assert_eq!(target.headless_reminder_format(), None);
+}
+
+#[test]
 fn agent_headless_rendering_preserves_project_role_and_portable_route() {
     let mut target = resolve_target(
         Some(&Routes),

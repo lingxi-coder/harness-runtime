@@ -7409,7 +7409,24 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         tool_use_id: Some(tool_use_id.to_string()),
                         ..Default::default()
                     };
-                    if !file_rule_rejection {
+                    // The native SDK reports an explicitly granted Agent call
+                    // with a refused role as a tool error only. Keep the gate
+                    // decision, audit record and model-facing refusal intact.
+                    let role_error = matches!(name.as_str(), "Agent" | "Task")
+                        && orch.output.wants_native_agent_sdk()
+                        && !mod_changed_decision
+                        && source == PermissionDecisionSource::Rule
+                        && decision_otel_source == "config"
+                        && decision_reason_type.as_deref() == Some("rule")
+                        && effective_input
+                            .string_at("/subagent_type")
+                            .zip(orch.perms.permission_policy_snapshot())
+                            .is_some_and(|(role, policy)| {
+                                ConversationOrchestrator::native_agent_role_error(
+                                    &policy, role, &reason,
+                                )
+                            });
+                    if !file_rule_rejection && !role_error {
                         orch.perms
                             .on_permission_denied(
                                 name,

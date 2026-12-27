@@ -16,9 +16,44 @@ function maskPath(row, key) {
   row[key] = '<path>';
 }
 
+// 2.1.358 attributes the rendered text by UTF-16 code unit. Check the
+// original spans before substituting generated values in the trailer only.
+function foregroundParts(row, task) {
+  const result = row.tool_use_result;
+  const block = row.message.content[0];
+  assert.equal(block.tool_use_id, task.tool_use_id, 'foreground tool link');
+  assert.equal(result.agentType, task.subagent_type, 'foreground role link');
+  assert.equal(row.tool_result_meta?.length, 1, 'foreground metadata');
+  const [meta] = row.tool_result_meta;
+  assert.deepEqual(Object.keys(meta), ['id', 'parts', 'permission_decision'], 'foreground metadata order');
+  assert.equal(meta.id, task.tool_use_id, 'foreground metadata link');
+  assert.equal(block.content.length, 1, 'expected one rendered report');
+  assert.equal(result.content.length, 1, 'expected one structured report');
+  const [item] = block.content;
+  const header = item.text.slice(0, item.text.indexOf('\n') + 1);
+  assert.equal(header.length, 475, 'hand-back header length');
+  const report = '  ' + result.content[0].text.replace(/\r\n|[\n\v\f\r\x1c-\x1e\x85\u2028\u2029]/gu, '\n  ');
+  const expected = [{kind: 'note', length: 0}, {kind: 'wording', length: header.length},
+    {kind: 'report', length: report.length}];
+  const oneShot = ['Explore', 'Plan'].includes(result.agentType);
+  function trailer(id, duration) {
+    const hint = result.canContinueAgent ? ` (use SendMessage with to: '${id}', summary: '<5-10 word recap>' to continue this agent)` : '';
+    return `agentId: ${id}${hint}\n<usage>subagent_tokens: ${result.totalTokens}\ntool_uses: ${result.totalToolUseCount}\nduration_ms: ${duration}</usage>`;
+  }
+  const original = oneShot ? '' : trailer(result.agentId, result.totalDurationMs);
+  if (!oneShot) expected.push({kind: 'other', length: 1}, {kind: 'wording', length: original.length});
+  assert.equal(item.text, header + report + (oneShot ? '' : '\n' + original), 'foreground report or trailer');
+  assert.equal(JSON.stringify(meta.parts), JSON.stringify(expected), 'foreground UTF-16 parts');
+  if (!oneShot) {
+    const normalized = trailer('<agent>', '<elapsed>');
+    item.text = header + report + '\n' + normalized;
+    meta.parts.at(-1).length = normalized.length;
+  }
+}
+
 // Work only on validated, lossless JSON lines. Keep field order, array
 // order, event multiplicity, Unicode spelling, tool input, usage and prices.
-export function sdkFrames(stdout, fixture) {
+export function sdkFrames(stdout, fixture, version) {
   assert.ok(stdout.endsWith('\n'), 'missing final SDK newline');
   const raw = stdout.slice(0, -1).split('\n');
   const rows = raw.map(line => {
@@ -32,6 +67,12 @@ export function sdkFrames(stdout, fixture) {
   const child = rows.find(r => r.parent_tool_use_id && r.type === 'assistant');
   const receipt = rows.find(r => r.subtype === 'task_notification');
   const seen = new Set();
+  const checkParts = version === '2.1.358' && fixture.outcome === 'foreground';
+  if (checkParts) {
+    assert.equal(task?.is_backgrounded, false, 'missing foreground task');
+    assert.equal(data?.status, 'completed', 'missing foreground result');
+    assert.ok(Number.isSafeInteger(data.totalDurationMs) && data.totalDurationMs >= 0, 'foreground duration');
+  }
   assert.match(session, uuid);
   if (task) {
     assert.ok(data?.agentId, 'missing SDK agent identifier');
@@ -90,11 +131,14 @@ export function sdkFrames(stdout, fixture) {
     }
     if (row.tool_use_result?.agentId) {
       const result = row.tool_use_result;
-      const block = row.message.content[0];
-      for (const item of block.content) {
-        item.text = item.text.replaceAll(result.agentId, '<agent>');
-        if (Number.isInteger(result.totalDurationMs)) {
-          item.text = item.text.replace('duration_ms: ' + result.totalDurationMs + '</usage>', 'duration_ms: <elapsed></usage>');
+      if (checkParts) {
+        foregroundParts(row, task);
+      } else {
+        for (const item of row.message.content[0].content) {
+          item.text = item.text.replaceAll(result.agentId, '<agent>');
+          if (Number.isInteger(result.totalDurationMs)) {
+            item.text = item.text.replace('duration_ms: ' + result.totalDurationMs + '</usage>', 'duration_ms: <elapsed></usage>');
+          }
         }
       }
       result.agentId = '<agent>';

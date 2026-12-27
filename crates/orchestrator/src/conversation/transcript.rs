@@ -2247,6 +2247,20 @@ impl ConversationOrchestrator {
             .string_at("/subagent_type")?
             .to_owned();
         let policy = self.perms.permission_policy_snapshot()?;
+        Self::native_agent_role_error(&policy, &role, content).then(|| {
+            Source::plain(serde_json::json!({
+                "decision":"accept", "source":"config", "reason_type":"rule"
+            }))
+        })
+    }
+
+    /// SDK presentation only. Both the advisory event and the accepted
+    /// tool-result frame must distinguish a refused role from a refused tool.
+    pub(crate) fn native_agent_role_error(
+        policy: &lingxi_core::host::permission_gate::PermissionPolicySnapshot,
+        role: &str,
+        content: &Source,
+    ) -> bool {
         let matches = |rule: &lingxi_core::host::permission_gate::PermissionPolicyRuleFact,
                        name: &str| {
             rule.canonical.as_ref().unwrap_or(&rule.rule).string_at("") == Some(name)
@@ -2266,16 +2280,12 @@ impl ConversationOrchestrator {
                 .iter()
                 .any(|r| r.source == "cliArg" && matches(r, &specific))
         {
-            return None;
+            return false;
         }
         let expected = format!(
             "Agent type '{role}' has been denied by permission rule '{specific}' from cliArg."
         );
-        (content.string_at("") == Some(expected.as_str())).then(|| {
-            Source::plain(serde_json::json!({
-                "decision":"accept", "source":"config", "reason_type":"rule"
-            }))
-        })
+        content.string_at("") == Some(expected.as_str())
     }
 
     /// Record the `toolDenialKind` for a tool that was denied rather than run,
@@ -6900,6 +6910,64 @@ fn scheduled_fire_prompt(prompt: &str) -> String {
             units <= 200
         })
         .collect()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn native_358_agent_role_error_preserves_rule_denial_and_requires_cli_grant() {
+    use lingxi_core::host::permission_gate::{
+        PermissionDecisionSource, PermissionGate, PermissionResolution,
+    };
+    use permission::{
+        PermissionMode, PermissionPolicy, PermissionRuleSource, PolicyPermissionGate,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let input = Source::parse(r#"{"subagent_type":"Explore"}"#).unwrap();
+    for alias in ["Agent", "Task"] {
+        let rules = permission::permission_rules_from_settings_json(
+            &serde_json::json!({"permissions":{"allow":["Agent"],"deny":[format!("{alias}(Explore)")]}}).to_string(),
+            PermissionRuleSource::CliArg,
+        )
+        .unwrap();
+        let policy = PermissionPolicy::from_rules_confined(PermissionMode::Default, rules, false)
+            .with_roots(permission::FsRoots {
+                cwd: root.path().to_path_buf(),
+                home: None,
+                lingxi_home: root.path().join("state"),
+            });
+        let gate = PolicyPermissionGate::new(Arc::new(policy), Arc::new(permission::DenyOnAskGate));
+        let PermissionResolution::Deny {
+            source: PermissionDecisionSource::Rule,
+            reason,
+            decision_reason_type,
+            ..
+        } = gate.resolve_detailed("Agent", &input).await
+        else {
+            panic!("the role must remain blocked for {alias}");
+        };
+        assert_eq!(decision_reason_type.as_deref(), Some("rule"));
+        let policy = gate.permission_policy_snapshot().unwrap();
+        let role_error = ConversationOrchestrator::native_agent_role_error;
+        assert!(role_error(&policy, "Explore", &reason));
+        assert!(!role_error(&policy, "Plan", &reason));
+        assert!(!role_error(
+            &policy,
+            "Explore",
+            &Source::from("hook denial")
+        ));
+        let mut other = policy.clone();
+        other.allow_rules.clear();
+        assert!(!role_error(&other, "Explore", &reason));
+        let mut other = policy.clone();
+        other.deny_rules[0].source = "projectSettings".into();
+        assert!(!role_error(&other, "Explore", &reason));
+        let mut other = policy.clone();
+        other.ask_rules.push(policy.deny_rules[0].clone());
+        assert!(!role_error(&other, "Explore", &reason));
+        let mut other = policy.clone();
+        other.deny_rules.push(policy.allow_rules[0].clone());
+        assert!(!role_error(&other, "Explore", &reason));
+    }
 }
 
 #[cfg(test)]

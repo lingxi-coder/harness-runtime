@@ -283,7 +283,7 @@ impl ConversationOrchestrator {
                         }
                         self.project_request_announcements(
                             &mut snapshot, &deferred_context_announcement_rows,
-                            &call.model, call.model_profile.as_deref(), &prompt_policy,
+                            &call.model, call.model_profile.as_deref(), &prompt_policy, &wire_tools,
                         );
                         self.project_headless_git(
                             &mut snapshot, &mut deferred_context_announcement_rows,
@@ -1195,7 +1195,7 @@ impl ConversationOrchestrator {
         self.project_dynamic_memory_context(&mut snapshot).await;
         self.project_request_announcements(
             &mut snapshot, &deferred_context_announcement_rows,
-            &prepared_call.model, prepared_call.model_profile.as_deref(), &prompt_policy,
+            &prepared_call.model, prepared_call.model_profile.as_deref(), &prompt_policy, &wire_tools,
         );
         self.project_headless_git(
             &mut snapshot, &mut deferred_context_announcement_rows,

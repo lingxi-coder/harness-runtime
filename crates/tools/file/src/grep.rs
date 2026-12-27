@@ -573,18 +573,21 @@ pub(crate) fn RIPGREP_TIMEOUT_MSG(is_wsl: bool) -> String {
     )
 }
 
-/// Split the `glob` parameter the way `GrepTool.ts:391-409` does: split on
-/// whitespace, keep brace-groups intact, otherwise split on commas.
+/// A brace group protects its own commas, including in a list of globs.
 fn split_glob_patterns(glob: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    let mut out = Vec::new();
     for raw in glob.split_whitespace() {
-        if raw.contains('{') && raw.contains('}') {
-            out.push(raw.to_string());
-        } else {
-            for p in raw.split(',') {
-                if !p.is_empty() {
-                    out.push(p.to_string());
-                }
+        let mut depth = 0usize;
+        for pattern in raw.split(|ch| {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            ch == ',' && depth == 0
+        }) {
+            if !pattern.is_empty() {
+                out.push(pattern.to_owned());
             }
         }
     }
@@ -980,6 +983,15 @@ static INPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     .expect("pinned grep input schema is valid JSON")
 });
 
+// The current native presentation clarifies glob alternatives, file types
+// and count mode. Keep the registered schema for other provider profiles.
+static HEADLESS_INPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
+    Utf16JsonProjection::parse(include_str!(
+        "templates/claude-code-2.1.358/grep-input-schema.json"
+    ))
+    .expect("pinned headless grep input schema is valid JSON")
+});
+
 static OUTPUT_SCHEMA: Lazy<Utf16JsonProjection> = Lazy::new(|| {
     tool_api::tool_trait::generated_builtin_schema(&json!({
       "type": "object",
@@ -1353,6 +1365,19 @@ impl Tool for GrepTool {
     }
     fn input_schema(&self) -> &Utf16JsonProjection {
         &INPUT_SCHEMA
+    }
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        if !bare
+            && tool_api::prompt_uses_native(options)
+            && definition.input_schema == *INPUT_SCHEMA
+        {
+            definition.input_schema = HEADLESS_INPUT_SCHEMA.clone();
+        }
     }
     fn input_repair_metadata(&self) -> tool_api::tool_trait::ToolInputRepairMetadata {
         crate::input_repair_metadata()
@@ -2881,6 +2906,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn headless_child_grep_schema_keeps_overrides_and_portable_routes() {
+        let tmp = TempDir::new().unwrap();
+        let (ctx, _sink) = make_ctx(&tmp);
+        let tool = GrepTool::new(ctx);
+        for (model, bare, native) in [
+            ("claude-sonnet-5-5", false, true),
+            ("claude-sonnet-5-5", true, false),
+            ("gpt-5", false, false),
+        ] {
+            let options = PromptOptions {
+                model: Some(model.to_owned()),
+                ..Default::default()
+            };
+            let mut wire = tool_api::wire::tool_to_wire(&tool, &options).await;
+            tool.project_headless_wire(bare, &options, &mut wire);
+            assert_eq!(
+                wire.input_schema
+                    .string_at("/properties/glob/description")
+                    .unwrap()
+                    .contains("outside braces"),
+                native
+            );
+            let custom = Utf16JsonProjection::plain(json!({"type":"object"}));
+            wire.input_schema = custom.clone();
+            tool.project_headless_wire(bare, &options, &mut wire);
+            assert_eq!(wire.input_schema, custom);
+        }
+    }
+
+    #[tokio::test]
     async fn prompt_is_model_gated() {
         let tmp = TempDir::new().unwrap();
         let (ctx, _sink) = make_ctx(&tmp);
@@ -3107,6 +3162,10 @@ mod tests {
 
     #[test]
     fn split_glob_patterns_mirrors_ts() {
+        assert_eq!(
+            split_glob_patterns("*.{ts,tsx},*.vue,,*.{js,jsx} *.rs"),
+            vec!["*.{ts,tsx}", "*.vue", "*.{js,jsx}", "*.rs"]
+        );
         assert_eq!(split_glob_patterns("*.rs"), vec!["*.rs"]);
         assert_eq!(split_glob_patterns("*.js,*.ts"), vec!["*.js", "*.ts"]);
         assert_eq!(split_glob_patterns("*.{ts,tsx}"), vec!["*.{ts,tsx}"]);

@@ -73,13 +73,26 @@ impl ChildStepRequest {
                 )?;
                 policy = Some(target.policy.clone());
                 if let Some(state) = &context.prompt_state {
+                    let target = target
+                        .for_definition(&context.agent_definition, state.tool_registry.as_deref());
                     let rendered = state.render_for_route(&target).await.map_err(|error| {
                         LlmError::InvalidRequest {
                             message: error.to_string(),
                         }
                     })?;
                     system = rendered.system.as_ref().map(|body| body.as_ref().clone());
-                    state.project_context(&mut messages, &rendered);
+                    let projected = state.project_context(&mut messages, &rendered);
+                    // The new route may move environment blocks between the
+                    // assignment and a separate system turn. Keep attribution
+                    // tied to the original assignment on this physical call.
+                    if let Some(agent) = &mut call_opts.agent_request {
+                        let seed = &projected.seeded_context;
+                        agent.prefix_blocks = if seed.user_message == agent.assignment {
+                            seed.user_prefix.len()
+                        } else {
+                            0
+                        };
+                    }
                     let fresh = crate::prompt_policy::rerender_tools(
                         context,
                         &target,
@@ -110,6 +123,26 @@ impl ChildStepRequest {
             }
         }
         if let Some(context) = &self.prompt_context {
+            // Project onto this physical request only. Forks already carry
+            // the parent's history and a fallback can select another model.
+            if let Some(agent) = call_opts.agent_request.as_mut().filter(|agent| !agent.fork) {
+                if policy
+                    .as_ref()
+                    .is_some_and(|policy| policy.tools.is_native())
+                    && self
+                        .api
+                        .uses_headless_system_prompt(model, self.profile.as_deref())
+                    && tools.iter().any(|tool| tool.name == "Bash")
+                {
+                    if let Some(registry) = context
+                        .prompt_state
+                        .as_ref()
+                        .and_then(|state| state.tool_registry.as_deref())
+                    {
+                        project_child_git(registry, model, agent, &mut messages);
+                    }
+                }
+            }
             crate::runner::validate_request_input_bytes(
                 &messages,
                 context.max_input_bytes_per_turn,
@@ -165,6 +198,53 @@ impl ChildStepRequest {
             })
             .boxed())
     }
+}
+
+fn project_child_git(
+    registry: &tool_api::ToolRegistry,
+    model: &str,
+    agent: &mut llm_runtime::service::AgentRequestOptions,
+    messages: &mut [ConversationMessage],
+) {
+    use lingxi_core::types::ContentBlock;
+
+    let Some(prompts) = registry.headless_child_prompts() else {
+        return;
+    };
+    if !registry
+        .find_by_name("Bash")
+        .is_some_and(|tool| registry.is_registered_builtin(&tool))
+    {
+        return;
+    }
+    let Some(ConversationMessage::User {
+        content,
+        is_meta: false,
+        api_message_override: None,
+        ..
+    }) = messages
+        .iter_mut()
+        .find(|row| Some(row.id()) == agent.assignment)
+    else {
+        return;
+    };
+    // Do not extend a replaced, multipart or compacted assignment. The
+    // prefix count also identifies the scalar task used for request billing.
+    if content.len() != agent.prefix_blocks + 1 {
+        return;
+    }
+    let Some(attribution) = prompts.git_attribution(model) else {
+        return;
+    };
+    if agent.prefix_blocks > 0 {
+        if let ContentBlock::Text { text, .. } = &mut content[agent.prefix_blocks - 1] {
+            if text.ends_with("</system-reminder>\n") {
+                text.pop();
+            }
+        }
+    }
+    content.insert(agent.prefix_blocks, attribution);
+    agent.prefix_blocks += 1;
 }
 
 type Frame = (Result<HistoryEvent, LlmError>, oneshot::Sender<()>);

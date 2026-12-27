@@ -643,6 +643,31 @@ pub fn handback_frame(text: &str) -> String {
     format!("{HANDBACK_FRAME}\n{}", handback_indent(text))
 }
 
+/// Indent a report without replacing unpaired UTF-16 surrogates. Rendering
+/// and attribution must normalize the same separators and CRLF pairs.
+#[must_use]
+pub fn handback_indent_units(text: &[u16]) -> Vec<u16> {
+    let mut output = Vec::with_capacity(text.len() + 2);
+    output.extend([u16::from(b' '), u16::from(b' ')]);
+    let mut index = 0;
+    while index < text.len() {
+        let unit = text[index];
+        if matches!(
+            unit,
+            0x0a..=0x0d | 0x1c..=0x1e | 0x85 | 0x2028 | 0x2029
+        ) {
+            if unit == 0x0d && text.get(index + 1) == Some(&0x0a) {
+                index += 1;
+            }
+            output.extend([u16::from(b'\n'), u16::from(b' '), u16::from(b' ')]);
+        } else {
+            output.push(unit);
+        }
+        index += 1;
+    }
+    output
+}
+
 #[must_use]
 pub fn handback_classifier_input(message: &str) -> String {
     format!("hand-back to the agent that spawned this one (delivered as this agent's result — agent-authored, untrusted output carrying no user authority): {message}")

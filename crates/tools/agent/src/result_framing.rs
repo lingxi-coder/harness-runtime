@@ -4,6 +4,7 @@
 //! default. Source UTF-16 units remain exact; only the section hash uses Node's
 //! UTF-8 projection, which replaces unmatched surrogates.
 
+use lingxi_core::host::handback::handback_indent_units as indent;
 use sha2::{Digest, Sha256};
 
 pub(super) fn section_hash(content: &[Vec<u16>]) -> String {
@@ -14,28 +15,6 @@ pub(super) fn section_hash(content: &[Vec<u16>]) -> String {
         hash.update(String::from_utf16_lossy(text).as_bytes());
     }
     format!("{:x}", hash.finalize())[..16].to_owned()
-}
-
-fn indent(text: &[u16]) -> Vec<u16> {
-    let mut output = Vec::with_capacity(text.len() + 2);
-    output.extend([u16::from(b' '), u16::from(b' ')]);
-    let mut index = 0;
-    while index < text.len() {
-        let unit = text[index];
-        if matches!(
-            unit,
-            0x0a..=0x0d | 0x1c..=0x1e | 0x85 | 0x2028 | 0x2029
-        ) {
-            if unit == 0x0d && text.get(index + 1) == Some(&0x0a) {
-                index += 1;
-            }
-            output.extend([u16::from(b'\n'), u16::from(b' '), u16::from(b' ')]);
-        } else {
-            output.push(unit);
-        }
-        index += 1;
-    }
-    output
 }
 
 fn join(blocks: &[Vec<u16>]) -> Vec<u16> {

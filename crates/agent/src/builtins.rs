@@ -66,21 +66,18 @@ pub(crate) fn headless_role(
     definition: &AgentDefinition,
     search_tools: bool,
 ) -> Option<lingxi_core::types::utf16_json::Utf16JsonProjection> {
-    let (source, host) = match definition.agent_type.as_str() {
-        "general-purpose" => (
-            GENERAL_PURPOSE_PROMPT,
-            branding::NATIVE_AGENT_HOST_DESCRIPTION,
-        ),
-        "Explore" => (EXPLORE_PROMPT, branding::NATIVE_AGENT_HOST_DESCRIPTION),
-        "Plan" => (PLAN_PROMPT, branding::NATIVE_AGENT_HOST),
+    let source = match definition.agent_type.as_str() {
+        "general-purpose" => GENERAL_PURPOSE_PROMPT,
+        "Explore" => EXPLORE_PROMPT,
+        "Plan" => PLAN_PROMPT,
         _ => return None,
     };
     if definition.system_prompt.as_ref()?.string_at("")? != source {
         return None;
     }
-    let mut role = source
-        .replacen(branding::PRODUCT_NAME, host, 1)
-        .replace("the registered shell tool", "Bash");
+    // The protocol selects shell wording. The role still identifies the
+    // same product as the SDK identity block that precedes it.
+    let mut role = source.replace("the registered shell tool", "Bash");
     if !search_tools && definition.agent_type != "general-purpose" {
         role = role
             .replace("Use Glob for", "Use `find` via Bash for")

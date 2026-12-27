@@ -16081,3 +16081,126 @@ async fn prompt_child_mod_rewrite_checks_final_environment_against_input_cap() {
         }
     }
 }
+
+#[tokio::test]
+async fn prompt_child_mod_rewrite_rebinds_native_role_and_assignment_prefix() {
+    use crate::prompt_policy::{inject_context, resolve_target, SubagentPromptState};
+
+    #[derive(Default)]
+    struct NativeApi(Mutex<Option<crate::SubagentApiRequest>>);
+
+    #[async_trait]
+    impl crate::SubagentApiClient for NativeApi {
+        fn uses_headless_system_prompt(&self, _: &str, _: Option<&str>) -> bool {
+            true
+        }
+
+        fn supports_system_turns(&self, model: &str, _: Option<&str>) -> bool {
+            model == "claude-sonnet-5-5"
+        }
+
+        async fn stream(
+            &self,
+            request: crate::SubagentApiRequest,
+        ) -> Result<
+            futures::stream::BoxStream<
+                'static,
+                Result<llm_runtime::HistoryEvent, llm_runtime::LlmError>,
+            >,
+            llm_runtime::LlmError,
+        > {
+            *self.0.lock().unwrap() = Some(request);
+            Ok(Box::pin(futures::stream::empty()))
+        }
+    }
+
+    let api = Arc::new(NativeApi::default());
+    let role = crate::builtins::builtin_agent_definitions_with_gates(false, true, true)
+        .into_iter()
+        .find(|def| def.agent_type == "Explore")
+        .unwrap();
+    let target = |model| {
+        resolve_target(Some(api.as_ref()), model, None, Default::default())
+            .unwrap()
+            .for_definition(&role, None)
+    };
+    for (from, to, expected_prefix) in [
+        ("claude-sonnet-4-6", "claude-sonnet-5-5", 0),
+        ("claude-sonnet-5-5", "claude-sonnet-4-6", 3),
+    ] {
+        let initial = target(from);
+        let mut state = SubagentPromptState {
+            initial_policy: initial.policy.clone(),
+            role: role.system_prompt.clone(),
+            environment: Some(Arc::new(|target, _| crate::handle::SubagentPromptContext {
+                additional_context: vec!["environment".into(), target.model.clone(), "date".into()],
+                system_suffix: None,
+            })),
+            fork_prefix: None,
+            fork_policy: None,
+            custom_system_prompt: None,
+            append_system_prompt: None,
+            cwd: None,
+            addendum: None,
+            operator_suffix: None,
+            tool_registry: None,
+            system_renderer: None,
+            seeded_context: Default::default(),
+            replace_initial_context: false,
+        };
+        let original = state.render(&initial);
+        let assignment = MessageId::new();
+        let mut messages = vec![ConversationMessage::user(assignment, "TASK".into())];
+        state.seeded_context =
+            inject_context(&mut messages, &original.context, original.system_turns);
+        let facts = llm_runtime::service::AgentRequestOptions {
+            foreground: true,
+            fork: false,
+            explicit_tools: false,
+            assignment: Some(assignment),
+            prefix_blocks: state.seeded_context.user_prefix.len(),
+        };
+        let expected = state.render(&target(to));
+        let mut context = fresh_subagent_ctx();
+        context.agent_definition = role.clone();
+        context.prompt_policy = Some(initial.policy);
+        context.prompt_state = Some(Arc::new(state));
+        let request = crate::mod_turn_step::ChildStepRequest {
+            api: api.clone(),
+            model: from.into(),
+            profile: None,
+            prompt_profile: None,
+            prompt_context: Some(context),
+            prompt_captures: Default::default(),
+            system: original.system.as_deref().cloned(),
+            messages,
+            tools: vec![],
+            effort: None,
+            forced_tool: None,
+            call_opts: crate::api::SubagentApiCallOpts {
+                agent_request: Some(facts),
+                ..Default::default()
+            },
+            fallback_target: Default::default(),
+            agent_spawn_provenance: Default::default(),
+        };
+        drop(request.open(to, None).await.unwrap());
+        let sent = api.0.lock().unwrap().take().unwrap();
+        assert_eq!(sent.system.as_ref(), expected.system.as_deref());
+        assert_eq!(
+            sent.opts.agent_request,
+            Some(llm_runtime::service::AgentRequestOptions {
+                prefix_blocks: expected_prefix,
+                ..facts
+            })
+        );
+        let ConversationMessage::User { id, content, .. } = &sent.messages[0] else {
+            panic!("expected the original assignment")
+        };
+        assert_eq!(*id, assignment);
+        assert_single_text_block_units(&content[expected_prefix..], "TASK");
+        let wire = serde_json::to_string(&sent.messages).unwrap();
+        assert!(wire.contains(to) && !wire.contains(from));
+        assert_eq!(request.call_opts.agent_request, Some(facts));
+    }
+}

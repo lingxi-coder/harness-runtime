@@ -436,22 +436,17 @@ async fn gate_on_removed_type_emits_the_removal_branch_and_the_ambient_trailer()
     let _g = AGENT_LIST_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let catalog = Arc::new(tokio::sync::RwLock::new(vec![
+    // U+1F600 starts with UTF-16 unit D83D, which sorts before U+E000.
+    let agents = ["zeta-agent", "\u{e000}", "beta-agent", "😀"].map(|name| {
         agent_def(
-            "zeta-agent",
-            "the zeta agent",
+            name,
+            "a project agent",
             AgentToolPolicy::All {
                 use_exact_tools: false,
             },
-        ),
-        agent_def(
-            "beta-agent",
-            "the beta agent",
-            AgentToolPolicy::All {
-                use_exact_tools: false,
-            },
-        ),
-    ]));
+        )
+    });
+    let catalog = Arc::new(tokio::sync::RwLock::new(Vec::from(agents)));
     let orch = orch_with(reg_with_agent_tool(), Some(catalog.clone()));
 
     let t0 = orch
@@ -461,16 +456,25 @@ async fn gate_on_removed_type_emits_the_removal_branch_and_the_ambient_trailer()
         .text_content();
     assert!(t0.contains("- zeta-agent:") && t0.contains("- beta-agent:"));
 
-    // Both project agents vanish (a plugin/MCP catalog reload).
+    // All project agents vanish (a plugin/MCP catalog reload).
     catalog.write().await.clear();
-    let t1 = orch
-        .agent_listing_reminder_message()
+    let removal = orch
+        .agent_listing_prompt_ingress_attachment()
         .await
-        .expect("turn-1 removal")
-        .text_content();
+        .expect("turn-1 removal");
+    assert_eq!(
+        removal
+            .payload
+            .subprojection("/removedTypes")
+            .unwrap()
+            .to_json_string()
+            .unwrap(),
+        "[\"beta-agent\",\"zeta-agent\",\"😀\",\"\u{e000}\"]"
+    );
+    let t1 = removal.message.text_content();
     assert!(
         t1.contains(
-            "The following agent types are no longer available:\n- beta-agent\n- zeta-agent"
+            "The following agent types are no longer available:\n- beta-agent\n- zeta-agent\n- 😀\n- \u{e000}"
         ),
         "removed list must be plain-sorted; got: {t1}"
     );

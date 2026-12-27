@@ -346,6 +346,64 @@ async fn parked_agent_is_completed_retained_resumable_and_stoppable() {
 }
 
 #[tokio::test]
+async fn native_358_agent_completion_uses_the_launch_id_without_rekeying_tasks() {
+    use lingxi_core::host::task_registry::ForegroundAgentRegistration;
+    for native in [false, true] {
+        for parked in [false, true] {
+            for launched in [false, true] {
+                let (_dir, registry) = make_registry();
+                registry.set_native_agent_rows(native);
+                let agent_id = lingxi_core::types::AgentId::new();
+                let state = registry
+                    .register_foreground_agent(ForegroundAgentRegistration {
+                        agent_id,
+                        agent_type: "general-purpose".into(),
+                        prompt: "task".into(),
+                        description: "check completion".into(),
+                        tool_use_id: launched.then(|| "tool_agent".into()),
+                        creator_agent_id: None,
+                        creator_teammate_name: None,
+                        creator_team_name: None,
+                        agent_spawn_provenance: Default::default(),
+                    })
+                    .await
+                    .unwrap();
+                let key = &state.base().id;
+                if parked {
+                    registry
+                        .mark_task_rested(
+                            key,
+                            Some("done".into()),
+                            None,
+                            Some(agent_id),
+                            None,
+                            None,
+                            None,
+                        )
+                        .await;
+                } else {
+                    registry
+                        .set_status(key, TaskStatus::Completed)
+                        .await
+                        .unwrap();
+                }
+                let rows = registry
+                    .take_pending_task_notifications(Default::default())
+                    .await;
+                assert_eq!(rows.len(), 1);
+                let public = agent_id.as_uuid().to_string();
+                let expected = if native && launched { &public } else { key };
+                assert_eq!(&rows[0].task_id, expected);
+                let task = registry.get(expected).await.unwrap();
+                assert_eq!(&task.base().id, key);
+                assert_eq!(task.base().output_file, state.base().output_file);
+                assert!(task.base().notified);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn parked_agent_notification_preserves_exact_result_units() {
     let (_dir, registry) = make_registry();
     registry

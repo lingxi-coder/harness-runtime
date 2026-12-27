@@ -6,6 +6,7 @@ use lingxi_core::types::MessageId;
 use llm_runtime::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION;
 use session::JsonlMessage;
 use std::collections::{HashMap, HashSet};
+use tool_api::agent_report::agent_report_parts;
 
 #[derive(Default)]
 pub(crate) struct SdkPosition {
@@ -224,39 +225,6 @@ impl SdkPosition {
             self.last_uuid = Some(uuid.to_owned());
         }
     }
-}
-
-// 2.1.358 stores UTF-16 spans beside a framed foreground report. Require
-// the actual output to match the structured report before assigning spans.
-// Hook replacements, note-only results and one-shot agents can lack a trailer.
-fn agent_report_parts(result: &Source, model_text: &Source) -> Option<Source> {
-    use lingxi_core::host::handback::{handback_frame, HANDBACK_FRAME};
-    if result.string_at("/status") != Some("completed")
-        || result.number_at("/harnessNoteCount") != Some(0.0)
-        || result.number_at("/harnessTailCount") != Some(0.0)
-        || result.array_len("/content") != Some(1)
-        || result.string_at("/content/0/type") != Some("text")
-    {
-        return None;
-    }
-    let body = result.string_at("/content/0/text")?;
-    let framed = handback_frame(body);
-    let trailer = model_text
-        .string_at("")?
-        .strip_prefix(&framed)?
-        .strip_prefix('\n')?;
-    let id = result.string_at("/agentId")?;
-    if !trailer.starts_with(&format!("agentId: {id}")) || !trailer.ends_with("</usage>") {
-        return None;
-    }
-    let prefix = HANDBACK_FRAME.encode_utf16().count() + 1;
-    Some(Source::plain(serde_json::json!([
-        {"kind":"note","length":0},
-        {"kind":"wording","length":prefix},
-        {"kind":"report","length":framed.encode_utf16().count()-prefix},
-        {"kind":"other","length":1},
-        {"kind":"wording","length":trailer.encode_utf16().count()}
-    ])))
 }
 
 fn set(row: &mut JsonlMessage, key: &str, value: Source) {
@@ -1039,14 +1007,14 @@ impl ConversationOrchestrator {
             "TaskCreate" | "TaskGet" => frame.result.contains_property("task"),
             "TaskList" => frame.result.contains_property("tasks"),
             "TaskUpdate" => frame.result.contains_property("taskId"),
-            "Agent" => matches!(
+            "Agent" | "Task" => matches!(
                 frame.result.string_at("/status"),
                 Some("completed" | "async_launched")
             ),
             _ => false,
         };
         if direct && frame.denial_kind.is_none() && fact.string_at("/decision") == Some("accept") {
-            if frame.tool == "Agent" {
+            if matches!(frame.tool.as_str(), "Agent" | "Task") {
                 if let Some(parts) = agent_report_parts(&frame.result, &frame.model_text) {
                     fields
                         .set_field("toolResultParts", parts)

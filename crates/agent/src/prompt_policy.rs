@@ -52,6 +52,17 @@ pub fn resolve_target(
 }
 
 impl SubagentPromptTarget {
+    /// Tool descriptions follow the listing format, even on routes that
+    /// accept the child environment as a system turn but use reminder tags.
+    pub(crate) fn headless_reminder_format(&self) -> Option<bool> {
+        self.native_headless.then(|| {
+            lingxi_core::host::model_capabilities::prompt_system_turns_for_route(
+                &self.policy.target.canonical_model,
+                self.supports_system_turns,
+            )
+        })
+    }
+
     /// Only built-in source templates participate. A project agent with the
     /// same name retains its own prompt and exact UTF-16 code units.
     pub(crate) fn for_definition(
@@ -219,11 +230,9 @@ impl SubagentPromptState {
                         &target.policy.target.canonical_model,
                     );
                     let (consent, notes) = PoolSubagentSpawner::subagent_prompt_appendix(rewrite);
+                    append_text(&mut body, &Utf16JsonProjection::from(consent), "\n\n");
                     if target.native_headless {
-                        let consent = consent
-                            .replace(branding::MEMORY_FILE, branding::NATIVE_INSTRUCTION_FILE);
                         let notes = notes.replace("between shell tool calls", "between bash calls");
-                        append_text(&mut body, &consent.into(), "\n\n");
                         append_text(&mut body, &notes.into(), "\n\n");
                         append_text(
                             &mut body,
@@ -231,7 +240,6 @@ impl SubagentPromptState {
                             "\n",
                         );
                     } else {
-                        append_text(&mut body, &Utf16JsonProjection::from(consent), "\n\n");
                         append_text(&mut body, &Utf16JsonProjection::from(notes), "\n\n");
                     }
                 } else {
@@ -279,10 +287,14 @@ impl SubagentPromptState {
             system_turns: matches!(
                 target.policy.system,
                 SystemPromptBinding::ClaudeCode | SystemPromptBinding::ClaudeChat
-            ) && lingxi_core::host::model_capabilities::prompt_system_turns_for_route(
-                &target.policy.target.canonical_model,
-                target.supports_system_turns,
-            ),
+            ) && if target.native_headless {
+                target.supports_system_turns
+            } else {
+                lingxi_core::host::model_capabilities::prompt_system_turns_for_route(
+                    &target.policy.target.canonical_model,
+                    target.supports_system_turns,
+                )
+            },
             reuses_fork_prefix,
         }
     }
@@ -549,7 +561,8 @@ pub async fn rerender_tools(
         Default::default()
     };
     let fresh = crate::tool_resolver::child_tool_schemas(
-        target.native_headless,
+        registry,
+        target.headless_reminder_format(),
         &tools,
         tool_api::tool_trait::PromptOptions {
             prompt_policy: Some(target.policy.clone()),

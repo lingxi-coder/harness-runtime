@@ -737,19 +737,21 @@ impl ApiService {
             .map_err(crate::upstream::error)
     }
 
-    /// An announcement is a typed text block on its first send. Once an
-    /// assistant has answered it, the single unadorned text becomes scalar.
+    /// Only cached announcements need a block on the wire. A plain
+    /// historical announcement or an uncached initial one becomes scalar.
+    /// In the latter case return the user index that must remain an array.
     /// Keep extra attributes, cache markers and all caller overrides intact.
     fn project_historical_announcement(
         request: &mut crate::ProviderRequest,
         fork: bool,
-    ) -> Result<(), LlmError> {
+    ) -> Result<Option<usize>, LlmError> {
         use lingxi_llm_client::protocol::JsonPayload;
         let Some(mut messages) = crate::protocol::json_array_items(&request.body_json, "/messages")
         else {
-            return Ok(());
+            return Ok(None);
         };
         let mut changed = false;
+        let mut uncached_user = None;
         for index in 0..messages.len() {
             let row = &messages[index];
             if let Some(projected) =
@@ -759,15 +761,23 @@ impl ApiService {
                 changed = true;
                 continue;
             }
-            if index + 1 == messages.len() {
-                break;
-            }
             if row.string_at("/role").as_deref() != Some("system")
-                || row.string_at("/output_config/effort").is_none()
+                || (row.string_at("/output_config/effort").is_none()
+                    && row.object_len("") != Some(2))
                 || row.array_len("/content") != Some(1)
                 || row.object_len("/content/0") != Some(2)
                 || row.string_at("/content/0/type").as_deref() != Some("text")
-                || messages[index + 1].string_at("/role").as_deref() != Some("assistant")
+            {
+                continue;
+            }
+            let initial = !fork
+                && index == 1
+                && messages.len() == 2
+                && messages[0].string_at("/role").as_deref() == Some("user");
+            if !initial
+                && !messages
+                    .get(index + 1)
+                    .is_some_and(|next| next.string_at("/role").as_deref() == Some("assistant"))
             {
                 continue;
             }
@@ -777,6 +787,9 @@ impl ApiService {
             else {
                 continue;
             };
+            if initial {
+                uncached_user = Some(0);
+            }
             messages[index] = row
                 .with_object_field("content", &text)
                 .map_err(crate::upstream::error)?;
@@ -797,7 +810,7 @@ impl ApiService {
                 .with_object_field("messages", &content)
                 .map_err(crate::upstream::error)?;
         }
-        Ok(())
+        Ok(uncached_user)
     }
 
     /// On headless main turns with mid-conversation tool changes, the
@@ -1080,10 +1093,12 @@ impl ApiService {
         )?;
         self.apply_gateway_entrypoint(prepared)?;
         if self.headless_messages_selected(prepared) {
-            Self::project_historical_announcement(
+            if let Some(user) = Self::project_historical_announcement(
                 &mut prepared.provider_request,
                 prepared.headless_agent.is_some_and(|agent| agent.fork),
-            )?;
+            )? {
+                prepared.plain_text_message_content_indices.remove(&user);
+            }
             if !prepared
                 .headless_agent
                 .is_some_and(|agent| agent.explicit_tools)
@@ -1213,6 +1228,40 @@ mod tests {
                 .unwrap(),
             r#"{"type":"tool_result","tool_use_id":"b","content":[{"type":"text","text":"placeholder"}]}"#
         );
+    }
+
+    #[test]
+    fn native_358_agent_plain_system_turns_preserve_cache_and_source() {
+        for effort in [r#","output_config":{"effort":"medium"}"#, ""] {
+            let mut request = crate::ProviderRequest {
+                body_json: JsonPayload::parse(&format!(
+                    r#"{{"messages":[{{"role":"user","content":[{{"type":"text","text":"task"}}]}},{{"role":"system","content":[{{"type":"text","text":"env"}}]{effort}}}]}}"#
+                )).unwrap(),
+                ..Default::default()
+            };
+            let mut fork = request.clone();
+            assert_eq!(
+                ApiService::project_historical_announcement(&mut fork, true).unwrap(),
+                None
+            );
+            assert_eq!(fork, request);
+            assert_eq!(
+                ApiService::project_historical_announcement(&mut request, false).unwrap(),
+                Some(0)
+            );
+            assert_eq!(
+                request
+                    .body_json
+                    .string_at("/messages/1/content")
+                    .as_deref(),
+                Some("env")
+            );
+            assert_eq!(request.body_json.array_len("/messages/0/content"), Some(1));
+            assert_eq!(
+                ApiService::project_historical_announcement(&mut request, false).unwrap(),
+                None
+            );
+        }
     }
 
     #[test]

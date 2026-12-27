@@ -2503,6 +2503,7 @@ mod native_settings_attachments;
 mod prompt_suggestion;
 #[path = "conversation/prompt_suggestion_background.rs"]
 mod prompt_suggestion_background;
+pub use context_announcements_impl::HeadlessChildPrompts;
 pub(crate) use context_announcements_impl::PreparedContextAnnouncements;
 #[path = "conversation/context_state.rs"]
 mod context_state_impl;

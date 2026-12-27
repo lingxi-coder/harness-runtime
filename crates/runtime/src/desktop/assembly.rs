@@ -6249,6 +6249,13 @@ pub async fn build_with_credential_stack(
         // The command registry will be empty, even if --tools named Skill.
         tools_inner.omit_optional_builtin("Skill");
     }
+    if session_composition == super::DesktopSessionComposition::HeadlessCli
+        && !cfg.customization_gates.bare
+    {
+        tools_inner.set_headless_child_prompts(Arc::new(
+            orchestrator::conversation::HeadlessChildPrompts(orch_cfg.headless_git.clone()),
+        ));
+    }
     if native_defaults && !coordinator_mode.is_enabled() {
         tools_inner.set_native_headless_defaults();
     }

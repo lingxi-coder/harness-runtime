@@ -1,6 +1,59 @@
 use super::*;
 
 #[tokio::test]
+async fn native_358_agent_sdk_frame_emits_ordered_foreground_parts() {
+    let row = Utf16JsonProjection::parse(include_str!(
+        "../../../../scripts/tests/fixtures/foreground_358.jsonl"
+    ))
+    .unwrap();
+    let result = row.subprojection("/toolUseResult").unwrap();
+    let text = row
+        .subprojection("/message/content/0/content/0/text")
+        .unwrap();
+    let decision = json!({"decision":"accept","source":"config","reason_type":"rule"});
+    for (tool, native, has_parts) in [
+        ("Agent", true, true),
+        ("Task", true, true),
+        ("Agent", false, false),
+        ("Read", true, false),
+    ] {
+        let bytes = Arc::new(StdMutex::new(Vec::new()));
+        let stream = StreamJsonStream::new(
+            super::tests::make_params("session"),
+            Output::new(super::verbose_json_tests::CapturedWriter(bytes.clone())),
+        );
+        stream.configure_agent_sdk(native, false, false);
+        stream
+            .emit_tool_result_with_metadata(
+                &lingxi_core::types::ToolUseId::from("toolu_probe_12"),
+                tool,
+                &text,
+                &result,
+                None,
+                None,
+                &lingxi_core::host::orchestrator::ToolResultFrameMetadata {
+                    permission_decision: Some(project_json_value(&decision)),
+                    ..Default::default()
+                },
+            )
+            .await;
+        stream.finish().await.unwrap();
+        let raw = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        let mut entry = json!({"id":"toolu_probe_12"});
+        if has_parts {
+            entry["parts"] =
+                json_value_from_projection(&row.subprojection("/toolResultParts").unwrap())
+                    .unwrap();
+        }
+        entry["permission_decision"] = decision.clone();
+        assert!(
+            raw.contains(&format!(r#""tool_result_meta":[{entry}]"#)),
+            "{tool} native={native}: {raw}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_no_approval_diagnostic_uses_owned_paths_without_changing_authorization() {
     use lingxi_core::host::permission_gate::{PermissionCheckContext, PermissionGate};
     let temp = tempfile::tempdir().unwrap();

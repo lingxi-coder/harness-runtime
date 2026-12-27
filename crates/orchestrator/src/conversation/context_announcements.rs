@@ -53,6 +53,44 @@ pub(crate) fn context_attachment_projection(
     })
 }
 
+/// The SDK records the provider's original alias. Only a native outgoing
+/// history copy should replay it using the name in the active catalog.
+fn project_headless_agent_alias(
+    messages: &mut [ConversationMessage],
+    tools: &[lingxi_core::host::SourceToolWireDefinition],
+) {
+    if !tools.iter().any(|tool| tool.name == "Agent")
+        || tools.iter().any(|tool| tool.name == "Task")
+    {
+        return;
+    }
+    for message in messages {
+        if let ConversationMessage::Assistant { content, .. } = message {
+            for block in content {
+                if let lingxi_core::types::ContentBlock::ToolUse { name, .. } = block {
+                    if name == "Task" {
+                        *name = "Agent".into();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn announcement_row(id: MessageId, text: Vec<u16>) -> ConversationMessage {
+    ConversationMessage::api_system(
+        id,
+        lingxi_core::types::ApiSystemMessage {
+            content: vec![lingxi_core::types::ContentBlock::TextJsUtf16 {
+                text: String::from_utf16_lossy(&text),
+                utf16_code_units: text,
+                citations: None,
+            }],
+            output_config: None,
+        },
+    )
+}
+
 /// The typed sidecar, never the spelling of a user's message, authorizes
 /// removing a reminder envelope. Keep the exact text after Mod screening.
 fn announcement_body(
@@ -81,7 +119,8 @@ fn announcement_body(
         | "agent_listing_delta"
         | "mcp_instructions_delta"
         | "skill_listing" => {}
-        "auto_mode" | "total_tokens_reminder" | "side_catalog" if desktop => {}
+        "total_tokens_reminder" => {}
+        "auto_mode" | "side_catalog" if desktop => {}
         "hook_success" if attachment.string_at("/hookEvent") == Some("SessionStart") => {}
         _ => return None,
     }
@@ -120,6 +159,48 @@ fn headless_announcement_requires_a_typed_meta_row_and_preserves_code_units() {
     );
     assert!(announcement_body(&meta, &unknown, true).is_none());
     assert_eq!(announcement_body(&meta, &date, false), Some(vec![0xd800]));
+}
+
+/// Reuse main-thread templates without importing the parent's tool inventory.
+pub struct HeadlessChildPrompts(pub crate::config::HeadlessGitSettings);
+
+impl tool_api::registry::HeadlessChildPrompts for HeadlessChildPrompts {
+    fn git_instructions(&self) -> bool {
+        self.0.instructions_enabled()
+    }
+
+    fn git_attribution(&self, model: &str) -> Option<lingxi_core::types::ContentBlock> {
+        if !self.git_instructions() {
+            return None;
+        }
+        let (mut row, _) = git_attribution_row(&self.0, model, None)?;
+        if !before_catalog(&mut row) {
+            return None;
+        }
+        let ConversationMessage::User { mut content, .. } = row else {
+            return None;
+        };
+        content.pop()
+    }
+
+    fn project_builtin(
+        &self,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+        options: &tool_api::tool_trait::PromptOptions,
+        system_turns: bool,
+        monitor: bool,
+        shell_search: bool,
+    ) {
+        if !tool_api::prompt_uses_rewrite(options) {
+            native_catalog::project_live_prompt(
+                definition,
+                tool_api::prompt_uses_lean(options),
+                monitor,
+                shell_search,
+            );
+        }
+        native_catalog::project_reminder_format(definition, system_turns);
+    }
 }
 
 /// Native stores the two attribution strings separately from the rendered
@@ -356,10 +437,16 @@ impl ConversationOrchestrator {
         model: &str,
         profile: Option<&str>,
         policy: &lingxi_core::host::prompt_policy::ResolvedPromptPolicy,
+        tools: &[lingxi_core::host::SourceToolWireDefinition],
     ) {
         let desktop = self.native_desktop_prompt(model, profile) && policy.reminders.is_native();
         if self.config.bare || !(self.config.print || desktop) {
             return;
+        }
+        let headless =
+            !desktop && policy.tools.is_native() && self.use_headless_tools_for(model, profile);
+        if headless {
+            project_headless_agent_alias(messages, tools);
         }
         let grouped = if desktop {
             // Text announcements do not require per-turn effort controls.
@@ -403,6 +490,22 @@ impl ConversationOrchestrator {
             .model_reminder_attachments
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // On text-capable headless routes the token countdown after a tool
+        // result is a separate system turn. Only reframe a typed attachment
+        // on this request copy, never the persisted row or a user lookalike.
+        if grouped && !desktop {
+            for row in &mut messages[end..] {
+                let Some(source) = sources
+                    .get(&row.id())
+                    .filter(|s| s.string_at("/type") == Some("total_tokens_reminder"))
+                else {
+                    continue;
+                };
+                if let Some(body) = announcement_body(row, source, false) {
+                    *row = announcement_row(row.id(), body);
+                }
+            }
+        }
         let mut ids = HashSet::new();
         let mut first = None;
         let mut sections = Vec::new();
@@ -414,10 +517,20 @@ impl ConversationOrchestrator {
                     .find(|(msg, _)| msg.id() == id)
                     .map(|(_, payload)| payload)
             });
-            let Some(body) = source.and_then(|payload| announcement_body(row, payload, desktop))
+            let Some(mut body) =
+                source.and_then(|payload| announcement_body(row, payload, desktop))
             else {
                 continue;
             };
+            if headless
+                && tools.is_empty()
+                && source.is_some_and(|s| {
+                    s.string_at("/type") == Some("environment")
+                        && s.at_pointer("/changes").is_none()
+                })
+            {
+                body.extend("\n - You have no tools that can run commands or read or write files. The only exception is a tool that your instructions describe together with the text to write to call it.".encode_utf16());
+            }
             if !grouped {
                 // Haiku and earlier models keep each reminder inline. The
                 // environment guidance is the same on both wire layouts.
@@ -485,20 +598,7 @@ impl ConversationOrchestrator {
                 .expect("retained user")
                 + 1
         };
-        messages.insert(
-            index,
-            ConversationMessage::api_system(
-                id,
-                lingxi_core::types::ApiSystemMessage {
-                    content: vec![lingxi_core::types::ContentBlock::TextJsUtf16 {
-                        text: String::from_utf16_lossy(&text),
-                        utf16_code_units: text,
-                        citations: None,
-                    }],
-                    output_config: None,
-                },
-            ),
-        );
+        messages.insert(index, announcement_row(id, text));
     }
 
     pub(crate) async fn current_context_rendering(&self) -> InstructionRendering {

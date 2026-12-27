@@ -484,7 +484,7 @@ pub async fn resolve_subagent_tools_with_handback_and_policy(
         deny_context,
         child_selection,
         prompt_policy,
-        false,
+        None,
         depth,
         coordinator_mode,
         agent_mcp_tools,
@@ -500,7 +500,7 @@ pub(crate) async fn resolve_subagent_tools_for_route(
     deny_context: &lingxi_core::host::permission_gate::NativeMcpDenyContext,
     child_selection: Option<&ResolvedModelSelection>,
     prompt_policy: Option<Arc<lingxi_core::host::prompt_policy::ResolvedPromptPolicy>>,
-    native_headless: bool,
+    headless_system_turns: Option<bool>,
     depth: u32,
     coordinator_mode: bool,
     agent_mcp_tools: &[Arc<dyn Tool>],
@@ -567,7 +567,8 @@ pub(crate) async fn resolve_subagent_tools_for_route(
         tool_api::tool_trait::BashPrecommitSkills::default()
     };
     let schemas = child_tool_schemas(
-        native_headless,
+        registry,
+        headless_system_turns,
         &resolved,
         PromptOptions {
             include_examples: true,
@@ -594,18 +595,35 @@ pub(crate) async fn resolve_subagent_tools_for_route(
 /// Project only admitted tools. Both the initial child request and a later
 /// reroute must derive continuation from the child's own selected tool pool.
 pub(crate) async fn child_tool_schemas(
-    native_headless: bool,
+    registry: &tool_api::ToolRegistry,
+    headless_system_turns: Option<bool>,
     tools: &[Arc<dyn Tool>],
     mut options: tool_api::tool_trait::PromptOptions,
 ) -> Vec<lingxi_core::host::SourceToolWireDefinition> {
-    if native_headless {
+    if headless_system_turns.is_some() {
+        options.headless_git_instructions = registry
+            .headless_child_prompts()
+            .map(|host| host.git_instructions());
         options.headless_agent_can_continue =
             Some(tools.iter().any(|tool| tool.name() == "SendMessage"));
     }
     let mut wire = tool_api::wire::tools_to_wire(tools, &options).await;
-    if native_headless {
+    if let Some(system_turns) = headless_system_turns {
+        let monitor = tools
+            .iter()
+            .any(|tool| tool.name() == "Monitor" && registry.is_registered_builtin(tool));
+        let shell_search = registry.uses_default_builtin_selection()
+            && !tools
+                .iter()
+                .any(|tool| matches!(tool.name(), "Glob" | "Grep"));
         for (tool, definition) in tools.iter().zip(&mut wire) {
             tool.project_headless_wire(false, &options, definition);
+            if let Some(host) = registry
+                .headless_child_prompts()
+                .filter(|_| registry.is_registered_builtin(tool))
+            {
+                host.project_builtin(definition, &options, system_turns, monitor, shell_search);
+            }
         }
     }
     wire

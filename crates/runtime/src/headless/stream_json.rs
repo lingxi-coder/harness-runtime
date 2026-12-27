@@ -4684,6 +4684,17 @@ impl OutputStream for StreamJsonStream {
                 let mut entry = frame
                     .subprojection("/tool_result_meta/0")
                     .unwrap_or_else(|_| project_json_value(&json!({"id":id.as_str()})));
+                if accepted
+                    && denial_kind.is_none()
+                    && matches!(tool, "Agent" | "Task")
+                    && self.native_agent_sdk()
+                {
+                    if let Some(parts) =
+                        tool_api::agent_report::agent_report_parts(result, model_text)
+                    {
+                        entry.set_field("parts", parts)?;
+                    }
+                }
                 if accepted && tool == "Write" {
                     if let Some(kind @ ("create" | "update")) = result.string_at("/type") {
                         entry.set_field("write_kind", kind.into())?;

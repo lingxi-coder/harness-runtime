@@ -751,7 +751,7 @@ impl ApiService {
             && self.native_api_system_route(model, profile)
     }
 
-    /// Headless announcements share an admitted per-message effort row.
+    /// A text announcement does not require per-message effort support.
     pub fn uses_headless_announcement_row(&self, model: &str, profile: Option<&str>) -> bool {
         self.uses_headless_system_prompt(model, profile)
             && !crate::model::thinking_binding_controls::native_b6_disabled()
@@ -760,7 +760,7 @@ impl ApiService {
                 .client()
                 .resolve_media_route(model, profile)
                 .is_ok_and(|route| {
-                    lingxi_llm_client::providers::anthropic::supports_per_message_effort(
+                    lingxi_llm_client::providers::anthropic::supports_system_text(
                         &route.main.request_model,
                     )
                 })

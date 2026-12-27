@@ -16,6 +16,7 @@
     clippy::doc_markdown
 )]
 
+pub mod agent_report;
 pub mod artifact_gate;
 pub mod ask_user_question;
 pub mod bash_precommit;

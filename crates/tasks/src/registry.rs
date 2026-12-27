@@ -4912,6 +4912,21 @@ impl TaskRegistry {
         self.settle_reported_agent_completions().await;
         self.refresh_output_offsets(recipient).await;
         use crate::handle::{status_to_wire, task_type_to_wire};
+        // The SDK and the Agent launch result expose the child's resumable
+        // ID. Use the same ID in the parent model's completion, while the
+        // registry, spool and nested recipients keep their internal keys.
+        let native_parent = recipient.is_none() && self.native_agent_rows();
+        let notification_id = |state: &TaskState| match state {
+            TaskState::LocalAgent(agent)
+                if native_parent
+                    && agent.base.creator_agent_id.is_none()
+                    && agent.base.tool_use_id.is_some()
+                    && !agent.agent_id.as_uuid().is_nil() =>
+            {
+                agent.agent_id.as_uuid().to_string()
+            }
+            _ => state.base().id.clone(),
+        };
         let mut map = self.tasks.write().await;
         let mut out = Vec::new();
         self.pending_monitor_events
@@ -5031,7 +5046,7 @@ impl TaskRegistry {
                 None
             };
             out.push(lingxi_core::host::task_registry::TaskNotification {
-                task_id: b.id.clone(),
+                task_id: notification_id(state),
                 task_delivery,
                 recipient_agent_id: Self::notification_recipient(state, &map),
                 task_type: task_type_to_wire(b.task_type).to_string(),
@@ -5209,7 +5224,7 @@ impl TaskRegistry {
                 continue;
             }
             out.push(lingxi_core::host::task_registry::TaskNotification {
-                task_id: b.id.clone(),
+                task_id: notification_id(state),
                 task_delivery: None,
                 recipient_agent_id: Self::notification_recipient(state, &map),
                 task_type: task_type_to_wire(b.task_type).to_string(),
