@@ -1357,7 +1357,7 @@ pub(super) fn pure_control_response(
     match subtype {
         // §2.2 #8: `{version, buildTime}`.
         "get_binary_version" => PureControlReply::Success(Some(json!({
-            "version": crate::headless::CLAUDE_CODE_REFERENCE_VERSION,
+            "version": crate::headless::SDK_REFERENCE_VERSION,
             "buildTime": ""
         }))),
         // §2.2 #45: telemetry-only; ack with `{}`.
@@ -1417,7 +1417,7 @@ fn initialize_response_payload_scaffold(
         "models": models,
         "account": account,
         "pid": pid,
-        "claude_code_version": crate::headless::CLAUDE_CODE_REFERENCE_VERSION,
+        "claude_code_version": crate::headless::SDK_REFERENCE_VERSION,
         "remote_control_auto_enable": false,
         "remote_control_auto_on_by_default": false,
         "ide_rc_auto_enable_gate": false,
@@ -2497,7 +2497,7 @@ mod tests {
             json!(["default", "Proactive", "Concise", "Explanatory", "Learning"])
         );
         assert_eq!(payload["pid"], 4242);
-        assert_eq!(payload["claude_code_version"], "2.1.348");
+        assert_eq!(payload["claude_code_version"], "2.1.358");
         // Exact top-level key set (no fabricated keys).
         let keys: Vec<&str> = payload
             .as_object()
@@ -2532,7 +2532,7 @@ mod tests {
         else {
             panic!("expected success payload");
         };
-        assert_eq!(payload["version"], "2.1.348");
+        assert_eq!(payload["version"], "2.1.358");
         assert!(payload.get("buildTime").is_some());
     }
 

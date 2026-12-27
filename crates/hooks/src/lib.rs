@@ -22,6 +22,7 @@
 #![allow(missing_docs)]
 
 mod agent_executor;
+pub mod agent_result;
 pub mod async_registry;
 pub mod attachment;
 pub mod builtin;

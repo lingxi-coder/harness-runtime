@@ -152,6 +152,7 @@ def capture(binary, root, foreground):
                         command + args,
                         cwd=root / "work",
                         env=env,
+                        stdin=subprocess.DEVNULL,
                         stdout=out,
                         check=True,
                         timeout=60,

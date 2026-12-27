@@ -476,6 +476,152 @@ mod tests {
     }
 
     #[test]
+    fn native_358_remote_fallback_matches_task_and_child_frame_bytes() {
+        let children = Json::parse(include_str!(
+            "../../../../../scripts/tests/fixtures/agent_sdk_358/children.json"
+        ))
+        .unwrap();
+        for (background, capture) in [
+            (
+                false,
+                include_str!(
+                    "../../../../../scripts/tests/fixtures/agent_sdk_358/remote-foreground.jsonl"
+                ),
+            ),
+            (
+                true,
+                include_str!(
+                    "../../../../../scripts/tests/fixtures/agent_sdk_358/remote-background.jsonl"
+                ),
+            ),
+        ] {
+            let mode = if background {
+                "background"
+            } else {
+                "foreground"
+            };
+            let child = children.subprojection(&format!("/{mode}")).unwrap();
+            let session = child.string_at("/0/sessionId").unwrap();
+            let id = child.string_at("/0/agentId").unwrap();
+            let frames: Vec<_> = capture
+                .lines()
+                .map(|line| Json::parse(line).unwrap())
+                .collect();
+            let event = |name: &str| {
+                frames
+                    .iter()
+                    .find(|r| r.string_at("/subtype") == Some(name))
+                    .unwrap()
+            };
+            let receipt = event("task_notification");
+            let start_time = if background {
+                event("background_tasks_changed")
+                    .number_at("/tasks/0/start_time")
+                    .unwrap()
+            } else {
+                0.0
+            };
+            let mut events = AgentEvents::default();
+            let mut actual = events
+                .project(
+                    &project_json_value(&json!({
+                        "type":"system","subtype":"task_started","task_type":"local_agent",
+                        "task_id":"internal","agent_id":id,"tool_use_id":"tool_headless_1",
+                        "is_backgrounded":background,"start_time":start_time,"spawn_depth":1,
+                        "description":"Summarize fixture data","subagent_type":"general-purpose",
+                        "prompt":"AGENT_CHILD: return a short report."
+                    })),
+                    session,
+                )
+                .unwrap();
+            let run = actual
+                .last()
+                .unwrap()
+                .string_at("/run_id")
+                .unwrap()
+                .to_owned();
+            let report = "CHILD Ω 😀 e\u{301}\r\nSecond line.";
+            for (i, role) in ["user", "assistant"].into_iter().enumerate() {
+                actual.extend(events.project(&project_json_value(&json!({
+                    "type":"agent_sdk_row","agent_id":id,"role":role,
+                    "uuid":child.string_at(&format!("/{i}/uuid")),
+                    "message":{"id":"msg_headless_2","type":"message","role":role,
+                        "model":"claude-sonnet-5-5","content":[{"type":"text","text":report}],
+                        "stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":0}}
+                })),session).unwrap());
+            }
+            actual.extend(events.project(&project_json_value(&json!({
+                "type":"system","subtype":"task_updated","task_id":"internal",
+                "patch":{"status":"completed","end_time":event("task_updated").number_at("/patch/end_time")}
+            })),session).unwrap());
+            let mut notice = project_json_value(&json!({
+                "type":"system","subtype":"task_notification","task_id":"internal",
+                "tool_use_id":"tool_headless_1","status":"completed","summary":report,
+                "output_file":receipt.string_at("/output_file"),
+                "usage":{"total_tokens":18,"tool_uses":0,"duration_ms":receipt.number_at("/usage/duration_ms")}
+            }));
+            if background {
+                notice
+                    .set_field("summary_is_report", project_json_value(&json!(true)))
+                    .unwrap();
+            }
+            actual.extend(events.project(&notice, session).unwrap());
+            let expected: Vec<_> = frames
+                .iter()
+                .zip(capture.split_inclusive('\n'))
+                .filter(|(r, _)| {
+                    r.string_at("/parent_tool_use_id").is_some()
+                        || matches!(
+                            r.string_at("/subtype"),
+                            Some(
+                                "task_started"
+                                    | "task_updated"
+                                    | "task_notification"
+                                    | "background_tasks_changed"
+                            )
+                        )
+                })
+                .collect();
+            assert_eq!(expected.len(), actual.len());
+            for (mut frame, (reference, raw)) in actual.into_iter().zip(expected) {
+                // Only generator-owned fields are variable. Keep transcript
+                // identities, report links, key order and every message byte.
+                let generated: &[&str] = if frame.string_at("/type") == Some("system") {
+                    &["uuid", "written_at"]
+                } else {
+                    &["timestamp"]
+                };
+                for key in generated {
+                    assert!(frame.contains_property(key));
+                    frame
+                        .set_field(key, reference.subprojection(&format!("/{key}")).unwrap())
+                        .unwrap();
+                }
+                let line = frame
+                    .to_json_string()
+                    .unwrap()
+                    .replace(&run, event("task_started").string_at("/run_id").unwrap());
+                assert_eq!(format!("{line}\n"), raw, "{mode}");
+            }
+            events.begin_query(true);
+            assert_eq!(events.origin.as_deref(), background.then_some(run.as_str()));
+        }
+    }
+
+    #[test]
+    fn remote_agent_task_is_not_a_local_child() {
+        let mut events = AgentEvents::default();
+        for subtype in ["task_started", "task_updated", "task_notification"] {
+            assert!(events.project(&project_json_value(&json!({
+                "type":"system","subtype":subtype,"task_type":"remote_agent",
+                "task_id":"r12345678","agent_id":"cloud","is_backgrounded":true,"start_time":1
+            })),"session").is_none());
+        }
+        events.begin_query(true);
+        assert!(events.tasks.is_empty() && events.origin.is_none());
+    }
+
+    #[test]
     fn agent_sdk_idle_peer_keeps_permission_guidance_and_source_units() {
         let envelope =
             Json::parse(r#""<cross-session-message>\ud800</cross-session-message>""#).unwrap();

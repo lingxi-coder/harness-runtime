@@ -1319,6 +1319,12 @@ pub trait SubagentStopHookFirer: Send + Sync {
     fn retire(&self);
     /// Whether this binding still belongs to a live session epoch.
     fn is_current(&self) -> bool;
+    /// Capture the current prompt identity for a child starting under this
+    /// session epoch. Hosts without a transcript can omit it.
+    async fn prompt_id_for_start(&self) -> Option<String> {
+        None
+    }
+
     /// Fire session/plugin stop hooks for this allocated child. The executor
     /// consumes its already-published route and transcript snapshot.
     async fn fire(&self, agent_id: AgentId, agent_type: &str, status: SubagentStopStatus);

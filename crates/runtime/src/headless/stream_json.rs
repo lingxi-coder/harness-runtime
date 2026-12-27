@@ -1636,7 +1636,7 @@ impl StreamJsonStream {
         self.enqueue_line(line, is_stream_event);
     }
 
-    fn enqueue_compact_event(&self, mut frame: Value) {
+    fn enqueue_timed_event(&self, mut frame: Value) {
         if self.output_mode == StreamJsonOutputMode::Ndjson {
             frame["written_at"] = json!(format!("{:.3}", jiff::Timestamp::now()));
         }
@@ -2277,27 +2277,7 @@ impl StreamJsonStream {
             return;
         }
 
-        let mut data = result.clone();
-        for key in ["subagentHooksFired", "subagentStopHooksOwned"] {
-            data.remove_field(key).expect("Agent result object");
-        }
-        // Use the SDK's existing empty usage defaults for missing counters.
-        // Copy every actual non-null field without narrowing source values.
-        if let Ok(mut source) = data.subprojection("/usage") {
-            if source.object_entries().is_some() {
-                for key in ["server_tool_use", "service_tier", "cache_creation"] {
-                    if source
-                        .get_property(key)
-                        .is_some_and(|value| value.is_null())
-                    {
-                        source.remove_field(key).expect("Agent usage object");
-                    }
-                }
-                let mut usage = project_json_value(&Self::build_query_usage_block(&[]));
-                usage.merge_object_projection(&source).expect("SDK usage");
-                data.set_field("usage", usage).expect("Agent usage");
-            }
-        }
+        let data = hooks::agent_result::completed(result);
         frame
             .replace_pointer_projection("/tool_use_result", data)
             .expect("SDK result metadata");
@@ -4144,7 +4124,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue_compact_event(Self::build_compact_status_frame(
+        self.enqueue_timed_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             None,
@@ -4163,7 +4143,7 @@ impl OutputStream for StreamJsonStream {
             self.emit_init().await;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue_compact_event(Self::build_compact_boundary_frame(
+        self.enqueue_timed_event(Self::build_compact_boundary_frame(
             &session_id,
             boundary_uuid,
             metadata,
@@ -4175,7 +4155,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue_compact_event(Self::build_compact_status_frame(
+        self.enqueue_timed_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             Some(error),
@@ -4684,6 +4664,20 @@ impl OutputStream for StreamJsonStream {
                 let mut entry = frame
                     .subprojection("/tool_result_meta/0")
                     .unwrap_or_else(|_| project_json_value(&json!({"id":id.as_str()})));
+                // The SDK emits parts between id and permission_decision.
+                // Use the same validated report boundaries as the transcript.
+                if accepted
+                    && denial_kind.is_none()
+                    && self.native_agent_sdk()
+                    && matches!(tool, "Agent" | "Task")
+                    && !result.contains_property("error")
+                {
+                    if let Some(parts) =
+                        orchestrator::conversation::agent_report_parts(result, model_text)
+                    {
+                        entry.set_field("parts", parts)?;
+                    }
+                }
                 if accepted && tool == "Write" {
                     if let Some(kind @ ("create" | "update")) = result.string_at("/type") {
                         entry.set_field("write_kind", kind.into())?;
@@ -5155,7 +5149,7 @@ impl OutputStream for StreamJsonStream {
             "uuid": uuid,
             "session_id": session_id
         });
-        self.enqueue(&frame);
+        self.enqueue_timed_event(frame);
     }
 
     /// SH-07 — `Q9i(hookEvent)`: SessionStart/Setup always stream; everything
@@ -5212,7 +5206,7 @@ impl OutputStream for StreamJsonStream {
             &uuid,
             &session_id,
         );
-        self.enqueue(&frame);
+        self.enqueue_timed_event(frame);
     }
 
     /// Emit a `system/hook_response` NDJSON frame for `--include-hook-events`.
@@ -5254,7 +5248,7 @@ impl OutputStream for StreamJsonStream {
             "uuid": uuid,
             "session_id": session_id
         });
-        self.enqueue(&frame);
+        self.enqueue_timed_event(frame);
     }
 }
 
@@ -5519,7 +5513,7 @@ pub fn build_init_params(
         slash_commands,
         terminal_slash_commands: Vec::new(),
         api_key_source,
-        claude_code_version: super::CLAUDE_CODE_REFERENCE_VERSION.to_string(),
+        claude_code_version: super::SDK_REFERENCE_VERSION.to_string(),
         output_style: output_style.into(),
         agents,
         skills,
@@ -7289,6 +7283,40 @@ mod tests {
         let frame: Value = serde_json::from_str(&lines[0]).expect("valid heartbeat json");
         assert_eq!(frame["elapsed_ms"], 3_000);
         assert!(rx.try_recv().is_err(), "only one wake-up may be queued");
+    }
+
+    // Synthetic host events exercise the generic remote task transport. This
+    // is separate from the captured CLI's unauthenticated local fallback.
+    #[tokio::test]
+    async fn remote_agent_events_keep_host_bytes_and_do_not_wake_a_local_agent() {
+        let stream = StreamJsonStream::new(
+            make_params("remote-session"),
+            Output::new(tokio::io::sink()),
+        );
+        stream.configure_agent_sdk(true, false, false);
+        let mut rx = stream.drain_rx.lock().await.take().unwrap();
+        for input in [
+            r#"{"type":"system","subtype":"task_started","task_id":"r12345678","task_type":"remote_agent","description":"远程 🌿","is_backgrounded":true}"#,
+            r#"{"type":"system","subtype":"task_updated","task_id":"r12345678","patch":{"status":"completed","end_time":45}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"r12345678","status":"completed","summary":"第一行\nsecond line","usage":{"total_tokens":18,"tool_uses":0,"duration_ms":21}}"#,
+        ] {
+            stream
+                .emit_task_lifecycle(&Utf16JsonProjection::parse(input).unwrap())
+                .await;
+            let OutboundMsg::Line(line) = rx.try_recv().unwrap() else {
+                panic!("expected an SDK line");
+            };
+            let frame = Utf16JsonProjection::parse(&line).unwrap();
+            let id = uuid::Uuid::parse_str(frame.string_at("/uuid").unwrap()).unwrap();
+            let expected = format!(
+                "{},\"session_id\":\"remote-session\",\"uuid\":\"{id}\"}}\n",
+                input.strip_suffix('}').unwrap()
+            );
+            assert_eq!(line, expected);
+            assert!(rx.try_recv().is_err(), "unexpected local task snapshot");
+        }
+        stream.begin_agent_query(true);
+        assert!(stream.agent_origin().is_none());
     }
 
     #[tokio::test]
@@ -10009,7 +10037,7 @@ mod verbose_json_tests {
         assert_eq!(params.mcp_server_errors.len(), 1);
         assert_eq!(
             params.claude_code_version,
-            super::super::CLAUDE_CODE_REFERENCE_VERSION
+            super::super::SDK_REFERENCE_VERSION
         );
         let projection = build_init_projection("session", "uuid", &params).unwrap();
         let frame = projected_value(&projection);

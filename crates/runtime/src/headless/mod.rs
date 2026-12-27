@@ -39,6 +39,10 @@ use tokio_util::sync::CancellationToken;
 
 pub use llm_runtime::model::user_agent::CLAUDE_CODE_REFERENCE_VERSION;
 
+/// Version of the CLI control and stream-JSON protocol. Provider HTTP
+/// attribution and persisted session formats have independent baselines.
+const SDK_REFERENCE_VERSION: &str = "2.1.358";
+
 /// Notifications supplied by the embedding host. No process signal handlers
 /// are installed by the service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

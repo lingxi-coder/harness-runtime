@@ -226,10 +226,11 @@ impl SdkPosition {
     }
 }
 
-// 2.1.358 stores UTF-16 spans beside a framed foreground report. Require
-// the actual output to match the structured report before assigning spans.
-// Hook replacements, note-only results and one-shot agents can lack a trailer.
-fn agent_report_parts(result: &Source, model_text: &Source) -> Option<Source> {
+/// Shared 2.1.358 JSONL and SDK UTF-16 spans for a framed foreground report.
+/// Require the actual output to match the structured report before assigning
+/// spans. Hook replacements and one-shot agents can lack a trailer.
+#[must_use]
+pub fn agent_report_parts(result: &Source, model_text: &Source) -> Option<Source> {
     use lingxi_core::host::handback::{handback_frame, HANDBACK_FRAME};
     if result.string_at("/status") != Some("completed")
         || result.number_at("/harnessNoteCount") != Some(0.0)

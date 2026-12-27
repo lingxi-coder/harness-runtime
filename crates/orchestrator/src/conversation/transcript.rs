@@ -8,6 +8,7 @@ use llm_runtime::services::sdk::protocol::JsonPayload;
 
 #[path = "session_rows.rs"]
 mod session_rows;
+pub use session_rows::agent_report_parts;
 pub(super) use session_rows::SdkPosition;
 
 fn erase_tool_dispatch_fence(

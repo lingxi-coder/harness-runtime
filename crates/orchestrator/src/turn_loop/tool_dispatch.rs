@@ -6356,6 +6356,10 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         );
         let hook_ctx = HookContext {
             effort,
+            stop_context_window_tokens: orch.api.context_window_tokens(
+                &ctx.options.main_loop_model,
+                ctx.options.model_profile.as_deref(),
+            ),
             mcp_deny_aliases: tool_handle.mcp_deny_aliases().to_vec(),
             mcp_server: tool_handle.mcp_server_provenance().map(|server| {
                 hooks::HookMcpServerProvenance {

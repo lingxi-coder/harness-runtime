@@ -2524,11 +2524,11 @@ mod skill_projection_impl;
 mod tooling_impl;
 #[path = "conversation/transcript.rs"]
 mod transcript_impl;
-pub use transcript_impl::ScheduledLoopFire;
 pub(crate) use transcript_impl::{
     active_mod_result_stage_is_virtual, with_mod_result_stage, with_virtual_mod_result_stage,
     ModResultStage,
 };
+pub use transcript_impl::{agent_report_parts, ScheduledLoopFire};
 #[path = "conversation/wiring.rs"]
 mod wiring_impl;
 
