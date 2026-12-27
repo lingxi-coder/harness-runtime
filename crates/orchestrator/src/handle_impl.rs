@@ -4202,23 +4202,10 @@ impl OrchestratorHandle for ConversationOrchestrator {
                 ..CostSnapshot::default()
             }
         };
-        let source_binding = match s.user_model_setting_source {
-            lingxi_core::session::SessionModelSettingSource::Configured => self
-                .model_runtime
-                .configured_model_source
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-            lingxi_core::session::SessionModelSettingSource::UserSelection => {
-                s.user_model_setting.clone()
-            }
-        };
         StatusSnapshot {
             session_id: s.session_id.to_string(),
             model: s.model.clone(),
-            model_source: source_binding.and_then(|binding| {
-                binding.effective_source_for_route(&s.model, s.model_profile.as_deref())
-            }),
+            model_source: self.session_model_source(&s),
             model_profile: s.model_profile.clone(),
             n_messages: u32::try_from(s.history.len()).unwrap_or(u32::MAX),
             total_cost_usd: cost.total_usd,

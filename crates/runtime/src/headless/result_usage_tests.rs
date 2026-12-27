@@ -48,6 +48,7 @@ async fn held_result_keeps_its_cost_snapshot_but_stamps_usage_at_publication() {
             &json!({"type":"result","session_id":id,
         "result_index":0,"total_cost_usd":0.0002514}),
             None,
+            vec![],
         )
         .await;
     {
@@ -224,6 +225,70 @@ async fn retry_exhaustion_reports_last_usage_and_keeps_cumulative_model_usage() 
 }
 
 #[tokio::test]
+async fn held_results_keep_their_own_exact_request_markers_at_publication() {
+    // These two client IDs have the same lossy display string.
+    let a = r#""client-\ud800""#;
+    let b = r#""client-\ud801""#;
+    for with_source in [false, true] {
+        for first in [None, Some(a)] {
+            let bytes = Arc::new(StdMutex::new(Vec::new()));
+            let id = SessionId::new().as_uuid().to_string();
+            let stream = StreamJsonStream::new(
+                super::tests::make_params(&id),
+                Output::new(super::verbose_json_tests::CapturedWriter(bytes.clone())),
+            );
+            if with_source {
+                stream.set_result_usage_source(Arc::new(Source::default()));
+            }
+            let mut expected = Vec::new();
+            for (index, marker) in [(0, first), (1, Some(b))] {
+                let primary = marker.map(|raw| Utf16JsonProjection::parse(raw).unwrap());
+                stream
+                    .begin_request_markers(primary.clone(), primary.into_iter().collect(), false)
+                    .unwrap();
+                // Exercise both explicit release and a subsequent unheld result
+                // flushing earlier frames while its own marker is active.
+                stream.hold_sdk_results(index == 0 || first.is_some());
+                stream
+                    .set_result_metadata(StreamJsonResultMetadata {
+                        result_index: index,
+                        ..Default::default()
+                    })
+                    .await;
+                let frame = stream
+                    .emit_result_success(
+                        &Utf16JsonProjection::from("done"),
+                        "end_turn",
+                        &CostSnapshot::default(),
+                        "off",
+                        None,
+                        &[],
+                    )
+                    .await;
+                let fields = marker.map_or_else(String::new, |raw| {
+                    format!(r#","user_message_uuid":{raw},"user_message_uuids":[{raw}]"#)
+                });
+                expected.push(format!(
+                    r#""uuid":{}{fields},"queued_turn_count":0,"result_index":{index}"#,
+                    frame["uuid"]
+                ));
+            }
+            stream.release_sdk_results(false);
+            stream.finish().await.unwrap();
+            let raw = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+            let lines: Vec<_> = raw.strip_suffix('\n').unwrap().split('\n').collect();
+            assert_eq!(lines.len(), 2);
+            if first.is_none() {
+                assert!(!lines[0].contains("user_message_uuid"), "{}", lines[0]);
+            }
+            for (line, fields) in lines.iter().zip(expected) {
+                assert!(line.contains(&fields), "{line} missing {fields}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn held_results_consume_usage_at_release_and_each_result_resets_the_slice() {
     let bytes = Arc::new(StdMutex::new(Vec::new()));
     let id = SessionId::new().as_uuid().to_string();
@@ -239,6 +304,7 @@ async fn held_results_consume_usage_at_release_and_each_result_resets_the_slice(
         .enqueue_result_frame(
             &json!({"type":"result", "session_id":id, "result_index":0, "account_routing":[]}),
             None,
+            vec![],
         )
         .await;
     source.0.lock().unwrap()[0].input_tokens += 5;
@@ -246,6 +312,7 @@ async fn held_results_consume_usage_at_release_and_each_result_resets_the_slice(
         .enqueue_result_frame(
             &json!({"type":"result", "session_id":id, "result_index":1}),
             None,
+            vec![],
         )
         .await;
     assert_eq!(source.1.load(Ordering::Relaxed), 0);
@@ -293,6 +360,7 @@ async fn refusal_before_held_release_keeps_the_usage_pending() {
         .enqueue_result_frame(
             &json!({"type":"result", "session_id":id, "result_index":0}),
             None,
+            vec![],
         )
         .await;
     probe.trigger_refusal_for_test();
@@ -316,6 +384,7 @@ async fn disconnected_output_preserves_pending_result_usage() {
         .enqueue_result_frame(
             &json!({"type":"result", "session_id":id, "result_index":0}),
             None,
+            vec![],
         )
         .await;
     assert_eq!(source.0.lock().unwrap()[0].input_tokens, 4);
@@ -334,6 +403,7 @@ async fn json_output_does_not_consume_or_add_the_sdk_interval() {
         .enqueue_result_frame(
             &json!({"type":"result", "session_id":id, "result_index":0}),
             None,
+            vec![],
         )
         .await;
     stream.finish().await.unwrap();

@@ -1,0 +1,12 @@
+{
+  "version": "2.1.358",
+  "platform": "darwin-arm64",
+  "binary": {
+    "sha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
+    "size": 339743312,
+    "verifiedVersionOutput": "2.1.358 (Claude Code)\n"
+  },
+  "provenance": {
+    "source": "Installed Claude Code 2.1.358 macOS arm64 executable"
+  }
+}

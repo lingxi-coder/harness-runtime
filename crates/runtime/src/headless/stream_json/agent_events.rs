@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 pub(super) struct AgentEvents {
     // Keep admission order for the background task snapshots.
     tasks: Vec<LiveTask>,
-    pub(super) role_errors: std::collections::HashSet<String>,
     notifications: VecDeque<String>,
     pub(super) peer_origin: Option<Json>,
     pub(super) origin: Option<String>,

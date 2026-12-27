@@ -3193,6 +3193,12 @@ impl DesktopRuntime {
         self.tools.all_names()
     }
 
+    /// Share the active provider catalog with SDK metadata collection.
+    /// The catalog belongs to the same client as the next model request.
+    pub(crate) fn sdk_model_catalog(&self) -> Arc<llm_runtime::ModelRuntime> {
+        self.team_model_runtime.current()
+    }
+
     /// Whether this runtime was built with a device-audio capability
     /// ([`DesktopConfig::audio`]).
     ///

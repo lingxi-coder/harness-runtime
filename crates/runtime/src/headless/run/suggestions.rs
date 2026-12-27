@@ -362,6 +362,7 @@ mod sdk_controller_tests {
             input_status: None,
             result_hold: Default::default(),
             max_budget_usd: None,
+            sdk_fast_mode_opt_in: false,
             fast_mode_state: "off",
             fast_mode_disabled_reason: None,
             betas: &[],

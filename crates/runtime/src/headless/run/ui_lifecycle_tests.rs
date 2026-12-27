@@ -91,6 +91,9 @@ async fn dispatch(
             &[],
             &[],
             &json!({}),
+            runtime
+                .sandbox_toggle
+                .load(std::sync::atomic::Ordering::Acquire),
             "off",
             None,
             &StreamFileSuggestionIndex::default(),

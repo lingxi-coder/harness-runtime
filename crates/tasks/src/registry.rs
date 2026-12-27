@@ -3043,6 +3043,29 @@ impl TaskRegistry {
         self.tasks.ordered_states().await
     }
 
+    /// Count the live rows visible in the Stop hook's background task list.
+    /// SDK initialization only needs the count, so borrow the rows without
+    /// copying agent transcripts or computing completed-task visibility.
+    pub async fn background_task_count(&self) -> usize {
+        let rows = self.tasks.read().await;
+        rows.values()
+            .filter(|state| {
+                if !matches!(
+                    state.base().status,
+                    TaskStatus::Pending | TaskStatus::Running
+                ) {
+                    return false;
+                }
+                match state {
+                    TaskState::LocalAgent(agent) => agent.is_backgrounded,
+                    TaskState::LocalBash(shell) => shell.is_backgrounded != Some(false),
+                    TaskState::LocalWorkflow(_) => self.workflow_visible_in_current_session(state),
+                    _ => true,
+                }
+            })
+            .count()
+    }
+
     /// Select a borrowed task in JavaScript property order without cloning
     /// unrelated rows, transcripts, or process ownership.
     pub(crate) async fn find_ordered_task<R>(
@@ -7330,6 +7353,48 @@ mod registry_api_test {
     }
 
     #[tokio::test]
+    async fn background_task_count_keeps_pending_shells_and_excludes_foreground_and_finished() {
+        let (_dir, _fs, registry) = make_registry();
+        let pending = registry
+            .create(
+                TaskType::LocalBash,
+                TaskSpawnInput::LocalBash {
+                    command: "pending".into(),
+                    timeout: None,
+                    tool_use_id: None,
+                },
+                "pending".into(),
+            )
+            .await
+            .unwrap();
+        for (id, background) in [("bfore0001", false), ("bback0001", true)] {
+            registry
+                .register_bash_row(
+                    id.into(),
+                    "test".into(),
+                    "test".into(),
+                    None,
+                    None,
+                    None,
+                    background,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(registry.background_task_count().await, 2);
+        registry
+            .set_status(&pending, TaskStatus::Killed)
+            .await
+            .unwrap();
+        assert_eq!(registry.background_task_count().await, 1);
+        registry
+            .set_status("bback0001", TaskStatus::Completed)
+            .await
+            .unwrap();
+        assert_eq!(registry.background_task_count().await, 0);
+    }
+
+    #[tokio::test]
     async fn foreground_agent_controls_register_background_and_preserve_completed_row() {
         struct BackgroundSignal(std::sync::atomic::AtomicUsize);
         #[async_trait::async_trait]
@@ -7366,18 +7431,21 @@ mod registry_api_test {
             .await
             .unwrap();
         assert!(registry.has_backgroundable_tasks().await);
+        assert_eq!(registry.background_task_count().await, 0);
         assert!(
             registry
                 .background_task_for_tool_use("agent-tool-use")
                 .await
         );
         assert_eq!(signal.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(registry.background_task_count().await, 1);
         assert!(!registry.background_task(&id).await);
         registry
             .set_status(&id, TaskStatus::Completed)
             .await
             .unwrap();
         registry.unregister_foreground_agent(&id).await;
+        assert_eq!(registry.background_task_count().await, 0);
         assert!(
             matches!(registry.get(&id).await, Some(TaskState::LocalAgent(agent)) if agent.is_backgrounded)
         );

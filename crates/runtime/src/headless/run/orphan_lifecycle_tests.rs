@@ -171,6 +171,9 @@ async fn cwd_during_replay(
         &[],
         &[],
         &json!({}),
+        runtime
+            .sandbox_toggle
+            .load(std::sync::atomic::Ordering::Acquire),
         "off",
         None,
         &StreamFileSuggestionIndex::default(),

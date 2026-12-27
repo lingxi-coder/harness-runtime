@@ -186,22 +186,32 @@ impl ConversationOrchestrator {
     pub(crate) async fn active_model_source_binding(
         &self,
     ) -> Option<lingxi_core::host::ModelSourceBinding> {
-        let (source_owner, user_binding) = {
-            let session = self.session.lock().await;
-            (
-                session.user_model_setting_source,
-                session.user_model_setting.clone(),
-            )
-        };
-        match source_owner {
+        let session = self.session.lock().await;
+        self.session_model_binding(&session)
+    }
+
+    fn session_model_binding(
+        &self,
+        session: &SessionState,
+    ) -> Option<lingxi_core::host::ModelSourceBinding> {
+        match session.user_model_setting_source {
             lingxi_core::session::SessionModelSettingSource::Configured => self
                 .model_runtime
                 .configured_model_source
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
-            lingxi_core::session::SessionModelSettingSource::UserSelection => user_binding,
+            lingxi_core::session::SessionModelSettingSource::UserSelection => {
+                session.user_model_setting.clone()
+            }
         }
+    }
+
+    /// Resolve the exact public model identity for a borrowed session route.
+    /// SDK init can use this without collecting unrelated cost and settings data.
+    pub fn session_model_source(&self, session: &SessionState) -> Option<Utf16JsonProjection> {
+        self.session_model_binding(session)?
+            .effective_source_for_route(&session.model, session.model_profile.as_deref())
     }
 
     /// Select the source-bearing logical model only when its anchor resolves

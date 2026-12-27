@@ -136,7 +136,12 @@ pub(crate) async fn dispatch_event_with_metadata(
         | HistoryEvent::ResponseObserved { .. }
         | HistoryEvent::CostQuoteObserved { .. } => Ok(RouterAction::Continue),
         HistoryEvent::MessageStart { response } => {
-            output.note_first_request_input_tokens(response.usage.counts().input_tokens);
+            let usage = response.usage.counts();
+            output.note_first_request_usage(
+                usage.input_tokens,
+                usage.cache_read_tokens,
+                usage.cache_write_tokens,
+            );
             output.note_response_timing(
                 lingxi_core::host::orchestrator::ResponseTimingEvent::MessageStart,
                 std::time::Instant::now(),

@@ -126,6 +126,7 @@ pub(super) async fn dispatch_control_request(
     init_agents: &[serde_json::Value],
     init_models: &[serde_json::Value],
     init_account: &serde_json::Value,
+    sandbox_enabled: bool,
     init_fast_mode_state: &'static str,
     init_fast_mode_disabled_reason: Option<&'static str>,
     file_suggestions: &StreamFileSuggestionIndex,
@@ -175,24 +176,24 @@ pub(super) async fn dispatch_control_request(
                     .as_deref()
                     == Some("remote_cowork"),
             );
-            let mut payload = initialize_response_payload_scaffold(
+            let snapshot = InitializeSnapshot::collect(
+                orchestrator,
+                task_registry,
+                control_plane,
+                host,
+                &request_projection,
+                sandbox_enabled,
+            )
+            .await;
+            let payload = initialize_response_payload_scaffold(
                 init_agents,
                 init_models,
                 init_account,
                 host.process_id(),
                 init_fast_mode_state,
                 init_fast_mode_disabled_reason,
+                &snapshot,
             );
-            payload["capabilities"] =
-                if host.is_remote_control_transport() || host.redacts_persisted_content() {
-                    json!(["ui_surface_v1"])
-                } else {
-                    json!([
-                        "ui_surface_v1",
-                        "mcp_call_result_not_for_model_v1",
-                        "mcp_call_check_permissions_v1"
-                    ])
-                };
             let mut configs = sdk_configs.unwrap_or_default();
             for config in &mut configs {
                 config.metadata.relayed = host.is_remote_control_transport();
@@ -227,6 +228,14 @@ pub(super) async fn dispatch_control_request(
                 }
             }
             let mut payload = projection_from_value(&payload);
+            if !snapshot.session_cron_list.is_empty() {
+                payload
+                    .set_pointer(
+                        "/work_in_flight/session_cron_list",
+                        projected_array(snapshot.session_cron_list),
+                    )
+                    .expect("valid session cron projections");
+            }
             if let Some(status) = manifest_status {
                 payload
                     .set_field("sdk_mcp_manifests_parked", status)
@@ -1357,7 +1366,7 @@ pub(super) fn pure_control_response(
     match subtype {
         // §2.2 #8: `{version, buildTime}`.
         "get_binary_version" => PureControlReply::Success(Some(json!({
-            "version": crate::headless::CLAUDE_CODE_REFERENCE_VERSION,
+            "version": crate::headless::SDK_REFERENCE_VERSION,
             "buildTime": ""
         }))),
         // §2.2 #45: telemetry-only; ack with `{}`.
@@ -1383,19 +1392,136 @@ pub(super) fn pure_control_response(
     }
 }
 
-/// Build the `initialize` control_response `response` payload.
-///
-/// ORACLE (2.1.201, verified live via
-/// `{"subtype":"initialize"} | claude -p --input-format stream-json \
-///   --output-format stream-json --verbose`): the `-p` handler replies with
-/// `{commands, agents, output_style, available_output_styles, models, account,
-/// pid}` where `output_style` is `"default"` and `available_output_styles` is
-/// the 2.1.295 builtin keys `["default","Proactive","Concise","Explanatory","Learning"]`.
-/// 2.1.220 (live re-capture) extends the tail with the remote-control gate
-/// booleans and `fast_mode_state` / `fast_mode_disabled_reason`.
-/// (NOTE: the separate REPL-bridge handler defaults these to `"normal"` /
-/// `["normal"]`, but that bridge is NOT the `-p --input-format stream-json`
-/// role this dispatcher models — the current `-p` builtin list includes `Concise`.)
+/// Live facts are sampled for every initialize, including reinitialization
+/// during a turn. The product's model, agent and command inventories are
+/// collected separately by the control dispatcher.
+struct InitializeSnapshot {
+    styles_dir: Option<std::path::PathBuf>,
+    permission_mode: String,
+    hooks_applied: Option<bool>,
+    analytics_disabled: bool,
+    sandbox_enabled: bool,
+    local_mcp_calls: bool,
+    busy: bool,
+    background_tasks: usize,
+    session_crons: usize,
+    session_cron_list: Vec<Utf16JsonProjection>,
+}
+
+impl InitializeSnapshot {
+    async fn collect(
+        orchestrator: &orchestrator::ConversationOrchestrator,
+        task_registry: &Arc<tasks::registry::TaskRegistry>,
+        control_plane: &crate::headless::control_plane::StdioControlPlane,
+        host: &dyn crate::headless::host::HeadlessHostServices,
+        request: &Utf16JsonProjection,
+        sandbox_enabled: bool,
+    ) -> Self {
+        let registry: Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle> =
+            task_registry.clone();
+        let jobs = cron::session_jobs(&registry).await.unwrap_or_default();
+        let session_crons = jobs.len();
+        let local = !host.is_remote_control_transport() && !host.redacts_persisted_content();
+        let session_cron_list = if local {
+            session_cron_projections(jobs)
+        } else {
+            // The cron rows include user prompts. An untrusted or redacting
+            // transport can receive the count but must not receive the rows.
+            Vec::new()
+        };
+        Self {
+            styles_dir: if local {
+                orchestrator
+                    .reasoning_default_settings_path()
+                    .await
+                    .map(|path| path.with_file_name("output-styles"))
+            } else {
+                None
+            },
+            permission_mode: orchestrator
+                .permission_mode()
+                .unwrap_or_else(|| "default".into()),
+            // The hook engine supports onFailure and enforces a PreToolUse
+            // ask floor. This transport cannot register SDK callback IDs.
+            hooks_applied: request
+                .get_property("hooks")
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    value
+                        .object_entries()
+                        .is_some_and(|entries| entries.is_empty())
+                }),
+            analytics_disabled: super::init_privacy(host).0,
+            sandbox_enabled,
+            local_mcp_calls: local,
+            busy: control_plane.is_busy().await,
+            background_tasks: task_registry.background_task_count().await,
+            session_crons,
+            session_cron_list,
+        }
+    }
+}
+
+/// The SDK preview caps the prefix at 1,000 UTF-16 units, backing up one
+/// unit if the cut falls inside a pair. Preserve any existing lone units.
+fn session_cron_prompt(prompt: Utf16JsonProjection) -> Utf16JsonProjection {
+    const LIMIT: usize = 1_000;
+    let Some(units) = prompt.at_pointer("").and_then(JsonValueView::code_units) else {
+        return "".into();
+    };
+    if units.len() <= LIMIT {
+        return prompt;
+    }
+    let splits_pair =
+        (0xd800..=0xdbff).contains(&units[LIMIT - 1]) && (0xdc00..=0xdfff).contains(&units[LIMIT]);
+    let end = LIMIT - usize::from(splits_pair);
+    let mut preview = units[..end].to_vec();
+    preview.extend(format!("… [+{} chars]", units.len() - end).encode_utf16());
+    Utf16JsonProjection::root_string(String::from_utf16_lossy(&preview), preview)
+        .expect("preview display derived from its units")
+}
+
+fn session_cron_projections(mut jobs: Vec<cron::SessionCronTask>) -> Vec<Utf16JsonProjection> {
+    // As in CronList, recover session creation order from the scheduler's
+    // ID-sorted snapshot. Break equal timestamps deterministically.
+    jobs.sort_unstable_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    jobs.into_iter().map(session_cron_projection).collect()
+}
+
+fn session_cron_projection(job: cron::SessionCronTask) -> Utf16JsonProjection {
+    use std::time::SystemTime;
+    let millis = |time: SystemTime| {
+        time.duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+    };
+    let next = cron::next_fire_epoch_ms_for_task(
+        &job.id,
+        &job.cron,
+        millis(job.created_at).unwrap_or_default(),
+        job.last_fired_at.and_then(millis),
+        job.recurring,
+        SystemTime::now(),
+    );
+    let mut row = projection_from_value(&json!({
+        "id": job.id, "schedule": job.cron, "recurring": job.recurring
+    }));
+    row.set_field("prompt", session_cron_prompt(job.prompt))
+        .expect("session prompt");
+    if let Some(next) = next {
+        row.set_field("next_fire_at", projection_from_value(&json!(next)))
+            .expect("next cron alarm");
+    }
+    row
+}
+
+/// Claude Code 2.1.358 SDK initialize key order. Only advertise capabilities
+/// the active host actually supports. A remote transport alone does not
+/// provide the SDK with a remote-control enablement service.
 fn initialize_response_payload_scaffold(
     agents: &[serde_json::Value],
     models: &[serde_json::Value],
@@ -1403,29 +1529,56 @@ fn initialize_response_payload_scaffold(
     pid: u32,
     fast_mode_state: &str,
     fast_mode_disabled_reason: Option<&str>,
+    state: &InitializeSnapshot,
 ) -> serde_json::Value {
-    // 2.1.220 live capture appends five keys after `pid`:
-    // `remote_control_auto_enable`, `remote_control_auto_on_by_default`,
-    // `ide_rc_auto_enable_gate` (all `false` in a clean sandbox — LingXi has
-    // no remote-control feature, an accepted divergence, so `false` is always
-    // truthful), then `fast_mode_state` + optional `fast_mode_disabled_reason`.
     let mut payload = json!({
         "commands": [],
         "agents": agents,
         "output_style": "default",
         "available_output_styles": ["default", "Proactive", "Concise", "Explanatory", "Learning"],
-        "models": models,
-        "account": account,
-        "pid": pid,
-        "claude_code_version": crate::headless::CLAUDE_CODE_REFERENCE_VERSION,
-        "remote_control_auto_enable": false,
-        "remote_control_auto_on_by_default": false,
-        "ide_rc_auto_enable_gate": false,
-        "fast_mode_state": fast_mode_state,
     });
+    if let Some(path) = &state.styles_dir {
+        payload["user_output_styles_dir"] = json!(path.to_string_lossy());
+    }
+    payload["models"] = json!(models);
+    payload["account"] = account.clone();
+    payload["pid"] = json!(pid);
+    payload["claude_code_version"] = json!(crate::headless::SDK_REFERENCE_VERSION);
+    payload["current_permission_mode"] = json!(state.permission_mode);
+    if let Some(applied) = state.hooks_applied {
+        payload["hooks_applied"] = json!(applied);
+    }
+    payload["hook_on_failure_supported"] = json!(true);
+    payload["hooks_when_unanswered_kept"] = json!(0);
+    payload["other_hook_ask_outranks_host"] = json!(true);
+    payload["feedback_mode"] = json!({"kind":"disabled"});
+    payload["analytics_disabled"] = json!(state.analytics_disabled);
+    payload["sandbox_enabled"] = json!(state.sandbox_enabled);
+    payload["remote_control_auto_enable"] = json!(false);
+    payload["remote_control_auto_connect_default"] = json!(false);
+    payload["remote_control_available"] = json!(false);
+    payload["remote_control_auto_on_by_default"] = json!(false);
+    payload["ide_rc_auto_enable_gate"] = json!(false);
+    payload["fast_mode_state"] = json!(fast_mode_state);
     if let Some(reason) = fast_mode_disabled_reason {
         payload["fast_mode_disabled_reason"] = json!(reason);
     }
+    payload["session_state"] = json!(if state.busy { "running" } else { "idle" });
+    payload["capabilities"] = if state.local_mcp_calls {
+        json!([
+            "ui_surface_v1",
+            "mcp_call_result_not_for_model_v1",
+            "mcp_call_check_permissions_v1"
+        ])
+    } else {
+        json!(["ui_surface_v1"])
+    };
+    payload["work_in_flight"] = json!({
+        "background_tasks": state.background_tasks,
+        "session_crons": state.session_crons,
+        "session_cron_list": [],
+        "busy": state.busy,
+    });
     payload
 }
 
@@ -2044,6 +2197,9 @@ mod tests {
             &[],
             &[],
             &json!({}),
+            runtime
+                .sandbox_toggle
+                .load(std::sync::atomic::Ordering::Acquire),
             "off",
             None,
             &StreamFileSuggestionIndex::default(),
@@ -2145,6 +2301,15 @@ mod tests {
         )
         .await;
         assert_eq!(initial["response"]["subtype"], "success");
+        let initial_payload = &initial["response"]["response"];
+        assert!(initial_payload.get("hooks_applied").is_none());
+        assert_eq!(initial_payload["session_state"], "idle");
+        assert_eq!(initial_payload["work_in_flight"]["busy"], false);
+        assert_eq!(initial_payload["work_in_flight"]["background_tasks"], 0);
+        assert_eq!(
+            initial_payload["user_output_styles_dir"],
+            json!(root.path().join("home/output-styles"))
+        );
         let initial_aliases =
             Utf16JsonProjection::parse(r#"{"friendly":"Read","surrogate-\ud800":"target-\udfff"}"#)
                 .unwrap();
@@ -2157,13 +2322,39 @@ mod tests {
             Some(initial_aliases)
         );
 
+        let styles_dir = root.path().join("home/output-styles");
+        std::fs::create_dir_all(&styles_dir).unwrap();
+        std::fs::write(styles_dir.join("Team notes.md"), "Write brief team notes.").unwrap();
+        runtime
+            .orchestrator
+            .set_output_style("Team notes")
+            .await
+            .unwrap();
+        runtime
+            .task_registry
+            .register_background_bash(
+                "binit0001".into(),
+                "test".into(),
+                "background".into(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        plane
+            .set_active_turn(tokio_util::sync::CancellationToken::new())
+            .await;
+        runtime
+            .sandbox_toggle
+            .store(true, std::sync::atomic::Ordering::Release);
         let refreshed = dispatch_initialize_alias_request(
             &runtime,
             &writer,
             &outbound,
             &mut receiver,
             "aliases-refreshed",
-            r#"{"subtype":"initialize","reinitialize":true,"toolAliases":{"friendly":"Write","surrogate-\ud800":"replacement-\udfff"}}"#,
+            r#"{"subtype":"initialize","reinitialize":true,"hooks":{},"toolAliases":{"friendly":"Write","surrogate-\ud800":"replacement-\udfff"}}"#,
             &cancel,
             &lifecycle,
             &plane,
@@ -2171,6 +2362,18 @@ mod tests {
             &auxiliary_tasks,
         )
         .await;
+        let refreshed_payload = &refreshed["response"]["response"];
+        assert_eq!(refreshed_payload["hooks_applied"], true);
+        assert_eq!(refreshed_payload["session_state"], "running");
+        assert_eq!(refreshed_payload["work_in_flight"]["busy"], true);
+        assert_eq!(refreshed_payload["work_in_flight"]["background_tasks"], 1);
+        assert_eq!(refreshed_payload["output_style"], "Team notes");
+        assert!(refreshed_payload["available_output_styles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Team notes")));
+        assert_eq!(refreshed_payload["sandbox_enabled"], true);
+        plane.clear_active_turn().await;
         assert_eq!(refreshed["response"]["subtype"], "success");
         let refreshed_aliases = Utf16JsonProjection::parse(
             r#"{"friendly":"Write","surrogate-\ud800":"replacement-\udfff"}"#,
@@ -2484,43 +2687,48 @@ mod tests {
         );
     }
 
+    fn initialize_fixture() -> InitializeSnapshot {
+        InitializeSnapshot {
+            styles_dir: Some("/fixture/output-styles".into()),
+            permission_mode: "dontAsk".into(),
+            hooks_applied: Some(true),
+            analytics_disabled: true,
+            sandbox_enabled: false,
+            local_mcp_calls: true,
+            busy: false,
+            background_tasks: 0,
+            session_crons: 0,
+            session_cron_list: Vec::new(),
+        }
+    }
+
     #[test]
-    fn initialize_payload_output_style_defaults_match_p_oracle() {
-        // ORACLE 2.1.201 `-p`: output_style "default" + the 4-item list.
-        // Locks the `-p` truth (NOT the REPL-bridge "normal"/["normal"]).
-        // 2.1.220 re-capture appends the remote-control gates + fast-mode tail
-        // (covered exhaustively by `initialize_payload_orders_version_before_remote_flags`).
-        let payload = initialize_response_payload_scaffold(&[], &[], &json!({}), 4242, "off", None);
-        assert_eq!(payload["output_style"], "default");
-        assert_eq!(
-            payload["available_output_styles"],
-            json!(["default", "Proactive", "Concise", "Explanatory", "Learning"])
+    fn initialize_358_matches_wire_order_with_product_inventories() {
+        let payload = initialize_response_payload_scaffold(
+            &[json!({"name":"custom"})],
+            &[json!({"value":"selected-model"})],
+            &json!({"apiProvider":"selected-provider"}),
+            4242,
+            "off",
+            Some("sdk_opt_in_required"),
+            &initialize_fixture(),
         );
-        assert_eq!(payload["pid"], 4242);
-        assert_eq!(payload["claude_code_version"], "2.1.348");
-        // Exact top-level key set (no fabricated keys).
-        let keys: Vec<&str> = payload
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(|s| s.as_str())
-            .collect();
         assert_eq!(
-            keys,
-            vec![
-                "commands",
-                "agents",
-                "output_style",
-                "available_output_styles",
-                "models",
-                "account",
-                "pid",
-                "claude_code_version",
-                "remote_control_auto_enable",
-                "remote_control_auto_on_by_default",
-                "ide_rc_auto_enable_gate",
-                "fast_mode_state",
-            ]
+            projection_from_value(&payload).to_json_string().unwrap(),
+            concat!(
+                r#"{"commands":[],"agents":[{"name":"custom"}],"output_style":"default","#,
+                r#""available_output_styles":["default","Proactive","Concise","Explanatory","Learning"],"#,
+                r#""user_output_styles_dir":"/fixture/output-styles","models":[{"value":"selected-model"}],"#,
+                r#""account":{"apiProvider":"selected-provider"},"pid":4242,"claude_code_version":"2.1.358","#,
+                r#""current_permission_mode":"dontAsk","hooks_applied":true,"hook_on_failure_supported":true,"#,
+                r#""hooks_when_unanswered_kept":0,"other_hook_ask_outranks_host":true,"feedback_mode":{"kind":"disabled"},"#,
+                r#""analytics_disabled":true,"sandbox_enabled":false,"remote_control_auto_enable":false,"#,
+                r#""remote_control_auto_connect_default":false,"remote_control_available":false,"#,
+                r#""remote_control_auto_on_by_default":false,"ide_rc_auto_enable_gate":false,"fast_mode_state":"off","#,
+                r#""fast_mode_disabled_reason":"sdk_opt_in_required","session_state":"idle","#,
+                r#""capabilities":["ui_surface_v1","mcp_call_result_not_for_model_v1","mcp_call_check_permissions_v1"],"#,
+                r#""work_in_flight":{"background_tasks":0,"session_crons":0,"session_cron_list":[],"busy":false}}"#
+            )
         );
     }
 
@@ -2532,49 +2740,112 @@ mod tests {
         else {
             panic!("expected success payload");
         };
-        assert_eq!(payload["version"], "2.1.348");
+        assert_eq!(payload["version"], "2.1.358");
         assert!(payload.get("buildTime").is_some());
     }
 
     #[test]
-    fn initialize_payload_orders_version_before_remote_flags() {
-        let p = initialize_response_payload_scaffold(
-            &[],
-            &[],
-            &json!({}),
-            42,
-            "off",
-            Some("sdk_opt_in_required"),
-        );
-        let keys: Vec<&str> = p.as_object().unwrap().keys().map(String::as_str).collect();
+    fn initialize_358_omits_unavailable_fields_and_reports_live_work() {
+        let state = InitializeSnapshot {
+            styles_dir: None,
+            hooks_applied: None,
+            sandbox_enabled: true,
+            analytics_disabled: false,
+            local_mcp_calls: false,
+            busy: true,
+            background_tasks: 2,
+            session_crons: 1,
+            ..initialize_fixture()
+        };
+        let payload =
+            initialize_response_payload_scaffold(&[], &[], &json!({}), 42, "off", None, &state);
+        for optional in [
+            "hooks_applied",
+            "user_output_styles_dir",
+            "fast_mode_disabled_reason",
+        ] {
+            assert!(payload.get(optional).is_none(), "{optional}");
+        }
+        assert_eq!(payload["sandbox_enabled"], true);
+        assert_eq!(payload["analytics_disabled"], false);
+        assert_eq!(payload["session_state"], "running");
+        assert_eq!(payload["capabilities"], json!(["ui_surface_v1"]));
         assert_eq!(
-            keys,
-            vec![
-                "commands",
-                "agents",
-                "output_style",
-                "available_output_styles",
-                "models",
-                "account",
-                "pid",
-                "claude_code_version",
-                "remote_control_auto_enable",
-                "remote_control_auto_on_by_default",
-                "ide_rc_auto_enable_gate",
-                "fast_mode_state",
-                "fast_mode_disabled_reason",
-            ],
+            payload["work_in_flight"],
+            json!({
+                "background_tasks":2,"session_crons":1,"session_cron_list":[],"busy":true
+            })
         );
-        assert_eq!(p["fast_mode_state"], "off");
-        assert_eq!(p["fast_mode_disabled_reason"], "sdk_opt_in_required");
+    }
 
-        let bare = initialize_response_payload_scaffold(&[], &[], &json!({}), 42, "off", None);
-        assert!(
-            !bare
-                .as_object()
-                .unwrap()
-                .contains_key("fast_mode_disabled_reason"),
-            "no reason ⇒ key omitted"
+    #[test]
+    fn initialize_358_cron_prompt_respects_utf16_preview_boundary() {
+        let prefix = "x".repeat(999);
+        let preview = session_cron_prompt(format!("{prefix}😀abc").into());
+        assert_eq!(
+            preview.string_at("").unwrap(),
+            format!("{prefix}… [+5 chars]")
+        );
+        let exact = format!("{prefix}y");
+        assert_eq!(
+            session_cron_prompt(exact.clone().into())
+                .string_at("")
+                .unwrap(),
+            exact
+        );
+    }
+
+    #[test]
+    fn initialize_session_crons_follow_creation_order_then_id() {
+        let job = |id: &str, seconds| cron::SessionCronTask {
+            id: id.into(),
+            cron: "0 0 * * *".into(),
+            prompt: "test".into(),
+            recurring: true,
+            created_at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+            last_fired_at: None,
+            owner: None,
+        };
+        let rows = session_cron_projections(vec![
+            job("a0000001", 1_800_000_002),
+            job("c0000001", 1_800_000_001),
+            job("b0000001", 1_800_000_001),
+        ]);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.string_at("/id").unwrap())
+                .collect::<Vec<_>>(),
+            ["b0000001", "c0000001", "a0000001"]
+        );
+    }
+
+    #[test]
+    fn initialize_session_cron_preserves_prompt_and_reports_scheduler_alarm() {
+        let created_at =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let row = session_cron_projection(cron::SessionCronTask {
+            id: "a1b2c3d4".into(),
+            cron: "0 0 * * *".into(),
+            prompt: Utf16JsonProjection::parse(r#""unit-\ud800""#).unwrap(),
+            recurring: true,
+            created_at,
+            last_fired_at: None,
+            owner: None,
+        });
+        let next = cron::next_fire_epoch_ms_for_task(
+            "a1b2c3d4",
+            "0 0 * * *",
+            1_800_000_000_000,
+            None,
+            true,
+            created_at,
+        )
+        .unwrap();
+        assert_eq!(
+            row.to_json_string().unwrap(),
+            format!(
+                r#"{{"id":"a1b2c3d4","schedule":"0 0 * * *","recurring":true,"prompt":"unit-\ud800","next_fire_at":{next}}}"#
+            )
         );
     }
 

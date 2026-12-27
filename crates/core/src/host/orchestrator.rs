@@ -4588,6 +4588,15 @@ pub enum ResponseTimingEvent {
     AssistantMessage,
 }
 
+/// Classification of a tool call for the SDK's per-query summary.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ToolCallEffect {
+    ReadOnly,
+    Sent,
+    #[default]
+    MayChange,
+}
+
 /// Source-backed identity and optional presentation facts for one partial frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialStreamEventMetadata {
@@ -4712,6 +4721,11 @@ pub trait OutputStream: Send + Sync {
     /// First main SSE response's admitted input usage, independent of whether
     /// partial frames are presented. Later tool requests do not replace it.
     fn note_first_request_input_tokens(&self, _input_tokens: u64) {}
+    /// Cache reads and writes are separate input buckets in the provider usage.
+    /// Keep existing observers of uncached input working on every host.
+    fn note_first_request_usage(&self, input: u64, _cache_read: u64, _cache_write: u64) {
+        self.note_first_request_input_tokens(input);
+    }
     /// Whether the sink retains timing observations for the admitted query.
     fn wants_response_timing(&self) -> bool {
         false
@@ -4902,6 +4916,10 @@ pub trait OutputStream: Send + Sync {
         _session_id: &str,
     ) {
     }
+    /// Classify normalized input after schema admission. Unknown tools and
+    /// rejected inputs have no classification and default to MayChange.
+    fn note_tool_call_effect(&self, _id: &crate::types::ToolUseId, _effect: ToolCallEffect) {}
+
     /// Emit a tool-call notification immediately before dispatch.
     ///
     /// `id` is the `tool_use_id` echoed in the matching ToolResult. Added

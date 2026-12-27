@@ -107,6 +107,9 @@ async fn sdk_suggestion_control_matches_native_pause_wire() {
             &[],
             &[],
             &json!({}),
+            runtime
+                .sandbox_toggle
+                .load(std::sync::atomic::Ordering::Acquire),
             "off",
             None,
             &StreamFileSuggestionIndex::default(),

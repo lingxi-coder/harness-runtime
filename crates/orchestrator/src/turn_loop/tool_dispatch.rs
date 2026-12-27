@@ -6190,6 +6190,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             continue;
         }
 
+        // Observe exactly the schema-admitted input, even when the tool later
+        // returns an error. Invalid inputs and unavailable tools have no effect
+        // classification. The output sink counts only accepted result rows.
+        if !suppress_virtual_output && orch.output.wants_native_cli_tool_diagnostics() {
+            use lingxi_core::host::orchestrator::ToolCallEffect;
+            let effect = if tool_handle.name() == "SendMessage" {
+                ToolCallEffect::Sent
+            } else if tool_handle.is_read_only(input) {
+                ToolCallEffect::ReadOnly
+            } else {
+                ToolCallEffect::MayChange
+            };
+            orch.output.note_tool_call_effect(tool_use_id, effect);
+        }
+
         // Build the per-call physical context from the frozen request history,
         // then overlay call identity/siblings/cancellation on the actor's fixed
         // shared base. Context modifiers are folded only over that shared base.

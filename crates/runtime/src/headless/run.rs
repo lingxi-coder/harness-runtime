@@ -71,58 +71,116 @@ async fn with_request_span<T>(
     .await
 }
 
-fn bind_agent_route(
+struct InitRoute {
+    session_id: lingxi_core::types::SessionId,
+    model: String,
+    profile: Option<String>,
+    source: Option<Utf16JsonProjection>,
+}
+
+impl InitRoute {
+    async fn collect(runtime: &Runtime) -> Self {
+        let handle = runtime.orchestrator.session();
+        let session = handle.lock().await;
+        Self {
+            session_id: session.session_id,
+            model: session.model.clone(),
+            profile: session.model_profile.clone(),
+            source: runtime.orchestrator.session_model_source(&session),
+        }
+    }
+}
+
+/// A profile may use the Anthropic protocol through a gateway. Resolve the
+/// named profile instead of inheriting the process's startup API base.
+fn served_by_anthropic(
+    catalog: &llm_runtime::ModelRuntime,
+    model: &str,
+    profile: Option<&str>,
+) -> bool {
+    catalog
+        .is_first_party_route(model, profile)
+        .unwrap_or(false)
+        && catalog
+            .prompt_cache_profile(model, profile)
+            .is_some_and(|route| {
+                url::Url::parse(&route.base_url).is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.host_str() == Some("api.anthropic.com")
+                        && url.port().is_none()
+                })
+            })
+}
+
+async fn configure_agent_stream(
     runtime: &Runtime,
     stream: &StreamJsonStream,
     model: &str,
     profile: Option<&str>,
-) -> bool {
-    let native = runtime.services.native_agent_sdk()
-        && runtime.orchestrator.use_headless_tools_for(model, profile);
+) -> (Option<bool>, Option<Value>) {
+    let headless = runtime.orchestrator.use_headless_tools_for(model, profile);
+    let native = runtime.services.native_agent_sdk() && headless;
+    let catalog = runtime.sdk_model_catalog();
     runtime.task_registry.set_native_agent_rows(native);
     stream.configure_agent_sdk(
         native,
         runtime
             .sandbox_toggle
             .load(std::sync::atomic::Ordering::Acquire),
-        runtime.native_endpoint_is_first_party
-            && runtime
-                .orchestrator
-                .model_is_first_party_route(model, profile),
+        served_by_anthropic(&catalog, model, profile),
     );
-    native
-}
-
-async fn configure_agent_stream(
-    runtime: &Runtime,
-    stream: &StreamJsonStream,
-    init: &mut super::stream_json::StreamJsonInitParams,
-    model: &str,
-    profile: Option<&str>,
-) {
-    if !bind_agent_route(runtime, stream, model, profile) {
-        return;
-    }
-    init.per_turn_effort_active =
-        Some(lingxi_llm_client::providers::anthropic::supports_per_message_effort(model));
-    if runtime.orchestrator.uses_headless_agent_catalog().await {
-        init.memory_paths = runtime
+    let per_turn_effort = (headless
+        || catalog.protocol_for_model(model, profile).ok()
+            == Some(llm_runtime::ProtocolFamily::FoundryClaude))
+        && catalog
+            .resolve_media_route(model, profile)
+            .is_ok_and(|route| {
+                lingxi_llm_client::providers::anthropic::supports_per_message_effort(
+                    &route.main.request_model,
+                )
+            });
+    let memory_paths = if native && runtime.orchestrator.uses_headless_agent_catalog().await {
+        runtime
             .orchestrator
             .active_memory_path()
-            .map(|path| serde_json::json!({"auto": path}));
-    }
+            .map(|path| json!({"auto": path}))
+    } else {
+        None
+    };
+    (Some(per_turn_effort), memory_paths)
 }
 
-fn init_host_metadata(runtime: &Runtime) -> StreamJsonInitHostMetadata {
+fn query_fast_mode(
+    orchestrator: &orchestrator::ConversationOrchestrator,
+    host: &dyn super::host::HeadlessHostServices,
+    model: &str,
+    profile: Option<&str>,
+    opt_in: bool,
+) -> (&'static str, Option<&'static str>) {
+    let reason = resolve_fast_mode_disabled_reason(
+        orchestrator.model_is_first_party_route(model, profile),
+        opt_in,
+        host,
+    );
+    (resolve_fast_mode_state(model, reason, opt_in), reason)
+}
+
+fn init_privacy(host: &dyn super::host::HeadlessHostServices) -> (bool, bool) {
     let present = |name: &str| {
-        runtime
-            .services
-            .environment_variable(name)
+        host.environment_variable(name)
             .is_some_and(|value| !value.is_empty())
     };
     let essential_only = present(branding::DISABLE_NONESSENTIAL_TRAFFIC_ENV)
         || present("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC");
-    let do_not_track = runtime.services.environment_variable("DO_NOT_TRACK");
+    let do_not_track = host.environment_variable("DO_NOT_TRACK");
+    let analytics_disabled = essential_only
+        || present("DISABLE_TELEMETRY")
+        || lingxi_core::host::env::is_env_truthy(do_not_track.as_deref());
+    (analytics_disabled, essential_only)
+}
+
+fn init_host_metadata(runtime: &Runtime) -> StreamJsonInitHostMetadata {
+    let (analytics_disabled, product_feedback_disabled) = init_privacy(runtime.services.as_ref());
     let (cwd, trusted_dirs) = runtime.session_cwd.snapshot();
     let additional_directories = trusted_dirs
         .into_iter()
@@ -139,10 +197,8 @@ fn init_host_metadata(runtime: &Runtime) -> StreamJsonInitHostMetadata {
         ultrathink_available: Some(false),
         ultrathink_typed_raises: Some(false),
         cwd,
-        analytics_disabled: essential_only
-            || present("DISABLE_TELEMETRY")
-            || lingxi_core::host::env::is_env_truthy(do_not_track.as_deref()),
-        product_feedback_disabled: essential_only,
+        analytics_disabled,
+        product_feedback_disabled,
         per_turn_effort_active: Some(true),
         view_mode: Some("default".into()),
     }
@@ -325,6 +381,7 @@ struct NativeQueryResultPublisher<'a> {
     input_status: Option<tokio::sync::watch::Receiver<StdinReaderStatus>>,
     result_hold: result_holding::SdkResultHold,
     max_budget_usd: Option<f64>,
+    sdk_fast_mode_opt_in: bool,
     fast_mode_state: &'a str,
     fast_mode_disabled_reason: Option<&'a str>,
     betas: &'a [String],
@@ -386,18 +443,41 @@ impl NativeQueryResultPublisher<'_> {
         self.runtime
             .execution_interrupted
             .store(false, std::sync::atomic::Ordering::Release);
-        // An SDK set_model control can change the provider or named profile
-        // between turns. Never carry native-only projections across routes.
-        if self.runtime.services.native_agent_sdk() {
-            let handle = self.runtime.orchestrator.session();
-            let session = handle.lock().await;
-            bind_agent_route(
-                self.runtime,
-                self.stream,
-                &session.model,
-                session.model_profile.as_deref(),
-            );
-        }
+        // Controls can change the route, permission mode and sandbox between
+        // queries, including on hosts without native Agent support.
+        let runtime = self.runtime;
+        let route = InitRoute::collect(runtime).await;
+        let model = &route.model;
+        let profile = route.profile.as_deref();
+        let (effort, memory) = configure_agent_stream(runtime, self.stream, model, profile).await;
+        (self.fast_mode_state, self.fast_mode_disabled_reason) = query_fast_mode(
+            &runtime.orchestrator,
+            runtime.services.as_ref(),
+            model,
+            profile,
+            self.sdk_fast_mode_opt_in,
+        );
+        let source = runtime
+            .orchestrator
+            .model_credential_source(model, profile)
+            .await
+            .unwrap_or(llm_runtime::CredentialSource::Unknown);
+        let style = init_output_style(&runtime.orchestrator).await;
+        self.stream
+            .update_init_params(|params| {
+                params.per_turn_effort_active = effort;
+                params.memory_paths = memory;
+                params.model = route.model;
+                params.model_source = route.source;
+                params.api_key_source = super::stream_json::credential_source_label(&source);
+                params.output_style = style;
+                if let Some(mode) = runtime.orchestrator.permission_mode() {
+                    params.permission_mode = mode;
+                }
+                params.fast_mode_state = self.fast_mode_state.into();
+                params.fast_mode_disabled_reason = self.fast_mode_disabled_reason.map(String::from);
+            })
+            .await;
         self.stream.begin_query_timing();
         self.stream.begin_query_usage().await;
         self.stream.begin_agent_query(false);
@@ -1111,15 +1191,13 @@ async fn run_stream_json_print_inner(
     }
 
     // Collect the real session_id and model from the orchestrator after build.
-    let (session_id_str, model_str, model_profile) = {
-        let session_handle = runtime.orchestrator.session();
-        let session = session_handle.lock().await;
-        (
-            session.session_id.as_uuid().to_string(),
-            session.model.clone(),
-            session.model_profile.clone(),
-        )
-    };
+    let InitRoute {
+        session_id,
+        model: model_str,
+        profile: model_profile,
+        source: model_source,
+    } = InitRoute::collect(runtime).await;
+    let session_id_str = session_id.as_uuid().to_string();
 
     // Advertise the current registry tool names.
     let tool_names = runtime.orchestrator.advertised_tool_names().await;
@@ -1153,23 +1231,18 @@ async fn run_stream_json_print_inner(
     // the Agent SDK, so without the `--settings` `fastMode:true` opt-in this
     // resolves `sdk_opt_in_required` (live 2.1.220 init/result capture).
     let sdk_fast_mode_opt_in = flag_settings_fast_mode_opt_in(argv.settings.as_deref());
-    let fast_mode_disabled_reason = resolve_fast_mode_disabled_reason(
-        runtime
-            .orchestrator
-            .model_is_first_party_route(&model_str, model_profile.as_deref()),
-        sdk_fast_mode_opt_in,
+    let (fast_mode_state, fast_mode_disabled_reason) = query_fast_mode(
+        &runtime.orchestrator,
         runtime.services.as_ref(),
+        &model_str,
+        model_profile.as_deref(),
+        sdk_fast_mode_opt_in,
     );
     let credential_source = runtime
         .orchestrator
         .model_credential_source(&model_str, model_profile.as_deref())
         .await
         .unwrap_or(llm_runtime::CredentialSource::Unknown);
-    // `cK(mt,ce.fastMode)` — the state rides the SAME inputs as the reason, so
-    // an opted-in first-party fast-mode model reports `on` instead of the
-    // self-contradicting `off`-with-no-reason pair.
-    let fast_mode_state =
-        resolve_fast_mode_state(&model_str, fast_mode_disabled_reason, sdk_fast_mode_opt_in);
 
     // Build the init parameters now that the runtime is available.
     let mut init_params = build_init_params(
@@ -1192,11 +1265,7 @@ async fn run_stream_json_print_inner(
     init_params.mcp_servers = runtime.orchestrator.sdk_mcp_init_servers().await;
     init_params.terminal_slash_commands = terminal_slash_commands;
     init_params.output_style = init_output_style(&runtime.orchestrator).await;
-    init_params.model_source = runtime
-        .orchestrator
-        .get_status_snapshot()
-        .await
-        .model_source;
+    init_params.model_source = model_source;
 
     if let Err(error) = record_print_dispatch(argv, runtime, &prompt).await {
         runtime.record_execution_error(&error);
@@ -1205,14 +1274,8 @@ async fn run_stream_json_print_inner(
     }
 
     // Thread the real params + session_id into the stream.
-    configure_agent_stream(
-        runtime,
-        &stream,
-        &mut init_params,
-        &model_str,
-        model_profile.as_deref(),
-    )
-    .await;
+    (init_params.per_turn_effort_active, init_params.memory_paths) =
+        configure_agent_stream(runtime, &stream, &model_str, model_profile.as_deref()).await;
     stream.set_init_params(init_params).await;
 
     // Phase 0 (0a): start the single-writer stdout drain task before any frames
@@ -1327,6 +1390,7 @@ async fn run_stream_json_print_inner(
         input_status: None,
         result_hold: Default::default(),
         max_budget_usd: argv.max_budget_usd,
+        sdk_fast_mode_opt_in,
         fast_mode_state,
         fast_mode_disabled_reason,
         betas: &betas,
@@ -1336,6 +1400,13 @@ async fn run_stream_json_print_inner(
     };
     // Native holds closed-input results while delegated agents/workflows or
     // their completion notifications remain; suggestions share this boundary.
+    // The one-shot print driver already ran the schema tool in this query.
+    // Transfer its validated source without starting another model turn or
+    // replacing the driver's cancellation, budget or turn-limit outcome.
+    if let (Some(slot), Some(_)) = (&runtime.structured_output_slot, &argv.json_schema) {
+        let captured = slot.lock().ok().and_then(|mut value| value.take());
+        stream.set_structured_output(captured).await;
+    }
     publisher.publish_print_query(&turn_result, 0).await;
     if publisher.last_result_failed {
         prompt_suggestions.discard();
@@ -1441,15 +1512,13 @@ async fn run_stream_json_input_loop_inner(
 ) -> i32 {
     control_plane.set_auxiliary_tasks(Arc::downgrade(&auxiliary_tasks));
     // Collect the real session_id and model from the orchestrator after build.
-    let (session_id_str, model_str, model_profile) = {
-        let session_handle = runtime.orchestrator.session();
-        let session = session_handle.lock().await;
-        (
-            session.session_id.as_uuid().to_string(),
-            session.model.clone(),
-            session.model_profile.clone(),
-        )
-    };
+    let InitRoute {
+        session_id,
+        model: model_str,
+        profile: model_profile,
+        source: model_source,
+    } = InitRoute::collect(runtime).await;
+    let session_id_str = session_id.as_uuid().to_string();
 
     // Collect tool names, MCP servers, slash commands, agents, etc. — same as
     // run_stream_json_print's init-frame population.
@@ -1487,22 +1556,18 @@ async fn run_stream_json_input_loop_inner(
     // threaded into system/init, the `initialize` control_response, and every
     // result frame (all live-verified 2.1.220 emission sites).
     let sdk_fast_mode_opt_in = flag_settings_fast_mode_opt_in(argv.settings.as_deref());
-    let fast_mode_disabled_reason = resolve_fast_mode_disabled_reason(
-        runtime
-            .orchestrator
-            .model_is_first_party_route(&model_str, model_profile.as_deref()),
-        sdk_fast_mode_opt_in,
+    let (fast_mode_state, fast_mode_disabled_reason) = query_fast_mode(
+        &runtime.orchestrator,
         runtime.services.as_ref(),
+        &model_str,
+        model_profile.as_deref(),
+        sdk_fast_mode_opt_in,
     );
     let credential_source = runtime
         .orchestrator
         .model_credential_source(&model_str, model_profile.as_deref())
         .await
         .unwrap_or(llm_runtime::CredentialSource::Unknown);
-    // `cK(mt,ce.fastMode)` — same inputs as the reason (see
-    // `resolve_fast_mode_state`), so the two never contradict each other.
-    let fast_mode_state =
-        resolve_fast_mode_state(&model_str, fast_mode_disabled_reason, sdk_fast_mode_opt_in);
 
     let mut init_params = build_init_params(
         &session_id_str,
@@ -1523,20 +1588,10 @@ async fn run_stream_json_input_loop_inner(
     );
     init_params.terminal_slash_commands = terminal_slash_commands;
     init_params.output_style = init_output_style(&runtime.orchestrator).await;
-    init_params.model_source = runtime
-        .orchestrator
-        .get_status_snapshot()
-        .await
-        .model_source;
+    init_params.model_source = model_source;
 
-    configure_agent_stream(
-        runtime,
-        &stream,
-        &mut init_params,
-        &model_str,
-        model_profile.as_deref(),
-    )
-    .await;
+    (init_params.per_turn_effort_active, init_params.memory_paths) =
+        configure_agent_stream(runtime, &stream, &model_str, model_profile.as_deref()).await;
     stream.set_init_params(init_params).await;
 
     // Phase 0 (0a): start the single-writer stdout drain task before any frames
@@ -1680,6 +1735,7 @@ async fn run_stream_json_input_loop_inner(
     let ctrl_plane = ControlPlaneWriter::new(outbound_tx.clone());
     let ctrl_orch = runtime.orchestrator.clone();
     let ctrl_tasks = runtime.task_registry.clone();
+    let ctrl_sandbox = runtime.sandbox_toggle.clone();
     // `set_cwd` moves the live session; it needs the cwd cell to swap and the
     // control plane to know whether a turn is in flight.
     let ctrl_session_cwd = runtime.session_cwd.clone();
@@ -1776,6 +1832,19 @@ async fn run_stream_json_input_loop_inner(
                     } else {
                         Vec::new()
                     };
+                    let (fast_mode_state, fast_mode_disabled_reason) = if subtype == "initialize" {
+                        let session = ctrl_orch.session();
+                        let session = session.lock().await;
+                        query_fast_mode(
+                            &ctrl_orch,
+                            ctrl_services.as_ref(),
+                            &session.model,
+                            session.model_profile.as_deref(),
+                            sdk_fast_mode_opt_in,
+                        )
+                    } else {
+                        (fast_mode_state, fast_mode_disabled_reason)
+                    };
                     if let Err(error) = dispatch_control_request(
                         &subtype,
                         &request_id,
@@ -1792,6 +1861,7 @@ async fn run_stream_json_input_loop_inner(
                         &init_agents,
                         &init_models,
                         &init_account,
+                        ctrl_sandbox.load(std::sync::atomic::Ordering::Acquire),
                         fast_mode_state,
                         fast_mode_disabled_reason,
                         &ctrl_file_suggestions,
@@ -1830,6 +1900,7 @@ async fn run_stream_json_input_loop_inner(
         input_status: Some(reader_status.clone()),
         result_hold: Default::default(),
         max_budget_usd: argv.max_budget_usd,
+        sdk_fast_mode_opt_in,
         fast_mode_state,
         fast_mode_disabled_reason,
         betas: &betas,
@@ -2064,6 +2135,16 @@ async fn run_stream_json_input_loop_inner(
             .await;
         publisher.suggestion_turn_origin = None;
 
+        // msg_lifecycle_v1: the dequeued command's turn is now dispatching.
+        if let Some(uuid) = turn.uuid.as_deref() {
+            if let Err(error) =
+                queue_lifecycle.emit(uuid, crate::headless::queued_commands::LIFECYCLE_STARTED)
+            {
+                last_turn_err = Some(orchestrator::OrchestratorError::Internal(error.to_string()));
+                break;
+            }
+        }
+
         // Manual compact emits its own init at the compaction boundary.
         if compact_command_instructions(&prompt).is_none() {
             stream.emit_live_init(runtime).await;
@@ -2077,7 +2158,9 @@ async fn run_stream_json_input_loop_inner(
             && compact_command_instructions(&prompt).is_none()
         {
             let mut frame = turn.frame_projection.clone();
-            if turn.uuid.is_none() && stream.agent_input_replay(runtime.services.as_ref()) {
+            // Use the same generated identity for the public replay and
+            // accepted transcript. It is not a client-supplied request marker.
+            if turn.uuid.is_none() {
                 let id = lingxi_core::types::MessageId::new();
                 external_message_id = Some(id);
                 frame
@@ -2085,16 +2168,6 @@ async fn run_stream_json_input_loop_inner(
                     .expect("SDK replay input");
             }
             let _ = emit_replay_ack_projected_queued(&outbound_tx, &frame, &session_id_str);
-        }
-
-        // msg_lifecycle_v1: the dequeued command's turn is now dispatching.
-        if let Some(uuid) = turn.uuid.as_deref() {
-            if let Err(error) =
-                queue_lifecycle.emit(uuid, crate::headless::queued_commands::LIFECYCLE_STARTED)
-            {
-                last_turn_err = Some(orchestrator::OrchestratorError::Internal(error.to_string()));
-                break;
-            }
         }
 
         // Phase 1: use cancel-aware turn entry point so `interrupt` can abort
@@ -2245,7 +2318,7 @@ async fn run_stream_json_input_loop_inner(
                     runtime,
                     &prompt,
                     Vec::new(),
-                    Some(&turn.content_projection),
+                    Some(&turn),
                     external_message_id,
                     slot,
                     argv.max_budget_usd,
@@ -2254,15 +2327,15 @@ async fn run_stream_json_input_loop_inner(
                 )
                 .await
                 {
-                    Ok(value) => {
+                    Ok((outcome, value)) => {
                         stream.set_structured_output(value).await;
-                        Ok(orchestrator::TurnOutcome::EndTurn)
+                        Ok(outcome)
                     }
                     Err(error) => Err(error),
                 }
             } else {
                 orchestrator::native_user_message_source::with_sdk_frame(
-                    external_message_id,
+                    turn.uuid.as_ref().and(external_message_id),
                     orchestrator::mod_prompt_origin::with_origin(
                         json!({"kind":"sdk"}),
                         runtime
@@ -2549,7 +2622,7 @@ async fn run_structured_output(
     )
     .await
     {
-        Ok(Some(value)) => match value.to_json_string() {
+        Ok((_, Some(value))) => match value.to_json_string() {
             Ok(json) => {
                 let _ = runtime.stdout.write_line(&json).await;
                 exit_codes::SUCCESS
@@ -2562,7 +2635,7 @@ async fn run_structured_output(
                 exit_codes::RUNTIME_ERROR
             }
         },
-        Ok(None) => exit_codes::SUCCESS,
+        Ok((_, None)) => exit_codes::SUCCESS,
         Err(error) => {
             runtime.record_execution_error(&error);
             if runtime.policy_helper_refusal.current().is_none() {
@@ -2586,16 +2659,14 @@ async fn execute_structured_output(
     runtime: &Runtime,
     prompt: &str,
     images: Vec<lingxi_core::types::ImageSource>,
-    projected_content: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
+    sdk_turn: Option<&super::stream_json_input::UserTurn>,
     message_id: Option<lingxi_core::types::MessageId>,
     slot: &orchestrator::structured_output::StructuredOutputSlot,
     max_budget_usd: Option<f64>,
     cancel: tokio_util::sync::CancellationToken,
     sink: Option<&dyn OutputSink>,
-) -> Result<
-    Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
-    orchestrator::OrchestratorError,
-> {
+) -> Result<(orchestrator::TurnOutcome, Option<Utf16JsonProjection>), orchestrator::OrchestratorError>
+{
     if let Ok(mut value) = slot.lock() {
         *value = None;
     }
@@ -2605,15 +2676,15 @@ async fn execute_structured_output(
     // Schema validation and retry admission belong to the existing query
     // driver. Re-entering run_turn here would create another user message,
     // rerun UserPromptSubmit, and reset the query's limits and identity.
-    let outcome = if let Some(projected) = projected_content {
+    let outcome = if let Some(turn) = sdk_turn {
         orchestrator::native_user_message_source::with_sdk_frame(
-            message_id,
+            turn.uuid.as_ref().and(message_id),
             orchestrator::mod_prompt_origin::with_origin(
                 json!({"kind":"sdk"}),
                 runtime
                     .orchestrator
                     .run_turn_streaming_with_cancel_projected_content(
-                        projected,
+                        &turn.content_projection,
                         cancel.clone(),
                         message_id,
                     ),
@@ -2648,14 +2719,18 @@ async fn execute_structured_output(
     runtime
         .execution_interrupted
         .store(interrupted, std::sync::atomic::Ordering::Release);
+    let captured = slot.lock().ok().and_then(|mut value| value.take());
     if interrupted {
+        // A cancelled SDK turn may be followed by other queued requests.
+        // Preserve the normal interruption result and discard any partial schema.
+        if sdk_turn.is_some() && outcome.is_ok() {
+            return Ok((orchestrator::TurnOutcome::Cancelled, None));
+        }
         return Err(orchestrator::OrchestratorError::Internal(
             "Structured output execution interrupted".into(),
         ));
     }
-    outcome?;
-    let captured = slot.lock().ok().and_then(|mut value| value.take());
-    Ok(captured)
+    Ok((outcome?, captured))
 }
 
 #[inline(never)]
@@ -3270,6 +3345,130 @@ mod result_publication_tests {
     }
 
     #[tokio::test]
+    async fn cancelled_structured_sdk_turn_is_not_a_fatal_protocol_error() {
+        let root = tempfile::tempdir().unwrap();
+        let stream = Arc::new(StreamJsonStream::new_placeholder(Output::new(
+            tokio::io::sink(),
+        )));
+        let runtime = super::tests::fixture_runtime(stream, root.path()).await;
+        let turn = crate::headless::stream_json_input::UserTurn {
+            content: json!("cancel me"),
+            content_projection: "cancel me".into(),
+            frame_projection: Utf16JsonProjection::plain(json!({
+                "type":"user","message":{"role":"user","content":"cancel me"}
+            })),
+            uuid: None,
+            queue_delivery: None,
+        };
+        let slot = orchestrator::structured_output::StructuredOutputSlot::default();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        let outcome = execute_structured_output(
+            &runtime,
+            "cancel me",
+            vec![],
+            Some(&turn),
+            None,
+            &slot,
+            None,
+            cancel,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(outcome, Ok((orchestrator::TurnOutcome::Cancelled, None))),
+            "{outcome:?}"
+        );
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn sdk_service_identity_follows_the_selected_profile() {
+        let profile = |name: &str, endpoint: &str| {
+            json!({
+                "provider_id":"anthropic_first_party", "profile_name":name, "base_url":endpoint,
+                "protocol":"anthropic_messages", "auth":"api_key", "credential":{"type":"host_managed","id":"key"},
+                "models":[{"display_model":"claude-test","request_model":"claude-test","billing_model":"claude-test",
+                    "capabilities":{"streaming":true,"tools":false,"vision":false,"documents":false,
+                        "reasoning":false,"structured_output":false}}]
+            })
+        };
+        let catalog = llm_runtime::ModelRuntime::from_config(serde_json::from_value(json!({
+            "providers":[profile("direct","https://api.anthropic.com/"),profile("gateway","https://gateway.example.com")]
+        })).unwrap()).unwrap();
+        assert!(served_by_anthropic(&catalog, "claude-test", Some("direct")));
+        assert!(!served_by_anthropic(
+            &catalog,
+            "claude-test",
+            Some("gateway")
+        ));
+    }
+
+    #[tokio::test]
+    async fn sdk_init_refreshes_route_and_sandbox_between_queries() {
+        let root = tempfile::tempdir().unwrap();
+        let (output, receive) = tokio::io::duplex(128 * 1024);
+        let stream = Arc::new(StreamJsonStream::new_placeholder(Output::new(output)));
+        let runtime = super::tests::fixture_runtime(stream.clone(), root.path()).await;
+        let session = runtime.orchestrator.session();
+        let session_id = session.lock().await.session_id.as_uuid().to_string();
+        stream
+            .set_init_params(build_init_params(
+                &session_id,
+                vec![],
+                vec![],
+                "stale",
+                &llm_runtime::CredentialSource::Unknown,
+                "default",
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                "default",
+                None,
+                "on",
+                None,
+                init_host_metadata(&runtime),
+            ))
+            .await;
+        stream.ensure_drain_started().await;
+        let mut publisher = NativeQueryResultPublisher {
+            runtime: &runtime,
+            stream: &stream,
+            prompt_suggestions: runtime.prompt_suggestions.clone(),
+            suggestion_turn_origin: None,
+            input_status: None,
+            result_hold: Default::default(),
+            max_budget_usd: None,
+            sdk_fast_mode_opt_in: false,
+            fast_mode_state: "on",
+            fast_mode_disabled_reason: None,
+            betas: &[],
+            next_index: 0,
+            last_error_published: false,
+            last_result_failed: false,
+        };
+        let mut lines = tokio::io::BufReader::new(receive).lines();
+        for (model, sandbox) in [("test-model-a", false), ("test-model-b", true)] {
+            session.lock().await.model = model.into();
+            runtime
+                .sandbox_toggle
+                .store(sandbox, std::sync::atomic::Ordering::Release);
+            publisher.begin_query().await;
+            stream.emit_init().await;
+            stream.flush().await.unwrap();
+            let frame: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(frame["model"], model);
+            assert_eq!(frame["sandbox_enabled"], sandbox);
+            assert_eq!(frame["served_by_anthropic"], false);
+            assert_eq!(frame["fast_mode_state"], "off");
+            assert_eq!(frame["fast_mode_state"], publisher.fast_mode_state);
+        }
+        stream.finish().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn compact_rebuilt_prompt_ids_do_not_hide_cancelled_print_projection() {
         let root = tempfile::tempdir().unwrap();
         let (output, receive) = tokio::io::duplex(128 * 1024);
@@ -3324,6 +3523,7 @@ mod result_publication_tests {
             input_status: None,
             result_hold: Default::default(),
             max_budget_usd: None,
+            sdk_fast_mode_opt_in: false,
             fast_mode_state: "off",
             fast_mode_disabled_reason: None,
             betas: &[],
@@ -3484,6 +3684,7 @@ mod result_publication_tests {
                 input_status: None,
                 result_hold: Default::default(),
                 max_budget_usd: None,
+                sdk_fast_mode_opt_in: false,
                 fast_mode_state: "off",
                 fast_mode_disabled_reason: None,
                 betas: &[],
@@ -3807,6 +4008,7 @@ mod result_publication_tests {
             input_status: None,
             result_hold: Default::default(),
             max_budget_usd: None,
+            sdk_fast_mode_opt_in: false,
             fast_mode_state: "off",
             fast_mode_disabled_reason: None,
             betas: &[],
@@ -3861,6 +4063,7 @@ mod result_publication_tests {
             input_status: None,
             result_hold: Default::default(),
             max_budget_usd: None,
+            sdk_fast_mode_opt_in: false,
             fast_mode_state: "off",
             fast_mode_disabled_reason: None,
             betas: &[],

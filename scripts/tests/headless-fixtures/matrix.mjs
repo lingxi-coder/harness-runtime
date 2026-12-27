@@ -187,6 +187,17 @@ lifecycleProbes.push(...[
   ['probe-background-agent-text', 'text', false],
 ].map(([id, format, verbose]) => ({...backgroundAgentProbe, id, format, verbose, input: undefined, initialize: false, approval: undefined, permission: 'dontAsk', prompts: 'none', flags: ['--allowedTools=Agent'], expectedResultCount: verbose ? 2 : 1})));
 
+// Compare the same read-only printf with no CLI grant. LingXi deliberately
+// does not forward blanket shell allows. Keep the original grant probes too.
+for (const fixture of [...fixtures, ...lifecycleProbes]) {
+  if (!['max-turns', 'probe-client-markers-max-turns', 'probe-client-markers-success'].includes(fixture.id)) continue;
+  lifecycleProbes.push({
+    ...fixture,
+    id: fixture.id + '-read-only',
+    flags: fixture.flags.filter(flag => flag !== '--allowedTools=Bash'),
+  });
+}
+
 export function validateFixtures(selected = fixtures) {
   const ids = new Set();
   for (const fixture of selected) {

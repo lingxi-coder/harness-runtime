@@ -206,8 +206,9 @@ impl RequestMarkers {
                 .map_err(|error| error.to_string())?,
             ),
             Some("system")
-                if frame.string_at("/subtype") == Some("status")
-                    && frame.string_at("/status") == Some("requesting") =>
+                if frame.string_at("/subtype") == Some("init")
+                    || (frame.string_at("/subtype") == Some("status")
+                        && frame.string_at("/status") == Some("requesting")) =>
             {
                 self.fields()?
                     .map(|fields| fields.pick_object_fields(&["user_message_uuids"]))
@@ -217,12 +218,36 @@ impl RequestMarkers {
             _ => None,
         };
         if let Some(fields) = fields {
+            // The SDK stamps client IDs before the transport timestamp.
+            let written_at = frame.subprojection("/written_at").ok();
+            if written_at.is_some() {
+                frame
+                    .remove_field("written_at")
+                    .map_err(|error| error.to_string())?;
+            }
             for entry in fields.object_entries().expect("owned marker object") {
                 let value = fields
                     .subprojection_property_units(entry.code_units)
                     .map_err(|error| error.to_string())?;
                 frame
                     .set_field(entry.display_key, value)
+                    .map_err(|error| error.to_string())?;
+            }
+            if frame.string_at("/type") == Some("stream_event")
+                && frame.string_at("/event/type") == Some("message_start")
+                && frame.contains_property("api_message_id")
+                && !frame.contains_property("owed_rows")
+            {
+                frame
+                    .set_field(
+                        "owed_rows",
+                        Utf16JsonProjection::plain(serde_json::json!([])),
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            if let Some(value) = written_at {
+                frame
+                    .set_field("written_at", value)
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -336,6 +361,14 @@ mod tests {
         assert_eq!(
             stamp(&mut owner, json!({"type":"result"}))["user_message_uuids"],
             json!(["typed", "later"])
+        );
+        let init = stamp(
+            &mut owner,
+            json!({"type":"system","subtype":"init","written_at":"now"}),
+        );
+        assert_eq!(
+            init.to_string(),
+            r#"{"type":"system","subtype":"init","user_message_uuids":["typed","later"],"written_at":"now"}"#
         );
         let status = stamp(
             &mut owner,
