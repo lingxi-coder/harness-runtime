@@ -13,8 +13,8 @@ import {startProvider} from './headless-fixtures/loopback-provider.mjs';
 
 const [mode, executable, output, ...args] = process.argv.slice(2);
 assert.ok(['native', 'harness'].includes(mode) && output,
-  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--hook-paths|--hook-host|--hook-grant|--hook-race|--no-background|--cloud-off] [--legacy-remote] [--candidate=harness-r2]');
-const {hooks, paths, scenarios, label: candidate, cloudOff} = suite358(args, mode);
+  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--hook-paths|--hook-host|--hook-grant|--hook-race|--no-background|--cloud-off [--repeat]] [--legacy-remote] [--candidate=harness-r2]');
+const {hooks, paths, scenarios, label: candidate, candidates, cloudOff} = suite358(args, mode);
 const root = resolve(output);
 const fresh = mode === 'native' || cloudOff;
 if (fresh) await mkdir(root);
@@ -60,13 +60,13 @@ function hookFlags(dir, fixture) {
 }
 const provider = await startProvider();
 try {
-  for (const label of mode === 'native' ? ['native-a', 'native-b'] : [candidate]) {
+  for (const label of mode === 'native' ? ['native-a', 'native-b'] : candidates) {
     assert.equal(await digest(command), hash, 'binary changed during capture');
     for (const probe of scenarios) {
       const fixture = structuredClone(probe);
       const captureDir = join(root, fixture.id, label);
       const locations = {workspace, state: join(captureDir, 'state'), tmp: captureDir};
-      if (label === 'native-a' || cloudOff) await mkdir(join(root, fixture.id));
+      if (label === 'native-a' || (cloudOff && label === candidate)) await mkdir(join(root, fixture.id));
       await mkdir(captureDir);
       await mkdir(locations.state);
       if (fixture.rejectAtStartup) await mkdir(join(captureDir, 'provider'));

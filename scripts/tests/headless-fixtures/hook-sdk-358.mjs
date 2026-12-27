@@ -136,8 +136,11 @@ function checkHost(lines, stdin, fixture, events) {
 // storage layout remain host-specific. Bind the receipt to both SDK rows
 // and to the original prompt, before replacing any generated values.
 function receiptBytes(saved, call, echo, record, stable) {
-  const entries = decode(saved).trimEnd().split('\n').map(raw => ({raw, row: JSON.parse(raw)}))
-    .filter(({row}) => row.type === 'user' && row.message?.content?.[0]?.type === 'tool_result');
+  const entries = decode(saved).trimEnd().split('\n').flatMap(raw => {
+    const row = JSON.parse(raw);
+    if (row.type !== 'user' || !Array.isArray(row.message?.content)) return [];
+    return row.message.content.filter(block => block.type === 'tool_result').map(() => ({raw, row}));
+  });
   assert.equal(entries.length, 1, 'one durable tool receipt');
   const {raw, row} = entries[0];
   assert.equal(row.uuid, echo.uuid, 'durable receipt id');
@@ -181,7 +184,7 @@ export function hookPathFrames358({stdout, stdin, records, bodies, fixture, tran
   const verdict = hostDecides ? fixture.approval : fixture.path;
   const refused = ['deny', 'blocked'].includes(verdict);
   const denied = fixture.path === 'deny' && !fixture.race ? ['system/permission_denied'] : [];
-  const immediate = fixture.race === 'host' && (!candidate || (hostDecides && frames[3]?.kind === 'user/parent'));
+  const immediate = fixture.race === 'host' && !candidate;
   const order = immediate
     ? [init, assistant, pair[0], 'user/parent', pair[1], assistant, result]
     : hasTool ? [init, assistant, ...pair, ...denied, 'user/parent', assistant, result]

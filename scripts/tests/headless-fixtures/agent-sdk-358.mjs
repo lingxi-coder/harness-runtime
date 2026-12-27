@@ -45,23 +45,77 @@ export function localScheduling358(raw) {
   return JSON.stringify(fields).slice(1, -1);
 }
 
-export function checkCloudOff358(stdout, bodies, fixture, child, stderr) {
+const cloudUnavailable = 'Cloud Agent execution is unavailable in LingXi. ' +
+  'Omit isolation for a local agent or use "worktree".';
+
+function checkCloudInvocation(fixture, argv) {
+  assert.ok(Array.isArray(argv), 'missing cloud-off arguments');
+  assert.deepEqual(argv, [
+    '--print', '--output-format', 'stream-json', '--model', 'claude-sonnet-5-5',
+    '--system-prompt', 'You are a local deterministic headless fixture.',
+    '--tools', fixture.tools, '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
+    '--verbose', '--session-id', sessionIdFor(fixture.id), ...fixture.flags, fixture.turns[0],
+  ], 'cloud-off invocation bytes');
+}
+
+function checkCloudRefusal(fixture, content) {
+  if (fixture.id.endsWith('-alias')) {
+    // A missing definition also returns an error. Require the cloud guard
+    // specifically, since the local spelling is deliberately still visible.
+    assert.equal(content, cloudUnavailable, 'normalized alias must reach the cloud guard');
+  } else if (fixture.id.endsWith('-definition')) {
+    const prefix = "Agent type 'offline-cloud-role' not found. Available agents: ";
+    assert.ok(typeof content === 'string' && content.startsWith(prefix), 'expected hidden role refusal');
+    const available = content.slice(prefix.length);
+    assert.ok(available.length > 0 && !available.includes('offline-cloud-role'), 'hidden role suggested');
+  } else {
+    const issues = [{code: 'invalid_value', values: ['worktree'], path: ['isolation'],
+      message: 'Invalid input: expected "worktree"'}];
+    assert.equal(content,
+      '<tool_use_error>InputValidationError: ' + JSON.stringify(issues, null, 2) + '</tool_use_error>',
+      'explicit remote isolation must fail schema validation');
+  }
+}
+
+function checkSavedRefusal(bytes, rows, call, refusal) {
+  const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+  const entries = text.trimEnd().split('\n').flatMap(raw => {
+    const row = JSON.parse(raw);
+    if (!Array.isArray(row.message?.content)) return [];
+    return row.message.content.filter(b => ['tool_use', 'tool_result'].includes(b.type))
+      .map(block => ({row, block, raw}));
+  });
+  assert.equal(entries.length, 2, 'expected a single stored Agent call and refusal');
+  const [launch, error] = entries;
+  const owner = rows.find(r => r.message?.content?.includes(call));
+  const echo = rows.find(r => r.message?.content?.includes(refusal));
+  assert.equal(launch.row.uuid, owner.uuid, 'stored Agent call owner');
+  assert.equal(error.row.sourceToolAssistantUUID, owner.uuid, 'stored refusal owner');
+  assert.equal(error.row.uuid, echo.uuid, 'stored refusal identity');
+  assert.equal(error.row.sessionId, echo.session_id, 'stored refusal session');
+  assert.deepEqual(launch.block, call, 'stored Agent input');
+  assert.deepEqual(error.block, refusal, 'stored Agent refusal');
+  const block = JSON.stringify(error.block);
+  assert.ok(error.raw.includes(block), 'stored refusal bytes');
+  return block;
+}
+
+export function checkCloudOff358(stdout, bodies, fixture, child, stderr, argv, saved) {
+  checkCloudInvocation(fixture, argv);
   assert.equal(child.length, 0, 'unexpected child transcript');
   if (fixture.rejectAtStartup) {
     assert.equal(bodies.length, 0, 'main role reached the model');
     assert.equal(stdout.length, 0, 'main role started an SDK session');
-    const error = 'lingxi-cli: orchestrator construction failed: Cloud Agent execution is unavailable in LingXi. ' +
-      'Omit isolation for a local agent or use "worktree".\n';
+    const error = 'lingxi-cli: orchestrator construction failed: ' + cloudUnavailable + '\n';
     assert.ok(stderr.equals(Buffer.from(error)) || stderr.subarray(-error.length - 1).equals(Buffer.from('\n' + error)),
       'missing exact cloud role startup refusal');
-    return;
+    return {diagnostic: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(stderr)};
   }
   assert.equal(bodies.length, 2, 'unexpected child model request');
   for (const body of bodies) agentScheduling358(body, fixture, true);
-  const rows = sdkFrames(new TextDecoder('utf-8', {fatal: true}).decode(stdout), fixture)
-    .map(frame => JSON.parse(frame.raw));
-  assert.ok(!rows.some(r => r.subtype?.startsWith('task_') || r.parent_tool_use_id ||
-    r.subtype === 'background_tasks_changed'), 'unexpected Agent lifecycle');
+  const frames = sdkFrames(new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(stdout), fixture);
+  assert.deepEqual(frames.map(f => f.kind), order.error, 'cloud refusal event order');
+  const rows = frames.map(frame => JSON.parse(frame.raw));
   const first = rows.find(r => r.subtype === 'init');
   assert.equal(first.session_id, sessionIdFor(fixture.id));
   assert.ok(Array.isArray(first.agents) && !first.agents.includes('offline-cloud-role'), 'hidden role exposed');
@@ -70,21 +124,30 @@ export function checkCloudOff358(stdout, bodies, fixture, child, stderr) {
     .filter(b => b.type === 'tool_use');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].name, 'Agent');
+  assert.equal(calls[0].id, 'tool_headless_1');
   assert.equal(JSON.stringify(calls[0].input), JSON.stringify(fixture.responses[0].tool.input));
   const results = rows.filter(r => r.type === 'user').flatMap(r => r.message.content)
     .filter(b => b.type === 'tool_result');
   assert.equal(results.length, 1);
   assert.equal(results[0].tool_use_id, calls[0].id);
   assert.equal(results[0].is_error, true, 'cloud request was accepted');
-  assert.match(JSON.stringify(results[0].content), /isolation|cloud agent|offline-cloud-role/i);
-  const resultsForModel = JSON.parse(bodies[1]).messages.at(-1).content.filter(b => b.type === 'tool_result');
-  assert.equal(resultsForModel.length, 1, 'expected one model refusal');
-  const [receipt] = resultsForModel;
+  checkCloudRefusal(fixture, results[0].content);
+  const turn = JSON.parse(bodies[1]).messages.at(-1);
+  assert.equal(turn.role, 'user');
+  assert.equal(turn.content.length, 1, 'expected one model refusal');
+  const [receipt] = turn.content;
+  assert.equal(receipt.type, 'tool_result');
   assert.ok(bodies[1].includes(JSON.stringify(receipt)), 'noncanonical refusal bytes');
   assert.equal(receipt.tool_use_id, calls[0].id);
   assert.equal(receipt.is_error, true);
   assert.deepEqual(receipt.content, results[0].content, 'provider must receive the rejection');
   assert.equal(rows.at(-1).result, 'PARENT_DONE');
+  return {
+    rejection: JSON.stringify(results[0]),
+    durable: checkSavedRefusal(saved, rows, calls[0], results[0]),
+    provider: JSON.stringify(receipt),
+    stream: frames.map(frame => frame.stable + '\n').join(''),
+  };
 }
 
 // The SDK must point to real durable rows. Native JSONL stores their

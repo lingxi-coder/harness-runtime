@@ -4,6 +4,7 @@ import {sessionIdFor} from './capture.mjs';
 import {suite358} from './agent-358.mjs';
 import {hookPaths358, hookHost358, hookRace358} from './hook-paths-358.mjs';
 import {hookPathFrames358} from './hook-sdk-358.mjs';
+import {permissionRaceReport} from './hook-race-358.mjs';
 import {compareCloud358} from '../cloud_358_compare.mjs';
 
 const lines = rows => Buffer.from(rows.map(row => JSON.stringify(row) + '\n').join(''));
@@ -129,6 +130,9 @@ test('358 checks cancelled prompt identity and rejects early or crossed late rep
   assert.throws(() => sample('race-hook-deny', ({saved}) => {
     saved[0].permissionDecision = {decision: 'reject', source: 'user_reject'};
   }), /durable permission owner/);
+  assert.throws(() => sample('race-hook-deny', ({saved}) => {
+    saved.push({type: 'user', message: {content: [{type: 'text'}, saved[0].message.content[0]]}});
+  }), /one durable tool receipt/);
 });
 
 test('358 keeps competing verdict order and rejects candidate execution after a hook denial', () => {
@@ -139,6 +143,42 @@ test('358 keeps competing verdict order and rejects candidate execution after a 
   assert.notEqual(native.providerResult, strict.providerResult);
   assert.equal(sample('race-host-deny').receipt, sample('race-host-deny', undefined, true).receipt);
   assert.throws(() => sample('race-host-allow', ({rows}) => { rows[5].message.content[0].is_error = false; }, true));
+  assert.throws(() => sample('race-host-deny', ({rows}) => {
+    [rows[4], rows[5]] = [rows[5], rows[4]];
+  }, true), /hook stream order/);
+});
+
+test('358 separates exact event ordering from the independently predicted LingXi refusal', () => {
+  const denied = [sample('race-hook-deny'), sample('race-hook-deny')];
+  for (const fixture of hookRace358) {
+    const path = fixture.id.slice('hook-358-'.length);
+    const candidate = sample(path, undefined, true);
+    const runs = [sample(path), sample(path), candidate];
+    const check = () => permissionRaceReport(fixture, runs, denied);
+    assert.equal(check().conforms, true);
+    const expected = fixture.race === 'hook' ? [] : fixture.approval === 'deny' ? [4, 5] : [4, 5, 7];
+    assert.deepEqual(check().nativeDiff, expected);
+    candidate.frames.at(-1).contract += ' ';
+    assert.deepEqual(check().policyDiff, [candidate.frames.length - 1]);
+    candidate.receipt += ' ';
+    assert.deepEqual(check().channelDifferences, ['receipt']);
+    assert.equal(check().conforms, false);
+  }
+});
+
+test('358 rejects inconsistent references before checking a host-first approval', () => {
+  const fixture = hookRace358.find(f => f.race === 'host' && f.approval === 'allow');
+  const references = [sample('race-host-allow'), sample('race-host-allow')];
+  const denied = [sample('race-hook-deny'), sample('race-hook-deny')];
+  const check = () => permissionRaceReport(fixture, references, denied);
+  assert.deepEqual(check(), {id: fixture.id, referenceFrames: 8});
+  denied[1].hostRequest += ' ';
+  assert.throws(check, /different tool prompt/);
+  denied[1] = sample('race-hook-deny', ({rows}) => { rows.at(-1).usage = {output_tokens: 99}; });
+  assert.throws(check, /unrelated result fields/);
+  denied[1] = sample('race-hook-deny');
+  denied[1].providerResult += ' ';
+  assert.throws(check, /native policy predictions disagree/);
 });
 
 function cloud() {

@@ -10,10 +10,11 @@ import {compareSdk} from './headless-fixtures/agent-sdk-348.mjs';
 
 import {hookFrames358} from './headless-fixtures/hooks-358.mjs';
 import {hookPathFrames358} from './headless-fixtures/hook-sdk-358.mjs';
+import {permissionRaceReport} from './headless-fixtures/hook-race-358.mjs';
 
 const [root, ...args] = process.argv.slice(2);
 assert.ok(root, 'Expected capture directory');
-const {hooks, paths, scenarios, referenceOnly, label: candidateLabel, cloudOff, legacy} = suite358(args, 'compare');
+const {hooks, paths, scenarios, referenceOnly, label: candidateLabel, candidates, cloudOff, legacy} = suite358(args, 'compare');
 const read = async file => JSON.parse(await readFile(file, 'utf8'));
 if (!cloudOff) assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), native358Sha256);
 const labels = cloudOff ? [] : ['native-a', 'native-b'];
@@ -21,7 +22,7 @@ const candidate = referenceOnly ? null : (await readFile(join(root, candidateLab
 if (!referenceOnly) {
   assert.match(candidate, /^[a-f0-9]{64}$/);
   assert.notEqual(candidate, native358Sha256);
-  labels.push(candidateLabel);
+  labels.push(...candidates);
 }
 async function messageBodies(dir, routes) {
   const path = join(dir, 'provider');
@@ -60,21 +61,24 @@ async function load(fixture, label) {
     child.push(...childRows358(bytes, entry.path, fixture, label !== candidateLabel));
   }
   const bodies = await messageBodies(dir, provider.routes);
+  let saved, transcript;
+  if (paths || (cloudOff && !fixture.rejectAtStartup)) {
+    const sid = sessionIdFor(fixture.id);
+    const parent = observation.sessions.filter(e => e.path.endsWith('/' + sid + '.jsonl'));
+    assert.equal(parent.length, 1, 'one durable parent transcript');
+    const [entry] = parent;
+    assert.ok(!entry.path.split('/').includes('..'));
+    saved = await readFile(join(dir, 'sessions', entry.path));
+    assert.equal(sha256(saved), entry.sha256, 'parent transcript digest');
+    transcript = resolve(dir, 'state', entry.path);
+  }
   if (cloudOff) {
     assert.equal(observation.permissionRequests, 0, 'unexpected permission request');
     const stderr = await readFile(join(dir, 'stderr.bin'));
     assert.equal(sha256(stderr), observation.channels.stderr.sha256, 'stderr digest');
-    checkCloudOff358(stdout, bodies, fixture, child, stderr);
-    return {blocked: true};
+    return checkCloudOff358(stdout, bodies, fixture, child, stderr, observation.argv, saved);
   }
   if (paths) {
-    const sid = sessionIdFor(fixture.id);
-    const parent = observation.sessions.filter(e => e.path.endsWith('/' + sid + '.jsonl'));
-    assert.equal(parent.length, 1, 'one durable parent transcript');
-    const entry = parent[0];
-    assert.ok(!entry.path.split('/').includes('..'));
-    const saved = await readFile(join(dir, 'sessions', entry.path));
-    assert.equal(sha256(saved), entry.sha256, 'parent transcript digest');
     const stdin = await readFile(join(dir, 'stdin.bin'));
     assert.equal(sha256(stdin), observation.channels.stdin.sha256, 'stdin digest');
     return hookPathFrames358({
@@ -82,7 +86,7 @@ async function load(fixture, label) {
       events: fixture.race ? await readFile(join(dir, 'events.jsonl')) : undefined,
       candidate: label === candidateLabel,
       stdout, records: await readFile(join(dir, 'hooks.jsonl')), bodies, fixture,
-      transcript: resolve(dir, 'state', entry.path), argv: observation.argv, dir: resolve(dir),
+      transcript, argv: observation.argv, dir: resolve(dir),
     });
   }
   const scheduling = agentScheduling358(bodies[0], fixture, !legacy && label === candidateLabel);
@@ -91,7 +95,7 @@ async function load(fixture, label) {
   return {scheduling, ...hookRun, frames: frames358(stdout, fixture, child, hookRun.sdk)};
 }
 
-const counts = {}, errors = [];
+const counts = {}, errors = [], races = [];
 if (cloudOff) counts.cloudOff = {passed: 0, total: scenarios.length};
 function compare(name, id, values, required = true) {
   const count = counts[name] ??= {matched: 0, total: 0};
@@ -118,7 +122,13 @@ for (const fixture of scenarios) {
   }
   if (runs.length !== labels.length) continue;
   if (cloudOff) {
-    if (runs[0].blocked) counts.cloudOff.passed++;
+    const before = errors.length;
+    if (runs.length > 1) {
+      for (const key of Object.keys(runs[0])) {
+        compare('cloudOff.' + key, fixture.id, runs.map(run => run[key]));
+      }
+    }
+    if (errors.length === before) counts.cloudOff.passed++;
     continue;
   }
   if (!paths) {
@@ -133,6 +143,7 @@ for (const fixture of scenarios) {
   if (runs[0].receipt) compare('sessionReceipt', fixture.id, runs.map(r => r.receipt));
   compareSdk(runs, fixture.id, compare);
   if (fixture.race) {
+    races.push({fixture, runs});
     // compareSdk stops pairing by event when order diverges. Also report
     // every original position so a shifted tool receipt stays in the count.
     for (const [index] of runs[0].frames.entries()) {
@@ -149,6 +160,17 @@ for (const fixture of scenarios) {
     }
   }
 }
+const denials = races.find(({fixture: f}) => f.race === 'hook' && f.path === 'deny')?.runs;
+const policy = races.map(({fixture, runs}) => {
+  try {
+    const report = permissionRaceReport(fixture, runs, denials);
+    if (report.conforms === false) errors.push({id: fixture.id, name: 'permissionPolicy'});
+    return report;
+  } catch (error) {
+    errors.push({id: fixture.id, name: 'permissionPolicy', error: error.message.slice(0, 300)});
+    return {id: fixture.id, conforms: false};
+  }
+});
 console.log(JSON.stringify({native358Sha256: cloudOff ? null : native358Sha256,
-  candidate, labels, counts, errors}, null, 2));
+  candidate, labels, counts, errors, ...(policy.length ? {policy} : {})}, null, 2));
 if (errors.length) process.exitCode = 1;

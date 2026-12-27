@@ -58,6 +58,7 @@ export function suite358(args, mode) {
     'hook-grant': {type: 'boolean'},
     'no-background': {type: 'boolean'},
     'cloud-off': {type: 'boolean'},
+    repeat: {type: 'boolean'},
     'legacy-remote': {type: 'boolean'},
     ...mode === 'compare' ? {'reference-only': {type: 'boolean'}} : {},
     ...mode !== 'native' ? {candidate: {type: 'string'}} : {},
@@ -66,6 +67,7 @@ export function suite358(args, mode) {
   const suites = {'hook-paths': hookPaths358, 'hook-host': hookHost358, 'hook-grant': hookGrant358, 'hook-race': hookRace358};
   const selected = Object.keys(suites).filter(key => values[key]);
   const cloudOff = !!values['cloud-off'], legacy = !!values['legacy-remote'];
+  assert.ok(!values.repeat || cloudOff, 'Repeat is for the LingXi cloud-off suite');
   assert.ok(Number(hooks) + Number(disabled) + selected.length + Number(cloudOff) <= 1, 'Choose one suite');
   assert.ok(!legacy || (!cloudOff && !selected.length), 'Legacy option is for archived Agent captures');
   const referenceOnly = !!values['reference-only'];
@@ -77,5 +79,6 @@ export function suite358(args, mode) {
   const scenarios = cloudOff ? cloudOffProbes : suites[selected[0]] ?? agent358Probes.filter(p =>
     hooks ? p.id === foreground : (legacy || !p.responses[0].tool.input.isolation)
       && p.id.endsWith('-no-background') === disabled);
-  return {hooks, paths: selected.length > 0, scenarios, label, referenceOnly, cloudOff, legacy};
+  const candidates = values.repeat ? [label, label + '-repeat'] : [label];
+  return {hooks, paths: selected.length > 0, scenarios, label, candidates, referenceOnly, cloudOff, legacy};
 }

@@ -141,7 +141,16 @@ test('358 isolates candidates and preserves disabled-background flags on both in
   assert.throws(() => suite(['--cloud-off', '--hooks']));
   assert.throws(() => suite358(['--cloud-off'], 'native'));
   assert.throws(() => suite(['--cloud-off', '--reference-only']));
+  assert.throws(() => suite(['--repeat']));
+  assert.deepEqual(suite(['--cloud-off', '--repeat', '--candidate=harness-verify']).candidates,
+    ['harness-verify', 'harness-verify-repeat']);
 });
+
+function cloudArgv(fixture) {
+  return ['--print', '--output-format', 'stream-json', '--model', 'claude-sonnet-5-5',
+    '--system-prompt', 'You are a local deterministic headless fixture.', '--tools', fixture.tools, '--permission-mode', 'dontAsk',
+    '--permission-prompts', 'none', '--verbose', '--session-id', sessionIdFor(fixture.id), ...fixture.flags, fixture.turns[0]];
+}
 
 test('358 preserves local scheduling bytes and rejects hidden remote execution', () => {
   const fixtures = suite358(['--cloud-off'], 'compare').scenarios.filter(f => !f.rejectAtStartup);
@@ -156,8 +165,15 @@ test('358 preserves local scheduling bytes and rejects hidden remote execution',
   assert.equal(localScheduling358(raw), agentScheduling358(local, fixtures[0], true));
   assert.throws(() => localScheduling358(raw.replace('cloud environment', 'host')));
   assert.throws(() => agentScheduling358(native, fixtures[0], true));
-  assert.throws(() => checkCloudOff358(null, [], fixtures[0], [{}]), /child transcript/);
-  assert.throws(() => checkCloudOff358(null, [local, local, local], fixtures[0], []), /child model/);
+  const empty = Buffer.alloc(0);
+  const args = cloudArgv(fixtures[0]);
+  assert.throws(() => checkCloudOff358(null, [], fixtures[0], [{}], empty, args), /child transcript/);
+  assert.throws(() => checkCloudOff358(null, [local, local, local], fixtures[0], [], empty, args), /child model/);
+  const hidden = "Agent type 'offline-cloud-role' not found. Available agents: general-purpose";
+  const unavailable = 'Cloud Agent execution is unavailable in LingXi. Omit isolation for a local agent or use "worktree".';
+  const invalid = '<tool_use_error>InputValidationError: ' + JSON.stringify([
+    {code: 'invalid_value', values: ['worktree'], path: ['isolation'], message: 'Invalid input: expected "worktree"'},
+  ], null, 2) + '</tool_use_error>';
   for (const fixture of fixtures) {
     // Synthetic refusals exercise the checker without launching any child.
     const rows = parse(read('remote-role-denied.jsonl'));
@@ -165,11 +181,36 @@ test('358 preserves local scheduling bytes and rejects hidden remote execution',
     if (fixture.id.endsWith('-alias')) rows[0].agents.push('offline_cloud_role');
     rows[1].message.content[0].input = fixture.responses[0].tool.input;
     const block = rows[2].message.content[0];
-    block.content = 'Unsupported isolation';
+    const expected = fixture.id.endsWith('-alias') ? unavailable : fixture.id.endsWith('-definition') ? hidden : invalid;
+    block.content = expected;
     const continuation = JSON.parse(local);
     continuation.messages = [{role: 'user', content: [block]}];
-    const run = () => checkCloudOff358(lines(rows), [local, Buffer.from(JSON.stringify(continuation))], fixture, []);
+    const argv = cloudArgv(fixture);
+    const stored = [rows[1], {...rows[2], sessionId: rows[2].session_id, sourceToolAssistantUUID: rows[1].uuid}];
+    const run = (actual = argv, history = stored) => checkCloudOff358(lines(rows),
+      [local, Buffer.from(JSON.stringify(continuation))], fixture, [], empty, actual, lines(history));
     run();
+    assert.throws(() => run(argv, [...stored, stored[1]]), /single stored/);
+    assert.throws(() => run(argv, [stored[0], {...stored[1], sourceToolAssistantUUID: 'other'}]), /refusal owner/);
+    assert.throws(() => checkCloudOff358(lines(rows), [local, lines([continuation])], fixture, [], empty, argv,
+      Buffer.from(lines(stored).toString().replace('"tool_result",', '"tool_result", '))), /stored refusal bytes/);
+    [rows[2], rows[3]] = [rows[3], rows[2]];
+    assert.throws(() => run(), /cloud refusal event order/);
+    [rows[2], rows[3]] = [rows[3], rows[2]];
+    assert.throws(() => run(['--safe-mode', ...argv]), /invocation bytes/);
+    if (argv.includes('--agents')) {
+      assert.throws(() => run(argv.map(arg => arg.replace('"remote"', '"worktree"'))), /invocation bytes/);
+    }
+    for (const wrong of [hidden, unavailable, invalid, 'Unsupported isolation']) {
+      if (wrong === expected) continue;
+      block.content = wrong;
+      assert.throws(() => run(), /cloud guard|hidden role refusal|schema validation/);
+    }
+    if (expected === hidden) {
+      block.content = hidden + ', offline-cloud-role';
+      assert.throws(() => run(), /hidden role suggested/);
+    }
+    block.content = expected;
     rows[0].agents.push('offline-cloud-role');
     assert.throws(run, /hidden role/);
     rows[0].agents.pop();
@@ -183,10 +224,14 @@ test('358 requires the main cloud role to fail before SDK or provider activity',
   assert.deepEqual(fixture.flags.slice(-2), ['--agent', 'offline-cloud-role']);
   const stderr = Buffer.from('lingxi-cli: orchestrator construction failed: Cloud Agent execution is unavailable in LingXi. Omit isolation for a local agent or use "worktree".\n');
   const empty = Buffer.alloc(0);
-  checkCloudOff358(empty, [], fixture, [], stderr);
-  assert.throws(() => checkCloudOff358(empty, [], fixture, [], stderr.subarray(0, -1)), /startup refusal/);
-  assert.throws(() => checkCloudOff358(empty, [empty], fixture, [], stderr), /reached the model/);
-  assert.throws(() => checkCloudOff358(lines([{type: 'system'}]), [], fixture, [], stderr), /SDK session/);
+  const argv = cloudArgv(fixture);
+  const check = (stdout, bodies, err, actual = argv) => checkCloudOff358(stdout, bodies, fixture, [], err, actual);
+  check(empty, [], stderr);
+  assert.throws(() => check(empty, [], stderr, argv.filter(arg => arg !== '--agent')), /invocation bytes/);
+  assert.throws(() => check(empty, [], stderr, ['--agent=other', ...argv]), /invocation bytes/);
+  assert.throws(() => check(empty, [], stderr.subarray(0, -1)), /startup refusal/);
+  assert.throws(() => check(empty, [empty], stderr), /reached the model/);
+  assert.throws(() => check(lines([{type: 'system'}]), [], stderr), /SDK session/);
 });
 
 test('358 checks the scheduling schema even when the tool requests a disabled background launch', () => {
