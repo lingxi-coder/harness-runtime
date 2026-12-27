@@ -39,6 +39,12 @@ pub trait LspPathMapper: Send + Sync {
 pub struct DesktopLspPathMapper;
 
 impl LspPathMapper for DesktopLspPathMapper {
+    // No guest mapping on Desktop. Re-encoding through a filesystem path
+    // would conflate distinct URIs in fileCount and drop URI authority.
+    fn host_uri_for_server_uri(&self, _uri: &Url) -> Result<Option<Url>, LspError> {
+        Ok(None)
+    }
+
     fn map_host_path(
         &self,
         path: &Path,

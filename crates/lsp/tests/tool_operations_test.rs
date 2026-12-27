@@ -11,8 +11,8 @@ use lsp::client::LspClient;
 use lsp::tool_operations::{
     document_symbol, find_references, go_to_definition, go_to_implementation, hover,
     incoming_calls, language_id_for, outgoing_calls, position_from_one_based,
-    prepare_call_hierarchy, workspace_symbol, LspOperation, LspOperationError,
-    MAX_LSP_FILE_SIZE_BYTES,
+    prepare_call_hierarchy, tool_request, workspace_symbol, LspDocumentArg, LspOperation,
+    LspOperationError, MAX_LSP_FILE_SIZE_BYTES, MAX_LSP_POSITION,
 };
 use lsp::{OpenFileTracker, MAX_OPEN_DOCUMENTS};
 use serde_json::{json, Value};
@@ -998,4 +998,188 @@ async fn file_one_byte_under_cap_is_accepted() {
         .await
         .expect("file just under the cap is accepted");
     peer.await.expect("peer ok");
+}
+
+// Model-facing request contracts recorded with Claude Code 2.1.358. Keep
+// these separate from the direct API tests (which have no file for workspace
+// symbols and intentionally collapse a missing preparation to an empty list).
+#[tokio::test]
+async fn model_workspace_syncs_the_file_and_references_keep_safe_integer_positions() {
+    let temp = tempfile::NamedTempFile::with_suffix(".rs").unwrap();
+    std::fs::write(temp.path(), b"a\xffb").unwrap();
+    let document = temp.path().as_document_path().unwrap();
+    let (io, mut peer_io) = duplex(FRAME_BUFFER);
+    let (read, write) = tokio::io::split(io);
+    let client = LspClient::new("rust-analyzer".into(), Connection::new_lsp(read, write));
+    let tracker = OpenFileTracker::new();
+    let config = rust_config();
+    let uri = document.uri.clone();
+
+    let peer = tokio::spawn(async move {
+        let open = read_one_frame(&mut peer_io).await;
+        assert_eq!(open["method"], "textDocument/didOpen");
+        assert_eq!(
+            open["params"].to_string(),
+            json!({"textDocument":{"uri":uri,"languageId":"rust","version":1,"text":"a�b"}})
+                .to_string()
+        );
+        let search = read_one_frame(&mut peer_io).await;
+        assert_eq!(search["method"], "workspace/symbol");
+        assert_eq!(search["params"].to_string(), r#"{"query":"甲"}"#);
+        write_frame(
+            &mut peer_io,
+            &json!({"jsonrpc":"2.0","id":search["id"],"result":[]}),
+        )
+        .await;
+        let references = read_one_frame(&mut peer_io).await;
+        assert_eq!(references["method"], "textDocument/references");
+        assert_eq!(
+            references["params"].to_string(),
+            json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 4294967296_u64, "character": 9007199254740990_u64},
+                "context": {"includeDeclaration": true}
+            })
+            .to_string()
+        );
+        write_frame(
+            &mut peer_io,
+            &json!({"jsonrpc":"2.0","id":references["id"],"result":[]}),
+        )
+        .await;
+    });
+
+    tool_request(
+        &client,
+        &tracker,
+        &config,
+        &document,
+        LspOperation::WorkspaceSymbol,
+        1,
+        18,
+        Some("甲".into()),
+    )
+    .await
+    .unwrap();
+    tool_request(
+        &client,
+        &tracker,
+        &config,
+        &document,
+        LspOperation::FindReferences,
+        4_294_967_297,
+        MAX_LSP_POSITION,
+        None,
+    )
+    .await
+    .unwrap();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn model_workspace_rejects_unsafe_positions_and_oversize_files_before_open() {
+    let temp = tempfile::NamedTempFile::with_suffix(".rs").unwrap();
+    temp.as_file().set_len(MAX_LSP_FILE_SIZE_BYTES + 1).unwrap();
+    let document = temp.path().as_document_path().unwrap();
+    let (io, _peer_io) = duplex(FRAME_BUFFER);
+    let (read, write) = tokio::io::split(io);
+    let client = LspClient::new("rust-analyzer".into(), Connection::new_lsp(read, write));
+    let tracker = OpenFileTracker::new();
+    let config = rust_config();
+    let request = |line, character| {
+        tool_request(
+            &client,
+            &tracker,
+            &config,
+            &document,
+            LspOperation::WorkspaceSymbol,
+            line,
+            character,
+            None,
+        )
+    };
+    for (line, character) in [
+        (0, 1),
+        (1, 0),
+        (MAX_LSP_POSITION + 1, 1),
+        (1, MAX_LSP_POSITION + 1),
+    ] {
+        assert!(matches!(
+            request(line, character).await,
+            Err(LspOperationError::InvalidPosition { .. })
+        ));
+    }
+    assert!(matches!(
+        request(1, 1).await,
+        Err(LspOperationError::FileTooLarge { .. })
+    ));
+    assert!(!tracker.is_open(client.name(), &document.uri).await);
+}
+
+#[tokio::test]
+async fn model_call_hierarchy_distinguishes_no_item_from_no_calls() {
+    let temp = tempfile::NamedTempFile::with_suffix(".rs").unwrap();
+    let document = temp.path().as_document_path().unwrap();
+    let (io, mut peer_io) = duplex(FRAME_BUFFER);
+    let (read, write) = tokio::io::split(io);
+    let client = LspClient::new("rust-analyzer".into(), Connection::new_lsp(read, write));
+    let tracker = OpenFileTracker::new();
+    let config = rust_config();
+
+    let peer = tokio::spawn(async move {
+        let open = read_one_frame(&mut peer_io).await;
+        assert_eq!(open["method"], "textDocument/didOpen");
+        for method in ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"] {
+            let item = json!({"name":"first","data":{"x":1,"flag":true}});
+            for result in [
+                Value::Null,
+                json!([]),
+                json!({}),
+                json!([null, false, "str", item, {"name":"next"}]),
+            ] {
+                let prepare = read_one_frame(&mut peer_io).await;
+                assert_eq!(prepare["method"], "textDocument/prepareCallHierarchy");
+                assert_eq!(
+                    prepare["params"]["position"],
+                    json!({"line":0,"character":17})
+                );
+                write_frame(
+                    &mut peer_io,
+                    &json!({"jsonrpc":"2.0","id":prepare["id"],"result":result}),
+                )
+                .await;
+            }
+            let calls = read_one_frame(&mut peer_io).await;
+            assert_eq!(calls["method"], method);
+            assert_eq!(
+                calls["params"].to_string(),
+                json!({"item":item}).to_string()
+            );
+            write_frame(
+                &mut peer_io,
+                &json!({"jsonrpc":"2.0","id":calls["id"],"result":[]}),
+            )
+            .await;
+        }
+    });
+
+    for operation in [LspOperation::IncomingCalls, LspOperation::OutgoingCalls] {
+        for expected in ["null", "[]", "{}"] {
+            let result = tool_request(
+                &client, &tracker, &config, &document, operation, 1, 18, None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.operation, LspOperation::PrepareCallHierarchy);
+            assert_eq!(result.raw.to_json_string().unwrap(), expected);
+        }
+        let calls = tool_request(
+            &client, &tracker, &config, &document, operation, 1, 18, None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.operation, operation);
+        assert_eq!(calls.raw.to_json_string().unwrap(), "[]");
+    }
+    peer.await.unwrap();
 }

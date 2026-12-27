@@ -133,8 +133,14 @@ fn parse_publish_diagnostics(raw_json: &str) -> Result<(Url, DiagnosticEntry), S
         .ok_or_else(|| "publishDiagnostics uri must be a string".to_string())?;
     let uri_text = String::from_utf16(&uri_units)
         .map_err(|_| "publishDiagnostics uri contains invalid UTF-16".to_string())?;
-    let uri = Url::parse(&uri_text)
-        .map_err(|error| format!("invalid publishDiagnostics uri: {error}"))?;
+    let uri = if std::path::Path::new(&uri_text).is_absolute() {
+        // Some servers send an absolute path. Preserve literal percent signs
+        // so the formatter decodes file URLs exactly once.
+        Url::from_file_path(&uri_text)
+            .map_err(|()| "invalid publishDiagnostics file path".to_string())?
+    } else {
+        Url::parse(&uri_text).map_err(|error| format!("invalid publishDiagnostics uri: {error}"))?
+    };
 
     let version = match source.get_property("version") {
         None => None,
@@ -269,6 +275,53 @@ pub async fn publish_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn passive_block_matches_claude_code_358_for_unedited_files() {
+        let registry = LspDiagnosticRegistry::new();
+        let range = serde_json::json!({
+            "start": {"line": 1, "character": 3},
+            "end": {"line": 1, "character": 3}
+        });
+        let params = serde_json::json!({
+            "uri": "file:///workspace/test%20space.js",
+            "diagnostics": [
+                {"range":range, "message":"warning", "severity":2, "source":"", "code":""},
+                {"range":range, "message":"hint", "severity":4},
+                {"range":range, "message":"info", "severity":3},
+                {"range":range, "message":"unknown", "severity":8},
+                {"range":range, "message":"unnamed"},
+                {"range":range, "message":"zero", "severity":1, "code":0},
+                {"range":range, "message":"zero", "severity":1, "code":"0"},
+                {"range":range, "message":"test 💡", "severity":1, "code":2304, "source":"ts"},
+                {"range":range, "message":"warning", "severity":2},
+                {"range":range, "message":"unnamed", "severity":1}
+            ]
+        });
+        let (uri, entry) = parse_publish_diagnostics(&params.to_string()).unwrap();
+        registry.publish(uri, entry).await;
+        let block = registry.take_new_diagnostics_block().await.unwrap();
+        assert_eq!(block.string_at(""), Some(concat!(
+            "<new-diagnostics>The following diagnostic issues were detected. They are new, except that those in a file marked (elsewhere) may have been there before your edits, or your edits may have caused them:\n\n",
+            "test space.js (elsewhere):\n",
+            "  ✘ [Line 2:4] unknown\n",
+            "  ✘ [Line 2:4] unnamed\n",
+            "  ✘ [Line 2:4] zero [0]\n",
+            "  ✘ [Line 2:4] test 💡 [2304] (ts)\n",
+            "  ⚠ [Line 2:4] warning\n",
+            "  ℹ [Line 2:4] info\n",
+            "  ★ [Line 2:4] hint</new-diagnostics>"
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plain_absolute_publish_path_keeps_literal_percent_escapes() {
+        let (uri, _) =
+            parse_publish_diagnostics(r#"{"uri":"/workspace/sp%20a ce.js","diagnostics":[]}"#)
+                .unwrap();
+        assert_eq!(uri.as_str(), "file:///workspace/sp%2520a%20ce.js");
+    }
 
     #[test]
     fn publish_diagnostics_preserves_exact_message_source_and_code_units() {

@@ -26,7 +26,28 @@ pub type BoxedHandler = Arc<dyn InboundHandler>;
 #[derive(Clone, Default)]
 pub struct Dispatcher {
     inner: Arc<RwLock<HashMap<String, BoxedHandler>>>,
-    method_not_found_message: Option<JsonRpcString>,
+    method_not_found: MethodNotFound,
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum MethodNotFound {
+    #[default]
+    Generic,
+    Lsp,
+    Fixed(JsonRpcString),
+}
+
+impl MethodNotFound {
+    fn message(&self, method: &JsonRpcString) -> JsonRpcString {
+        let prefix = match self {
+            Self::Fixed(message) => return message.clone(),
+            Self::Generic => "method not found: ",
+            Self::Lsp => "Unhandled method ",
+        };
+        let mut units = prefix.encode_utf16().collect::<Vec<_>>();
+        units.extend_from_slice(method.code_units());
+        JsonRpcString::from_code_units(units)
+    }
 }
 
 impl Dispatcher {
@@ -41,9 +62,13 @@ impl Dispatcher {
     /// generic JSON-RPC dispatch keeps its method-bearing default message.
     #[must_use]
     pub fn with_method_not_found_message(message: impl Into<JsonRpcString>) -> Self {
+        Self::with_method_not_found(MethodNotFound::Fixed(message.into()))
+    }
+
+    pub(crate) fn with_method_not_found(method_not_found: MethodNotFound) -> Self {
         Self {
             inner: Arc::default(),
-            method_not_found_message: Some(message.into()),
+            method_not_found,
         }
     }
 
@@ -73,11 +98,7 @@ impl Dispatcher {
                 Some(req.id),
                 ResponseError {
                     code: METHOD_NOT_FOUND,
-                    message: self.method_not_found_message.clone().unwrap_or_else(|| {
-                        let mut units = "method not found: ".encode_utf16().collect::<Vec<_>>();
-                        units.extend_from_slice(req.method.code_units());
-                        JsonRpcString::from_code_units(units)
-                    }),
+                    message: self.method_not_found.message(&req.method),
                     data: None,
                 },
             ),

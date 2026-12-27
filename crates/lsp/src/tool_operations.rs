@@ -1,18 +1,9 @@
-//! The nine `LSPTool` operations as pure functions over an `LspClient`.
+//! LSP requests shared by the model-facing tool and direct Rust callers.
 //!
-//! Each operation:
-//! 1. Validates 1-based `line` / `character` (reject zero or negative).
-//! 2. Resolves the file URI from an absolute or workspace-relative path.
-//! 3. Gates `textDocument/didOpen` through [`OpenFileTracker`] — file is
-//!    read from disk on first request per `(server, uri)` pair.
-//! 4. Enforces [`MAX_LSP_FILE_SIZE_BYTES`] (10 MB) on the file size.
-//! 5. Converts 1-based positions to 0-based on the LSP wire.
-//! 6. Issues the appropriate `textDocument/...` request and returns the
-//!    raw `Utf16JsonProjection` result for the caller to format.
-//!
-//! Reference: `claude-code/src/tools/LSPTool/LSPTool.ts`,
-//! specifically `MAX_LSP_FILE_SIZE_BYTES = 10_000_000` (line 53) and the
-//! `getMethodAndParams` switch (lines 427-513).
+//! Claude Code 2.1.358 validates 1-based safe integer positions, synchronizes
+//! the selected document (including for workspace searches), and returns the
+//! raw response to the formatter. Call hierarchy requests may stop after
+//! preparation, which has a different empty message from an empty call list.
 
 use crate::client::LspClient;
 use crate::open_file_tracker::{DocumentSync, OpenFileTracker};
@@ -20,10 +11,7 @@ use crate::path_mapper::LspDocumentPath;
 use jsonrpc::JsonPayload;
 use lingxi_core::host::LspServerConfig;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use lsp_types::{
-    CallHierarchyPrepareParams, DocumentSymbolParams, Position, ReferenceContext, ReferenceParams,
-    TextDocumentIdentifier, TextDocumentPositionParams, Url, WorkDoneProgressParams,
-};
+use lsp_types::{Position, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::borrow::Cow;
@@ -36,8 +24,10 @@ use tokio::fs;
 /// `MAX_LSP_FILE_SIZE_BYTES = 10_000_000` constant verbatim.
 pub const MAX_LSP_FILE_SIZE_BYTES: u64 = 10_000_000;
 
-/// The nine operations `LSPTool` exposes. Names mirror claude-code's
-/// `operation` enum (`LSPTool.ts:60-72`) verbatim.
+/// Largest positive integer accepted by the tool schema (Number.MAX_SAFE_INTEGER).
+pub const MAX_LSP_POSITION: u64 = 9_007_199_254_740_991;
+
+/// The nine model operations and the direct client’s completion operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LspOperation {
@@ -79,7 +69,7 @@ pub struct LspOperationResult {
 /// Failures the operations can produce.
 #[derive(Debug, Clone, Error)]
 pub enum LspOperationError {
-    /// 1-based `line` or `character` was zero or negative.
+    /// A coordinate fell outside the tool’s positive safe integer range.
     #[error("position must be 1-based (line and character >= 1); got line={line}, character={character}")]
     InvalidPosition {
         /// Caller-supplied 1-based line (recorded as i64 so we can echo
@@ -102,7 +92,7 @@ pub enum LspOperationError {
         /// The constant ceiling — [`MAX_LSP_FILE_SIZE_BYTES`].
         limit: u64,
     },
-    /// File content was not valid UTF-8.
+    /// Retained for direct API compatibility. Tool reads replace invalid UTF-8.
     #[error("file is not valid utf-8: {0}")]
     NotUtf8(String),
     /// Underlying LSP transport / server error.
@@ -143,28 +133,35 @@ fn source_object(
 
 fn first_hierarchy_item(raw: &Utf16JsonProjection) -> Option<Utf16JsonProjection> {
     let root = raw.at_pointer("")?;
-    if root.array_len()? == 0 || root.get_index(0)?.object_entries().is_none() {
-        return None;
-    }
-    raw.subprojection("/0").ok()
+    // The model tool discards non-object entries before choosing an item.
+    // Forward the complete source object, including opaque server data.
+    let index = (0..root.array_len()?).find(|&index| {
+        root.get_index(index)
+            .is_some_and(|entry| entry.object_entries().is_some())
+    })?;
+    raw.subprojection(&format!("/{index}")).ok()
 }
 
 fn empty_array_projection() -> Utf16JsonProjection {
     Utf16JsonProjection::parse("[]").expect("static empty array is valid JSON")
 }
 
-/// Convert a 1-based UI position to the 0-based LSP wire position.
-///
-/// Returns [`LspOperationError::InvalidPosition`] when either coordinate
-/// is `< 1` (claude-code rejects these in the input schema before they
-/// reach the dispatcher).
-pub fn position_from_one_based(line: u32, character: u32) -> Result<Position, LspOperationError> {
-    if line == 0 || character == 0 {
+fn validate_position(line: u64, character: u64) -> Result<(), LspOperationError> {
+    if !(1..=MAX_LSP_POSITION).contains(&line) || !(1..=MAX_LSP_POSITION).contains(&character) {
         return Err(LspOperationError::InvalidPosition {
-            line: i64::from(line),
-            character: i64::from(character),
+            line: i64::try_from(line).unwrap_or(i64::MAX),
+            character: i64::try_from(character).unwrap_or(i64::MAX),
         });
     }
+    Ok(())
+}
+
+/// Convert a 1-based UI position to a 0-based LSP position for typed callers.
+///
+/// # Errors
+/// Returns [`LspOperationError::InvalidPosition`] for zero coordinates.
+pub fn position_from_one_based(line: u32, character: u32) -> Result<Position, LspOperationError> {
+    validate_position(line.into(), character.into())?;
     Ok(Position {
         line: line - 1,
         character: character - 1,
@@ -246,8 +243,9 @@ async fn ensure_did_open(
     let bytes = fs::read(&document.host_path).await.map_err(|e| {
         LspOperationError::Io(format!("read {}: {}", document.host_path.display(), e))
     })?;
-    let text = String::from_utf8(bytes).map_err(|e| LspOperationError::NotUtf8(e.to_string()))?;
-    sync_document_text(client, tracker, config, document, &text)
+    // Node’s UTF-8 file reads replace invalid sequences before didOpen.
+    let text = String::from_utf8_lossy(&bytes);
+    sync_document_text(client, tracker, config, document, &text, false)
         .await
         .map(|_| ())
 }
@@ -263,24 +261,23 @@ pub(crate) async fn sync_document_text(
     config: &LspServerConfig,
     document: &LspDocumentPath,
     text: &str,
+    saved_to_disk: bool,
 ) -> Result<DocumentSync, LspOperationError> {
     let language_id = language_id_for(config, &document.server_path);
     let _sync_guard = tracker.lock_sync().await;
     let connection = client.connection();
+    let tracker_key = client.tracker_key();
     tracker
-        .register_connection(client.name(), connection.clone())
+        .register_connection(tracker_key, connection.clone())
         .await;
-    if !tracker
-        .is_active_connection(client.name(), &connection)
-        .await
-    {
+    if !tracker.is_active_connection(tracker_key, &connection).await {
         return Err(LspOperationError::Lsp(
             lingxi_core::host::LspError::Unavailable,
         ));
     }
 
     let sync = tracker
-        .plan_sync(client.name(), document.uri.clone(), text)
+        .plan_sync(tracker_key, document.uri.clone(), text)
         .await;
     match &sync {
         DocumentSync::Open { version, evicted } => {
@@ -298,7 +295,7 @@ pub(crate) async fn sync_document_text(
                 )
                 .await?;
             for (server_name, evicted_uri) in evicted {
-                let owner = if server_name == client.name() {
+                let owner = if server_name == tracker_key {
                     Some(connection.clone())
                 } else {
                     tracker.connection_for_server(server_name).await
@@ -327,183 +324,134 @@ pub(crate) async fn sync_document_text(
                     }))?,
                 )
                 .await?;
-            client
-                .notify(
-                    "textDocument/didSave",
-                    generated_params(json!({ "textDocument": { "uri": document.uri } }))?,
-                )
-                .await?;
         }
         DocumentSync::Unchanged => {}
+    }
+    // The CLI sends didSave even for the first edit of a closed file. An
+    // ordinary first query opens the document without claiming a save.
+    if saved_to_disk || matches!(sync, DocumentSync::Change { .. }) {
+        client
+            .notify(
+                "textDocument/didSave",
+                generated_params(json!({ "textDocument": { "uri": document.uri } }))?,
+            )
+            .await?;
     }
     Ok(sync)
 }
 
-/// `textDocument/hover` at a 1-based position.
+/// Dispatch a validated model operation. The tool schema admits integers
+/// larger than a typed LSP `Position` can represent, so keep both coordinates
+/// as `u64` until they have been serialized. References include declarations.
+///
+/// A missing hierarchy item returns the preparation result so callers can
+/// distinguish it from a successful second request returning no calls.
 ///
 /// # Errors
-/// Position validation, I/O on the source file, file-size cap, UTF-8
-/// decode, and JSON-RPC transport / server errors can all surface here.
-pub async fn hover<D: LspDocumentArg + ?Sized>(
+/// Invalid coordinates, file I/O, size limits, or an LSP error.
+pub async fn tool_request(
     client: &LspClient,
     tracker: &OpenFileTracker,
     config: &LspServerConfig,
-    document: &D,
-    line: u32,
-    character: u32,
+    document: &LspDocumentPath,
+    operation: LspOperation,
+    line: u64,
+    character: u64,
+    query: Option<Utf16JsonProjection>,
 ) -> Result<LspOperationResult, LspOperationError> {
-    let document = document.as_document_path()?;
-    let position = position_from_one_based(line, character)?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = TextDocumentPositionParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        position,
-    };
-    let raw = client
-        .request("textDocument/hover", generated_params(params)?)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::Hover,
-        file_uri: uri.to_string(),
-        raw,
-    })
+    validate_position(line, character)?;
+    ensure_did_open(client, tracker, config, document).await?;
+    if operation == LspOperation::WorkspaceSymbol {
+        return workspace_symbol(client, query).await;
+    }
+    send_document_request(client, &document.uri, operation, line, character, true).await
 }
 
-/// `textDocument/definition` at a 1-based position.
-///
-/// # Errors
-/// Same set as [`hover`].
-pub async fn go_to_definition<D: LspDocumentArg + ?Sized>(
+// Direct callers can opt out of declarations and expect an empty call list
+// when preparation found no item. Keep that API separate from tool formatting.
+async fn direct_request<D: LspDocumentArg + ?Sized>(
     client: &LspClient,
     tracker: &OpenFileTracker,
     config: &LspServerConfig,
     document: &D,
-    line: u32,
-    character: u32,
-) -> Result<LspOperationResult, LspOperationError> {
-    let document = document.as_document_path()?;
-    let position = position_from_one_based(line, character)?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = TextDocumentPositionParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        position,
-    };
-    let raw = client
-        .request("textDocument/definition", generated_params(params)?)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::GoToDefinition,
-        file_uri: uri.to_string(),
-        raw,
-    })
-}
-
-/// `textDocument/references` at a 1-based position.
-///
-/// `include_declaration` matches claude-code's hard-coded `true` (see
-/// `LSPTool.ts:453`).
-///
-/// # Errors
-/// Same set as [`hover`].
-pub async fn find_references<D: LspDocumentArg + ?Sized>(
-    client: &LspClient,
-    tracker: &OpenFileTracker,
-    config: &LspServerConfig,
-    document: &D,
+    operation: LspOperation,
     line: u32,
     character: u32,
     include_declaration: bool,
 ) -> Result<LspOperationResult, LspOperationError> {
     let document = document.as_document_path()?;
-    let position = position_from_one_based(line, character)?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = ReferenceParams {
-        text_document_position: TextDocumentPositionParams {
-            text_document: TextDocumentIdentifier { uri: uri.clone() },
-            position,
-        },
-        work_done_progress_params: WorkDoneProgressParams::default(),
-        partial_result_params: lsp_types::PartialResultParams::default(),
-        context: ReferenceContext {
-            include_declaration,
-        },
-    };
-    let raw = client
-        .request("textDocument/references", generated_params(params)?)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::FindReferences,
-        file_uri: uri.to_string(),
-        raw,
-    })
+    let (line, character) = (u64::from(line), u64::from(character));
+    validate_position(line, character)?;
+    ensure_did_open(client, tracker, config, &document).await?;
+    let mut result = send_document_request(
+        client,
+        &document.uri,
+        operation,
+        line,
+        character,
+        include_declaration,
+    )
+    .await?;
+    if result.operation != operation {
+        result.operation = operation;
+        result.raw = empty_array_projection();
+    }
+    Ok(result)
 }
 
-/// `textDocument/completion` at a 1-based position (M4-07 additive).
-///
-/// # Errors
-/// Same set as [`hover`].
-pub async fn completion<D: LspDocumentArg + ?Sized>(
+async fn send_document_request(
     client: &LspClient,
-    tracker: &OpenFileTracker,
-    config: &LspServerConfig,
-    document: &D,
-    line: u32,
-    character: u32,
+    uri: &Url,
+    operation: LspOperation,
+    line: u64,
+    character: u64,
+    include_declaration: bool,
 ) -> Result<LspOperationResult, LspOperationError> {
-    let document = document.as_document_path()?;
-    let position = position_from_one_based(line, character)?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = TextDocumentPositionParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        position,
+    use LspOperation::{
+        Completion, DocumentSymbol, FindReferences, GoToDefinition, GoToImplementation, Hover,
+        IncomingCalls, OutgoingCalls, PrepareCallHierarchy, WorkspaceSymbol,
     };
-    let raw = client
-        .request("textDocument/completion", generated_params(params)?)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::Completion,
-        file_uri: uri.to_string(),
-        raw,
-    })
-}
-
-/// `textDocument/documentSymbol` for the whole file.
-///
-/// # Errors
-/// Same set as [`hover`] minus the position-validation case (this
-/// operation does not consume a position).
-pub async fn document_symbol<D: LspDocumentArg + ?Sized>(
-    client: &LspClient,
-    tracker: &OpenFileTracker,
-    config: &LspServerConfig,
-    document: &D,
-) -> Result<LspOperationResult, LspOperationError> {
-    let document = document.as_document_path()?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = DocumentSymbolParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        work_done_progress_params: WorkDoneProgressParams::default(),
-        partial_result_params: lsp_types::PartialResultParams::default(),
+    let method = match operation {
+        GoToDefinition => "textDocument/definition",
+        FindReferences => "textDocument/references",
+        Hover => "textDocument/hover",
+        Completion => "textDocument/completion",
+        DocumentSymbol => "textDocument/documentSymbol",
+        GoToImplementation => "textDocument/implementation",
+        PrepareCallHierarchy | IncomingCalls | OutgoingCalls => "textDocument/prepareCallHierarchy",
+        WorkspaceSymbol => unreachable!("workspace searches have no textDocument parameter"),
     };
-    let raw = client
-        .request("textDocument/documentSymbol", generated_params(params)?)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::DocumentSymbol,
+    let mut params = json!({"textDocument": {"uri": uri}});
+    if operation != DocumentSymbol {
+        params["position"] = json!({"line": line - 1, "character": character - 1});
+    }
+    if operation == FindReferences {
+        params["context"] = json!({"includeDeclaration": include_declaration});
+    }
+    let mut result = LspOperationResult {
+        operation,
         file_uri: uri.to_string(),
-        raw,
-    })
+        raw: client.request(method, generated_params(params)?).await?,
+    };
+    let follow_up = match operation {
+        IncomingCalls => "callHierarchy/incomingCalls",
+        OutgoingCalls => "callHierarchy/outgoingCalls",
+        _ => return Ok(result),
+    };
+    let Some(item) = first_hierarchy_item(&result.raw) else {
+        result.operation = PrepareCallHierarchy;
+        return Ok(result);
+    };
+    let params = source_object(vec![("item".to_string(), item)])?;
+    result.raw = client.request(follow_up, params).await?;
+    Ok(result)
 }
 
 /// `workspace/symbol` with a fuzzy query (empty string returns everything;
 /// matches claude-code's default).
 ///
-/// Does not require any file to be opened; we do not consult the tracker.
+/// This low-level request has no document. The model-facing [`tool_request`]
+/// synchronizes its file before calling this function.
 ///
 /// # Errors
 /// JSON-RPC transport / server errors only.
@@ -523,10 +471,134 @@ pub async fn workspace_symbol(
     })
 }
 
+/// `textDocument/hover` at a 1-based position.
+///
+/// # Errors
+/// See [`tool_request`].
+pub async fn hover<D: LspDocumentArg + ?Sized>(
+    client: &LspClient,
+    tracker: &OpenFileTracker,
+    config: &LspServerConfig,
+    document: &D,
+    line: u32,
+    character: u32,
+) -> Result<LspOperationResult, LspOperationError> {
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::Hover,
+        line,
+        character,
+        true,
+    )
+    .await
+}
+
+/// `textDocument/definition` at a 1-based position.
+///
+/// # Errors
+/// See [`tool_request`].
+pub async fn go_to_definition<D: LspDocumentArg + ?Sized>(
+    client: &LspClient,
+    tracker: &OpenFileTracker,
+    config: &LspServerConfig,
+    document: &D,
+    line: u32,
+    character: u32,
+) -> Result<LspOperationResult, LspOperationError> {
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::GoToDefinition,
+        line,
+        character,
+        true,
+    )
+    .await
+}
+
+/// `textDocument/references` at a 1-based position.
+///
+/// # Errors
+/// See [`tool_request`].
+pub async fn find_references<D: LspDocumentArg + ?Sized>(
+    client: &LspClient,
+    tracker: &OpenFileTracker,
+    config: &LspServerConfig,
+    document: &D,
+    line: u32,
+    character: u32,
+    include_declaration: bool,
+) -> Result<LspOperationResult, LspOperationError> {
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::FindReferences,
+        line,
+        character,
+        include_declaration,
+    )
+    .await
+}
+
+/// `textDocument/completion` at a 1-based position.
+///
+/// # Errors
+/// See [`tool_request`].
+pub async fn completion<D: LspDocumentArg + ?Sized>(
+    client: &LspClient,
+    tracker: &OpenFileTracker,
+    config: &LspServerConfig,
+    document: &D,
+    line: u32,
+    character: u32,
+) -> Result<LspOperationResult, LspOperationError> {
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::Completion,
+        line,
+        character,
+        true,
+    )
+    .await
+}
+
+/// `textDocument/documentSymbol` for the whole document.
+///
+/// # Errors
+/// See [`tool_request`].
+pub async fn document_symbol<D: LspDocumentArg + ?Sized>(
+    client: &LspClient,
+    tracker: &OpenFileTracker,
+    config: &LspServerConfig,
+    document: &D,
+) -> Result<LspOperationResult, LspOperationError> {
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::DocumentSymbol,
+        1,
+        1,
+        true,
+    )
+    .await
+}
+
 /// `textDocument/implementation` at a 1-based position.
 ///
 /// # Errors
-/// Same set as [`hover`].
+/// See [`tool_request`].
 pub async fn go_to_implementation<D: LspDocumentArg + ?Sized>(
     client: &LspClient,
     tracker: &OpenFileTracker,
@@ -535,28 +607,23 @@ pub async fn go_to_implementation<D: LspDocumentArg + ?Sized>(
     line: u32,
     character: u32,
 ) -> Result<LspOperationResult, LspOperationError> {
-    let document = document.as_document_path()?;
-    let position = position_from_one_based(line, character)?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = TextDocumentPositionParams {
-        text_document: TextDocumentIdentifier { uri: uri.clone() },
-        position,
-    };
-    let raw = client
-        .request("textDocument/implementation", generated_params(params)?)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::GoToImplementation,
-        file_uri: uri.to_string(),
-        raw,
-    })
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::GoToImplementation,
+        line,
+        character,
+        true,
+    )
+    .await
 }
 
 /// `textDocument/prepareCallHierarchy` at a 1-based position.
 ///
 /// # Errors
-/// Same set as [`hover`].
+/// See [`tool_request`].
 pub async fn prepare_call_hierarchy<D: LspDocumentArg + ?Sized>(
     client: &LspClient,
     tracker: &OpenFileTracker,
@@ -565,35 +632,24 @@ pub async fn prepare_call_hierarchy<D: LspDocumentArg + ?Sized>(
     line: u32,
     character: u32,
 ) -> Result<LspOperationResult, LspOperationError> {
-    let document = document.as_document_path()?;
-    let position = position_from_one_based(line, character)?;
-    let uri = document.uri.clone();
-    ensure_did_open(client, tracker, config, document.as_ref()).await?;
-    let params = CallHierarchyPrepareParams {
-        text_document_position_params: TextDocumentPositionParams {
-            text_document: TextDocumentIdentifier { uri: uri.clone() },
-            position,
-        },
-        work_done_progress_params: WorkDoneProgressParams::default(),
-    };
-    let raw = client
-        .request(
-            "textDocument/prepareCallHierarchy",
-            generated_params(params)?,
-        )
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::PrepareCallHierarchy,
-        file_uri: uri.to_string(),
-        raw,
-    })
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::PrepareCallHierarchy,
+        line,
+        character,
+        true,
+    )
+    .await
 }
 
-/// `callHierarchy/incomingCalls` — two-step: prepare, then fetch incoming
-/// calls for the first item. Matches claude-code's `LSPTool.ts:317-326`.
+/// `callHierarchy/incomingCalls` at a 1-based position.
+/// Uses the first prepared item. An empty preparation returns an empty list.
 ///
 /// # Errors
-/// Same set as [`hover`].
+/// See [`tool_request`].
 pub async fn incoming_calls<D: LspDocumentArg + ?Sized>(
     client: &LspClient,
     tracker: &OpenFileTracker,
@@ -602,31 +658,24 @@ pub async fn incoming_calls<D: LspDocumentArg + ?Sized>(
     line: u32,
     character: u32,
 ) -> Result<LspOperationResult, LspOperationError> {
-    let prepare =
-        prepare_call_hierarchy(client, tracker, config, document, line, character).await?;
-    let Some(item) = first_hierarchy_item(&prepare.raw) else {
-        return Ok(LspOperationResult {
-            operation: LspOperation::IncomingCalls,
-            file_uri: prepare.file_uri,
-            raw: empty_array_projection(),
-        });
-    };
-    let params = source_object(vec![("item".to_string(), item)])?;
-    let raw = client
-        .request("callHierarchy/incomingCalls", params)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::IncomingCalls,
-        file_uri: prepare.file_uri,
-        raw,
-    })
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::IncomingCalls,
+        line,
+        character,
+        true,
+    )
+    .await
 }
 
-/// `callHierarchy/outgoingCalls` — same two-step structure as
-/// [`incoming_calls`].
+/// `callHierarchy/outgoingCalls` at a 1-based position.
+/// Uses the first prepared item. An empty preparation returns an empty list.
 ///
 /// # Errors
-/// Same set as [`hover`].
+/// See [`tool_request`].
 pub async fn outgoing_calls<D: LspDocumentArg + ?Sized>(
     client: &LspClient,
     tracker: &OpenFileTracker,
@@ -635,22 +684,48 @@ pub async fn outgoing_calls<D: LspDocumentArg + ?Sized>(
     line: u32,
     character: u32,
 ) -> Result<LspOperationResult, LspOperationError> {
-    let prepare =
-        prepare_call_hierarchy(client, tracker, config, document, line, character).await?;
-    let Some(item) = first_hierarchy_item(&prepare.raw) else {
-        return Ok(LspOperationResult {
-            operation: LspOperation::OutgoingCalls,
-            file_uri: prepare.file_uri,
-            raw: empty_array_projection(),
-        });
-    };
-    let params = source_object(vec![("item".to_string(), item)])?;
-    let raw = client
-        .request("callHierarchy/outgoingCalls", params)
-        .await?;
-    Ok(LspOperationResult {
-        operation: LspOperation::OutgoingCalls,
-        file_uri: prepare.file_uri,
-        raw,
-    })
+    direct_request(
+        client,
+        tracker,
+        config,
+        document,
+        LspOperation::OutgoingCalls,
+        line,
+        character,
+        true,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonrpc::Connection;
+    use tokio::io::duplex;
+
+    #[tokio::test]
+    async fn document_sync_tracks_each_workspace_instance_of_the_same_plugin() {
+        let tracker = OpenFileTracker::new();
+        let config = LspServerConfig::default();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let document = identity_document_path(file.path()).unwrap();
+        let mut peers = Vec::new();
+        for key in ["plugin:test:server@one", "plugin:test:server@two"] {
+            let (io, peer) = duplex(4096);
+            peers.push(peer);
+            let (read, write) = tokio::io::split(io);
+            let client = LspClient::new(
+                "plugin:test:server".into(),
+                Connection::new_lsp(read, write),
+            )
+            .with_tracker_key(key.into());
+            tracker.activate_server(key, client.connection()).await;
+            let sync = sync_document_text(&client, &tracker, &config, &document, "source", false)
+                .await
+                .unwrap();
+            assert!(matches!(sync, DocumentSync::Open { .. }));
+            assert!(tracker.is_open(key, &document.uri).await);
+            assert!(!tracker.is_open(client.name(), &document.uri).await);
+        }
+    }
 }

@@ -1,33 +1,8 @@
-//! LSP builtin tool — `LSPTool` exposes 9 operations (goToDefinition /
-//! findReferences / hover / documentSymbol / workspaceSymbol /
-//! goToImplementation / prepareCallHierarchy / incomingCalls / outgoingCalls)
-//! over `lsp::LspClient` (M2-03; surface realigned to `LSPTool.ts:62-72`).
-//!
-//! Input position is 1-based (claude-code UI convention); we convert to
-//! 0-based via `lsp::tool_operations::position_from_one_based`
-//! before issuing the LSP request.
-//!
-//! Wire identifiers locked in spec §7 line 695.
-//!
-//! Result formatting (LSP.5): `LSPTool.ts:636 formatResult` plus every
-//! sub-formatter in `LSPTool/formatters.ts` are ported here as
-//! [`format_result`] and the per-operation `format_*_result` helpers. The
-//! model is given the brief human-readable string TS produces — in TS this
-//! is `mapToolResultToToolResultBlockParam` returning `content:
-//! output.result`, where `output.result` is the formatted string (the raw
-//! structured payload is never retained). We mirror that exactly: the
-//! formatted string is placed in `model_content` (which
-//! `tool_result_to_model_text` routes to the model, the Rust analogue of
-//! `mapToolResultToToolResultBlockParam`) and ALSO in `result`, alongside
-//! `result_count` / `file_count`, to reproduce the TS `Output` shape for the
-//! UI.
-//!
-//! no-truncation: the model-facing string is the `formatResult` summary —
-//! `path:line:col` location lines, symbol outlines, and call-hierarchy
-//! entries grouped by file. These are bounded by the LSP server's own result
-//! set; free-form text comes only from hover contents, which the LSP protocol
-//! itself bounds. The TS tool likewise applies no inline truncation
-//! (`maxResultSizeChars` gates length at the framework layer).
+//! Model-facing LSP tool. The request and result fixtures exercise Claude Code
+//! 2.1.358's nine operations. Keep server strings as UTF-16 projections through
+//! filtering, formatting, and the structured and model-facing output paths.
+
+mod input;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -93,14 +68,12 @@ pub const LSP_OPERATIONS_LOCKED: [&str; 9] = [
     LSP_OPERATION_OUTGOING_CALLS,
 ];
 
-/// The model-facing LSP tool description — byte-exact to claude-code's `udo`
-/// (binary @202037362). The `\u{2014}` is the em-dash in the workspaceSymbol
-/// note.
+/// Model-facing description captured from the 2.1.358 tool definition.
 pub const LSP_TOOL_DESCRIPTION: &str = "Interact with Language Server Protocol (LSP) servers to get code intelligence features.\n\
 \n\
 Supported operations:\n\
 - goToDefinition: Find where a symbol is defined\n\
-- findReferences: Find all references to a symbol\n\
+- findReferences: Find all references to a symbol, its declaration included\n\
 - hover: Get hover information (documentation, type info) for a symbol\n\
 - documentSymbol: Get all symbols (functions, classes, variables) in a document\n\
 - workspaceSymbol: Search for symbols matching a query across the entire workspace\n\
@@ -119,14 +92,7 @@ The workspaceSymbol operation also takes:\n\
 \n\
 Note: LSP servers must be configured for the file type. If no server is available, an error will be returned.";
 
-/// Position-validation error literal.
-///
-/// [RESIDUAL — message not in 2.1.206] 2.1.206's LSP tool rejects an
-/// out-of-range position at the SCHEMA layer (`line`/`character` carry
-/// `minimum: 1`, mirrored below), so it has no such runtime string — the
-/// wording would be the validator's own output. This in-tool check is a
-/// port-only belt-and-suspenders reached only if a caller bypasses schema
-/// validation.
+/// Defensive fallback for direct Rust calls that bypass the schema gate.
 pub const LSP_POSITION_ERROR: &str = "LSP position must be 1-based (line >= 1, character >= 1)";
 
 // -- Helpers -----------------------------------------------------------------
@@ -173,7 +139,7 @@ fn home_dir() -> PathBuf {
         .map_or_else(PathBuf::new, PathBuf::from)
 }
 
-/// Current working directory — the `getCwd()` equivalent.
+#[cfg(test)]
 fn current_cwd() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -185,40 +151,9 @@ fn file_too_large_message(size: u64) -> String {
     format!("File too large for LSP analysis ({mb}MB exceeds 10MB limit)")
 }
 
-/// Core of `validateInput` (`LSPTool.ts:166-208`), split out for direct
-/// testing: confirm the (expanded) path exists and is a regular file, with
-/// byte-exact TS messages. Returns `Ok(())` for UNC paths (skipped for the
-/// NTLM-leak security reason in the TS source). Relative paths resolve against
-/// the process cwd; the tool uses [`validate_file_path_in`] with the live cwd.
+#[cfg(test)]
 fn validate_file_path(file_path: &str) -> Result<(), ValidationError> {
-    validate_file_path_in(file_path, &current_cwd())
-}
-
-/// [`validate_file_path`] resolving a relative `file_path` against an explicit
-/// `cwd` — the live `getCwd()` the LSP tool passes so a Bash `cd` is honored.
-fn validate_file_path_in(file_path: &str, cwd: &Path) -> Result<(), ValidationError> {
-    let absolute_path = expand_path_in(file_path, cwd);
-    let display = absolute_path.to_string_lossy();
-    if display.starts_with("\\\\") || display.starts_with("//") {
-        return Ok(());
-    }
-    match std::fs::metadata(&absolute_path) {
-        Ok(stats) => {
-            if stats.is_file() {
-                Ok(())
-            } else {
-                Err(ValidationError(
-                    format!("Path is not a file: {file_path}").into(),
-                ))
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(ValidationError(
-            format!("File does not exist: {file_path}").into(),
-        )),
-        Err(err) => Err(ValidationError(
-            format!("Cannot access file: {file_path}. {err}").into(),
-        )),
-    }
+    validate_file_path_source(&file_path.into(), &current_cwd())
 }
 
 fn validation_error_with_source_path(
@@ -270,34 +205,36 @@ fn validate_file_path_source(
     }
 }
 
-/// Expand a user-supplied path the way `utils/path.ts:expandPath` does:
-/// leading `~` -> home, `~/x` -> home/x, absolute -> unchanged, relative ->
-/// resolved against the current working directory. Mirrors the trim and
-/// empty-path handling of the TS implementation; the Windows POSIX-path
-/// conversion branch is not relevant on the target platform.
+#[cfg(test)]
 fn expand_path(path: &str) -> PathBuf {
     expand_path_in(path, &current_cwd())
 }
 
-/// [`expand_path`] resolving relative/empty paths against an explicit `cwd`
-/// (the live `getCwd()` the LSP tool passes) instead of the process cwd, so a
-/// Bash `cd` is honored — 1:1 with claude-code's live `Ct()`.
+/// Resolve dot segments lexically, before asking the filesystem. The
+/// intermediate directories need not exist and symlinks are not followed.
 fn expand_path_in(path: &str, cwd: &Path) -> PathBuf {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return cwd.to_path_buf();
+    let path = path.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    if path.starts_with("//") || path.starts_with(r"\\") {
+        return PathBuf::from(path);
     }
-    if trimmed == "~" {
-        return home_dir();
+    let expanded = if path == "~" {
+        home_dir()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home_dir().join(rest.trim_start_matches('/'))
+    } else {
+        cwd.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    for component in expanded.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            part => resolved.push(part),
+        }
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        return home_dir().join(rest);
-    }
-    let candidate = Path::new(trimmed);
-    if candidate.is_absolute() {
-        return candidate.to_path_buf();
-    }
-    cwd.join(candidate)
+    resolved
 }
 
 // -- gitignore filtering (`LSPTool.ts:336-374`, `filterGitIgnoredLocations`) --
@@ -336,37 +273,6 @@ fn uri_to_file_path(uri: &str) -> String {
         file_path = file_path[1..].to_string();
     }
     percent_decode(&file_path).unwrap_or(file_path)
-}
-
-#[cfg(test)]
-fn rewrite_server_uris_to_host(
-    value: &mut Value,
-    registry: &LspRegistry,
-) -> Result<(), lingxi_core::host::LspError> {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                rewrite_server_uris_to_host(item, registry)?;
-            }
-        }
-        Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                if matches!(key.as_str(), "uri" | "targetUri") {
-                    if let Some(raw_uri) = child.as_str() {
-                        if let Ok(parsed) = Url::parse(raw_uri) {
-                            if let Some(host_uri) = registry.host_uri_for_server_uri(&parsed)? {
-                                *child = Value::String(host_uri.to_string());
-                            }
-                        }
-                    }
-                } else {
-                    rewrite_server_uris_to_host(child, registry)?;
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn pointer_child(parent: &str, child: &str) -> String {
@@ -422,31 +328,13 @@ fn rewrite_server_uris_to_host_source(
     Ok(())
 }
 
-/// `toLocation(item).uri` for a `Location` (`uri`) or `LocationLink`
-/// (`targetUri`). Returns `None` when the URI is absent/non-string (the TS
-/// `!loc.uri` keep-case).
-#[cfg(test)]
-fn location_uri(item: &Value) -> Option<&str> {
-    if item.get("targetUri").is_some() {
-        return item.get("targetUri").and_then(Value::as_str);
-    }
-    item.get("uri").and_then(Value::as_str)
-}
-
-/// `SymbolInformation.location.uri`.
-#[cfg(test)]
-fn symbol_location_uri(item: &Value) -> Option<&str> {
-    item.get("location")
-        .and_then(|l| l.get("uri"))
-        .and_then(Value::as_str)
-}
-
 /// Run `git check-ignore <paths...>` in `cwd`. Returns the stdout only when
 /// git exits 0 (≥1 path ignored). Exit 1 (none ignored) and 128 (not a repo)
 /// yield `None`. Matches `execFileNoThrowWithCwd('git', ['check-ignore', …])`.
 fn run_git_check_ignore(paths: &[String], cwd: &Path) -> Option<String> {
     let output = std::process::Command::new("git")
         .arg("check-ignore")
+        .arg("--")
         .args(paths)
         .current_dir(cwd)
         .output()
@@ -505,45 +393,6 @@ fn ignored_uri_set(uris: &[&str], cwd: &Path) -> HashSet<String> {
     ignored_uris
 }
 
-/// Filter gitignored files out of a location-bearing LSP result, mirroring
-/// `LSPTool.ts:336-374`. Only array results of `findReferences`,
-/// `goToDefinition`, `goToImplementation`, and `workspaceSymbol` are touched;
-/// everything else is returned unchanged. Items whose URI is absent are kept.
-#[cfg(test)]
-fn filter_gitignored_results(operation: &str, raw: Value, cwd: &Path) -> Value {
-    let is_location_op = matches!(
-        operation,
-        "findReferences" | "goToDefinition" | "goToImplementation" | "workspaceSymbol"
-    );
-    if !is_location_op {
-        return raw;
-    }
-    let Value::Array(items) = &raw else {
-        return raw;
-    };
-    let is_workspace_symbol = operation == "workspaceSymbol";
-    let extract = |item: &Value| -> Option<String> {
-        if is_workspace_symbol {
-            symbol_location_uri(item)
-        } else {
-            location_uri(item)
-        }
-        .map(ToString::to_string)
-    };
-    let uris: Vec<String> = items.iter().filter_map(&extract).collect();
-    let uri_refs: Vec<&str> = uris.iter().map(String::as_str).collect();
-    let ignored = ignored_uri_set(&uri_refs, cwd);
-    if ignored.is_empty() {
-        return raw;
-    }
-    let filtered: Vec<Value> = items
-        .iter()
-        .filter(|item| extract(item).is_none_or(|uri| !ignored.contains(&uri)))
-        .cloned()
-        .collect();
-    Value::Array(filtered)
-}
-
 fn filter_gitignored_results_source(
     operation: &str,
     raw: Utf16JsonProjection,
@@ -597,13 +446,14 @@ fn filter_gitignored_results_source(
 
 // Empty-result messages, byte-exact from `formatters.ts`.
 const NO_DEFINITION: &str = "No definition found. This may occur if the cursor is not on a symbol, or if the definition is in an external library not indexed by the LSP server.";
-const NO_REFERENCES: &str = "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace.";
+const NO_IMPLEMENTATION: &str = "No implementation found. This may occur if the cursor is not on a symbol, if it has no implementation, or if the implementation is in an external library not indexed by the LSP server.";
+const NO_REFERENCES: &str = "No references found. This may occur if the cursor is not on a symbol, if it has no usages, or if the LSP server has not fully indexed the workspace.";
 const NO_HOVER: &str = "No hover information available. This may occur if the cursor is not on a symbol, or if the LSP server has not fully indexed the file.";
 const NO_DOCUMENT_SYMBOLS: &str = "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file.";
 const NO_WORKSPACE_SYMBOLS: &str = "No symbols found in workspace. This may occur if the workspace is empty, or if the LSP server has not finished indexing the project.";
 const NO_CALL_HIERARCHY_ITEM: &str = "No call hierarchy item found at this position";
-const NO_INCOMING_CALLS: &str = "No incoming calls found (nothing calls this function)";
-const NO_OUTGOING_CALLS: &str = "No outgoing calls found (this function calls nothing)";
+const NO_INCOMING_CALLS: &str = "No incoming calls found. This may occur if nothing calls this function, or if the LSP server has not fully indexed the workspace.";
+const NO_OUTGOING_CALLS: &str = "No outgoing calls found. This may occur if this function calls nothing, or if the LSP server has not fully indexed the workspace.";
 
 /// `stringUtils.ts:plural` — singular for `n == 1`, else `word + "s"`.
 fn plural(n: usize, word: &str) -> String {
@@ -618,41 +468,6 @@ fn plural(n: usize, word: &str) -> String {
 /// (used by `formatUri` for the relative-vs-absolute length comparison).
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
-}
-
-/// `formatters.ts:symbolKindToString` — LSP `SymbolKind` (1-26) to label;
-/// anything out of range (or missing) maps to `Unknown`.
-#[cfg(test)]
-fn symbol_kind_to_string(item: &Value) -> &'static str {
-    match item.get("kind").and_then(Value::as_u64) {
-        Some(1) => "File",
-        Some(2) => "Module",
-        Some(3) => "Namespace",
-        Some(4) => "Package",
-        Some(5) => "Class",
-        Some(6) => "Method",
-        Some(7) => "Property",
-        Some(8) => "Field",
-        Some(9) => "Constructor",
-        Some(10) => "Enum",
-        Some(11) => "Interface",
-        Some(12) => "Function",
-        Some(13) => "Variable",
-        Some(14) => "Constant",
-        Some(15) => "String",
-        Some(16) => "Number",
-        Some(17) => "Boolean",
-        Some(18) => "Array",
-        Some(19) => "Object",
-        Some(20) => "Key",
-        Some(21) => "Null",
-        Some(22) => "EnumMember",
-        Some(23) => "Struct",
-        Some(24) => "Event",
-        Some(25) => "Operator",
-        Some(26) => "TypeParameter",
-        _ => "Unknown",
-    }
 }
 
 /// Posix `path.relative(from, to)` for normalized absolute paths. Both inputs
@@ -690,19 +505,17 @@ fn format_uri(uri: Option<&str>, cwd: &Path) -> String {
     let Some(uri) = uri.filter(|u| !u.is_empty()) else {
         return "<unknown location>".to_string();
     };
-    // Strip the `file://` scheme, then the leading slash of a Windows
-    // drive-letter path (`/C:/...` -> `C:/...`).
-    let mut file_path = uri.strip_prefix("file://").unwrap_or(uri).to_string();
-    let b = file_path.as_bytes();
-    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-        file_path = file_path[1..].to_string();
-    }
-    // Decode percent-escapes; keep the un-decoded path on malformed input.
-    let file_path = percent_decode(&file_path).unwrap_or(file_path);
-
+    let file_path = uri_to_file_path(uri);
     let cwd_str = cwd.to_string_lossy();
     if !cwd_str.is_empty() {
-        let relative_path = path_relative(&cwd_str, &file_path).replace('\\', "/");
+        // Node path.relative resolves a non-file URI as a relative string,
+        // including collapsing a scheme's repeated slashes.
+        let target = if file_path.starts_with('/') {
+            std::borrow::Cow::Borrowed(file_path.as_str())
+        } else {
+            std::borrow::Cow::Owned(format!("{cwd_str}/{file_path}"))
+        };
+        let relative_path = path_relative(&cwd_str, &target).replace('\\', "/");
         if utf16_len(&relative_path) < utf16_len(&file_path) && !relative_path.starts_with("../../")
         {
             return relative_path;
@@ -711,15 +524,21 @@ fn format_uri(uri: Option<&str>, cwd: &Path) -> String {
     file_path.replace('\\', "/")
 }
 
-fn format_go_to_definition_result_source(
+fn format_definition_result_source(
+    implementation: bool,
     result: &Utf16JsonProjection,
     cwd: &Path,
 ) -> Utf16JsonProjection {
+    let (empty, prefix, label) = if implementation {
+        (NO_IMPLEMENTATION, "Implemented in ", "implementation")
+    } else {
+        (NO_DEFINITION, "Defined in ", "definition")
+    };
     let Some(root) = result.at_pointer("") else {
-        return NO_DEFINITION.into();
+        return empty.into();
     };
     if root.is_null() {
-        return NO_DEFINITION.into();
+        return empty.into();
     }
     let candidates = if let Some(items) = result_items(result) {
         items
@@ -731,14 +550,14 @@ fn format_go_to_definition_result_source(
         .filter(|item| location_uri_source(*item).is_some_and(|uri| !uri.is_empty()))
         .collect::<Vec<_>>();
     if valid.is_empty() {
-        return NO_DEFINITION.into();
+        return empty.into();
     }
     let mut text = ModelText::default();
     if valid.len() == 1 {
-        text.text("Defined in ");
+        text.text(prefix);
         text.text(&format_location_source(valid[0], cwd));
     } else {
-        text.text(&format!("Found {} definitions:\n", valid.len()));
+        text.text(&format!("Found {} {label}s:\n", valid.len()));
         for (index, item) in valid.iter().enumerate() {
             if index > 0 {
                 text.text("\n");
@@ -774,18 +593,16 @@ fn format_find_references_result_source(
         Some(format_uri(property_string(item, "uri").as_deref(), cwd))
     });
     text.text(&format!(
-        "Found {} references across {} files:",
+        "Found {} references across {} {}:",
         valid.len(),
-        by_file.len()
+        by_file.len(),
+        plural(by_file.len(), "file")
     ));
-    for (file_index, (file_path, locations)) in by_file.iter().enumerate() {
-        if file_index > 0 {
-            text.text("\n");
-        }
-        text.text(&format!("\n{file_path}:"));
+    for (file_path, locations) in &by_file {
+        text.text(&format!("\n\n{file_path}:"));
         for location in locations {
             let (line, character) = range_start_source(location.get_property("range"));
-            text.text(&format!("\n  Line {}:{}", line + 1, character + 1));
+            text.text(&format!("\n  Line {}:{}", line, character));
         }
     }
     text.finish()
@@ -811,25 +628,21 @@ fn markup_text_units(contents: Option<JsonValueView<'_>>) -> Vec<u16> {
     }
     view_string_units(Some(contents))
         .or_else(|| property_string_units(contents, "value"))
-        .unwrap_or_default()
+        .unwrap_or_else(|| "undefined".encode_utf16().collect())
 }
 
 fn format_hover_result_source(result: &Utf16JsonProjection) -> Utf16JsonProjection {
     let Some(root) = result.at_pointer("") else {
         return NO_HOVER.into();
     };
-    if root.is_null() {
+    let Some(contents) = root.get_property("contents").filter(|v| truthy(*v)) else {
         return NO_HOVER.into();
-    }
-    let contents = markup_text_units(root.get_property("contents"));
+    };
+    let contents = markup_text_units(Some(contents));
     if let Some(range) = root.get_property("range").filter(|range| !range.is_null()) {
         let (line, character) = range_start_source(Some(range));
         let mut text = ModelText::default();
-        text.text(&format!(
-            "Hover info at {}:{}:\n\n",
-            line + 1,
-            character + 1
-        ));
+        text.text(&format!("Hover info at {}:{}:\n\n", line, character));
         text.units(&contents);
         return text.finish();
     }
@@ -877,8 +690,8 @@ fn format_document_symbol_result_source(
             text.text(" ");
             text.units(&detail);
         }
-        let (line, _) = range_start_source(symbol.get_property("range"));
-        text.text(&format!(" - Line {}", line + 1));
+        let line = symbol_line(symbol);
+        text.text(&format!(" - Line {}", line));
         if let Some(children) = view_items(symbol.get_property("children")) {
             pending.extend(children.into_iter().rev().map(|child| (child, indent + 1)));
         }
@@ -922,7 +735,7 @@ fn format_workspace_symbol_result_source(
             text.text(&format!(
                 " ({}) - Line {}",
                 symbol_kind_to_string_source(*symbol),
-                line + 1
+                line
             ));
             if let Some(container) = truthy_property_units(*symbol, "containerName") {
                 text.text(" in ");
@@ -942,10 +755,10 @@ fn format_call_hierarchy_item_source(item: JsonValueView<'_>, cwd: &Path) -> Utf
         return text.finish();
     };
     let file_path = format_uri(Some(&uri), cwd);
-    let (line, _) = range_start_source(item.get_property("range"));
+    let line = symbol_line(item);
     let mut text = ModelText::default();
     text.units(&name_units(item));
-    text.text(&format!(" ({kind}) - {file_path}:{}", line + 1));
+    text.text(&format!(" ({kind}) - {file_path}:{}", line));
     if let Some(detail) = truthy_property_units(item, "detail") {
         text.text(" [");
         text.units(&detail);
@@ -988,7 +801,7 @@ fn call_sites_source(call: JsonValueView<'_>) -> Option<String> {
             .iter()
             .map(|range| {
                 let (line, character) = range_start_source(Some(*range));
-                format!("{}:{}", line + 1, character + 1)
+                format!("{}:{}", line, character)
             })
             .collect::<Vec<_>>()
             .join(", "),
@@ -1015,7 +828,7 @@ fn format_calls_source(
     let field = if incoming { "from" } else { "to" };
     let suffix = if incoming { "calls at" } else { "called from" };
     let by_file = group_by_file_source(&calls, |call| {
-        let item = call.get_property(field)?;
+        let item = call.get_property(field).filter(|v| truthy(*v))?;
         Some(format_uri(property_string(item, "uri").as_deref(), cwd))
     });
     let mut text = ModelText::default();
@@ -1030,13 +843,13 @@ fn format_calls_source(
             let Some(item) = call.get_property(field) else {
                 continue;
             };
-            let (line, _) = range_start_source(item.get_property("range"));
+            let line = symbol_line(item);
             text.text("\n  ");
             text.units(&name_units(item));
             text.text(&format!(
                 " ({}) - Line {}",
                 symbol_kind_to_string_source(item),
-                line + 1
+                line
             ));
             if let Some(sites) = call_sites_source(*call) {
                 text.text(&format!(" [{suffix}: {sites}]"));
@@ -1044,6 +857,151 @@ fn format_calls_source(
         }
     }
     text.finish()
+}
+
+fn truthy(value: JsonValueView<'_>) -> bool {
+    !value.is_null()
+        && value.code_units() != Some(&[][..])
+        && value.as_bool() != Some(false)
+        && value.as_number() != Some(0.0)
+}
+
+const WRONG_KIND: &str = "the language server sent an answer of the wrong kind";
+
+/// Malformed responses are presented as ordinary LSP results with no counts.
+/// These diagnostics are visible to the model, including the runtime wording.
+fn response_problem(operation: &str, root: JsonValueView<'_>) -> Option<&'static str> {
+    if operation == "hover" {
+        let contents = root
+            .get_property("contents")
+            .filter(|value| truthy(*value))?;
+        if contents.as_number().is_some() {
+            return Some("a number is not an Object.");
+        }
+        if view_items(Some(contents)).is_some_and(|items| items.iter().any(|v| v.is_null())) {
+            return Some("null is not an object (evaluating 'null.value')");
+        }
+    }
+    if matches!(operation, "incomingCalls" | "outgoingCalls") {
+        let incoming = operation == "incomingCalls";
+        for call in view_items(Some(root))? {
+            let Some(side) = call
+                .get_property(if incoming { "from" } else { "to" })
+                .filter(|v| truthy(*v))
+            else {
+                continue;
+            };
+            if side
+                .get_property("uri")
+                .is_some_and(|uri| truthy(uri) && uri.code_units().is_none())
+            {
+                return Some("g.startsWith is not a function. (In 'g.startsWith()', 'g.startsWith' is undefined)");
+            }
+            if call
+                .get_property("fromRanges")
+                .and_then(|ranges| ranges.code_units())
+                .is_some_and(|s| !s.is_empty())
+            {
+                return Some(if incoming {
+                    "A.fromRanges.map is not a function. (In 'A.fromRanges.map()', 'A.fromRanges.map' is undefined)"
+                } else {
+                    "P.fromRanges.map is not a function. (In 'P.fromRanges.map()', 'P.fromRanges.map' is undefined)"
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The protocol permits null for a miss. A single location is allowed only
+/// for definition/implementation. For lists the CLI discards non-object
+/// entries before formatting, counting or explaining git exclusions.
+fn render_server_reply(
+    operation: &str,
+    render_as: &str,
+    file_path: &Utf16JsonProjection,
+    raw: Utf16JsonProjection,
+    cwd: &Path,
+) -> ToolCallResult {
+    let error = |reason: &str| {
+        lsp_tool_result(
+            operation,
+            file_path,
+            format!("Error performing {operation}: {reason}").into(),
+            None,
+        )
+    };
+    let root = raw.at_pointer("").expect("server result has a root");
+    let raw = if !truthy(root) {
+        Utf16JsonProjection::parse("null").expect("null is valid JSON")
+    } else if let Some(n) = root.array_len() {
+        let objects = filter_objects(raw);
+        if n != 0 && objects.at_pointer("").and_then(|v| v.array_len()) == Some(0) {
+            return error(WRONG_KIND);
+        }
+        objects
+    } else {
+        let valid = match render_as {
+            "hover" => root.object_entries().is_some(),
+            "goToDefinition" | "goToImplementation" => {
+                location_uri_source(root).is_some_and(|uri| !uri.is_empty())
+            }
+            _ => false,
+        };
+        if !valid {
+            return error(WRONG_KIND);
+        }
+        raw
+    };
+    if let Some(reason) = raw
+        .at_pointer("")
+        .and_then(|root| response_problem(render_as, root))
+    {
+        return error(reason);
+    }
+    let length = |value: &Utf16JsonProjection| {
+        value
+            .at_pointer("")
+            .and_then(|v| v.array_len())
+            .unwrap_or(0)
+    };
+    let original_len = length(&raw);
+    let filtered = filter_gitignored_results_source(render_as, raw, cwd);
+    let omitted = original_len - length(&filtered);
+    let (mut formatted, count, files) = format_result_source(render_as, &filtered, cwd);
+    if omitted > 0 {
+        let mut text = ModelText::default();
+        if count > 0 {
+            text.source(&formatted);
+            text.text("\n\n");
+        }
+        text.text(&format!(
+            "Left out: {omitted} {} in files that git ignores.",
+            plural(omitted, "result")
+        ));
+        if count == 0 {
+            text.text(" Nothing was found elsewhere.");
+        }
+        formatted = text.finish();
+    }
+    lsp_tool_result(operation, file_path, formatted, Some((count, files)))
+}
+
+fn filter_objects(raw: Utf16JsonProjection) -> Utf16JsonProjection {
+    let items = result_items(&raw).expect("array checked by caller");
+    if items.iter().all(|value| value.object_entries().is_some()) {
+        return raw;
+    }
+    let objects = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item.object_entries().is_some())
+        .map(|(index, _)| {
+            raw.subprojection(&format!("/{index}"))
+                .expect("existing element")
+        })
+        .collect();
+    Utf16JsonProjection::array(objects).expect("filtered objects are valid JSON")
 }
 
 fn format_result_source(
@@ -1066,7 +1024,7 @@ fn format_result_source(
             let count = uris.len() as u64;
             let files = unique_uri_count_source(uris.iter().map(String::as_str));
             (
-                format_go_to_definition_result_source(result, cwd),
+                format_definition_result_source(operation == "goToImplementation", result, cwd),
                 count,
                 files,
             )
@@ -1250,6 +1208,7 @@ fn to_location_source(item: JsonValueView<'_>) -> (Option<String>, Option<JsonVa
     if item.get_property("targetUri").is_some() {
         let range = item
             .get_property("targetSelectionRange")
+            .filter(|range| range.get_property("start").is_some_and(truthy))
             .or_else(|| item.get_property("targetRange"));
         (view_string(item.get_property("targetUri")), range)
     } else {
@@ -1257,27 +1216,29 @@ fn to_location_source(item: JsonValueView<'_>) -> (Option<String>, Option<JsonVa
     }
 }
 
-fn range_start_source(range: Option<JsonValueView<'_>>) -> (i64, i64) {
+/// Missing coordinates have no implied first line or column.
+fn range_start_source(range: Option<JsonValueView<'_>>) -> (String, String) {
     let start = range.and_then(|value| value.get_property("start"));
-    (
+    let coordinate = |key| {
         start
-            .and_then(|value| property_i64(value, "line"))
-            .unwrap_or(0),
-        start
-            .and_then(|value| property_i64(value, "character"))
-            .unwrap_or(0),
-    )
+            .and_then(|value| value.get_property(key)?.as_number())
+            .map_or_else(|| "?".to_owned(), |n| (n + 1.0).to_string())
+    };
+    (coordinate("line"), coordinate("character"))
+}
+
+fn symbol_line(item: JsonValueView<'_>) -> String {
+    let range = item
+        .get_property("selectionRange")
+        .filter(|range| range.get_property("start").is_some_and(truthy))
+        .or_else(|| item.get_property("range"));
+    range_start_source(range).0
 }
 
 fn format_location_source(item: JsonValueView<'_>, cwd: &Path) -> String {
     let (uri, range) = to_location_source(item);
     let (line, character) = range_start_source(range);
-    format!(
-        "{}:{}:{}",
-        format_uri(uri.as_deref(), cwd),
-        line + 1,
-        character + 1
-    )
+    format!("{}:{}:{}", format_uri(uri.as_deref(), cwd), line, character)
 }
 
 fn truthy_property_units(value: JsonValueView<'_>, key: &str) -> Option<Vec<u16>> {
@@ -1285,7 +1246,17 @@ fn truthy_property_units(value: JsonValueView<'_>, key: &str) -> Option<Vec<u16>
 }
 
 fn name_units(value: JsonValueView<'_>) -> Vec<u16> {
-    property_string_units(value, "name").unwrap_or_default()
+    property_string_units(value, "name").unwrap_or_else(|| {
+        let missing = if value
+            .get_property("name")
+            .is_some_and(|name| name.is_null())
+        {
+            "null"
+        } else {
+            "undefined"
+        };
+        missing.encode_utf16().collect()
+    })
 }
 
 fn unique_uri_count_source<'a>(uris: impl Iterator<Item = &'a str>) -> u64 {
@@ -1348,585 +1319,15 @@ fn symbol_kind_to_string_source(item: JsonValueView<'_>) -> &'static str {
     }
 }
 
-/// `formatters.ts:toLocation` — yield `(uri, range)` for a `Location`
-/// (`uri`/`range`) or a `LocationLink` (`targetUri`,
-/// `targetSelectionRange || targetRange`).
-#[cfg(test)]
-fn to_location(item: &Value) -> (Option<&str>, Option<&Value>) {
-    if item.get("targetUri").is_some() {
-        let uri = item.get("targetUri").and_then(Value::as_str);
-        let range = item
-            .get("targetSelectionRange")
-            .or_else(|| item.get("targetRange"));
-        (uri, range)
-    } else {
-        (item.get("uri").and_then(Value::as_str), item.get("range"))
-    }
-}
-
-/// 1-based-ready `(line, character)` of a `range.start` (0-based on the wire).
-#[cfg(test)]
-fn range_start(range: Option<&Value>) -> (i64, i64) {
-    let start = range.and_then(|r| r.get("start"));
-    let line = start
-        .and_then(|s| s.get("line"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let character = start
-        .and_then(|s| s.get("character"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    (line, character)
-}
-
-/// `formatters.ts:formatLocation` — `path:line:character` (1-based).
-#[cfg(test)]
-fn format_location(item: &Value, cwd: &Path) -> String {
-    let (uri, range) = to_location(item);
-    let (line, character) = range_start(range);
-    format!("{}:{}:{}", format_uri(uri, cwd), line + 1, character + 1)
-}
-
-/// String field that is present and non-empty (TS truthiness for `detail`,
-/// `containerName`, `name`).
-#[cfg(test)]
-fn truthy_str(item: &Value, key: &str) -> Option<String> {
-    item.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-#[cfg(test)]
-fn name_of(item: &Value) -> &str {
-    item.get("name").and_then(Value::as_str).unwrap_or("")
-}
-
-/// Number of unique URIs in the iterator (`countUniqueFiles*`).
-#[cfg(test)]
-fn unique_uri_count<'a>(uris: impl Iterator<Item = &'a str>) -> u64 {
-    uris.collect::<HashSet<&str>>().len() as u64
-}
-
-/// Group items into `(filePath, items)` buckets preserving first-seen order
-/// (a faithful stand-in for the insertion-ordered JS `Map`). `key` returns
-/// `None` to skip an item entirely.
-#[cfg(test)]
-fn group_by_file<'a>(
-    items: &[&'a Value],
-    key: impl Fn(&Value) -> Option<String>,
-) -> Vec<(String, Vec<&'a Value>)> {
-    let mut order: Vec<String> = Vec::new();
-    let mut buckets: HashMap<String, Vec<&'a Value>> = HashMap::new();
-    for &item in items {
-        if let Some(file_path) = key(item) {
-            if !buckets.contains_key(&file_path) {
-                order.push(file_path.clone());
-            }
-            buckets.entry(file_path).or_default().push(item);
-        }
-    }
-    order
-        .into_iter()
-        .map(|k| {
-            let v = buckets.remove(&k).unwrap_or_default();
-            (k, v)
-        })
-        .collect()
-}
-
-/// `formatGoToDefinitionResult` (also reused for `goToImplementation`).
-#[cfg(test)]
-fn format_go_to_definition_result(result: &Value, cwd: &Path) -> String {
-    if result.is_null() {
-        return NO_DEFINITION.to_string();
-    }
-    if let Some(arr) = result.as_array() {
-        let valid: Vec<&Value> = arr
-            .iter()
-            .filter(|it| to_location(it).0.is_some_and(|u| !u.is_empty()))
-            .collect();
-        if valid.is_empty() {
-            return NO_DEFINITION.to_string();
-        }
-        if valid.len() == 1 {
-            return format!("Defined in {}", format_location(valid[0], cwd));
-        }
-        let list = valid
-            .iter()
-            .map(|loc| format!("  {}", format_location(loc, cwd)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        return format!("Found {} definitions:\n{}", valid.len(), list);
-    }
-    // Single (non-array) result.
-    format!("Defined in {}", format_location(result, cwd))
-}
-
-/// `formatFindReferencesResult`.
-#[cfg(test)]
-fn format_find_references_result(result: &Value, cwd: &Path) -> String {
-    let Some(arr) = result.as_array() else {
-        return NO_REFERENCES.to_string();
-    };
-    if arr.is_empty() {
-        return NO_REFERENCES.to_string();
-    }
-    let valid: Vec<&Value> = arr
-        .iter()
-        .filter(|loc| {
-            loc.get("uri")
-                .and_then(Value::as_str)
-                .is_some_and(|u| !u.is_empty())
-        })
-        .collect();
-    if valid.is_empty() {
-        return NO_REFERENCES.to_string();
-    }
-    if valid.len() == 1 {
-        return format!("Found 1 reference:\n  {}", format_location(valid[0], cwd));
-    }
-    let by_file = group_by_file(&valid, |loc| {
-        Some(format_uri(loc.get("uri").and_then(Value::as_str), cwd))
-    });
-    let mut lines: Vec<String> = vec![format!(
-        "Found {} references across {} files:",
-        valid.len(),
-        by_file.len()
-    )];
-    for (file_path, locations) in &by_file {
-        lines.push(format!("\n{file_path}:"));
-        for loc in locations {
-            let (line, character) = range_start(loc.get("range"));
-            lines.push(format!("  Line {}:{}", line + 1, character + 1));
-        }
-    }
-    lines.join("\n")
-}
-
-/// `formatters.ts:extractMarkupText` — flatten `Hover.contents` to text.
-#[cfg(test)]
-fn extract_markup_text(contents: &Value) -> String {
-    if let Some(arr) = contents.as_array() {
-        return arr
-            .iter()
-            .map(|item| {
-                item.as_str().map_or_else(
-                    || {
-                        item.get("value")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string()
-                    },
-                    ToString::to_string,
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-    }
-    if let Some(s) = contents.as_str() {
-        return s.to_string();
-    }
-    // `MarkupContent` (has `kind`) or a `MarkedString` object — both `.value`.
-    contents
-        .get("value")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// `formatHoverResult`.
-#[cfg(test)]
-fn format_hover_result(result: &Value) -> String {
-    if result.is_null() {
-        return NO_HOVER.to_string();
-    }
-    let content = extract_markup_text(result.get("contents").unwrap_or(&Value::Null));
-    if let Some(range) = result.get("range").filter(|r| !r.is_null()) {
-        let (line, character) = range_start(Some(range));
-        return format!(
-            "Hover info at {}:{}:\n\n{}",
-            line + 1,
-            character + 1,
-            content
-        );
-    }
-    content
-}
-
-/// `formatters.ts:formatDocumentSymbolNode` — one DocumentSymbol (+children).
-#[cfg(test)]
-fn format_document_symbol_node(symbol: &Value, indent: usize, lines: &mut Vec<String>) {
-    let prefix = "  ".repeat(indent);
-    let kind = symbol_kind_to_string(symbol);
-    let mut line = format!("{prefix}{} ({kind})", name_of(symbol));
-    if let Some(detail) = truthy_str(symbol, "detail") {
-        line.push_str(&format!(" {detail}"));
-    }
-    let (symbol_line, _) = range_start(symbol.get("range"));
-    line.push_str(&format!(" - Line {}", symbol_line + 1));
-    lines.push(line);
-    if let Some(children) = symbol.get("children").and_then(Value::as_array) {
-        for child in children {
-            format_document_symbol_node(child, indent + 1, lines);
-        }
-    }
-}
-
-/// `formatDocumentSymbolResult` — hierarchical outline; `SymbolInformation[]`
-/// results delegate to the workspace-symbol formatter (per LSP spec).
-#[cfg(test)]
-fn format_document_symbol_result(result: &Value, cwd: &Path) -> String {
-    let Some(arr) = result.as_array() else {
-        return NO_DOCUMENT_SYMBOLS.to_string();
-    };
-    if arr.is_empty() {
-        return NO_DOCUMENT_SYMBOLS.to_string();
-    }
-    let is_symbol_information = arr[0].is_object() && arr[0].get("location").is_some();
-    if is_symbol_information {
-        return format_workspace_symbol_result(result, cwd);
-    }
-    let mut lines: Vec<String> = vec!["Document symbols:".to_string()];
-    for symbol in arr {
-        format_document_symbol_node(symbol, 0, &mut lines);
-    }
-    lines.join("\n")
-}
-
-/// `formatWorkspaceSymbolResult` — flat symbol list grouped by file.
-#[cfg(test)]
-fn format_workspace_symbol_result(result: &Value, cwd: &Path) -> String {
-    let Some(arr) = result.as_array() else {
-        return NO_WORKSPACE_SYMBOLS.to_string();
-    };
-    if arr.is_empty() {
-        return NO_WORKSPACE_SYMBOLS.to_string();
-    }
-    let valid: Vec<&Value> = arr
-        .iter()
-        .filter(|sym| {
-            sym.get("location")
-                .and_then(|l| l.get("uri"))
-                .and_then(Value::as_str)
-                .is_some_and(|u| !u.is_empty())
-        })
-        .collect();
-    if valid.is_empty() {
-        return NO_WORKSPACE_SYMBOLS.to_string();
-    }
-    let mut lines: Vec<String> = vec![format!(
-        "Found {} {} in workspace:",
-        valid.len(),
-        plural(valid.len(), "symbol")
-    )];
-    let by_file = group_by_file(&valid, |sym| {
-        Some(format_uri(
-            sym.get("location")
-                .and_then(|l| l.get("uri"))
-                .and_then(Value::as_str),
-            cwd,
-        ))
-    });
-    for (file_path, symbols) in &by_file {
-        lines.push(format!("\n{file_path}:"));
-        for symbol in symbols {
-            let kind = symbol_kind_to_string(symbol);
-            let (line, _) = range_start(symbol.get("location").and_then(|l| l.get("range")));
-            let mut symbol_line = format!("  {} ({kind}) - Line {}", name_of(symbol), line + 1);
-            if let Some(container) = truthy_str(symbol, "containerName") {
-                symbol_line.push_str(&format!(" in {container}"));
-            }
-            lines.push(symbol_line);
-        }
-    }
-    lines.join("\n")
-}
-
-/// `formatters.ts:formatCallHierarchyItem`.
-#[cfg(test)]
-fn format_call_hierarchy_item(item: &Value, cwd: &Path) -> String {
-    let kind = symbol_kind_to_string(item);
-    let uri = item
-        .get("uri")
-        .and_then(Value::as_str)
-        .filter(|u| !u.is_empty());
-    let Some(uri) = uri else {
-        return format!("{} ({kind}) - <unknown location>", name_of(item));
-    };
-    let file_path = format_uri(Some(uri), cwd);
-    let (line, _) = range_start(item.get("range"));
-    let mut result = format!("{} ({kind}) - {file_path}:{}", name_of(item), line + 1);
-    if let Some(detail) = truthy_str(item, "detail") {
-        result.push_str(&format!(" [{detail}]"));
-    }
-    result
-}
-
-/// `formatPrepareCallHierarchyResult`.
-#[cfg(test)]
-fn format_prepare_call_hierarchy_result(result: &Value, cwd: &Path) -> String {
-    let Some(arr) = result.as_array() else {
-        return NO_CALL_HIERARCHY_ITEM.to_string();
-    };
-    if arr.is_empty() {
-        return NO_CALL_HIERARCHY_ITEM.to_string();
-    }
-    if arr.len() == 1 {
-        return format!(
-            "Call hierarchy item: {}",
-            format_call_hierarchy_item(&arr[0], cwd)
-        );
-    }
-    let mut lines: Vec<String> = vec![format!("Found {} call hierarchy items:", arr.len())];
-    for item in arr {
-        lines.push(format!("  {}", format_call_hierarchy_item(item, cwd)));
-    }
-    lines.join("\n")
-}
-
-/// Render the `fromRanges` call-site suffix (`6:9, 10:3`).
-#[cfg(test)]
-fn call_sites(call: &Value) -> Option<String> {
-    let ranges = call.get("fromRanges").and_then(Value::as_array)?;
-    if ranges.is_empty() {
-        return None;
-    }
-    Some(
-        ranges
-            .iter()
-            .map(|r| {
-                let (line, character) = range_start(Some(r));
-                format!("{}:{}", line + 1, character + 1)
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
-/// `formatIncomingCallsResult`.
-#[cfg(test)]
-fn format_incoming_calls_result(result: &Value, cwd: &Path) -> String {
-    let Some(arr) = result.as_array() else {
-        return NO_INCOMING_CALLS.to_string();
-    };
-    if arr.is_empty() {
-        return NO_INCOMING_CALLS.to_string();
-    }
-    let mut lines: Vec<String> = vec![format!(
-        "Found {} incoming {}:",
-        arr.len(),
-        plural(arr.len(), "call")
-    )];
-    let items: Vec<&Value> = arr.iter().collect();
-    let by_file = group_by_file(&items, |call| {
-        let from = call.get("from")?;
-        Some(format_uri(from.get("uri").and_then(Value::as_str), cwd))
-    });
-    for (file_path, calls) in &by_file {
-        lines.push(format!("\n{file_path}:"));
-        for call in calls {
-            let Some(from) = call.get("from") else {
-                continue;
-            };
-            let kind = symbol_kind_to_string(from);
-            let (line, _) = range_start(from.get("range"));
-            let mut call_line = format!("  {} ({kind}) - Line {}", name_of(from), line + 1);
-            if let Some(sites) = call_sites(call) {
-                call_line.push_str(&format!(" [calls at: {sites}]"));
-            }
-            lines.push(call_line);
-        }
-    }
-    lines.join("\n")
-}
-
-/// `formatOutgoingCallsResult`.
-#[cfg(test)]
-fn format_outgoing_calls_result(result: &Value, cwd: &Path) -> String {
-    let Some(arr) = result.as_array() else {
-        return NO_OUTGOING_CALLS.to_string();
-    };
-    if arr.is_empty() {
-        return NO_OUTGOING_CALLS.to_string();
-    }
-    let mut lines: Vec<String> = vec![format!(
-        "Found {} outgoing {}:",
-        arr.len(),
-        plural(arr.len(), "call")
-    )];
-    let items: Vec<&Value> = arr.iter().collect();
-    let by_file = group_by_file(&items, |call| {
-        let to = call.get("to")?;
-        Some(format_uri(to.get("uri").and_then(Value::as_str), cwd))
-    });
-    for (file_path, calls) in &by_file {
-        lines.push(format!("\n{file_path}:"));
-        for call in calls {
-            let Some(to) = call.get("to") else {
-                continue;
-            };
-            let kind = symbol_kind_to_string(to);
-            let (line, _) = range_start(to.get("range"));
-            let mut call_line = format!("  {} ({kind}) - Line {}", name_of(to), line + 1);
-            if let Some(sites) = call_sites(call) {
-                call_line.push_str(&format!(" [called from: {sites}]"));
-            }
-            lines.push(call_line);
-        }
-    }
-    lines.join("\n")
-}
-
-/// Count DocumentSymbols including nested children (`countSymbols`).
-#[cfg(test)]
-fn count_symbols(symbols: &[Value]) -> u64 {
-    let mut count = symbols.len() as u64;
-    for symbol in symbols {
-        if let Some(children) = symbol.get("children").and_then(Value::as_array) {
-            if !children.is_empty() {
-                count += count_symbols(children);
-            }
-        }
-    }
-    count
-}
-
-/// Port of `LSPTool.ts:636 formatResult` — returns the model-facing formatted
-/// string plus the `resultCount` / `fileCount` summary fields. `result` is the
-/// already-gitignore-filtered LSP payload.
-#[cfg(test)]
-fn format_result(operation: &str, result: &Value, cwd: &Path) -> (String, u64, u64) {
-    match operation {
-        "goToDefinition" | "goToImplementation" => {
-            let formatted = format_go_to_definition_result(result, cwd);
-            let raw_results: Vec<&Value> = if let Some(a) = result.as_array() {
-                a.iter().collect()
-            } else if result.is_null() {
-                Vec::new()
-            } else {
-                vec![result]
-            };
-            let valid_uris: Vec<&str> = raw_results
-                .iter()
-                .filter_map(|it| to_location(it).0)
-                .filter(|u| !u.is_empty())
-                .collect();
-            let result_count = valid_uris.len() as u64;
-            let file_count = unique_uri_count(valid_uris.iter().copied());
-            (formatted, result_count, file_count)
-        }
-        "findReferences" => {
-            let formatted = format_find_references_result(result, cwd);
-            let valid_uris: Vec<&str> = result
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|loc| loc.get("uri").and_then(Value::as_str))
-                        .filter(|u| !u.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let result_count = valid_uris.len() as u64;
-            let file_count = unique_uri_count(valid_uris.iter().copied());
-            (formatted, result_count, file_count)
-        }
-        "hover" => {
-            let formatted = format_hover_result(result);
-            let n = u64::from(!result.is_null());
-            (formatted, n, n)
-        }
-        "documentSymbol" => {
-            let formatted = format_document_symbol_result(result, cwd);
-            let symbols = result.as_array().map(Vec::as_slice).unwrap_or_default();
-            let is_document_symbol =
-                !symbols.is_empty() && symbols[0].is_object() && symbols[0].get("range").is_some();
-            let count = if is_document_symbol {
-                count_symbols(symbols)
-            } else {
-                symbols.len() as u64
-            };
-            let file_count = u64::from(!symbols.is_empty());
-            (formatted, count, file_count)
-        }
-        "workspaceSymbol" => {
-            let formatted = format_workspace_symbol_result(result, cwd);
-            let valid_uris: Vec<&str> = result
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|sym| {
-                            sym.get("location")
-                                .and_then(|l| l.get("uri"))
-                                .and_then(Value::as_str)
-                        })
-                        .filter(|u| !u.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let result_count = valid_uris.len() as u64;
-            let file_count = unique_uri_count(valid_uris.iter().copied());
-            (formatted, result_count, file_count)
-        }
-        "prepareCallHierarchy" => {
-            let formatted = format_prepare_call_hierarchy_result(result, cwd);
-            let items = result.as_array().map(Vec::as_slice).unwrap_or_default();
-            let result_count = items.len() as u64;
-            let file_count = if items.is_empty() {
-                0
-            } else {
-                unique_uri_count(
-                    items
-                        .iter()
-                        .filter_map(|i| i.get("uri").and_then(Value::as_str)),
-                )
-            };
-            (formatted, result_count, file_count)
-        }
-        "incomingCalls" => {
-            let formatted = format_incoming_calls_result(result, cwd);
-            let calls = result.as_array().map(Vec::as_slice).unwrap_or_default();
-            let result_count = calls.len() as u64;
-            let file_count = if calls.is_empty() {
-                0
-            } else {
-                unique_uri_count(calls.iter().filter_map(|c| {
-                    c.get("from")
-                        .and_then(|f| f.get("uri"))
-                        .and_then(Value::as_str)
-                }))
-            };
-            (formatted, result_count, file_count)
-        }
-        "outgoingCalls" => {
-            let formatted = format_outgoing_calls_result(result, cwd);
-            let calls = result.as_array().map(Vec::as_slice).unwrap_or_default();
-            let result_count = calls.len() as u64;
-            let file_count = if calls.is_empty() {
-                0
-            } else {
-                unique_uri_count(calls.iter().filter_map(|c| {
-                    c.get("to")
-                        .and_then(|t| t.get("uri"))
-                        .and_then(Value::as_str)
-                }))
-            };
-            (formatted, result_count, file_count)
-        }
-        // Unreachable: `call` validates the operation before dispatch.
-        _ => (serde_json::to_string(result).unwrap_or_default(), 0, 0),
-    }
-}
-
 // -- Tool struct -------------------------------------------------------------
 
-/// Builtin tool — dispatches 4 LSP operations.
+/// Builtin tool for the nine operations in the public schema.
 pub struct LSPTool {
     pub(crate) ctx: tool_api::BuiltinToolContext,
     /// Optional shared live-cwd cell (claude-code `getCwd()`/`Ct()`). When
     /// injected (desktop), relative `filePath` expansion and the gitignore-filter
     /// root follow the post-`cd` directory; when absent (mobile/tests) they fall
-    /// back to the process cwd ([`current_cwd`]) — the prior behavior.
+    /// back to the session workspace.
     live_cwd: Option<tool_api::LiveCwdCell>,
 }
 
@@ -1949,12 +1350,11 @@ impl LSPTool {
     }
 
     /// The effective live cwd: the injected cell's value if present, else the
-    /// process cwd ([`current_cwd`], i.e. `env::current_dir()`) — the claude-code
-    /// `Ct()` fallback for the no-cell case.
+    /// session cwd when the host has no separate shell cwd.
     fn cwd_now(&self) -> PathBuf {
         self.live_cwd
             .as_ref()
-            .map_or_else(current_cwd, |c| c.lock().unwrap().clone())
+            .map_or_else(|| self.ctx.cwd(), |c| c.lock().unwrap().clone())
     }
 
     fn lsp_registry(&self) -> Option<&Arc<LspRegistry>> {
@@ -1975,19 +1375,19 @@ impl LSPTool {
 }
 
 static LSP_TOOL_SCHEMA_VALUE: Lazy<Value> = Lazy::new(|| {
-    // Byte-faithful to claude-code's LSP zod schema (@183057616): `operation`,
-    // `filePath`, 1-based `line`/`character`, optional `query`. There is NO
-    // `server_name` — the server is resolved from `filePath`.
+    // Preserve the property and keyword insertion order of the wire schema.
     json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
-            "operation":   { "type": "string", "enum": ["goToDefinition", "findReferences", "hover", "documentSymbol", "workspaceSymbol", "goToImplementation", "prepareCallHierarchy", "incomingCalls", "outgoingCalls"], "description": "The LSP operation to perform" },
-            "filePath":    { "type": "string", "description": "The absolute or relative path to the file" },
-            "line":        { "type": "integer", "minimum": 1, "description": "The line number (1-based, as shown in editors)" },
-            "character":   { "type": "integer", "minimum": 1, "description": "The character offset (1-based, as shown in editors)" },
-            "query":       { "type": "string", "description": "The symbol name or partial name to search for (workspaceSymbol only). Most language servers return no results for an empty query, so always provide it when using workspaceSymbol." }
+            "operation": { "description": "The LSP operation to perform", "type": "string", "enum": LSP_OPERATIONS_LOCKED },
+            "filePath": { "description": "The absolute or relative path to the file", "type": "string" },
+            "line": { "description": "The line number (1-based, as shown in editors)", "type": "integer", "exclusiveMinimum": 0, "maximum": ops::MAX_LSP_POSITION },
+            "character": { "description": "The character offset (1-based, as shown in editors)", "type": "integer", "exclusiveMinimum": 0, "maximum": ops::MAX_LSP_POSITION },
+            "query": { "description": "The symbol name or partial name to search for (workspaceSymbol only). Most language servers return no results for an empty query, so always provide it when using workspaceSymbol.", "type": "string" }
         },
-        "required": ["operation", "filePath", "line", "character"]
+        "required": ["operation", "filePath", "line", "character"],
+        "additionalProperties": false
     })
 });
 
@@ -1999,13 +1399,23 @@ impl Tool for LSPTool {
     fn name(&self) -> &str {
         LSP_TOOL_NAME
     }
-    /// 2.1.206 tool-definition `searchHint` (byte-verified).
     fn search_hint(&self) -> Option<Utf16JsonProjection> {
         Some("code intelligence (definitions, references, symbols, hover)".into())
     }
     fn input_schema(&self) -> &Utf16JsonProjection {
         &LSP_TOOL_SCHEMA
     }
+    fn native_input_validation(&self) -> bool {
+        true
+    }
+
+    fn parse_native_input(
+        &self,
+        input: &Utf16JsonProjection,
+    ) -> Option<Result<Utf16JsonProjection, tool_api::native_schema::NativeSchemaError>> {
+        Some(input::parse(input))
+    }
+
     fn input_repair_metadata(&self) -> ToolInputRepairMetadata {
         ToolInputRepairMetadata::Known {
             schema: ToolInputRepairSchema::Advertised,
@@ -2017,6 +1427,10 @@ impl Tool for LSPTool {
         self.lsp_registry()
             .is_some_and(|registry| registry.is_tool_available())
     }
+    fn should_defer(&self) -> bool {
+        true
+    }
+
     fn is_lsp(&self) -> bool {
         true
     }
@@ -2117,28 +1531,41 @@ impl Tool for LSPTool {
             .and_then(|_| input.subprojection("/query").ok());
         let line = input
             .number_at("/line")
-            .filter(|number| number.is_finite() && *number >= 0.0 && number.fract() == 0.0)
+            .filter(|number| {
+                number.is_finite()
+                    && (0.0..=ops::MAX_LSP_POSITION as f64).contains(number)
+                    && number.fract() == 0.0
+            })
             .ok_or_else(|| ToolError::InvalidInput("LSPTool: missing or non-integer line".into()))?
-            as u64 as u32;
+            as u64;
         let character = input
             .number_at("/character")
-            .filter(|number| number.is_finite() && *number >= 0.0 && number.fract() == 0.0)
+            .filter(|number| {
+                number.is_finite()
+                    && (0.0..=ops::MAX_LSP_POSITION as f64).contains(number)
+                    && number.fract() == 0.0
+            })
             .ok_or_else(|| {
                 ToolError::InvalidInput("LSPTool: missing or non-integer character".into())
-            })? as u64 as u32;
+            })? as u64;
 
         // 1-based position guard — emits no STARTED to keep paired events.
         if line < 1 || character < 1 {
             return Err(ToolError::InvalidInput(LSP_POSITION_ERROR.into()));
         }
 
-        // Unknown-operation guard — also pre-STARTED.
-        if !LSP_OPERATIONS_LOCKED.contains(&operation.as_str()) {
-            return Err(ToolError::InvalidInput(format!(
-                "LSPTool: unknown operation {operation:?}; allowed: goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol, goToImplementation, prepareCallHierarchy, incomingCalls, outgoingCalls"
-            )
-            .into()));
-        }
+        let op = serde_json::from_value::<ops::LspOperation>(Value::String(operation.clone()))
+            .ok()
+            .filter(|op| !matches!(op, ops::LspOperation::Completion))
+            .ok_or_else(|| {
+                ToolError::InvalidInput(
+                    format!(
+                        "LSPTool: unknown operation {operation:?}; allowed: {}",
+                        LSP_OPERATIONS_LOCKED.join(", ")
+                    )
+                    .into(),
+                )
+            })?;
 
         let bus = &self.ctx.bus;
         emit(
@@ -2147,8 +1574,8 @@ impl Tool for LSPTool {
             &[
                 ("_PROTO_operation", pii(&operation)),
                 ("_PROTO_file_path", pii(&file_path)),
-                ("line", verified_int(line as u64)),
-                ("character", verified_int(character as u64)),
+                ("line", verified_int(line)),
+                ("character", verified_int(character)),
             ],
         )
         .await;
@@ -2182,6 +1609,14 @@ impl Tool for LSPTool {
         let path = expanded.as_path();
         // `getCwd()` for the gitignore filter (`LSPTool.ts:226`) — live cwd.
         let cwd = live_cwd;
+        if let Some(reason) = registry.block_reason(path) {
+            return Ok(lsp_tool_result(
+                &operation,
+                &file_path_source,
+                reason.into(),
+                None,
+            ));
+        }
         let document = match registry.document_path_for_host_path(path, &cwd) {
             Ok(document) => document,
             Err(error) => {
@@ -2237,38 +1672,10 @@ impl Tool for LSPTool {
 
         let tracker = registry.open_file_tracker();
 
-        // `LSPTool.ts:427-` `getMethodAndParams` — per-operation dispatch. Position-
-        // based ops use `line`/`character`; `documentSymbol` is file-level;
-        // `workspaceSymbol` ignores the file and queries with an empty string
-        // ("returns all symbols", `LSPTool.ts:475`); the call-hierarchy ops do the
-        // two-step prepare-then-calls round-trip inside their `ops::` impl.
-        let res = match operation.as_str() {
-            "goToDefinition" => {
-                ops::go_to_definition(&client, &tracker, &config, &document, line, character).await
-            }
-            "findReferences" => {
-                ops::find_references(&client, &tracker, &config, &document, line, character, true)
-                    .await
-            }
-            "hover" => ops::hover(&client, &tracker, &config, &document, line, character).await,
-            "documentSymbol" => ops::document_symbol(&client, &tracker, &config, &document).await,
-            "workspaceSymbol" => ops::workspace_symbol(&client, query).await,
-            "goToImplementation" => {
-                ops::go_to_implementation(&client, &tracker, &config, &document, line, character)
-                    .await
-            }
-            "prepareCallHierarchy" => {
-                ops::prepare_call_hierarchy(&client, &tracker, &config, &document, line, character)
-                    .await
-            }
-            "incomingCalls" => {
-                ops::incoming_calls(&client, &tracker, &config, &document, line, character).await
-            }
-            "outgoingCalls" => {
-                ops::outgoing_calls(&client, &tracker, &config, &document, line, character).await
-            }
-            _ => unreachable!("validated above"),
-        };
+        let res = ops::tool_request(
+            &client, &tracker, &config, &document, op, line, character, query,
+        )
+        .await;
 
         match res {
             Ok(r) => {
@@ -2285,26 +1692,20 @@ impl Tool for LSPTool {
                     ],
                 )
                 .await;
-                // `LSPTool.ts:336-374` — drop gitignored files from
-                // location-bearing array results before returning.
-                let mut normalized = r.raw;
-                // URI projection is best-effort: an unmappable guest URI is
-                // still a valid LSP result and must not fail the tool call.
-                let _ = rewrite_server_uris_to_host_source(&mut normalized, registry.as_ref());
-                let filtered = filter_gitignored_results_source(&operation, normalized, &cwd);
-                // `LSPTool.ts:376-389` — format the FILTERED result into the
-                // brief human-readable string TS gives the model, plus the
-                // `resultCount`/`fileCount` summary. `model_content` is what the
-                // model sees (the `mapToolResultToToolResultBlockParam`
-                // `content: output.result` split); `result` mirrors the TS
-                // `Output.result` field for the UI.
-                let (formatted, result_count, file_count) =
-                    format_result_source(&operation, &filtered, &cwd);
-                Ok(lsp_tool_result(
+                let mut raw = r.raw;
+                // Guest paths are mapped before gitignore checks and display.
+                let _ = rewrite_server_uris_to_host_source(&mut raw, registry.as_ref());
+                let render_as = if r.operation == ops::LspOperation::PrepareCallHierarchy {
+                    LSP_OPERATION_PREPARE_CALL_HIERARCHY
+                } else {
+                    &operation
+                };
+                Ok(render_server_reply(
                     &operation,
+                    render_as,
                     &file_path_source,
-                    formatted,
-                    Some((result_count, file_count)),
+                    raw,
+                    &cwd,
                 ))
             }
             // `LSPTool.ts:265-272` — a file over the 10 MB cap is NOT an error;
@@ -2379,9 +1780,17 @@ fn lsp_tool_result(
         ));
     }
     let data = Utf16JsonProjection::object(data).expect("LSP tool output object is valid");
+    let model_content = if result
+        .string_at("")
+        .is_some_and(|text| text.trim().is_empty())
+    {
+        "(LSP completed with no output)".into()
+    } else {
+        result
+    };
     ToolCallResult {
         data,
-        model_content: Some(result),
+        model_content: Some(model_content),
         new_messages: vec![],
         context_modifier: None,
         is_error: false,
@@ -2427,13 +1836,25 @@ mod tests {
         Utf16JsonProjection::from_serde_value(value).expect("generated LSP test input")
     }
 
+    // Exercise the same projection-based code as Tool::call. A second Value
+    // formatter used to hide differences (e.g. a missing blank line).
+    fn format_result(operation: &str, result: &Value, cwd: &Path) -> (String, u64, u64) {
+        let (text, count, files) = format_result_source(operation, &generated_input(result), cwd);
+        (text.string_at("").unwrap().to_owned(), count, files)
+    }
+
+    fn filter_gitignored_results(operation: &str, raw: Value, cwd: &Path) -> Value {
+        let filtered = filter_gitignored_results_source(operation, generated_input(&raw), cwd);
+        serde_json::from_str(&filtered.to_json_string().unwrap()).unwrap()
+    }
+
     #[test]
     fn lsp_name_locked() {
         assert_eq!(LSP_TOOL_NAME, "LSP");
     }
 
     #[test]
-    fn output_shape_and_key_order_match_claude_code_2_1_251() {
+    fn output_shape_and_key_order_match_claude_code_2_1_358() {
         let result = lsp_tool_result(
             "hover",
             &"src/lib.rs".into(),
@@ -2689,7 +2110,9 @@ mod tests {
     #[derive(Debug)]
     struct TestPathMapper;
 
-    struct DummyTransport;
+    struct DummyTransport(Option<Arc<Connection>>);
+
+    mod replay;
 
     #[async_trait]
     impl lingxi_core::host::LspTransport for DummyTransport {
@@ -2697,7 +2120,9 @@ mod tests {
             &self,
             _config: &lingxi_core::host::LspServerConfig,
         ) -> Result<lingxi_core::host::LspRawConnection, lingxi_core::host::LspError> {
-            Err(lingxi_core::host::LspError::Unavailable)
+            Ok(lingxi_core::host::LspRawConnection {
+                connection_id: McpConnectionId::new(),
+            })
         }
 
         async fn initialize(
@@ -2705,14 +2130,27 @@ mod tests {
             _conn: &lingxi_core::host::LspRawConnection,
             _root_uri: &str,
         ) -> Result<lingxi_core::host::LspServerCapabilities, lingxi_core::host::LspError> {
-            Err(lingxi_core::host::LspError::Unavailable)
+            Ok(lingxi_core::host::LspServerCapabilities {
+                text_document_sync: Some("full".into()),
+                completion: false,
+                hover: true,
+                definition: true,
+                references: true,
+                diagnostics: false,
+                symbols: true,
+                formatting: false,
+                rename: false,
+                code_action: false,
+            })
         }
 
         async fn connection(
             &self,
             _conn_id: McpConnectionId,
         ) -> Result<Arc<Connection>, lingxi_core::host::LspError> {
-            Err(lingxi_core::host::LspError::Unavailable)
+            self.0
+                .clone()
+                .ok_or(lingxi_core::host::LspError::Unavailable)
         }
 
         async fn request(
@@ -2748,7 +2186,7 @@ mod tests {
         }
 
         async fn is_alive(&self, _connection_id: McpConnectionId) -> bool {
-            false
+            self.0.is_some()
         }
 
         fn is_available(&self) -> bool {
@@ -2801,15 +2239,17 @@ mod tests {
 
     #[test]
     fn rewrite_server_uris_maps_guest_paths_back_to_host() {
-        let registry =
-            LspRegistry::new(Arc::new(DummyTransport)).with_path_mapper(Arc::new(TestPathMapper));
+        let registry = LspRegistry::new(Arc::new(DummyTransport(None)))
+            .with_path_mapper(Arc::new(TestPathMapper));
         let mut raw = json!({
             "uri": "file:///guest/app/main.jsx",
             "targetUri": "file:///guest/app/impl.jsx",
             "nested": { "uri": "file:///guest/lib/util.js" }
         });
 
-        rewrite_server_uris_to_host(&mut raw, &registry).expect("rewrite");
+        let mut source = generated_input(&raw);
+        rewrite_server_uris_to_host_source(&mut source, &registry).expect("rewrite");
+        raw = serde_json::from_str(&source.to_json_string().unwrap()).unwrap();
 
         assert_eq!(raw["uri"], "file:///host/app/main.jsx");
         assert_eq!(raw["targetUri"], "file:///host/app/impl.jsx");
@@ -2986,7 +2426,10 @@ mod tests {
         // Multiple definitions.
         let multi = json!([loc("src/a.rs", 0, 0), loc("src/b.rs", 1, 2)]);
         let (m, rc, fc) = format_result("goToImplementation", &multi, &cwd());
-        assert_eq!(m, "Found 2 definitions:\n  src/a.rs:1:1\n  src/b.rs:2:3");
+        assert_eq!(
+            m,
+            "Found 2 implementations:\n  src/a.rs:1:1\n  src/b.rs:2:3"
+        );
         assert_eq!((rc, fc), (2, 2));
     }
 
@@ -3188,8 +2631,8 @@ mod tests {
     fn call_hierarchy_item_unknown_location_when_uri_missing() {
         let item = json!({ "name": "ghost", "kind": 12 });
         assert_eq!(
-            format_call_hierarchy_item(&item, &cwd()),
-            "ghost (Function) - <unknown location>"
+            format_result("prepareCallHierarchy", &json!([item]), &cwd()).0,
+            "Call hierarchy item: ghost (Function) - <unknown location>"
         );
     }
 
@@ -3218,6 +2661,10 @@ mod tests {
 
     #[test]
     fn expand_path_in_resolves_relative_against_the_given_cwd() {
+        assert_eq!(
+            expand_path_in(" missing/../src/./file.rs ", Path::new("/work")),
+            PathBuf::from("/work/src/file.rs")
+        );
         // A relative path resolves against the supplied cwd (the live getCwd()),
         // not the process cwd.
         assert_eq!(

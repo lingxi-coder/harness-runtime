@@ -93,6 +93,9 @@ type WorkspaceActivationPredicate = dyn Fn(&Path) -> bool + Send + Sync;
 /// cache that maps individual files to the server name responsible for
 /// them (so we don't re-walk the project root on every request).
 pub struct LspRegistry {
+    /// A host policy can block execution while keeping the tool discoverable.
+    session_block: Option<&'static str>,
+    private_roots: Vec<PathBuf>,
     /// Workspace-scoped instance key → live state.
     servers: RwLock<HashMap<String, LspConnectionState>>,
     /// Side-channel cache of [`LspClient`] handles per server name.
@@ -230,6 +233,8 @@ impl LspRegistry {
     #[must_use]
     pub fn new(transport: Arc<dyn LspTransport>) -> Self {
         Self {
+            session_block: None,
+            private_roots: Vec::new(),
             servers: RwLock::new(HashMap::new()),
             clients: RwLock::new(HashMap::new()),
             registered_configs: RwLock::new(HashMap::new()),
@@ -246,6 +251,45 @@ impl LspRegistry {
             workspace_activation_predicate: Arc::new(|_| true),
             starting: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Language servers can execute project code independently of the file
+    /// permission gate. Apply the same startup policy to queries and edits.
+    #[must_use]
+    pub fn with_session_policy(
+        mut self,
+        restricted_or_untrusted: bool,
+        managed_read_block: bool,
+        private_roots: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        self.session_block = if restricted_or_untrusted {
+            Some("Language servers are off in this session: it is restricted or its folder isn't trusted, and they can run the folder's code. Search and read the files instead. Retrying won't help.")
+        } else if managed_read_block {
+            Some("Language servers are off because managed settings block reads outside the working directories, and code that a language server runs isn't held to that block. Search and read the files instead. Retrying won't help.")
+        } else {
+            None
+        };
+        self.private_roots = private_roots
+            .into_iter()
+            .filter(|path| path.is_absolute())
+            .collect();
+        self
+    }
+
+    /// Explanation for a configured server that must not open this file.
+    #[must_use]
+    pub fn block_reason(&self, path: &Path) -> Option<&'static str> {
+        if self.session_block.is_some() || self.private_roots.is_empty() {
+            return self.session_block;
+        }
+        let private = |candidate: &Path| {
+            self.private_roots
+                .iter()
+                .any(|root| candidate.starts_with(root))
+        };
+        (private(path) || path.canonicalize().is_ok_and(|resolved| private(&resolved))).then_some(
+            "Language servers don't open files in Claude's own folders, such as the scratchpad, because they can run what is saved there. Read the file instead. Retrying won't help."
+        )
     }
 
     /// Wire a diagnostics sink so each started server drains
@@ -503,7 +547,7 @@ impl LspRegistry {
         path: &Path,
         workspace_cwd: &Path,
     ) -> Result<McpConnectionId, LspError> {
-        if !self.allows_workspace(workspace_cwd) {
+        if self.block_reason(path).is_some() || !self.allows_workspace(workspace_cwd) {
             return Err(LspError::Unavailable);
         }
         let names = {
@@ -729,7 +773,10 @@ impl LspRegistry {
                     drop(claim_guard);
                     return Err(LspError::Unavailable);
                 }
-                let client = Arc::new(LspClient::with_shared(name.clone(), connection.clone()));
+                let client = Arc::new(
+                    LspClient::with_shared(name.clone(), connection.clone())
+                        .with_tracker_key(instance_key.clone()),
+                );
                 self.open_files
                     .activate_server(&instance_key, connection.clone())
                     .await;
@@ -980,8 +1027,8 @@ impl LspRegistry {
 
     /// Push a successful file-tool edit into the matching language server.
     ///
-    /// The first edit opens the current text; later edits send a full-text
-    /// `didChange` followed by `didSave`. Callers intentionally treat errors as
+    /// Each edit sends `didSave` after opening the file or delivering the
+    /// updated text to an existing buffer. Callers intentionally treat errors as
     /// best-effort so code changes never fail merely because an optional LSP
     /// server is missing or unhealthy.
     pub async fn sync_file_after_edit(&self, path: &Path, text: &str) -> Result<(), LspError> {
@@ -1005,12 +1052,17 @@ impl LspRegistry {
             .ensure_client_for_file_in_workspace(path, workspace_cwd)
             .await?;
         let document = self.document_path_for_host_path(path, workspace_cwd)?;
+        let before_sync = self
+            .diagnostics
+            .as_ref()
+            .map(LspDiagnosticRegistry::publish_position);
         let sync = crate::tool_operations::sync_document_text(
             &client,
             &self.open_files,
             &config,
             &document,
             text,
+            true,
         )
         .await
         .map_err(|error| LspError::Transport(error.to_string()))?;
@@ -1023,12 +1075,13 @@ impl LspRegistry {
                 }
             };
             diagnostics
-                .record_document_sync(
+                .record_document_sync_since(
                     &document.host_path,
                     &document.server_path,
                     document.uri.clone(),
                     synced_version,
                     !matches!(sync, crate::open_file_tracker::DocumentSync::Unchanged),
+                    before_sync,
                 )
                 .await;
         }
@@ -1648,6 +1701,38 @@ mod routing_tests {
             Err(LspError::Unavailable)
         ));
         assert!(transport.started.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_blocks_queries_and_edit_sync_without_hiding_tool_or_starting_server() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("main.rs");
+        for (restricted, managed, private, expected) in [
+            (true, false, false, "restricted"),
+            (false, true, false, "managed settings"),
+            (false, false, true, "scratchpad"),
+        ] {
+            let transport = Arc::new(MockTransport::new());
+            let reg = LspRegistry::new(transport.clone()).with_session_policy(
+                restricted,
+                managed,
+                private.then(|| temp.path().to_owned()),
+            );
+            reg.register_config(rust_config()).await;
+            assert!(reg.is_tool_available());
+            assert!(reg.block_reason(&path).unwrap().contains(expected));
+            assert!(matches!(
+                reg.ensure_server_for_file_in_workspace(&path, temp.path())
+                    .await,
+                Err(LspError::Unavailable)
+            ));
+            assert!(matches!(
+                reg.sync_file_after_edit_in_workspace(&path, "fn main() {}", temp.path())
+                    .await,
+                Err(LspError::Unavailable)
+            ));
+            assert!(transport.started.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

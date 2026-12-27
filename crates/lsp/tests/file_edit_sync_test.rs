@@ -135,6 +135,13 @@ async fn successful_file_edits_open_change_and_save_with_monotonic_versions() {
     assert_eq!(opened["params"]["textDocument"]["version"], 1);
     assert_eq!(opened["params"]["textDocument"]["text"], "fn first() {}\n");
 
+    let first_save = read_frame(&mut peer_io).await;
+    assert_eq!(first_save["method"], "textDocument/didSave");
+    assert_eq!(
+        first_save["params"]["textDocument"]["uri"],
+        opened["params"]["textDocument"]["uri"]
+    );
+
     registry
         .sync_file_after_edit(&path, "fn second() {}\n")
         .await

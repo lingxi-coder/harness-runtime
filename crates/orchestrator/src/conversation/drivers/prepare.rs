@@ -647,6 +647,13 @@ impl ConversationOrchestrator {
                 prompt_ingress_kind,
                 user_cancel,
                 &collector_context_attachments,
+                // A host may also inject its own diagnostic source without
+                // registering LSP. Only the language-server source needs shell
+                // access in the current tool pool (Shell is the mobile host).
+                self.tools.find_registered("LSP").is_none()
+                    || available_tool_names.iter().any(|name| {
+                        matches!(name.string_at(""), Some("Bash" | "Shell"))
+                    }),
             )
             .await?;
         let mut guarded_async_hook_reminders = reminders.guarded_async_hook_reminders;
@@ -1469,6 +1476,7 @@ impl ConversationOrchestrator {
             kind,
             user_cancel,
             context_attachments,
+            true,
         )
     }
 
@@ -1480,6 +1488,7 @@ impl ConversationOrchestrator {
         prompt_ingress_kind: crate::request_context::PromptIngressKind,
         user_cancel: Option<&'a CancellationToken>,
         context_attachments: &'a [lingxi_core::types::utf16_json::Utf16JsonProjection],
+        include_diagnostics: bool,
     ) -> futures::future::BoxFuture<'a, Result<TurnReminders, lingxi_core::settings::SettingsError>>
     {
         // Reminder fan-out has a large state machine; allocate it here so
@@ -1834,15 +1843,6 @@ impl ConversationOrchestrator {
                 )
                 .await;
             }
-            if let Some(reminder) = self.new_diagnostics_reminder_message().await {
-                self.push_engine_attachment(
-                    &mut transient,
-                    &mut engine_reminder_sources,
-                    "diagnostics",
-                    reminder,
-                )
-                .await;
-            }
             let total_tokens = if staged_ingress.is_none() {
                 self.total_tokens_reminder_message(is_regular_user_prompt)
                     .await
@@ -1877,6 +1877,19 @@ impl ConversationOrchestrator {
                     model_reminders.push((recall_position, reminder.with_origin(origin)));
                 } else {
                     model_reminders.push((transient.len(), reminder));
+                }
+            }
+            // Native appends diagnostics after the token notice. A disabled
+            // source must keep its pending notifications for a later step.
+            if include_diagnostics {
+                if let Some(reminder) = self.new_diagnostics_reminder_message().await {
+                    self.push_engine_attachment(
+                        &mut transient,
+                        &mut engine_reminder_sources,
+                        "diagnostics",
+                        reminder,
+                    )
+                    .await;
                 }
             }
             if let Some(reminder) = staged("budget_usd") {

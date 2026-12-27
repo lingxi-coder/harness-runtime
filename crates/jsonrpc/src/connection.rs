@@ -25,7 +25,7 @@ use tokio_util::codec::{Decoder, Encoder};
 
 use crate::broker::{spawn as spawn_broker, BrokerError, BrokerHandle};
 use crate::codec::CodecError;
-use crate::inbound::{BoxedHandler, Dispatcher};
+use crate::inbound::{BoxedHandler, Dispatcher, MethodNotFound};
 use crate::messages::{Id, JsonRpcString, Message, Notification, Request, Response};
 use crate::router::{Router, RouterError, StartedCall, DEFAULT_STARTING_REQUEST_ID};
 
@@ -63,7 +63,7 @@ pub struct ConnectionBuilder<C> {
     codec: C,
     default_timeout: Duration,
     initial_request_id: i64,
-    unknown_method_message: Option<JsonRpcString>,
+    method_not_found: MethodNotFound,
 }
 
 impl<C> ConnectionBuilder<C> {
@@ -83,7 +83,7 @@ impl<C> ConnectionBuilder<C> {
     /// Use a fixed error message for inbound requests with no registered
     /// handler. The generic default includes the exact method string.
     pub fn unknown_method_message(mut self, message: impl Into<JsonRpcString>) -> Self {
-        self.unknown_method_message = Some(message.into());
+        self.method_not_found = MethodNotFound::Fixed(message.into());
         self
     }
 
@@ -100,11 +100,7 @@ impl<C> ConnectionBuilder<C> {
             + 'static,
     {
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
-        let dispatcher = self
-            .unknown_method_message
-            .map_or_else(Dispatcher::new, |message| {
-                Dispatcher::with_method_not_found_message(message)
-            });
+        let dispatcher = Dispatcher::with_method_not_found(self.method_not_found);
         let router = Router::new(outbound_tx)
             .with_initial_request_id(self.initial_request_id)
             .with_default_timeout(self.default_timeout);
@@ -161,7 +157,7 @@ impl Connection {
             } else {
                 DEFAULT_STARTING_REQUEST_ID
             },
-            unknown_method_message: None,
+            method_not_found: MethodNotFound::Generic,
         }
     }
 
@@ -190,7 +186,9 @@ impl Connection {
     {
         use crate::codec::LspCodec;
         let (stream, sink) = async_io_to_stream_sink(reader, writer);
-        Connection::builder(LspCodec::default()).build(stream, sink)
+        let mut builder = Connection::builder(LspCodec::default());
+        builder.method_not_found = MethodNotFound::Lsp;
+        builder.build(stream, sink)
     }
 
     /// Build a Connection from a pre-framed `Stream<Bytes>`/`Sink<Bytes>` pair (NDJSON).
@@ -392,6 +390,16 @@ impl Connection {
             .await?)
     }
 
+    /// Omit the JSON-RPC `params` member entirely, as required for LSP
+    /// `shutdown`. An absent timeout leaves the request unbounded.
+    pub async fn call_without_params(
+        &self,
+        method: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String, ConnectionError> {
+        Ok(self.router.call_without_params(method, timeout).await?)
+    }
+
     /// Send raw JSON parameters with an explicit local deadline.
     pub async fn call_raw_json_with_timeout(
         &self,
@@ -450,6 +458,11 @@ impl Connection {
     /// writer task has accepted the message into its outbound queue.
     pub fn notify<P: Serialize>(&self, method: &str, params: P) -> Result<(), ConnectionError> {
         Ok(self.router.notify(method, params)?)
+    }
+
+    /// Send a notification without a `params` member (for example LSP `exit`).
+    pub fn notify_without_params(&self, method: &str) -> Result<(), ConnectionError> {
+        Ok(self.router.notify_without_params(method)?)
     }
 
     /// Register an inbound handler for `method`. Replaces any existing

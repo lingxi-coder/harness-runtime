@@ -5184,8 +5184,28 @@ pub async fn build_with_credential_stack(
         lsp_diagnostics_cell.set(lsp_diagnostics.clone()).is_ok(),
         "LSP diagnostics registry must be initialized exactly once"
     );
+    // CLI print mode has no trust dialog. An explicit host denial always binds.
+    let lsp_restricted = cfg.restricted
+        || cfg.host_workspace_trusted == Some(false)
+        || (interactive_session && !workspace_trusted);
+    let managed_read_block = managed_snapshot.read_failed()
+        || managed_policy_layer
+            .iter()
+            .any(|raw| permission::block_reads_outside_working_directories_from_settings_json(raw));
+    let private_roots = session_read_allowances_for_boot(
+        &cfg.lingxi_home,
+        &cwd,
+        &main_session_uuid,
+        session_kind_for_job_tmp().as_deref(),
+        job_dir_from_env().as_deref(),
+    );
     let plugin_lsp_registry = Arc::new(
         lsp::LspRegistry::new(Arc::new(DesktopLspTransport::new()))
+            .with_session_policy(
+                lsp_restricted,
+                managed_read_block,
+                private_roots.into_iter().map(|allowance| allowance.path),
+            )
             .with_diagnostics(lsp_diagnostics.clone()),
     );
 

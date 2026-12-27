@@ -2,7 +2,8 @@
 //! notifications keyed by document URI and tracks document freshness.
 
 use crate::diagnostics_format::{
-    dedup_key, format_diagnostics_block, DiagnosticFile, SourceDiagnostic,
+    dedup_key, format_diagnostics_block_with_context, severity_rank, DiagnosticFile,
+    SourceDiagnostic,
 };
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lsp_types::Url;
@@ -12,6 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
+
+const MAX_PER_FILE: usize = 10;
+const MAX_PER_BATCH: usize = 30;
+const MAX_DELIVERED_FILES: usize = 500;
 
 /// One snapshot for one document.
 #[derive(Debug, Clone)]
@@ -25,7 +30,17 @@ pub struct DiagnosticEntry {
 
 #[derive(Debug, Clone)]
 struct DiagnosticSnapshot {
-    entry: DiagnosticEntry,
+    entry: Arc<DiagnosticEntry>,
+    sequence: u64,
+    pending: Vec<(u64, Arc<DiagnosticEntry>)>,
+    read: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+struct DeliveredDiagnostics {
+    sync_generation: u64,
+    last_used: u64,
+    keys: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +86,8 @@ pub struct DiagnosticSettleStatus {
 /// Independent consumer cursor for passive `<new-diagnostics>` reads.
 #[derive(Debug, Default, Clone)]
 pub struct DiagnosticConsumerCursor {
-    seen: HashMap<Url, HashSet<String>>,
+    seen: HashMap<Url, DeliveredDiagnostics>,
+    positions: HashMap<Url, u64>,
 }
 
 /// Independent diagnostics source with its own dedup cursor and optional host-root filter.
@@ -88,7 +104,7 @@ pub struct LspDiagnosticsSource {
 pub struct LspDiagnosticRegistry {
     inner: Arc<RwLock<HashMap<Url, DiagnosticSnapshot>>>,
     /// Global compatibility cursor used by `take_new_diagnostics_block`.
-    sent: Arc<RwLock<HashMap<Url, HashSet<String>>>>,
+    sent: Arc<Mutex<DiagnosticConsumerCursor>>,
     documents: Arc<RwLock<HashMap<Url, DocumentState>>>,
     next_publish_sequence: Arc<AtomicU64>,
     next_sync_generation: Arc<AtomicU64>,
@@ -104,24 +120,70 @@ impl LspDiagnosticRegistry {
 
     /// Replace the diagnostics for `uri` with `entry`.
     ///
-    /// If `entry.version` is `Some` and an existing entry has a strictly
-    /// greater version, the update is dropped (out-of-order delivery).
+    /// A server may report a version ahead of the client's. Check against
+    /// the synced document version when available, or the latest snapshot
+    /// for a document with no sync metadata.
     pub async fn publish(&self, uri: Url, entry: DiagnosticEntry) {
-        let _sequence = self.next_publish_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut documents = self.documents.write().await;
         let mut guard = self.inner.write().await;
-        if let (Some(new_v), Some(existing)) = (entry.version, guard.get(&uri)) {
-            if let Some(existing_v) = existing.entry.version {
-                if existing_v > new_v {
-                    return;
-                }
-            }
+        let current = documents
+            .get(&uri)
+            .and_then(|document| document.last_synced_version)
+            .or_else(|| guard.get(&uri).and_then(|snapshot| snapshot.entry.version));
+        if matches!((entry.version, current), (Some(version), Some(current)) if version < current) {
+            return;
         }
-        guard.insert(uri.clone(), DiagnosticSnapshot { entry });
-        drop(guard);
-        if let Some(document) = self.documents.write().await.get_mut(&uri) {
+        let sequence = self.next_publish_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+        let entry = Arc::new(entry);
+        let snapshot = guard
+            .entry(uri.clone())
+            .or_insert_with(|| DiagnosticSnapshot {
+                entry: entry.clone(),
+                sequence,
+                pending: Vec::new(),
+                read: false,
+            });
+        // Keep the most recent batch available for independent consumers
+        // until the next publish. Do not replay earlier batches to a new
+        // consumer or retain a full server history for each document.
+        if snapshot.read {
+            snapshot.pending.clear();
+            snapshot.read = false;
+        }
+        snapshot.entry = entry.clone();
+        snapshot.sequence = sequence;
+        // Empty publishes update the host view but do not revoke an unsent
+        // reminder. Multiple non-empty publishes are merged in receive order.
+        if !entry.diagnostics.is_empty() {
+            // A background server can publish indefinitely with no active
+            // consumer. At the queue limit, make room for the latest
+            // update by dropping the last of the lowest-priority batches.
+            // Always popping the tail would lose errors in a warning burst.
+            if snapshot.pending.len() == jsonrpc::DEFAULT_NOTIFICATION_CAPACITY {
+                let (index, _) = snapshot
+                    .pending
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, (_, batch))| {
+                        batch
+                            .diagnostics
+                            .iter()
+                            .map(|d| severity_rank(d.severity))
+                            .min()
+                    })
+                    .expect("a full queue contains at least one batch");
+                snapshot.pending.remove(index);
+            }
+            snapshot.pending.push((sequence, entry));
+        }
+        if let Some(document) = documents.get_mut(&uri) {
             document.publish_generation = document.sync_generation;
         }
         self.notify.notify_waiters();
+    }
+
+    pub(crate) fn publish_position(&self) -> u64 {
+        self.next_publish_sequence.load(Ordering::Acquire)
     }
 
     /// Record the host/server identity and last synced version for one document.
@@ -133,33 +195,62 @@ impl LspDiagnosticRegistry {
         synced_version: Option<i32>,
         expect_publish: bool,
     ) {
-        let existing_snapshot = self.inner.read().await.get(&uri).cloned();
+        self.record_document_sync_since(
+            host_path,
+            server_path,
+            uri,
+            synced_version,
+            expect_publish,
+            None,
+        )
+        .await;
+    }
+
+    pub(crate) async fn record_document_sync_since(
+        &self,
+        host_path: &Path,
+        server_path: &Path,
+        uri: Url,
+        synced_version: Option<i32>,
+        expect_publish: bool,
+        before_sync: Option<u64>,
+    ) {
+        let mut documents = self.documents.write().await;
         let sync_generation = if expect_publish {
             self.next_sync_generation.fetch_add(1, Ordering::AcqRel) + 1
         } else {
             0
         };
-        let mut documents = self.documents.write().await;
-        let entry = documents.entry(uri).or_insert_with(|| DocumentState {
-            host_path: host_path.to_path_buf(),
-            server_path: server_path.to_path_buf(),
-            last_synced_version: synced_version,
-            sync_generation,
-            publish_generation: 0,
-        });
+        let entry = documents
+            .entry(uri.clone())
+            .or_insert_with(|| DocumentState {
+                host_path: host_path.to_path_buf(),
+                server_path: server_path.to_path_buf(),
+                last_synced_version: synced_version,
+                sync_generation,
+                publish_generation: 0,
+            });
         entry.host_path = host_path.to_path_buf();
         entry.server_path = server_path.to_path_buf();
         entry.last_synced_version = synced_version;
         if expect_publish {
             entry.sync_generation = sync_generation;
-            entry.publish_generation = if existing_snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.entry.version == synced_version)
-            {
-                sync_generation
-            } else {
-                0
-            };
+            entry.publish_generation = 0;
+            if let Some(snapshot) = self.inner.write().await.get_mut(&uri) {
+                // The server can answer while didChange/didOpen is being sent.
+                // Keep those new notifications, including versionless ones.
+                snapshot.pending.retain(|(sequence, publication)| {
+                    before_sync.is_none_or(|start| *sequence > start)
+                        && !matches!((publication.version, synced_version), (Some(v), Some(expected)) if v < expected)
+                });
+                if snapshot.entry.version == synced_version
+                    || before_sync.is_some_and(|start| {
+                        snapshot.sequence > start && snapshot.entry.version.is_none()
+                    })
+                {
+                    entry.publish_generation = sync_generation;
+                }
+            }
         }
     }
 
@@ -204,7 +295,9 @@ impl LspDiagnosticRegistry {
             .write()
             .await
             .retain(|uri, _| !uris.contains(uri));
-        self.sent.write().await.retain(|uri, _| !uris.contains(uri));
+        let mut sent = self.sent.lock().await;
+        sent.seen.retain(|uri, _| !uris.contains(uri));
+        sent.positions.retain(|uri, _| !uris.contains(uri));
         self.notify.notify_waiters();
         uris.len()
     }
@@ -265,45 +358,94 @@ impl LspDiagnosticRegistry {
         cursor: &mut DiagnosticConsumerCursor,
         host_root: Option<&Path>,
     ) -> Option<Utf16JsonProjection> {
-        let snapshots = self.inner.read().await;
         let documents = self.documents.read().await;
-
-        let mut uris: Vec<&Url> = snapshots.keys().collect();
-        uris.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-
-        let mut files: Vec<DiagnosticFile> = Vec::new();
-        for uri in uris {
-            if let Some(root) = host_root {
-                let Some(document) = documents.get(uri) else {
-                    continue;
-                };
-                if !document.host_path.starts_with(root) {
-                    continue;
-                }
-            }
-            let Some(snapshot) = snapshots.get(uri) else {
+        let mut snapshots = self.inner.write().await;
+        cursor
+            .positions
+            .retain(|uri, _| snapshots.contains_key(uri));
+        cursor.seen.retain(|uri, _| snapshots.contains_key(uri));
+        let mut pending = Vec::new();
+        for (uri, snapshot) in snapshots.iter_mut() {
+            let document = documents.get(uri);
+            if host_root.is_some_and(|root| document.is_none_or(|d| !d.host_path.starts_with(root)))
+            {
                 continue;
-            };
+            }
+            let last = cursor.positions.get(uri).copied().unwrap_or_default();
+            if last >= snapshot.sequence {
+                continue;
+            }
+            // Consume all pending publications even if their diagnostics are
+            // over the limit. Only emitted diagnostics enter the dedup set.
+            cursor.positions.insert(uri.clone(), snapshot.sequence);
+            snapshot.read = true;
+            let batch = snapshot.pending.iter().filter(|(seq, _)| *seq > last);
+            if let Some((sequence, _)) = batch.clone().next() {
+                let generation = document.map_or(0, |d| d.sync_generation);
+                let entries = batch.map(|(_, entry)| entry.clone()).collect::<Vec<_>>();
+                pending.push((*sequence, uri.clone(), generation, entries));
+            }
+        }
+        drop(snapshots);
+        drop(documents);
+
+        pending.sort_unstable_by_key(|(sequence, ..)| *sequence);
+        let mut files = Vec::new();
+        let mut elsewhere = HashSet::new();
+        let mut remaining = MAX_PER_BATCH;
+        for (sequence, uri, generation, entries) in pending {
+            if remaining == 0 {
+                break;
+            }
             let seen = cursor.seen.entry(uri.clone()).or_default();
-            let mut fresh: Vec<SourceDiagnostic> = Vec::new();
-            for diagnostic in &snapshot.entry.diagnostics {
-                let key = dedup_key(diagnostic);
-                if seen.insert(key) {
-                    fresh.push(diagnostic.clone());
+            if seen.sync_generation != generation {
+                seen.keys.clear();
+                seen.sync_generation = generation;
+            }
+            seen.last_used = sequence;
+            let mut fresh = Vec::new();
+            // Stable severity ordering without sorting or copying an entire
+            // large server response to emit at most ten diagnostics.
+            let limit = remaining.min(MAX_PER_FILE);
+            'severity: for rank in 1..=4 {
+                for diagnostic in entries.iter().flat_map(|entry| &entry.diagnostics) {
+                    if severity_rank(diagnostic.severity) == rank
+                        && seen.keys.insert(dedup_key(diagnostic))
+                    {
+                        fresh.push(diagnostic.clone());
+                        if fresh.len() == limit {
+                            break 'severity;
+                        }
+                    }
                 }
             }
-            if !fresh.is_empty() {
-                files.push(DiagnosticFile {
-                    uri: uri.to_string(),
-                    diagnostics: fresh,
-                });
+            if fresh.is_empty() {
+                continue;
+            }
+            remaining -= fresh.len();
+            if generation == 0 {
+                elsewhere.insert(uri.to_string());
+            }
+            files.push(DiagnosticFile {
+                uri: uri.to_string(),
+                diagnostics: fresh,
+            });
+        }
+        while cursor.seen.len() > MAX_DELIVERED_FILES {
+            if let Some(oldest) = cursor
+                .seen
+                .iter()
+                .min_by_key(|(_, delivered)| delivered.last_used)
+                .map(|(uri, _)| uri.clone())
+            {
+                cursor.seen.remove(&oldest);
             }
         }
 
         if files.is_empty() {
             None
         } else {
-            Some(format_diagnostics_block(&files))
+            Some(format_diagnostics_block_with_context(&files, &elsewhere))
         }
     }
 
@@ -416,15 +558,9 @@ impl LspDiagnosticRegistry {
     /// Compute the passive `<new-diagnostics>` reminder for any diagnostics not
     /// yet surfaced to the model, marking them surfaced.
     pub async fn take_new_diagnostics_block(&self) -> Option<Utf16JsonProjection> {
-        let mut sent = self.sent.write().await;
-        let mut cursor = DiagnosticConsumerCursor {
-            seen: std::mem::take(&mut *sent),
-        };
-        let block = self
-            .take_new_diagnostics_block_for_cursor(&mut cursor)
-            .await;
-        *sent = cursor.seen;
-        block
+        let mut cursor = self.sent.lock().await;
+        self.take_new_diagnostics_block_for_cursor(&mut cursor)
+            .await
     }
 }
 
@@ -470,6 +606,153 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merge_publications_before_delivery_but_keep_latest_host_snapshot() {
+        let reg = LspDiagnosticRegistry::new();
+        let uri = Url::parse("file:///repo/a.ts").unwrap();
+        for diagnostics in [
+            vec![err(0, "one")],
+            vec![err(0, "one"), err(0, "two")],
+            vec![],
+        ] {
+            reg.publish(
+                uri.clone(),
+                DiagnosticEntry {
+                    version: None,
+                    diagnostics,
+                },
+            )
+            .await;
+        }
+        assert!(reg.get(&uri).await.is_empty());
+        let block = block_text(&reg.take_new_diagnostics_block().await.unwrap());
+        assert!(block.ends_with(
+            "a.ts (elsewhere):\n  ✘ [Line 1:1] one\n  ✘ [Line 1:1] two</new-diagnostics>"
+        ));
+        assert!(reg.take_new_diagnostics_block().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn late_errors_in_a_burst_precede_the_first_warnings() {
+        let registry = LspDiagnosticRegistry::new();
+        let uri = Url::parse("file:///repo/file.js").unwrap();
+        for index in 0..305 {
+            let mut diagnostic = err(1, &format!("repeated{index}"));
+            if !(262..=266).contains(&index) {
+                diagnostic.severity = Some(DiagnosticSeverity::WARNING);
+            }
+            registry
+                .publish(
+                    uri.clone(),
+                    DiagnosticEntry {
+                        version: Some(1),
+                        diagnostics: vec![diagnostic],
+                    },
+                )
+                .await;
+        }
+        let block = block_text(&registry.take_new_diagnostics_block().await.unwrap());
+        let actual: Vec<_> = block
+            .lines()
+            .filter_map(|line| {
+                line.split_once("repeated")
+                    .map(|(_, index)| index.trim_end_matches("</new-diagnostics>"))
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            ["262", "263", "264", "265", "266", "0", "1", "2", "3", "4"]
+        );
+    }
+
+    #[tokio::test]
+    async fn volume_limits_use_publication_order_and_only_dedup_emitted_diagnostics() {
+        let reg = LspDiagnosticRegistry::new();
+        for pass in 0..2 {
+            for name in ["z", "y", "a", "b"] {
+                let uri = Url::parse(&format!("file:///repo/{name}.ts")).unwrap();
+                let mut diagnostics = (0..10)
+                    .map(|i| SourceDiagnostic {
+                        severity: Some(DiagnosticSeverity::WARNING),
+                        ..err(i, &format!("{name}{i}"))
+                    })
+                    .collect::<Vec<_>>();
+                diagnostics.push(err(10, &format!("{name}10")));
+                reg.publish(
+                    uri,
+                    DiagnosticEntry {
+                        version: None,
+                        diagnostics,
+                    },
+                )
+                .await;
+            }
+            let block = block_text(&reg.take_new_diagnostics_block().await.unwrap());
+            if pass == 0 {
+                assert_eq!(block.matches("[Line ").count(), 30);
+                assert!(block.contains("z.ts (elsewhere):\n  ✘ [Line 11:1] z10\n  ⚠ [Line 1:1] z0"));
+                assert!(block.find("z.ts").unwrap() < block.find("y.ts").unwrap());
+                assert!(block.find("y.ts").unwrap() < block.find("a.ts").unwrap());
+                assert!(!block.contains("b.ts"));
+                assert!(!block.contains("z9"));
+            } else {
+                assert_eq!(block.matches("[Line ").count(), 13);
+                assert!(block.contains("z9"));
+                assert!(block.contains("b.ts"));
+                assert!(!block.contains("z10"));
+            }
+            assert!(reg.take_new_diagnostics_block().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_invalidates_pending_and_delivered_keys_but_keeps_inflight_publications() {
+        let reg = LspDiagnosticRegistry::new();
+        let path = Path::new("/repo/a.ts");
+        let uri = Url::parse("file:///repo/a.ts").unwrap();
+        let publish = |msg: &'static str, version| {
+            reg.publish(
+                uri.clone(),
+                DiagnosticEntry {
+                    version,
+                    diagnostics: vec![err(0, msg)],
+                },
+            )
+        };
+        publish("same", Some(1)).await;
+        assert!(reg.take_new_diagnostics_block().await.is_some());
+        publish("discard before edit", None).await;
+        let start = reg.publish_position();
+        publish("same", None).await;
+        reg.record_document_sync_since(path, path, uri.clone(), Some(2), true, Some(start))
+            .await;
+        publish("stale", Some(1)).await;
+        publish("future", Some(3)).await;
+        publish("current", Some(2)).await;
+        let block = reg.take_new_diagnostics_block().await.unwrap();
+        assert_eq!(
+            block.string_at(""),
+            Some(concat!(
+            "<new-diagnostics>The following new diagnostic issues were detected:\n\na.ts:\n",
+            "  ✘ [Line 1:1] same\n  ✘ [Line 1:1] future\n  ✘ [Line 1:1] current</new-diagnostics>"
+        ))
+        );
+        publish("same", Some(2)).await;
+        publish("fresh", Some(2)).await;
+        reg.record_document_sync_since(
+            path,
+            path,
+            uri.clone(),
+            Some(2),
+            false,
+            Some(reg.publish_position()),
+        )
+        .await;
+        let block = block_text(&reg.take_new_diagnostics_block().await.unwrap());
+        assert!(!block.contains("same"));
+        assert!(block.contains("fresh"));
+    }
+
+    #[tokio::test]
     async fn surfaces_new_once_then_skips_until_new_arrive() {
         let reg = LspDiagnosticRegistry::new();
         let uri = Url::parse("file:///repo/a.ts").unwrap();
@@ -487,7 +770,7 @@ mod tests {
         let block = reg.take_new_diagnostics_block().await.expect("a block");
         let rendered = block_text(&block);
         assert!(rendered.contains("<new-diagnostics>"));
-        assert!(rendered.contains("a.ts:"));
+        assert!(rendered.contains("a.ts (elsewhere):"));
         assert!(rendered.contains("[Line 1:1] e1"));
 
         assert!(reg.take_new_diagnostics_block().await.is_none());

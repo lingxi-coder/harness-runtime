@@ -96,63 +96,32 @@ async fn initialize_sends_canonical_lsp_params_and_receives_capabilities() {
 
     // Spawn the peer: read initialize, respond with capabilities.
     let peer_task = tokio::spawn(async move {
-        let req = read_one_frame(&mut peer_io).await;
-        assert_eq!(req["method"], "initialize");
-        let id = req["id"].clone();
-        assert!(id.is_number() || id.is_string(), "id present");
-        let params = &req["params"];
-        assert!(params["processId"].is_number());
-        assert_eq!(params["clientInfo"]["name"], branding::PRODUCT_NAME);
-        // Derived, not spelled: the oracle reads this from the same build
-        // VERSION as the User-Agent and `AI_AGENT` stamps, and a literal here
-        // is how the LSP copy drifted behind the constant before 2026-09-10.
-        assert_eq!(
-            params["clientInfo"]["version"],
-            lingxi_core::host::CLAUDE_CODE_VERSION
-        );
-        assert_eq!(
-            params["initializationOptions"],
-            json!({ "checkOnSave": true })
-        );
-        assert_eq!(params["rootPath"], "/tmp/workspace");
-        assert_eq!(params["rootUri"], "file:///tmp/workspace");
-        assert_eq!(
-            params["workspaceFolders"],
-            json!([{
-                "uri": "file:///tmp/workspace",
-                "name": "workspace",
-            }])
-        );
-        assert_eq!(
-            params["capabilities"]["general"]["positionEncodings"],
-            json!(["utf-16"])
-        );
-        assert_eq!(
-            params["capabilities"]["workspace"],
-            json!({
-                "configuration": true,
-                "workspaceFolders": false,
-            })
-        );
-        assert_eq!(
-            params["capabilities"]["textDocument"]["synchronization"],
-            json!({
-                "dynamicRegistration": false,
-                "willSave": false,
-                "willSaveWaitUntil": false,
-                "didSave": true,
-            })
-        );
-        assert_eq!(
-            params["capabilities"]["textDocument"]["publishDiagnostics"],
-            json!({
-                "relatedInformation": true,
-                "tagSupport": { "valueSet": [1, 2] },
-                "versionSupport": true,
-                "codeDescriptionSupport": true,
-                "dataSupport": false,
-            })
-        );
+        // Raw request captured with a configured plugin in Claude Code 2.1.358.
+        // Use this test's root, process id and product name. Compare bytes so
+        // field order, absent properties and the initial request id are tested.
+        let expected = concat!(
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"processId":<pid>,"#,
+            r#""clientInfo":{"name":"<brand>","version":"2.1.358"},"#,
+            r#""initializationOptions":{"checkOnSave":true},"#,
+            r#""workspaceFolders":[{"uri":"file:///tmp/workspace","name":"workspace"}],"#,
+            r#""rootPath":"/tmp/workspace","rootUri":"file:///tmp/workspace","#,
+            r#""capabilities":{"workspace":{"configuration":true,"workspaceFolders":false,"#,
+            r#""didChangeWatchedFiles":{"dynamicRegistration":false}},"#,
+            r#""textDocument":{"synchronization":{"dynamicRegistration":false,"#,
+            r#""willSave":false,"willSaveWaitUntil":false,"didSave":true},"#,
+            r#""publishDiagnostics":{"relatedInformation":true,"tagSupport":{"valueSet":[1,2]},"#,
+            r#""versionSupport":false,"codeDescriptionSupport":true,"dataSupport":false},"#,
+            r#""hover":{"dynamicRegistration":false,"contentFormat":["markdown","plaintext"]},"#,
+            r#""definition":{"dynamicRegistration":false,"linkSupport":true},"#,
+            r#""references":{"dynamicRegistration":false},"#,
+            r#""documentSymbol":{"dynamicRegistration":false,"hierarchicalDocumentSymbolSupport":true},"#,
+            r#""callHierarchy":{"dynamicRegistration":false}},"#,
+            r#""general":{"positionEncodings":["utf-16"]}}}}"#,
+        )
+        .replace("<pid>", &std::process::id().to_string())
+        .replace("<brand>", branding::PRODUCT_NAME);
+        let raw = read_one_frame_raw(&mut peer_io).await;
+        assert_eq!(std::str::from_utf8(&raw).unwrap(), expected);
 
         // Claude registers this handler before initialize so servers can pull
         // nested settings during their own startup.
@@ -181,9 +150,37 @@ async fn initialize_sends_canonical_lsp_params_and_receives_capabilities() {
             ])
         );
 
+        // The server can ask for watcher registration before returning
+        // initialize. The CLI acknowledges both requests but does not watch.
+        for method in ["client/registerCapability", "client/unregisterCapability"] {
+            write_frame(
+                &mut peer_io,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 78,
+                    "method": method,
+                    "params": {}
+                }),
+            )
+            .await;
+            assert_eq!(
+                read_one_frame_raw(&mut peer_io).await.as_slice(),
+                br#"{"jsonrpc":"2.0","id":78,"result":null}"#
+            );
+        }
+        write_frame(
+            &mut peer_io,
+            &json!({"jsonrpc":"2.0","id":79,"method":"custom/unknown","params":{}}),
+        )
+        .await;
+        assert_eq!(
+            read_one_frame_raw(&mut peer_io).await.as_slice(),
+            br#"{"jsonrpc":"2.0","id":79,"error":{"code":-32601,"message":"Unhandled method custom/unknown"}}"#
+        );
+
         let response = json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": 0,
             "result": {
                 "capabilities": {
                     "hoverProvider": true,
@@ -194,19 +191,13 @@ async fn initialize_sends_canonical_lsp_params_and_receives_capabilities() {
         });
         write_frame(&mut peer_io, &response).await;
 
-        // Drain the follow-up `initialized` notification so the connection
-        // does not hang waiting to write into a full buffer.
-        let notif = read_one_frame(&mut peer_io).await;
-        assert_eq!(notif["method"], "initialized");
-        assert!(notif.get("id").is_none(), "notifications have no id");
-
-        let settings = read_one_frame(&mut peer_io).await;
-        assert_eq!(settings["method"], "workspace/didChangeConfiguration");
         assert_eq!(
-            settings["params"],
-            json!({ "settings": {
-                "rust-analyzer": { "check": { "command": "clippy" } }
-            }})
+            read_one_frame_raw(&mut peer_io).await.as_slice(),
+            br#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+        );
+        assert_eq!(
+            read_one_frame_raw(&mut peer_io).await.as_slice(),
+            br#"{"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{"rust-analyzer":{"check":{"command":"clippy"}}}}}"#
         );
     });
 
@@ -317,6 +308,59 @@ async fn initialize_keeps_raw_initialization_option_strings_on_the_wire() {
         .await
         .expect("initialize succeeds");
     peer_task.await.expect("peer ok");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initialize_error_preserves_the_server_message_without_a_request_prefix() {
+    let (client_io, mut peer_io) = duplex(FRAME_BUFFER);
+    let (reader, writer) = tokio::io::split(client_io);
+    let client = LspClient::new(
+        "plugin:test:server".into(),
+        Connection::new_lsp(reader, writer),
+    );
+    let peer = tokio::spawn(async move {
+        let request = read_one_frame(&mut peer_io).await;
+        assert_eq!(request["method"], "initialize");
+        write_raw_frame(
+            &mut peer_io,
+            r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32603,"message":"fixture startup failure\ud800"}}"#,
+        )
+        .await;
+    });
+    let error = client
+        .initialize("file:///tmp/workspace", &LspServerConfig::default())
+        .await
+        .unwrap_err();
+    let lingxi_core::host::LspError::ServerError(message) = error else {
+        panic!("expected initialization error");
+    };
+    assert_eq!(
+        message.to_json_string().unwrap(),
+        r#""fixture startup failure\ud800""#
+    );
+    peer.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn initialize_reports_the_plugin_startup_deadline() {
+    let (client_io, _peer) = duplex(FRAME_BUFFER);
+    let (reader, writer) = tokio::io::split(client_io);
+    let client = LspClient::new(
+        "plugin:test:server".into(),
+        Connection::new_lsp(reader, writer),
+    );
+    let config = LspServerConfig {
+        startup_timeout: Some(500),
+        ..Default::default()
+    };
+    let error = client
+        .initialize("file:///tmp/workspace", &config)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "LSP server 'plugin:test:server' timed out after 500ms during initialization. If it needs longer, raise startupTimeout in the plugin's LSP config."
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -480,8 +524,10 @@ async fn shutdown_without_configured_timeout_ignores_connection_default() {
     let client = Arc::new(LspClient::new("test-server".to_string(), connection));
 
     let peer = tokio::spawn(async move {
-        let shutdown = read_one_frame(&mut peer_io).await;
-        assert_eq!(shutdown["method"], "shutdown");
+        assert_eq!(
+            read_one_frame_raw(&mut peer_io).await.as_slice(),
+            br#"{"jsonrpc":"2.0","id":0,"method":"shutdown"}"#
+        );
 
         // The connection default is 20ms, but an unset shutdownTimeout must be
         // unbounded. No early `exit` notification may appear while the server
@@ -498,14 +544,15 @@ async fn shutdown_without_configured_timeout_ignores_connection_default() {
             &mut peer_io,
             &json!({
                 "jsonrpc": "2.0",
-                "id": shutdown["id"],
+                "id": 0,
                 "result": null
             }),
         )
         .await;
-        let exit = read_one_frame(&mut peer_io).await;
-        assert_eq!(exit["method"], "exit");
-        assert_eq!(exit["params"], json!({}));
+        assert_eq!(
+            read_one_frame_raw(&mut peer_io).await.as_slice(),
+            br#"{"jsonrpc":"2.0","method":"exit"}"#
+        );
     });
 
     client
@@ -535,6 +582,11 @@ async fn initialize_without_startup_timeout_ignores_connection_default() {
     let peer = tokio::spawn(async move {
         let initialize = read_one_frame(&mut peer_io).await;
         assert_eq!(initialize["method"], "initialize");
+        assert_eq!(initialize["params"]["initializationOptions"], json!({}));
+        assert_eq!(
+            initialize["params"]["capabilities"]["workspace"]["configuration"],
+            false
+        );
 
         tokio::time::sleep(Duration::from_millis(60)).await;
         write_frame(
@@ -575,6 +627,7 @@ async fn shutdown_timeout_does_not_send_exit() {
     let peer = tokio::spawn(async move {
         let shutdown = read_one_frame(&mut peer_io).await;
         assert_eq!(shutdown["method"], "shutdown");
+        assert!(shutdown.get("params").is_none());
 
         tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(
@@ -589,9 +642,9 @@ async fn shutdown_timeout_does_not_send_exit() {
         .await
         .expect("client task")
         .expect_err("shutdown must time out");
-    assert!(
-        matches!(error, lingxi_core::host::LspError::Transport(ref message) if message.contains("shutdown")),
-        "expected transport shutdown timeout, got {error:?}"
+    assert_eq!(
+        error.to_string(),
+        "LSP server 'test-server' timed out after 20ms during shutdown"
     );
     peer.await.expect("peer task");
 }
@@ -628,9 +681,9 @@ async fn shutdown_server_error_does_not_send_exit() {
         .shutdown()
         .await
         .expect_err("shutdown server error must surface");
-    assert!(
-        matches!(error, lingxi_core::host::LspError::ServerError(ref message) if message.string_at("").is_some_and(|text| text.contains("shutdown failed"))),
-        "expected server shutdown failure, got {error:?}"
-    );
+    let lingxi_core::host::LspError::ServerError(message) = error else {
+        panic!("expected server shutdown error");
+    };
+    assert_eq!(message.string_at(""), Some("shutdown failed"));
     peer.await.expect("peer task");
 }

@@ -25,15 +25,15 @@ use tracing::{debug, warn};
 const CONTENT_MODIFIED: i64 = -32801;
 const CONTENT_MODIFIED_RETRIES: u32 = 3;
 const CONTENT_MODIFIED_BASE_DELAY_MS: u64 = 500;
-/// Oracle `clientInfo:{name:"Claude Code",version:{…}.VERSION}` — the same
-/// build VERSION the User-Agent and `AI_AGENT` stamps read, so it tracks the
-/// one constant instead of keeping a copy that has to be remembered.
-const LSP_CLIENT_VERSION: &str = lingxi_core::host::CLAUDE_CODE_VERSION;
+/// Scoped to the LSP handshake. Other tools have independent parity baselines.
+const LSP_CLIENT_VERSION: &str = "2.1.358";
 
 /// Typed client over a JSON-RPC connection to one LSP server.
 pub struct LspClient {
-    /// Human-readable server name (for tracing).
+    /// Human-readable server name used in tool errors and tracing.
     name: String,
+    /// Registry instance key when one plugin runs in multiple workspaces.
+    tracker_key: Option<String>,
     /// JSON-RPC plumbing — handles framing, routing, notifications.
     connection: Arc<Connection>,
     /// Server capabilities populated after `initialize` succeeds.
@@ -50,6 +50,7 @@ impl LspClient {
     pub fn new(name: String, connection: Connection) -> Self {
         Self {
             name,
+            tracker_key: None,
             connection: Arc::new(connection),
             capabilities: RwLock::new(None),
         }
@@ -60,6 +61,7 @@ impl LspClient {
     pub fn with_shared(name: String, connection: Arc<Connection>) -> Self {
         Self {
             name,
+            tracker_key: None,
             connection,
             capabilities: RwLock::new(None),
         }
@@ -72,10 +74,20 @@ impl LspClient {
         Arc::clone(&self.connection)
     }
 
-    /// LSP server name (registry key).
+    /// LSP server name as advertised by its plugin.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    #[must_use]
+    pub(crate) fn with_tracker_key(mut self, key: String) -> Self {
+        self.tracker_key = Some(key);
+        self
+    }
+
+    pub(crate) fn tracker_key(&self) -> &str {
+        self.tracker_key.as_deref().unwrap_or_else(|| self.name())
     }
 
     /// Latest cached capabilities; `None` until `initialize` succeeds.
@@ -83,8 +95,8 @@ impl LspClient {
         self.capabilities.read().await.clone()
     }
 
-    /// Register Claude Code's always-present `workspace/configuration`
-    /// request handler before the initialize handshake starts.
+    /// Register inbound handlers before the initialize handshake. Some servers
+    /// request dynamic registration even when support was advertised as false.
     pub async fn register_workspace_configuration(&self, settings: Option<Utf16JsonProjection>) {
         self.connection
             .register_handler(
@@ -92,6 +104,11 @@ impl LspClient {
                 Arc::new(WorkspaceConfigurationHandler { settings }),
             )
             .await;
+        for method in ["client/registerCapability", "client/unregisterCapability"] {
+            self.connection
+                .register_handler(method, Arc::new(IgnoreDynamicRegistration))
+                .await;
+        }
     }
 
     /// Perform the LSP `initialize` handshake.
@@ -134,6 +151,7 @@ impl LspClient {
                 "workspace": {
                     "configuration": config.settings.is_some(),
                     "workspaceFolders": false,
+                    "didChangeWatchedFiles": { "dynamicRegistration": false },
                 },
                 "textDocument": {
                     "synchronization": {
@@ -145,7 +163,7 @@ impl LspClient {
                     "publishDiagnostics": {
                         "relatedInformation": true,
                         "tagSupport": { "valueSet": [1, 2] },
-                        "versionSupport": true,
+                        "versionSupport": false,
                         "codeDescriptionSupport": true,
                         "dataSupport": false,
                     },
@@ -306,20 +324,11 @@ impl LspClient {
     /// deadline.
     pub async fn shutdown_with_timeout(&self, timeout_ms: Option<u64>) -> Result<(), LspError> {
         let request = async {
-            let raw = if let Some(timeout_ms) = timeout_ms {
-                self.connection
-                    .call_raw_json_with_timeout(
-                        "shutdown",
-                        "{}".to_string(),
-                        Duration::from_millis(timeout_ms),
-                    )
-                    .await
-            } else {
-                self.connection
-                    .call_raw_json_unbounded("shutdown", "{}".to_string())
-                    .await
-            }
-            .map_err(|error| self.map_connection_error("shutdown", error))?;
+            let raw = self
+                .connection
+                .call_without_params("shutdown", timeout_ms.map(Duration::from_millis))
+                .await
+                .map_err(|error| self.map_connection_error("shutdown", error))?;
             Utf16JsonProjection::parse(&raw)
                 .map_err(|error| LspError::Transport(format!("decode shutdown result: {error}")))
         };
@@ -330,7 +339,9 @@ impl LspClient {
                     server = %self.name,
                     "shutdown ack"
                 );
-                self.notify("exit", empty_object_projection()).await
+                self.connection
+                    .notify_without_params("exit")
+                    .map_err(|error| self.map_notification_error("exit", &error))
             }
             Err(error) => {
                 warn!(
@@ -347,9 +358,28 @@ impl LspClient {
     fn map_connection_error(&self, method: &str, err: ConnectionError) -> LspError {
         use jsonrpc::router::RouterError;
         match err {
+            ConnectionError::Router(RouterError::Timeout(duration)) if method == "initialize" => {
+                LspError::Transport(format!(
+                    "LSP server '{}' timed out after {}ms during initialization. If it needs longer, raise startupTimeout in the plugin's LSP config.",
+                    self.name,
+                    duration.as_millis()
+                ))
+            }
+            ConnectionError::Router(RouterError::Timeout(duration)) if method == "shutdown" => {
+                LspError::Transport(format!(
+                    "LSP server '{}' timed out after {}ms during shutdown",
+                    self.name,
+                    duration.as_millis()
+                ))
+            }
             ConnectionError::Router(RouterError::Remote(remote)) => {
-                let prefix = format!("LSP request '{method}' failed for server '{}': ", self.name);
-                let mut code_units = prefix.encode_utf16().collect::<Vec<_>>();
+                // Lifecycle errors retain the server's original message.
+                // Only requests on a running server get the method prefix.
+                let mut code_units = Vec::new();
+                if !matches!(method, "initialize" | "shutdown") {
+                    let prefix = format!("LSP request '{method}' failed for server '{}': ", self.name);
+                    code_units.extend(prefix.encode_utf16());
+                }
                 code_units.extend_from_slice(remote.message.code_units());
                 LspError::ServerError(
                     Utf16JsonProjection::root_string(
@@ -424,6 +454,16 @@ pub fn text_document_sync_label(capability: Option<&TextDocumentSyncCapability>)
     )
 }
 
+/// Claude Code 2.1.358 acknowledges these requests without starting watchers.
+struct IgnoreDynamicRegistration;
+
+#[async_trait::async_trait]
+impl jsonrpc::InboundHandler for IgnoreDynamicRegistration {
+    async fn handle(&self, request: jsonrpc::Request) -> jsonrpc::Response {
+        jsonrpc::Response::success(request.id, ())
+    }
+}
+
 struct WorkspaceConfigurationHandler {
     settings: Option<Utf16JsonProjection>,
 }
@@ -431,37 +471,75 @@ struct WorkspaceConfigurationHandler {
 #[async_trait::async_trait]
 impl jsonrpc::InboundHandler for WorkspaceConfigurationHandler {
     async fn handle(&self, request: jsonrpc::Request) -> jsonrpc::Response {
-        let values = request
+        let params = request
             .params
             .as_ref()
-            .and_then(|params| Utf16JsonProjection::parse(params.as_json()).ok())
-            .and_then(|params| {
-                let items = params.get_property("items")?;
-                let count = items.array_len()?;
-                let values = (0..count)
-                    .map(|index| {
-                        let Some(item) = items.get_index(index) else {
-                            return null_projection();
-                        };
-                        let Some(section) = item.get_property("section") else {
-                            return configuration_section(self.settings.as_ref(), None);
-                        };
-                        let Some(units) = section.code_units() else {
-                            return configuration_section(self.settings.as_ref(), None);
-                        };
-                        configuration_section(self.settings.as_ref(), Some(units))
-                    })
-                    .collect::<Vec<_>>();
-                Utf16JsonProjection::array(values).ok()
-            })
-            .unwrap_or_else(|| {
-                Utf16JsonProjection::array(Vec::new()).expect("empty array is valid")
-            });
+            .and_then(|params| Utf16JsonProjection::parse(params.as_json()).ok());
+        let values = match self.configuration_items(params.as_ref()) {
+            Ok(items) => Utf16JsonProjection::array(items).expect("valid configuration response"),
+            Err(reason) => {
+                return jsonrpc::Response::error(
+                    Some(request.id),
+                    jsonrpc::ResponseError {
+                        code: jsonrpc::INTERNAL_ERROR,
+                        message: format!(
+                            "Request workspace/configuration failed with message: {reason}"
+                        )
+                        .into(),
+                        data: None,
+                    },
+                );
+            }
+        };
         let result_json = values
             .to_json_string()
             .expect("a validated projection serializes as JSON");
         jsonrpc::Response::success_raw_json(request.id, result_json)
             .expect("a validated projection is valid JSON")
+    }
+}
+
+impl WorkspaceConfigurationHandler {
+    /// Preserve the request-level errors observed on the 2.1.358 wire. An
+    /// invalid section must never silently return the entire settings object.
+    fn configuration_items(
+        &self,
+        params: Option<&Utf16JsonProjection>,
+    ) -> Result<Vec<Utf16JsonProjection>, &'static str> {
+        let root = params.and_then(|params| params.at_pointer(""));
+        if root.is_some_and(|value| value.is_null()) {
+            return Err("null is not an object (evaluating 'null.items')");
+        }
+        let items = root
+            .and_then(|value| value.get_property("items"))
+            .ok_or("undefined is not an object (evaluating 'undefined.map')")?;
+        if items.is_null() {
+            return Err("null is not an object (evaluating 'null.map')");
+        }
+        let count = items.array_len().ok_or(
+            "X.items.map is not a function. (In 'X.items.map()', 'X.items.map' is undefined)",
+        )?;
+        (0..count)
+            .map(|index| {
+                let item = items.get_index(index).expect("index within items array");
+                if item.is_null() {
+                    return Err("null is not an object (evaluating 'null.section')");
+                }
+                let Some(section) = item.get_property("section") else {
+                    return Ok(configuration_section(self.settings.as_ref(), None));
+                };
+                if self.settings.is_none() {
+                    return Ok(null_projection());
+                }
+                if section.is_null() {
+                    return Err("null is not an object (evaluating 'null.split')");
+                }
+                let units = section
+                    .code_units()
+                    .ok_or("E.split is not a function. (In 'E.split()', 'E.split' is undefined)")?;
+                Ok(configuration_section(self.settings.as_ref(), Some(units)))
+            })
+            .collect()
     }
 }
 
@@ -502,6 +580,35 @@ mod tests {
     use tokio::io::duplex;
 
     #[tokio::test]
+    async fn workspace_tracker_key_never_leaks_into_server_errors() {
+        let (client_io, _peer) = duplex(1024);
+        let (reader, writer) = tokio::io::split(client_io);
+        let client = LspClient::new(
+            "plugin:test:server".into(),
+            Connection::new_lsp(reader, writer),
+        );
+        assert_eq!(client.tracker_key(), client.name());
+        let client = client.with_tracker_key("plugin:test:server@/tmp/project".into());
+        assert_eq!(client.tracker_key(), "plugin:test:server@/tmp/project");
+        let error = client.map_connection_error(
+            "textDocument/hover",
+            jsonrpc::router::RouterError::Remote(jsonrpc::ResponseError {
+                code: -32603,
+                message: "fixture error".into(),
+                data: None,
+            })
+            .into(),
+        );
+        let LspError::ServerError(message) = error else {
+            panic!("expected server error");
+        };
+        assert_eq!(
+            message.string_at(""),
+            Some("LSP request 'textDocument/hover' failed for server 'plugin:test:server': fixture error")
+        );
+    }
+
+    #[tokio::test]
     async fn workspace_configuration_reads_raw_params_without_value_ingress() {
         let handler = WorkspaceConfigurationHandler {
             settings: Some(
@@ -513,7 +620,7 @@ mod tests {
                 "workspace/configuration",
                 Some(
                     JsonPayload::parse(
-                        r#"{"items":[{"section":"servers.timeout"},{}, {"section":"\ud800"},{"section":false}]}"#,
+                        r#"{"items":[{"section":"servers.timeout"},{}, {"section":"\ud800"},{"section":""}]}"#,
                     )
                     .unwrap(),
                 ),
@@ -524,6 +631,67 @@ mod tests {
             response.result.unwrap().as_json(),
             "[100,{\"servers\":{\"timeout\":100}},null,{\"servers\":{\"timeout\":100}}]"
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_configuration_request_has_one_error_instead_of_partial_settings() {
+        let handler = WorkspaceConfigurationHandler {
+            settings: Some(Utf16JsonProjection::parse(r#"{"servers":{"timeout":100}}"#).unwrap()),
+        };
+        for (params, reason) in [
+            ("null", "null is not an object (evaluating 'null.items')"),
+            (
+                "{}",
+                "undefined is not an object (evaluating 'undefined.map')",
+            ),
+            (
+                r#"{"items":null}"#,
+                "null is not an object (evaluating 'null.map')",
+            ),
+            (
+                r#"{"items":false}"#,
+                "X.items.map is not a function. (In 'X.items.map()', 'X.items.map' is undefined)",
+            ),
+            (
+                r#"{"items":[null]}"#,
+                "null is not an object (evaluating 'null.section')",
+            ),
+            (
+                r#"{"items":[{"section":null}]}"#,
+                "null is not an object (evaluating 'null.split')",
+            ),
+            (
+                r#"{"items":[{},{"section":false}]}"#,
+                "E.split is not a function. (In 'E.split()', 'E.split' is undefined)",
+            ),
+        ] {
+            let response = handler
+                .handle(Request::new(
+                    "workspace/configuration",
+                    Some(JsonPayload::parse(params).unwrap()),
+                    Id::Number(77),
+                ))
+                .await;
+            assert!(response.result.is_none());
+            let error = response.error.unwrap();
+            assert_eq!(error.code, -32603);
+            assert_eq!(
+                error.message.display(),
+                format!("Request workspace/configuration failed with message: {reason}")
+            );
+        }
+        let no_settings = WorkspaceConfigurationHandler { settings: None };
+        let response = no_settings
+            .handle(Request::new(
+                "workspace/configuration",
+                Some(
+                    JsonPayload::parse(r#"{"items":[{},{"section":false},{"section":null}]}"#)
+                        .unwrap(),
+                ),
+                Id::Number(77),
+            ))
+            .await;
+        assert_eq!(response.result.unwrap().as_json(), "[null,null,null]");
     }
 
     #[tokio::test]

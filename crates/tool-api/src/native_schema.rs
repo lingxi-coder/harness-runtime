@@ -49,19 +49,166 @@ pub struct NativeSchemaError {
 }
 
 pub fn format_issues(name: &str, issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
-    format_issues_inner(name, issues, false)
+    format_issues_inner(name, issues, false, None)
 }
 
 /// Preserve the raw refinement array when there are only custom errors.
 /// For mixed diagnostics the Bash schema appends those errors after type errors.
 pub fn format_bash_domain_issues(issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
-    format_issues_inner("Bash", issues, true)
+    format_issues_inner("Bash", issues, true, None)
+}
+
+/// 2.1.358 strict flat tools preserve the structured fallback for enum and
+/// range refinements alone, and append them after grouped parameter errors.
+pub fn flat_error_358(name: &str, mut issues: Vec<Utf16JsonProjection>) -> NativeSchemaError {
+    // Keys are the only user-provided strings in flat issues. Never expose
+    // their original unbounded Zod message after escaping a key.
+    let mut changed = false;
+    for issue in &mut issues {
+        let Some(keys) = issue.get_property("keys") else {
+            continue;
+        };
+        let mut replacements = Vec::new();
+        for index in 0..keys.array_len().unwrap_or(0) {
+            let key = keys
+                .get_index(index)
+                .and_then(JsonValueView::code_units)
+                .expect("string key");
+            let safe = parameter_label(key);
+            changed |= !safe.encode_utf16().eq(key.iter().copied());
+            replacements.push(string_projection(safe));
+        }
+        if changed {
+            issue
+                .replace_pointer_projection("/keys", array(replacements))
+                .expect("issue has keys");
+        }
+    }
+    let raw = if changed {
+        compact_issues(&issues)
+    } else {
+        let full = format_raw_issues(&issues);
+        if full.string_at("").unwrap().encode_utf16().count() > 4000 {
+            compact_issues(&issues)
+        } else {
+            full
+        }
+    };
+    let display = format_issues_inner(name, &issues, false, Some(&raw));
+    NativeSchemaError { raw, display }
+}
+
+fn compact_issues(issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
+    let summaries = issues
+        .iter()
+        .map(|issue| {
+            let mut fields = vec![
+                (
+                    "code".into(),
+                    issue.subprojection("/code").expect("issue code"),
+                ),
+                (
+                    "path".into(),
+                    issue.subprojection("/path").expect("issue path"),
+                ),
+            ];
+            if let Some(keys) = issue.get_property("keys") {
+                let names = (0..keys.array_len().unwrap_or(0).min(20))
+                    .map(|i| {
+                        issue
+                            .subprojection(&format!("/keys/{i}"))
+                            .expect("issue key")
+                    })
+                    .collect();
+                fields.push(("keys".into(), array(names)));
+            }
+            object(fields)
+        })
+        .collect();
+    string_projection(array(summaries).to_json_string().expect("compact issues"))
+}
+
+/// Keep complete escapes and surrogate pairs at both ends. The budget is
+/// measured after escaping, the omitted count in original UTF-16 units.
+fn parameter_label(key: &[u16]) -> String {
+    let whitespace = |unit: &u16| {
+        char::from_u32(u32::from(*unit)).is_some_and(|c| c.is_whitespace() || c == '\u{feff}')
+    };
+    let start = key.iter().take_while(|unit| whitespace(unit)).count();
+    let end = key.len() - key.iter().rev().take_while(|unit| whitespace(unit)).count();
+    let mut parts = Vec::new();
+    let mut offset = 0;
+    for decoded in char::decode_utf16(key.iter().copied()) {
+        let width = decoded.as_ref().map_or(1, |c| c.len_utf16());
+        let pos = offset;
+        offset += width;
+        // Keep one extra unit in case a surrogate pair spans the tail cut.
+        if pos >= 64 && key.len() - pos > 25 {
+            continue;
+        }
+        let text = match decoded {
+            Err(e) => format!("\\u{{{:X}}}", e.unpaired_surrogate()),
+            Ok('<') => "‹".into(),
+            Ok('>') => "›".into(),
+            Ok('`') => "'".into(),
+            // Native keeps space separators inside a name and permits U+2800.
+            // Reuse the same Unicode control and ignorable classes as MCP.
+            Ok(c)
+                if pos < start
+                    || pos >= end
+                    || c.is_control()
+                    || matches!(c, '\u{2028}' | '\u{2029}')
+                    || (!c.is_ascii()
+                        && !c.is_whitespace()
+                        && c != '\u{2800}'
+                        && mcp::normalization::sanitize_control_name_units(&key[pos..offset])
+                            .is_empty()) =>
+            {
+                format!("\\u{{{:X}}}", u32::from(c))
+            }
+            Ok(c) => c.to_string(),
+        };
+        parts.push((width, text));
+    }
+    if key.len() <= 64
+        && parts
+            .iter()
+            .map(|(_, s)| s.encode_utf16().count())
+            .sum::<usize>()
+            <= 64
+    {
+        return parts.into_iter().map(|(_, s)| s).collect();
+    }
+    let mut omitted = key.len();
+    let mut take = |budget: usize, reverse: bool| {
+        let mut output = String::new();
+        let mut length = 0;
+        for i in 0..parts.len() {
+            let (width, text) = &parts[if reverse { parts.len() - i - 1 } else { i }];
+            length += text.encode_utf16().count();
+            if length > budget {
+                break;
+            }
+            omitted -= width;
+            if reverse {
+                output.insert_str(0, text);
+            } else {
+                output.push_str(text);
+            }
+        }
+        output
+    };
+    let head = take(40, false);
+    let tail = take(24, true);
+    let noun = if omitted == 1 { "char" } else { "chars" };
+    format!("{head}… [+{omitted} {noun}] …{tail}")
 }
 
 fn format_issues_inner(
     name: &str,
     issues: &[Utf16JsonProjection],
     domains: bool,
+    flat_raw: Option<&Utf16JsonProjection>,
 ) -> Utf16JsonProjection {
     let mut custom = Vec::<Vec<u16>>::new();
     let mut missing = Vec::<Vec<u16>>::new();
@@ -72,6 +219,9 @@ fn format_issues_inner(
     let mut skipped = 0;
     for issue in issues {
         let code = issue.string_at("/code");
+        let refinement = (domains && code == Some("custom"))
+            || (flat_raw.is_some()
+                && matches!(code, Some("too_big" | "too_small" | "invalid_value")));
         if domains {
             let full = match code {
                 Some("custom") => custom.len() >= 20,
@@ -123,7 +273,7 @@ fn format_issues_inner(
                 rendered.extend("`".encode_utf16());
                 types.push(rendered);
             }
-            Some("custom") if domains => {
+            _ if refinement => {
                 let mut line: Vec<_> = "The parameter `".encode_utf16().collect();
                 line.extend(path);
                 line.extend("` is invalid: ".encode_utf16());
@@ -133,7 +283,9 @@ fn format_issues_inner(
             Some("unrecognized_keys") => {
                 if let Some(keys) = issue.at_pointer("/keys").and_then(JsonValueView::array_len) {
                     for index in 0..keys {
-                        if domains && unexpected.len() >= 20 {
+                        if (domains && unexpected.len() >= 20)
+                            || (flat_raw.is_some() && unexpected.len() > 20)
+                        {
                             skipped += keys - index;
                             break;
                         }
@@ -149,6 +301,22 @@ fn format_issues_inner(
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(raw) = flat_raw {
+        // Reserve slots for required and mistyped fields. A 21st parameter
+        // fits in the space otherwise occupied by the count of omitted keys.
+        let total = missing.len() + types.len() + unexpected.len() + skipped;
+        if total == 0 {
+            return raw.clone();
+        }
+        if total > 21 {
+            unexpected.truncate(20_usize.saturating_sub(missing.len() + types.len()));
+            types.push(
+                format!("({} more parameters not listed)", total - 20)
+                    .encode_utf16()
+                    .collect(),
+            );
         }
     }
     let mut messages: Vec<_> = missing.into_iter().chain(unexpected).chain(types).collect();

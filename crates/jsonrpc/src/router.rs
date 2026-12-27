@@ -293,7 +293,17 @@ impl Router {
             return Err(RouterError::WriterClosed);
         }
         let params = JsonPayload::from_serializable(&params).map_err(RouterError::Serialize)?;
-        let n = Notification::new(method, Some(params));
+        self.enqueue_notification(Notification::new(method, Some(params)))
+    }
+
+    pub(crate) fn notify_without_params(&self, method: &str) -> Result<(), RouterError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(RouterError::WriterClosed);
+        }
+        self.enqueue_notification(Notification::new(method, None))
+    }
+
+    fn enqueue_notification(&self, n: Notification) -> Result<(), RouterError> {
         self.outbound
             .send(OutboundMessage::Notification(n))
             .map_err(|_| RouterError::WriterClosed)?;
@@ -350,6 +360,21 @@ impl Router {
         let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
         let params = JsonPayload::parse(params_json).map_err(RouterError::Serialize)?;
         self.start_call_with_id_source(method, params, id)
+    }
+
+    pub(crate) async fn call_without_params(
+        &self,
+        method: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String, RouterError> {
+        let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let call = self.start_call_with_id_source(method, None, id)?;
+        match timeout {
+            Some(duration) => tokio::time::timeout(duration, call.wait_raw_json())
+                .await
+                .map_err(|_| RouterError::Timeout(duration))?,
+            None => call.wait_raw_json().await,
+        }
     }
 
     /// Subscriptions have a connection-local string id and do not consume
@@ -569,13 +594,13 @@ impl Router {
     fn start_call_with_id_source(
         &self,
         method: &str,
-        params: JsonPayload,
+        params: impl Into<Option<JsonPayload>>,
         id: Id,
     ) -> Result<StartedCall, RouterError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(RouterError::WriterClosed);
         }
-        let req = Request::new(method, Some(params), id.clone());
+        let req = Request::new(method, params.into(), id.clone());
         let (tx, rx) = oneshot::channel();
         self.pending.insert(id.clone(), tx);
 
@@ -854,6 +879,42 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RouterError::WriterClosed));
+    }
+
+    #[tokio::test]
+    async fn omitting_params_is_opt_in_and_timeout_releases_the_request() {
+        tokio::time::pause();
+        let (router, mut rx) = router_with_writer();
+        let deadline = Duration::from_millis(10);
+        let error = router
+            .call_without_params("shutdown", Some(deadline))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RouterError::Timeout(d) if d == deadline));
+        assert!(router.pending.is_empty());
+        let OutboundMessage::Request(request) = rx.recv().await.unwrap() else {
+            panic!("expected shutdown request");
+        };
+        assert!(request.params.is_none());
+
+        // A caller passing an explicit object or null keeps that value,
+        // even for the same method name and on the same connection.
+        let _call = router.start_call_unbounded("shutdown", json!({})).unwrap();
+        let OutboundMessage::Request(request) = rx.recv().await.unwrap() else {
+            panic!("expected explicit params");
+        };
+        assert_eq!(request.params.unwrap().as_json(), "{}");
+        router.notify_without_params("exit").unwrap();
+        router.notify("exit", Value::Null).unwrap();
+        for expected in [None, Some("null")] {
+            let OutboundMessage::Notification(notification) = rx.recv().await.unwrap() else {
+                panic!("expected exit notification");
+            };
+            assert_eq!(
+                notification.params.as_ref().map(JsonPayload::as_json),
+                expected
+            );
+        }
     }
 
     #[tokio::test]

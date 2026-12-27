@@ -5,9 +5,10 @@
 //! through formatting so an unpaired surrogate survives to the model.
 
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
-use lsp_types::{DiagnosticSeverity, Range};
+use lsp_types::{DiagnosticSeverity, Range, Url};
+use std::collections::HashSet;
 
-/// `kra` — the summary character cap before truncation (binary @199005xxx).
+/// Claude Code 2.1.358 counts the summary in JavaScript UTF-16 units.
 const MAX_SUMMARY_CHARS: usize = 4000;
 
 /// A diagnostic code whose string alternative remains exact UTF-16 source.
@@ -63,16 +64,13 @@ pub struct DiagnosticFile {
     pub diagnostics: Vec<SourceDiagnostic>,
 }
 
-/// `getSeveritySymbol(severity)` (binary @199005171): `{Error:cross, Warning,
-/// Info, Hint:star}[severity] || bullet`, using the main figure glyph set.
-#[must_use]
-fn severity_symbol(severity: Option<DiagnosticSeverity>) -> char {
+/// Missing and unrecognised severities become Error before sorting and dedup.
+pub(crate) fn severity_rank(severity: Option<DiagnosticSeverity>) -> u8 {
     match severity {
-        Some(DiagnosticSeverity::ERROR) => '\u{2718}',
-        Some(DiagnosticSeverity::WARNING) => '\u{26A0}',
-        Some(DiagnosticSeverity::INFORMATION) => '\u{2139}',
-        Some(DiagnosticSeverity::HINT) => '\u{2605}',
-        _ => '\u{25CF}',
+        Some(DiagnosticSeverity::WARNING) => 2,
+        Some(DiagnosticSeverity::INFORMATION) => 3,
+        Some(DiagnosticSeverity::HINT) => 4,
+        _ => 1,
     }
 }
 
@@ -86,25 +84,29 @@ fn append_exact_string(output: &mut Vec<u16>, value: &Utf16JsonProjection) {
     }
 }
 
-fn diagnostic_code_json(code: &DiagnosticCodeSource) -> String {
-    match code {
-        DiagnosticCodeSource::Number(number) => number.to_string(),
-        DiagnosticCodeSource::String(value) => value
-            .to_json_string()
-            .expect("validated diagnostic code projection stringifies"),
-    }
+fn nonempty(value: &Utf16JsonProjection) -> bool {
+    value.string_at("").is_some_and(|text| !text.is_empty())
+}
+
+fn present_code(code: &DiagnosticCodeSource) -> bool {
+    !matches!(code, DiagnosticCodeSource::String(value) if !nonempty(value))
 }
 
 fn format_one_diagnostic(diagnostic: &SourceDiagnostic, output: &mut Vec<u16>) {
-    let symbol = severity_symbol(diagnostic.severity);
-    let line = diagnostic.range.start.line + 1;
-    let character = diagnostic.range.start.character + 1;
+    let symbol = match severity_rank(diagnostic.severity) {
+        2 => '⚠',
+        3 => 'ℹ',
+        4 => '★',
+        _ => '✘',
+    };
+    let line = u64::from(diagnostic.range.start.line) + 1;
+    let character = u64::from(diagnostic.range.start.character) + 1;
 
     append_text(output, "  ");
     append_text(output, &symbol.to_string());
     append_text(output, &format!(" [Line {line}:{character}] "));
     append_exact_string(output, &diagnostic.message);
-    if let Some(code) = &diagnostic.code {
+    if let Some(code) = diagnostic.code.as_ref().filter(|v| present_code(v)) {
         append_text(output, " [");
         match code {
             DiagnosticCodeSource::Number(number) => append_text(output, &number.to_string()),
@@ -112,26 +114,48 @@ fn format_one_diagnostic(diagnostic: &SourceDiagnostic, output: &mut Vec<u16>) {
         }
         append_text(output, "]");
     }
-    if let Some(source) = &diagnostic.source {
+    if let Some(source) = diagnostic.source.as_ref().filter(|v| nonempty(v)) {
         append_text(output, " (");
         append_exact_string(output, source);
         append_text(output, ")");
     }
 }
 
-fn diagnostics_summary_units(files: &[DiagnosticFile]) -> Vec<u16> {
+fn file_path(uri: &str) -> Option<String> {
+    // fileURLToPath rejects an encoded slash. Other schemes and malformed
+    // file URLs keep the original URI, including its escaping.
+    if !uri.starts_with("file://") {
+        return None;
+    }
+    let url = Url::parse(uri).ok()?;
+    if url
+        .path()
+        .as_bytes()
+        .windows(3)
+        .any(|s| s.eq_ignore_ascii_case(b"%2f"))
+    {
+        return None;
+    }
+    url.to_file_path().ok()?.into_os_string().into_string().ok()
+}
+
+fn diagnostics_summary_units(files: &[DiagnosticFile], elsewhere: &HashSet<String>) -> Vec<u16> {
     let mut output = Vec::new();
     for (file_index, file) in files.iter().enumerate() {
         if file_index > 0 {
             append_text(&mut output, "\n\n");
         }
-        let basename = file
-            .uri
+        let path = file_path(&file.uri);
+        let path = path.as_deref().unwrap_or(&file.uri);
+        let basename = path
             .rsplit('/')
             .next()
             .filter(|part| !part.is_empty())
-            .unwrap_or(&file.uri);
+            .unwrap_or(path);
         append_text(&mut output, basename);
+        if elsewhere.contains(&file.uri) {
+            append_text(&mut output, " (elsewhere)");
+        }
         append_text(&mut output, ":\n");
         for (diagnostic_index, diagnostic) in file.diagnostics.iter().enumerate() {
             if diagnostic_index > 0 {
@@ -158,19 +182,27 @@ fn projection_from_units(units: Vec<u16>) -> Utf16JsonProjection {
 /// Format a diagnostic summary as an exact root string.
 #[must_use]
 pub fn format_diagnostics_summary(files: &[DiagnosticFile]) -> Utf16JsonProjection {
-    projection_from_units(diagnostics_summary_units(files))
+    projection_from_units(diagnostics_summary_units(files, &HashSet::new()))
 }
 
-/// `formatDiagnosticsBlock(files)` (binary @199005171), preserving diagnostic
-/// strings in exact UTF-16 units.
+/// Format diagnostics from edited files, preserving exact UTF-16 strings.
 #[must_use]
 pub fn format_diagnostics_block(files: &[DiagnosticFile]) -> Utf16JsonProjection {
+    format_diagnostics_block_with_context(files, &HashSet::new())
+}
+
+pub(crate) fn format_diagnostics_block_with_context(
+    files: &[DiagnosticFile],
+    elsewhere: &HashSet<String>,
+) -> Utf16JsonProjection {
     let mut output = Vec::new();
-    append_text(
-        &mut output,
-        "<new-diagnostics>The following new diagnostic issues were detected:\n\n",
-    );
-    output.extend(diagnostics_summary_units(files));
+    let header = if elsewhere.is_empty() {
+        "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
+    } else {
+        "<new-diagnostics>The following diagnostic issues were detected. They are new, except that those in a file marked (elsewhere) may have been there before your edits, or your edits may have caused them:\n\n"
+    };
+    append_text(&mut output, header);
+    output.extend(diagnostics_summary_units(files, elsewhere));
     append_text(&mut output, "</new-diagnostics>");
     projection_from_units(output)
 }
@@ -180,27 +212,24 @@ pub fn format_diagnostics_block(files: &[DiagnosticFile]) -> Utf16JsonProjection
 /// valid Rust text without replacing the source value.
 #[must_use]
 pub fn dedup_key(diagnostic: &SourceDiagnostic) -> String {
-    let severity = match diagnostic.severity {
-        Some(DiagnosticSeverity::ERROR) => 1,
-        Some(DiagnosticSeverity::WARNING) => 2,
-        Some(DiagnosticSeverity::INFORMATION) => 3,
-        Some(DiagnosticSeverity::HINT) => 4,
-        _ => 0,
-    };
+    let severity = severity_rank(diagnostic.severity);
     let source = diagnostic
         .source
         .as_ref()
-        .filter(|value| {
-            value
-                .string_units("")
-                .is_some_and(|units| !units.is_empty())
-        })
+        .filter(|value| nonempty(value))
         .map(|value| value.to_json_string().expect("validated source string"))
         .unwrap_or_else(|| "null".to_string());
     let code = diagnostic
         .code
         .as_ref()
-        .map(diagnostic_code_json)
+        .filter(|value| present_code(value))
+        // LSP numeric codes, including zero, become strings before dedup.
+        .map(|code| match code {
+            DiagnosticCodeSource::Number(number) => format!("\"{number}\""),
+            DiagnosticCodeSource::String(value) => value
+                .to_json_string()
+                .expect("validated diagnostic code string"),
+        })
         .unwrap_or_else(|| "null".to_string());
     let message = diagnostic
         .message
@@ -313,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn trailing_slash_uri_falls_back_to_whole_uri() {
+    fn trailing_slash_uses_the_decoded_path_when_there_is_no_basename() {
         let files = vec![DiagnosticFile {
             uri: "file:///dir/".to_string(),
             diagnostics: vec![diag(0, 0, DiagnosticSeverity::ERROR, "e")],
@@ -321,7 +350,7 @@ mod tests {
         assert!(format_diagnostics_summary(&files)
             .string_at("")
             .unwrap()
-            .starts_with("file:///dir/:\n"));
+            .starts_with("/dir/:\n"));
     }
 
     #[test]
