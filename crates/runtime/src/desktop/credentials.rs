@@ -406,7 +406,13 @@ pub(super) async fn resolve_llm_stack_with_credentials(
     {
         return Err(super::team_invocation::TeamInvocationError::Credentials.into());
     }
-    let _catalog_refresh = cfg.startup_catalog.as_ref().map(|source| source.prefetch());
+    // The cached and embedded catalogs are still usable in essential-only
+    // mode. Only the background refresh requires a network connection.
+    let _catalog_refresh = cfg
+        .startup_catalog
+        .as_ref()
+        .filter(|_| !lingxi_core::host::traffic_mode::is_essential_traffic_only())
+        .map(|source| source.prefetch());
     // Resolve the winning model setting from the canonical tier stack before
     // assembling provider profiles. Managed `settings.model` is the only
     // administrator-owned default; explicit CLI/env pins remain user-owned.

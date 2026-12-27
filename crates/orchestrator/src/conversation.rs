@@ -2467,11 +2467,11 @@ pub(crate) use compaction_impl::{
 mod drivers_impl;
 pub(crate) use drivers_impl::PreparedReminders;
 pub use drivers_impl::{
-    realtime_history, skill_prompt_inputs, MediaAgentCapabilityContext, MediaAgentHandoffRequest,
-    MediaConversationAttachment, PendingPromptIdentity, QueuedPromptInput, RealtimeAgentContext,
-    RealtimeAgentEnd, RealtimeAgentInput, RealtimeAgentLimits, RealtimeAgentOutput,
-    RealtimeAgentSessionIo, RealtimeCompletionBoundary, ScheduledMediaChild,
-    ScheduledMediaChildRoute, ScheduledMediaParentCheck,
+    realtime_history, skill_prompt_inputs, FailedRealtimeResponse, MediaAgentCapabilityContext,
+    MediaAgentHandoffRequest, MediaConversationAttachment, PendingPromptIdentity,
+    QueuedPromptInput, RealtimeAgentContext, RealtimeAgentEnd, RealtimeAgentInput,
+    RealtimeAgentLimits, RealtimeAgentOutput, RealtimeAgentSessionIo, RealtimeCompletionBoundary,
+    ScheduledMediaChild, ScheduledMediaChildRoute, ScheduledMediaParentCheck,
 };
 #[path = "conversation/context_announcements.rs"]
 pub(crate) mod context_announcements_impl;
