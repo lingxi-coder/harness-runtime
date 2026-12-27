@@ -2436,7 +2436,8 @@ fn hook_attachment_message_for_api(
             &attachment,
         ),
         "hook_additional_context"
-            if attachment.string_at("/hookEvent") == Some("UserPromptExpansion") =>
+            if attachment.string_at("/hookEvent") == Some("UserPromptExpansion")
+                || ConversationOrchestrator::is_native_submit_context(attachment) =>
         {
             ConversationOrchestrator::native_hook_additional_context_message_for_api(
                 MessageId::from_uuid(message_uuid),

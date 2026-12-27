@@ -10,7 +10,7 @@ const line = object => JSON.stringify(object) + '\n';
 
 // Compare original command stdin separately from the CLI's hook event stream.
 // Each invocation of this scenario has one command per lifecycle phase.
-export function hookFrames358(records, stdout, request, fixture) {
+export function hookFrames358(records, stdout, requests, fixture) {
   const raw = decode(stdout);
   const frames = raw.trimEnd().split('\n').map(JSON.parse);
   assert.equal(frames.map(line).join(''), raw, 'non-canonical stream');
@@ -86,7 +86,20 @@ export function hookFrames358(records, stdout, request, fixture) {
     return {kind: order[i], raw: original, stable: line(row)};
   });
   const context = JSON.parse(runs[1].stdout).hookSpecificOutput.additionalContext;
-  const needle = JSON.stringify('UserPromptSubmit hook additional context: ' + context).slice(1, -1);
-  assert.equal(decode(request).split(needle).length, 2, 'single exact additional context');
+  const prefix = 'UserPromptSubmit hook additional context: ' + context;
+  const needle = JSON.stringify(prefix).slice(1, -1);
+  assert.equal(requests.length, 3, 'parent, child and parent continuation');
+  for (const [i, request] of requests.entries()) {
+    const body = decode(request);
+    assert.equal(body.split(needle).length - 1, i === 1 ? 0 : 1, 'additional context count, request ' + i);
+    const parsed = JSON.parse(body);
+    assert.equal(JSON.stringify(parsed).split(JSON.stringify(context).slice(1, -1)).length - 1,
+      i === 1 ? 0 : 1, 'unscoped context, request ' + i);
+    const blocks = parsed.messages.flatMap(({content, role}) => {
+      const texts = typeof content === 'string' ? [content] : content.filter(b => b.type === 'text').map(b => b.text);
+      return texts.filter(text => text?.split('\n\n').includes(prefix)).map(() => role);
+    });
+    assert.deepEqual(blocks, i === 1 ? [] : ['system'], 'additional context owner, request ' + i);
+  }
   return {command, sdk};
 }

@@ -2247,6 +2247,16 @@ impl ConversationOrchestrator {
             .tool_input
             .string_at("/subagent_type")?
             .to_owned();
+        self.native_grant_for_role_rule(&role, content)
+    }
+
+    /// Use the same proof at the advisory SDK frame and the eventual result.
+    /// This projects a tool grant only. The role denial remains authoritative.
+    pub(crate) fn native_grant_for_role_rule(
+        &self,
+        role: &str,
+        content: &Source,
+    ) -> Option<Source> {
         let policy = self.perms.permission_policy_snapshot()?;
         let matches = |rule: &lingxi_core::host::permission_gate::PermissionPolicyRuleFact,
                        name: &str| {

@@ -10,8 +10,13 @@ chooses a fresh output directory for each suite. No capture is cleaned up.
 
 ## Coverage
 
-The eight Agent scenarios pair ordinary and remote isolation requests for
-foreground, background, implicit background and a denied Explore role.
+Ten Agent scenarios pair ordinary and remote isolation requests for
+foreground, background, implicit background, a denied Explore role and
+explicit background with background tasks disabled. In the last pair
+both CLIs receive a scripted request with `run_in_background: true` even
+though the reference removes that field from the advertised schema.
+The checker compares the serialized isolation and background properties in
+each first request, including their descriptions, presence and order.
 The native reference preserves the remote request in the assistant event.
 In this configuration it starts a local agent. The denial admits no child.
 Cloud launch, a logged-in account, Git worktree fallback, remote cancellation
@@ -20,6 +25,10 @@ and reconnection require separate evidence.
 The checker requires canonical UTF-8 NDJSON including the final LF. It
 verifies the requested session, input, role, tool ID, child row, report UUID,
 run, background snapshots and completion origin before comparing the stream.
+The two stores keep their own JSONL layout. The reference supplies envelope
+IDs. LingXi supplies the durable message ID, the owning agent on the row
+and the session directory. Both checks validate the file owner and exact
+assignment and report text independently of stdout.
 The foreground SDK exposes the assignment, while its report UUID comes from
 the child transcript. The background SDK exposes the report. The checker
 verifies all five original UTF-16 spans before adjusting the length of the
@@ -30,9 +39,11 @@ The hook scenario uses remote isolation with a foreground child. It records
 the original stdin bytes for SessionStart, UserPromptSubmit, PreToolUse,
 SubagentStart, SubagentStop, PostToolUse, Stop and SessionEnd. The first seven
 have started and response frames on the reference stream. SessionEnd runs at
-shutdown. The check distinguishes the order of the hook frames from the order
-of the other SDK frames and checks the Unicode additional context in the
-initial provider request. It covers command hooks on this successful path.
+shutdown. The checker compares all 23 interleaved SDK frames. The child
+assignment is between the start and response of SubagentStart. The Unicode
+additional context must occur exactly once in each parent request's system
+message and must stay out of the child request. The loopback health check
+does not count as a model request. This covers command hooks on a successful path.
 HTTP, function, prompt, failure, timeout and permission callbacks are outside
 this capture.
 
@@ -54,7 +65,17 @@ node scripts/tests/agent_358_capture.mjs native "$NATIVE" "$OUT-hooks" --hooks
 node scripts/tests/agent_358_compare.mjs "$OUT-hooks" --hooks --reference-only
 node scripts/tests/agent_358_capture.mjs harness "$CANDIDATE" "$OUT-hooks" --hooks
 node scripts/tests/agent_358_compare.mjs "$OUT-hooks" --hooks
+
+node scripts/tests/agent_358_capture.mjs native "$NATIVE" "$OUT-disabled" --no-background
+node scripts/tests/agent_358_compare.mjs "$OUT-disabled" --no-background --reference-only
+node scripts/tests/agent_358_capture.mjs harness "$CANDIDATE" "$OUT-disabled" --no-background
+node scripts/tests/agent_358_compare.mjs "$OUT-disabled" --no-background
 ~~~
+
+To retain the first candidate and compare another build against the same
+two references, append `--candidate=harness-r2` to the harness capture and
+its matching comparison. Each candidate has its own executable digest,
+configuration, account, request log, command records and transcripts.
 
 ## Interpreting results
 
@@ -66,24 +87,45 @@ plugins, skills, capabilities and commands remain host-owned. The SDK version
 does not change HTTP attribution, provider selection, permissions or storage.
 A reference-only pass establishes repeatability of the probe.
 
-The offline fixtures contain three complete reference streams, selected child
-row identities, the command inputs and the hook and task-start frames from a
-separate capture. The offline context check uses a synthetic request container.
-Only the live run checks delivery in an actual provider request.
+The offline fixtures contain three Agent streams, selected child row
+identities, the command inputs and the complete interleaved hook stream.
+The offline context check uses synthetic requests. Only live runs check
+delivery in actual provider requests.
 
 ## Local evidence and limits
 
-Two independent reference passes gave the same event order for all eight
-Agent scenarios. Across the paired runs, 84 of 84 frame comparisons matched
-after generated fields were accounted for. This includes twelve init frames
-with their original inventories. For the hook scenario, eight command inputs
-and fourteen hook event frames matched after accounting for generated values.
-No independent raw stream matched with UUIDs, times and absolute paths intact.
+The candidate was built offline from LingXi App
+`be9b907746e8e2376da9315c3b43ca26dd083530` in an isolated source copy
+with the Runtime dependencies redirected to this worktree. Its executable
+SHA-256 was `0bcbb0eac58061a4e7b0f2358d83fb298dd7935d5ce3c14b5c12f7443ae49b82`.
+The fixture disables automatic memory using each CLI's own environment
+variable. This leaves product defaults intact.
 
-The focused Rust checks used the captured inputs and existing dependencies
-to exercise the hook serializers and the task and child event projector.
-The remote task transport test uses synthetic host events. Neither a cloud
-execution nor full candidate CLI parity follows from the component tests.
-The local CLI build was interrupted under high system load before a candidate
-comparison could be made. Use the two harness commands above when resources
-permit.
+Each row compares two independent 2.1.358 captures and the candidate.
+The frame columns apply the generated-value checks above. Only the init
+column also excludes the documented host inventory.
+
+| Suite | Ordered streams | Scheduling fields | Init frames | Other frames |
+| --- | ---: | ---: | ---: | ---: |
+| Foreground, explicit and implicit background, denied role | 8/8 | 8/8 | 12/12 | 72/72 |
+| Background disabled | 2/2 | 2/2 | 2/2 | 16/16 |
+| Foreground remote request with command hooks | 1/1 | 1/1 | 1/1 | 22/22 |
+
+The 14 hook frames are part of the 125 frames above. All 8 command inputs
+also matched after validation of generated values. A second candidate hook
+run reproduced the same results. The parent-only additional context was
+verified in the three actual model requests. With all generated values
+intact, raw equality was 0/11 streams, 0/125 frames and 0/8 command inputs.
+Keeping host inventories while normalizing generated values gave 0/15
+matching init frames.
+
+The tests cover the anonymous non-Git fallback and role refusal. The
+separate remote task transport test uses synthetic host events. The HTTP
+checks cover the scheduling fields and context delivery described above.
+They make no claim about entire request bodies or authenticated cloud runs.
+
+The 18 focused orchestrator regressions used Bun 1.4.3 through
+`LINGXI_MOD_BUN_EXECUTABLE` and `RUST_MIN_STACK=67108864` in the test
+process. They cover Mod prompt rewriting, typed context admission, replay,
+notification ownership and permission callbacks. The command and SDK
+fixture checks also run independently of the full CLI build.

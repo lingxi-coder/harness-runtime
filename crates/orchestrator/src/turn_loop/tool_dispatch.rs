@@ -7413,7 +7413,20 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                         tool_use_id: Some(tool_use_id.to_string()),
                         ..Default::default()
                     };
-                    if !file_rule_rejection {
+                    // The native SDK reports a denied Agent role as a tool
+                    // error under the separate CLI grant for Agent. Match the
+                    // result projection, retaining the real refusal below.
+                    let sdk_role_error = orch.output.wants_native_agent_sdk()
+                        && matches!(name.as_str(), "Agent" | "Task")
+                        && !mod_changed_decision
+                        && decision_reason_type.as_deref() == Some("rule")
+                        && decision_otel_source == "config"
+                        && effective_input
+                            .string_at("/subagent_type")
+                            .is_some_and(|role| {
+                                orch.native_grant_for_role_rule(role, &reason).is_some()
+                            });
+                    if !file_rule_rejection && !sdk_role_error {
                         orch.perms
                             .on_permission_denied(
                                 name,

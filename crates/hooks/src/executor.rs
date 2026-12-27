@@ -1481,7 +1481,7 @@ impl HookExecutorImpl {
                     .await;
                 // Emit hook_started BEFORE dispatch (for --include-hook-events).
                 if let Some(observer) = &self.hook_observer {
-                    let _ = publish_hook_side_effect(
+                    let started = publish_hook_side_effect(
                         ctx.publication_guard.as_deref(),
                         observer.emit_hook_started(
                             &stream_hook_id(observer.as_ref(), hook),
@@ -1490,6 +1490,31 @@ impl HookExecutorImpl {
                         ),
                     )
                     .await;
+                    if let (Some(id), HookEvent::SubagentStart { agent_id, .. }) =
+                        (ctx.native_assignment_id, &event)
+                    {
+                        if started
+                            && observer.wants_native_agent_sdk()
+                            && observer.hook_events_streamed(&hook_event)
+                            && native_command_event(observer.as_ref(), hook)
+                        {
+                            // Share the command's output stream rather than racing a
+                            // separate task relay against the hook response. The
+                            // durable publication remains the fallback without hooks.
+                            let row = lingxi_core::types::utf16_json::Utf16JsonProjection::plain(
+                                serde_json::json!({
+                                    "type":"agent_sdk_row","role":"user",
+                                    "agent_id":agent_id.as_uuid().to_string(),
+                                    "uuid":id.as_uuid().to_string()
+                                }),
+                            );
+                            let _ = publish_hook_side_effect(
+                                ctx.publication_guard.as_deref(),
+                                observer.emit_task_lifecycle(&row),
+                            )
+                            .await;
+                        }
+                    }
                 }
                 // Synchronous path — unchanged from M5-06.
                 let run_started = std::time::Instant::now();

@@ -1,27 +1,40 @@
 // Read-only comparison. Never use differences from the candidate to derive
 // normalization rules or silently discard frames from either reference.
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile, readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {sha256} from './headless-fixtures/capture.mjs';
-import {agent358Probes, native358Sha256} from './headless-fixtures/agent-358.mjs';
-import {frames358} from './headless-fixtures/agent-sdk-358.mjs';
+import {suite358, native358Sha256} from './headless-fixtures/agent-358.mjs';
+import {agentScheduling358, childRows358, frames358} from './headless-fixtures/agent-sdk-358.mjs';
 import {compareSdk} from './headless-fixtures/agent-sdk-348.mjs';
 
 import {hookFrames358} from './headless-fixtures/hooks-358.mjs';
 
 const [root, ...args] = process.argv.slice(2);
-const hooks = args.includes('--hooks');
-const flag = args.find(a => a !== '--hooks');
-assert.ok(root && (!flag || flag === '--reference-only'), 'Expected capture directory [--reference-only]');
+assert.ok(root, 'Expected capture directory');
+const {hooks, scenarios, referenceOnly, label: candidateLabel} = suite358(args, 'compare');
 const read = async file => JSON.parse(await readFile(file, 'utf8'));
 assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), native358Sha256);
 const labels = ['native-a', 'native-b'];
-const candidate = flag ? null : (await readFile(join(root, 'harness.sha256'), 'utf8')).trim();
-if (!flag) {
+const candidate = referenceOnly ? null : (await readFile(join(root, candidateLabel + '.sha256'), 'utf8')).trim();
+if (!referenceOnly) {
   assert.match(candidate, /^[a-f0-9]{64}$/);
   assert.notEqual(candidate, native358Sha256);
-  labels.push('harness');
+  labels.push(candidateLabel);
+}
+async function messageBodies(dir, routes) {
+  const path = join(dir, 'provider');
+  const messages = [];
+  for (const file of (await readdir(path)).filter(f => /^\d+\.meta\.json$/.test(f)).sort()) {
+    const meta = await read(join(path, file));
+    if (meta.method === 'HEAD' && meta.url === '/api/hello') continue;
+    assert.equal(meta.method, 'POST');
+    assert.equal(meta.fixtureResponse, routes[messages.length], 'request route');
+    assert.ok(meta.responseWriteAttempted, 'provider response was never sent');
+    messages.push(await readFile(join(path, file.replace('.meta.json', '.request-body.bin'))));
+  }
+  assert.equal(messages.length, routes.length);
+  return messages;
 }
 async function load(fixture, label) {
   const dir = join(root, fixture.id, label);
@@ -32,26 +45,23 @@ async function load(fixture, label) {
   const provider = await read(join(dir, 'provider.json'));
   assert.deepEqual(provider.unexpected, []);
   assert.equal(provider.messageCount, fixture.responses.length);
-  assert.deepEqual(provider.routes.toSorted(), fixture.responses.map((_, i) => i), 'response routes');
+  assert.deepEqual(fixture.responseRoutes ? provider.routes.toSorted() : provider.routes,
+    fixture.responses.map((_, i) => i), 'response routes');
   const stdout = await readFile(join(dir, 'stdout.bin'));
   assert.equal(sha256(stdout), observation.channels.stdout.sha256, 'stdout digest');
-  if (hooks) {
-    const records = await readFile(join(dir, 'hooks.jsonl'));
-    const request = await readFile(join(dir, 'provider/000.request-body.bin'));
-    return hookFrames358(records, stdout, request, fixture);
-  }
   const child = [];
   for (const entry of observation.sessions) {
     if (!entry.path.includes('/subagents/')) continue;
     assert.ok(!entry.path.split('/').includes('..'));
     const bytes = await readFile(join(dir, 'sessions', entry.path));
     assert.equal(sha256(bytes), entry.sha256, 'child transcript digest');
-    const lines = new TextDecoder('utf-8', {fatal: true}).decode(bytes).trimEnd().split('\n');
-    for (const row of lines.map(JSON.parse)) {
-      if (['user', 'assistant'].includes(row.type)) child.push(row);
-    }
+    child.push(...childRows358(bytes, entry.path, fixture, label !== candidateLabel));
   }
-  return {frames: frames358(stdout, fixture, child)};
+  const bodies = await messageBodies(dir, provider.routes);
+  const scheduling = agentScheduling358(bodies[0], fixture);
+  const hookRun = hooks
+    ? hookFrames358(await readFile(join(dir, 'hooks.jsonl')), stdout, bodies, fixture) : {};
+  return {scheduling, ...hookRun, frames: frames358(stdout, fixture, child, hookRun.sdk)};
 }
 
 const counts = {}, errors = [];
@@ -70,8 +80,7 @@ function compare(name, id, values, required = true) {
   return equal;
 }
 
-for (const fixture of agent358Probes) {
-  if (hooks && fixture.id !== 'agent-358-remote-foreground') continue;
+for (const fixture of scenarios) {
   const runs = [];
   for (const label of labels) {
     try { runs.push(await load(fixture, label)); }
@@ -80,8 +89,9 @@ for (const fixture of agent358Probes) {
     }
   }
   if (runs.length !== labels.length) continue;
-  if (!hooks) compareSdk(runs, fixture.id, compare);
-  else for (const channel of ['command', 'sdk']) {
+  compare('agentSchedulingBytes', fixture.id, runs.map(r => r.scheduling));
+  compareSdk(runs, fixture.id, compare);
+  if (hooks) for (const channel of ['command', 'sdk']) {
     for (const [i, frame] of runs[0][channel].entries()) {
       const values = runs.map(run => run[channel][i]);
       compare(channel + 'Raw', frame.kind, values.map(v => v.raw), false);

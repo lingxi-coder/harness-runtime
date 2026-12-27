@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {agent358Probes} from './agent-358.mjs';
-import {frames358} from './agent-sdk-358.mjs';
+import {agent358Probes, suite358} from './agent-358.mjs';
+import {agentScheduling358, childRows358, frames358} from './agent-sdk-358.mjs';
 import {hookFrames358} from './hooks-358.mjs';
 
 const read = name => readFileSync(new URL('../fixtures/agent_sdk_358/' + name, import.meta.url));
@@ -37,6 +37,25 @@ test('358 rejects cross-run reports, false cloud attribution and denied child ex
   assert.throws(() => verify('role-denied', (_, child) => { child.push(children.foreground[0]); }), /denied role/);
 });
 
+test('358 reads the LingXi message UUID from the owning child transcript and checks its content', () => {
+  const fixture = probe('foreground');
+  const [assignment, report] = children.foreground;
+  const path = 'projects/work/' + assignment.sessionId + '/subagents/agent-agent:' + report.agentId + '.jsonl';
+  const durable = [assignment, report].map(({type, uuid, agentId}, i) => ({
+    agent_id: agentId, message: {role: type, id: uuid, content: [
+      {type: 'text', text: i ? fixture.responses[1].text : fixture.responses[0].tool.input.prompt},
+    ]},
+  }));
+  const child = (file = path) => childRows358(lines(durable), file, fixture, false);
+  assert.deepEqual(child(), children.foreground);
+  assert.throws(() => child(path.replace(assignment.sessionId, 'other')), /directory/);
+  assert.throws(() => child(path.replace(report.agentId, 'other')), /agent file/);
+  durable[1].message.id = 'wrong';
+  assert.throws(() => frames358(read('remote-foreground.jsonl'), fixture, child()), /durable child report/);
+  durable[1].message.content[0].text = 'wrong';
+  assert.throws(() => child(), /durable child content/);
+});
+
 test('358 validates the dynamic trailer span before adjusting generated IDs and timings', () => {
   const a = verify('foreground');
   const b = verify('foreground', rows => {
@@ -68,10 +87,14 @@ function hooks(change) {
     const response = rows.find(r => r.hook_event === event && r.subtype === 'hook_response');
     return {stdin: Buffer.from(raw + '\n').toString('base64'), event, stdout: response?.stdout ?? '{"continue":true}\n'};
   });
-  if (change) change(records, rows);
-  // The request container is synthetic. Live verification reads the raw HTTP body.
-  const request = Buffer.from(JSON.stringify({text: 'UserPromptSubmit hook additional context: Hook Ω 🌿\nsecond line'}));
-  return hookFrames358(lines(records), lines(rows), request, probe('foreground'));
+  // Synthetic request containers. Live verification reads all three HTTP bodies.
+  const parent = {messages: [{role: 'system', content: [{type: 'text',
+    text: 'UserPromptSubmit hook additional context: Hook Ω 🌿\nsecond line'}]}]};
+  const requests = [parent, {messages: []}, {messages: [{role: 'system', content: parent.messages[0].content[0].text}]}];
+  if (change) change(records, rows, requests);
+  const stdout = lines(rows);
+  const run = hookFrames358(lines(records), stdout, requests.map(r => Buffer.from(JSON.stringify(r))), probe('foreground'));
+  return {...run, frames: frames358(stdout, probe('foreground'), children.hooks, run.sdk)};
 }
 
 test('358 checks eight command inputs and seven emitted hook pairs', () => {
@@ -84,4 +107,44 @@ test('358 checks eight command inputs and seven emitted hook pairs', () => {
     records[0].stdin = Buffer.from(records[0].stdin, 'base64').subarray(0, -1).toString('base64');
   }), /stdin spelling/);
   assert.throws(() => hooks(records => { records.reverse(); }), /command hook order/);
+});
+
+test('358 preserves hook placement around the assignment and scopes context to the parent', () => {
+  const {frames} = hooks();
+  assert.equal(frames.length, 23);
+  assert.deepEqual(Buffer.from(frames.map(f => f.raw + '\n').join('')), read('hook-events.jsonl'));
+  const swapped = hooks((_, rows) => { [rows[10], rows[11]] = [rows[11], rows[10]]; });
+  assert.notDeepEqual(swapped.frames.map(f => f.contract), frames.map(f => f.contract));
+  assert.throws(() => hooks((_, __, requests) => { requests[1] = requests[0]; }), /context count/);
+  assert.throws(() => hooks((_, __, requests) => { requests[1].system = 'Hook Ω 🌿\nsecond line'; }), /unscoped context/);
+  assert.throws(() => hooks((_, __, requests) => { requests[0].messages[0].content[0].type = 'thinking'; }), /context owner/);
+  assert.throws(() => hooks((_, __, requests) => { requests[2].messages[0].role = 'user'; }), /context owner/);
+});
+
+test('358 isolates candidates and preserves disabled-background flags on both inputs', () => {
+  const suite = args => suite358(args, 'compare');
+  assert.equal(suite([]).scenarios.length, 8);
+  assert.equal(suite(['--hooks']).scenarios.length, 1);
+  const {label, scenarios} = suite(['--no-background', '--candidate=harness-r2']);
+  assert.equal(label, 'harness-r2');
+  assert.equal(scenarios.length, 2);
+  for (const {env, responses} of scenarios) {
+    assert.equal(Object.keys(env).filter(k => k.endsWith('_DISABLE_BACKGROUND_TASKS') && env[k] === '1').length, 2);
+    assert.equal(responses[0].tool.input.run_in_background, true);
+  }
+  assert.throws(() => suite(['--hooks', '--no-background']));
+  assert.throws(() => suite(['--candidate=../native-a']));
+  assert.throws(() => suite(['--reference-only', '--candidate=harness']));
+});
+
+test('358 checks the scheduling schema even when the tool requests a disabled background launch', () => {
+  const body = properties => Buffer.from(JSON.stringify({tools: [{name: 'Agent', input_schema: {properties}}]}));
+  const isolation = {type: 'string', enum: ['worktree', 'remote']};
+  const enabled = body({isolation, run_in_background: {type: 'boolean'}});
+  const disabled = body({isolation});
+  assert.ok(agentScheduling358(enabled, probe('background')));
+  assert.ok(agentScheduling358(disabled, probe('no-background')));
+  assert.throws(() => agentScheduling358(enabled, probe('no-background')), /schema gate/);
+  assert.throws(() => agentScheduling358(disabled, probe('background')), /schema gate/);
+  assert.throws(() => agentScheduling358(body({isolation: {enum: ['worktree']}}), probe('no-background')));
 });

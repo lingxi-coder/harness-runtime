@@ -5130,12 +5130,7 @@ impl OutputStream for StreamJsonStream {
     /// SessionStart and Setup hooks ALWAYS emit (gate `pGn`); all others
     /// only emit when `include_hook_events` is true.
     async fn emit_hook_started(&self, hook_id: &str, hook_name: &str, hook_event: &str) {
-        if self.suppress_frames {
-            return;
-        }
-        // Gate pGn: SessionStart + Setup always stream; others need the flag.
-        let always_stream = matches!(hook_event, "SessionStart" | "Setup");
-        if !always_stream && !self.include_hook_events.load(Ordering::Relaxed) {
+        if !self.hook_events_streamed(hook_event) {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
@@ -5152,15 +5147,11 @@ impl OutputStream for StreamJsonStream {
         self.enqueue_timed_event(frame);
     }
 
-    /// SH-07 — `Q9i(hookEvent)`: SessionStart/Setup always stream; everything
-    /// else needs `--include-hook-events`. json-mode streams nothing.
-    ///
-    /// This is the same gate `emit_hook_started` / `emit_hook_response` /
-    /// `emit_hook_progress_frame` apply to their own frames, exposed as a query
-    /// so the hook executor can skip arming the progress poll entirely — which
-    /// is exactly what upstream's `if(!Q9i(e.hookEvent))return()=>{}` head does.
+    /// Use the same gate for all three frame types and progress polling.
+    /// In 2.1.358 the SessionEnd command runs at shutdown, after the final
+    /// SDK result. Keep its execution and deadline independent of stdout.
     fn hook_events_streamed(&self, hook_event: &str) -> bool {
-        if self.suppress_frames {
+        if self.suppress_frames || hook_event == "SessionEnd" {
             return false;
         }
         matches!(hook_event, "SessionStart" | "Setup")
@@ -5176,7 +5167,7 @@ impl OutputStream for StreamJsonStream {
     /// as for `hook_started` / `hook_response`.
     ///
     /// Same gate (`Q9i`) as its two siblings: SessionStart/Setup always stream,
-    /// every other event needs `--include-hook-events`.
+    /// other in-session events need `--include-hook-events`.
     async fn emit_hook_progress_frame(
         &self,
         hook_id: &str,
@@ -5186,12 +5177,7 @@ impl OutputStream for StreamJsonStream {
         stderr: &str,
         output: &str,
     ) {
-        if self.suppress_frames {
-            return;
-        }
-        // Gate pGn: SessionStart + Setup always stream; others need the flag.
-        let always_stream = matches!(hook_event, "SessionStart" | "Setup");
-        if !always_stream && !self.include_hook_events.load(Ordering::Relaxed) {
+        if !self.hook_events_streamed(hook_event) {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
@@ -5224,12 +5210,7 @@ impl OutputStream for StreamJsonStream {
         exit_code: Option<i32>,
         outcome: &str,
     ) {
-        if self.suppress_frames {
-            return;
-        }
-        // Gate pGn: SessionStart + Setup always stream; others need the flag.
-        let always_stream = matches!(hook_event, "SessionStart" | "Setup");
-        if !always_stream && !self.include_hook_events.load(Ordering::Relaxed) {
+        if !self.hook_events_streamed(hook_event) {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
@@ -8808,9 +8789,10 @@ mod tests {
         assert!(stream.hook_events_streamed("Setup"));
         assert!(!stream.hook_events_streamed("PreToolUse"));
         assert!(!stream.hook_events_streamed("PostToolUse"));
-        // Flag ON: everything.
+        // Flag ON: all in-session events, excluding shutdown.
         stream.set_flags(false, true);
         assert!(stream.hook_events_streamed("PostToolUse"));
+        assert!(!stream.hook_events_streamed("SessionEnd"));
         // json-mode streams nothing, flag or not.
         let json_mode = StreamJsonStream::new_json_mode(
             make_params("sess-q9i-json"),

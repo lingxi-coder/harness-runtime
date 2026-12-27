@@ -14,6 +14,46 @@ const order = {
   error: [init, call, result, call, done],
 };
 
+// Check only the two scheduling properties of the Agent schema. Keep the
+// original JSON bytes, including description spelling and property order.
+export function agentScheduling358(bytes, fixture) {
+  const body = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  const tools = JSON.parse(body).tools.filter(t => t.name === 'Agent');
+  assert.equal(tools.length, 1, 'Agent schema');
+  const fields = tools[0].input_schema.properties;
+  const disabled = fixture.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS === '1';
+  assert.equal(Object.hasOwn(fields, 'run_in_background'), !disabled, 'background schema gate');
+  assert.deepEqual(fields.isolation.enum, ['worktree', 'remote']);
+  const parts = Object.keys(fields).filter(k => k === 'isolation' || k === 'run_in_background')
+    .map(k => JSON.stringify(k) + ':' + JSON.stringify(fields[k]));
+  for (const part of parts) assert.ok(body.includes(part), 'non-canonical Agent schema field');
+  return parts.join(',');
+}
+
+// The SDK must point to real durable rows. Native JSONL stores their
+// identity on the envelope, LingXi stores it on the message in the owning
+// session directory. Never derive an expected UUID from stdout.
+export function childRows358(bytes, path, fixture, native) {
+  const [sessionId, folder, file] = path.split('/').slice(-3);
+  assert.equal(sessionId, sessionIdFor(fixture.id), 'child session directory');
+  assert.equal(folder, 'subagents');
+  assert.notEqual(fixture.outcome, 'error', 'unexpected transcript on denial');
+  const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  const child = [];
+  for (const row of text.trimEnd().split('\n').map(JSON.parse)) {
+    const type = native ? row.type : row.message?.role;
+    if (type !== 'user' && type !== 'assistant') continue;
+    const agentId = native ? row.agentId : row.agent_id;
+    assert.equal(file, 'agent-' + (native ? '' : 'agent:') + agentId + '.jsonl', 'child agent file');
+    const expected = type === 'user' ? fixture.responses[0].tool.input.prompt : fixture.responses[1].text;
+    const content = row.message.content;
+    if (typeof content === 'string') assert.equal(content, expected, 'durable child text');
+    else assert.deepEqual(content, [{type: 'text', text: expected}], 'durable child content');
+    child.push(native ? row : {sessionId, agentId, type, uuid: row.message.id});
+  }
+  return child;
+}
+
 function checkParts(row) {
   const data = row.tool_use_result;
   const text = row.message.content[0].content[0].text;
@@ -41,9 +81,21 @@ function stableParts(line) {
   return JSON.stringify(row);
 }
 
-export function frames358(bytes, fixture, childRows) {
+export function frames358(bytes, fixture, childRows, hookFrames = []) {
   const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
-  const frames = sdkFrames(text, fixture);
+  const stream = sdkFrames(text, fixture);
+  // Check the SDK lifecycle separately, then compare the full interleaving.
+  // Only substitute a hook frame after matching its validated original bytes.
+  let hookIndex = 0;
+  const frames = stream.filter(frame => {
+    if (!frame.kind.startsWith('system/hook_')) return true;
+    const hook = hookFrames[hookIndex++];
+    assert.equal(hook?.raw, frame.raw + '\n', 'unverified SDK hook');
+    frame.kind = hook.kind;
+    frame.stable = frame.contract = hook.stable.slice(0, -1);
+    return false;
+  });
+  assert.equal(hookIndex, hookFrames.length, 'missing SDK hook');
   const kinds = frames.map(f => f.kind);
   assert.deepEqual(kinds, order[fixture.outcome], 'SDK frame order');
   const rows = frames.map(f => JSON.parse(f.raw));
@@ -66,7 +118,7 @@ export function frames358(bytes, fixture, childRows) {
   if (fixture.outcome === 'error') {
     assert.equal(echo.message.content[0].is_error, true);
     assert.equal(childRows.length, 0, 'denied role started a child');
-    return frames;
+    return stream;
   }
   const background = fixture.outcome === 'background';
   const task = at(start), completed = at(receipt);
@@ -102,5 +154,5 @@ export function frames358(bytes, fixture, childRows) {
     const frame = frames[kinds.indexOf(result)];
     for (const field of ['stable', 'contract']) frame[field] = stableParts(frame[field]);
   }
-  return frames;
+  return stream;
 }

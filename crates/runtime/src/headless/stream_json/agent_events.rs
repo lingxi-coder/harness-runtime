@@ -20,6 +20,7 @@ struct LiveTask {
     run: String,
     start: Json,
     background: bool,
+    assignment: Option<String>,
     reports: Vec<String>,
 }
 
@@ -215,7 +216,14 @@ impl AgentEvents {
                         if !task.background
                             && task.start.string_at("/subagent_type") != Some("fork") =>
                     {
+                        // A visible SubagentStart hook can announce this row
+                        // before the transcript relay. Suppress only the same
+                        // assignment on the same live task.
+                        if event.string_at("/uuid") == task.assignment.as_deref() {
+                            return Some(frames);
+                        }
                         if let Some(prompt) = field(&task.start, "prompt") {
+                            task.assignment = event.string_at("/uuid").map(str::to_owned);
                             let mut message = project_json_value(
                                 &json!({"role":"user","content":[{"type":"text","text":""}]}),
                             );
@@ -262,6 +270,7 @@ impl AgentEvents {
                 start: event.clone(),
                 background,
                 run: run_id(event.number_at("/start_time")? as u64),
+                assignment: None,
                 reports: Vec::new(),
             };
             let mut frame = task.header(subtype);
@@ -473,6 +482,22 @@ mod tests {
             "is_backgrounded":background, "start_time":12345, "spawn_depth":1,
             "subagent_type":"general-purpose", "prompt":"assignment", "description":"describe"
         })), "session").unwrap()
+    }
+
+    #[test]
+    fn subagent_start_and_durable_assignment_share_one_child_frame() {
+        let mut events = AgentEvents::default();
+        start(&mut events, "first", "a", false);
+        start(&mut events, "second", "b", false);
+        for agent in ["a", "b"] {
+            let row = project_json_value(&json!({
+                "type":"agent_sdk_row", "agent_id":agent, "role":"user", "uuid":"assignment"
+            }));
+            let frames = events.project(&row, "session").unwrap();
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].string_at("/agent_id"), Some(agent));
+            assert!(events.project(&row, "session").unwrap().is_empty());
+        }
     }
 
     #[test]

@@ -7,14 +7,14 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {agent358Probes, native358Sha256 as pinned} from './headless-fixtures/agent-358.mjs';
+import {suite358, native358Sha256 as pinned} from './headless-fixtures/agent-358.mjs';
 import {captureProcess, provisionAnthropicFixtureAccount} from './headless-fixtures/capture.mjs';
 import {startProvider} from './headless-fixtures/loopback-provider.mjs';
 
-const [mode, executable, output, option] = process.argv.slice(2);
-assert.ok(!option || option === '--hooks');
+const [mode, executable, output, ...args] = process.argv.slice(2);
 assert.ok(['native', 'harness'].includes(mode) && output,
-  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks]');
+  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--no-background] [--candidate=harness-r2]');
+const {hooks, scenarios, label: candidate} = suite358(args, mode);
 const root = resolve(output);
 if (mode === 'native') await mkdir(root);
 const workspace = join(root, 'work');
@@ -40,8 +40,6 @@ if (mode === 'native') {
   assert.notEqual(hash, pinned, 'Expected an independent candidate');
   assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), pinned);
 }
-const scenarios = option === '--hooks'
-  ? agent358Probes.filter(f => f.id === 'agent-358-remote-foreground') : agent358Probes;
 function hookFlags(dir) {
   const recorder = fileURLToPath(new URL('./headless-fixtures/hook-recorder-358.mjs', import.meta.url));
   const command = [process.execPath, recorder, join(dir, 'hooks.jsonl')]
@@ -53,7 +51,7 @@ function hookFlags(dir) {
 }
 const provider = await startProvider();
 try {
-  for (const label of mode === 'native' ? ['native-a', 'native-b'] : ['harness']) {
+  for (const label of mode === 'native' ? ['native-a', 'native-b'] : [candidate]) {
     assert.equal(await digest(command), hash, 'binary changed during capture');
     for (const probe of scenarios) {
       const fixture = structuredClone(probe);
@@ -62,7 +60,7 @@ try {
       if (label === 'native-a') await mkdir(join(root, fixture.id));
       await mkdir(captureDir);
       await mkdir(locations.state);
-      if (option) fixture.flags.push(...hookFlags(captureDir));
+      if (hooks) fixture.flags.push(...hookFlags(captureDir));
       const providerState = provider.begin(fixture, captureDir);
       if (engine.provisionAnthropicAccount) {
         await provisionAnthropicFixtureAccount(engine, locations, provider, captureDir, 30000);
@@ -82,4 +80,5 @@ try {
 } finally {
   await provider.close();
 }
-await writeFile(join(root, mode + '.sha256'), hash + '\n', {flag: 'wx'});
+assert.equal(await digest(command), hash, 'binary changed during capture');
+await writeFile(join(root, (mode === 'native' ? mode : candidate) + '.sha256'), hash + '\n', {flag: 'wx'});
