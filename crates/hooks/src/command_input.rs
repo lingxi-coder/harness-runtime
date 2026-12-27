@@ -10,6 +10,8 @@ pub(super) fn project(event: &HookEvent, ctx: &HookContext, body: String) -> Opt
         event,
         HookEvent::PreToolUse { .. }
             | HookEvent::PostToolUse { .. }
+            | HookEvent::PostToolUseFailure { .. }
+            | HookEvent::PermissionRequest { .. }
             | HookEvent::SubagentStop { .. }
     );
     let omit_mode = matches!(
@@ -304,6 +306,43 @@ mod tests {
             ),
             format!(
                 r#"{base},"permission_mode":"dontAsk","agent_id":"{agent}","agent_type":"general-purpose",{route},"hook_event_name":"SubagentStop","stop_hook_active":false,"agent_transcript_path":"/child"}}"#
+            )
+        );
+        let permission = HookEvent::PermissionRequest {
+            tool_name: "Bash".into(),
+            tool_input: Json::parse(r#"{"command":"printf HOOK_TOOL_OK"}"#).unwrap(),
+            reason: "local permission prompt".into(),
+        };
+        let permission_ctx = HookContext {
+            permission_mode: Some("default".into()),
+            ..ctx.clone()
+        };
+        let (_, ordinary) =
+            super::super::build_envelope_body(&permission, &permission_ctx).unwrap();
+        assert!(!ordinary.contains(r#""context_window""#));
+        assert_eq!(
+            input(permission, &permission_ctx),
+            format!(
+                r#"{base},"permission_mode":"default",{route},"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{{"command":"printf HOOK_TOOL_OK"}}}}"#
+            )
+        );
+        let failure = HookEvent::PostToolUseFailure {
+            tool_name: "Bash".into(),
+            tool_input: Json::parse(r#"{"command":"exit 7"}"#).unwrap(),
+            tool_use_id: ToolUseId::from("tool_headless_1"),
+            error: "Exit code 7".into(),
+            duration_ms: Some(199),
+        };
+        assert_eq!(
+            input(
+                failure,
+                &HookContext {
+                    tool_was_interrupted: Some(false),
+                    ..ctx.clone()
+                }
+            ),
+            format!(
+                r#"{base},"permission_mode":"dontAsk",{route},"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{{"command":"exit 7"}},"tool_use_id":"tool_headless_1","error":"Exit code 7","is_interrupt":false,"duration_ms":199}}"#
             )
         );
         let tool_input = Json::parse(r#"{"description":"\ud800","isolation":"remote"}"#).unwrap();

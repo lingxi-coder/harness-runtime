@@ -1471,6 +1471,8 @@ pub(crate) struct ToolResultFramePublication {
     pub(crate) permission_decision: Option<Utf16JsonProjection>,
     /// The transcript carries ruleSource, while the SDK frame omits it.
     pub(crate) permission_rule_source: Option<String>,
+    /// The actual blocking or approving event, independent of Mod verdicts.
+    pub(crate) permission_hook_event: Option<hooks::HookEventType>,
 }
 
 /// Result side channels staged by W1 and committed only when Native's Tn path
@@ -1533,6 +1535,7 @@ impl ToolResultPublication {
                 denial_kind: None,
                 permission_decision: None,
                 permission_rule_source: None,
+                permission_hook_event: None,
             }),
         }
     }
@@ -1700,6 +1703,19 @@ async fn finish_mod_result_stage(
 
 tokio::task_local! {
     static MOD_OUTPUT_PARSER_CAPTURE: lingxi_core::host::tool_invoker::ToolOutputParserCapture;
+    static SDK_ASK_RULE: Option<(String, String, String)>;
+}
+
+/// Display-only rule provenance for a single in-flight SDK permission prompt.
+/// The gate's matched_ask_rule controls available actions and must stay intact.
+pub fn sdk_ask_rule_source(tool: &str, tool_use_id: &str) -> Option<String> {
+    SDK_ASK_RULE
+        .try_with(|scope| {
+            let (name, id, source) = scope.as_ref()?;
+            (name == tool && id == tool_use_id).then(|| source.clone())
+        })
+        .ok()
+        .flatten()
 }
 
 struct ModCoreRun {
@@ -5432,6 +5448,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     denial_kind: None,
                     permission_decision: None,
                     permission_rule_source: None,
+                    permission_hook_event: None,
                 }),
             };
             publish_or_defer_tool_result(
@@ -6700,11 +6717,8 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 decision = "block",
                 duration_ms = pre_dur_ms,
             );
-            let model_text = source_text_with(
-                Some(&reason.clone().into_projection()),
-                &format!("PreToolUse:{name} hook error: "),
-                "",
-            );
+            let lead = format!("PreToolUse:{name} hook error: ");
+            let model_text = source_text_with(Some(&reason.into_projection()), &lead, "");
             let result_block = ContentBlock::ToolResult {
                 tool_use_id: tool_use_id.clone(),
                 content: model_text.clone(),
@@ -6712,12 +6726,37 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 provider_tool_use_id: provider_id.clone(),
                 content_blocks: None,
             };
-            let publication = ToolResultPublication::frame_only(
+            let mut publication = ToolResultPublication::frame_only(
                 tool_use_id,
                 name,
                 &model_text,
                 source_error_payload(model_text.clone()),
             );
+            if orch.output.wants_native_stream_frames()
+                && pre_agg
+                    .all_results
+                    .iter()
+                    .find(|(_, run)| {
+                        run.response
+                            .as_ref()
+                            .is_some_and(|r| matches!(r.decision, Some(HookDecision::Block)))
+                    })
+                    .is_some_and(|(_, run)| run.exit_code == Some(2))
+            {
+                publication.denial_kind = Some("permission-rule".into());
+                publication.permission_denial = Some((name.clone(), input.clone()));
+                publication.tool_use_result =
+                    Some(source_text_with(Some(&model_text), "Error: ", ""));
+                if let Some(frame) = &mut publication.frame {
+                    frame.denial_kind = publication.denial_kind.clone();
+                    frame.permission_hook_event = Some(hooks::HookEventType::PreToolUse);
+                    frame.permission_decision = Some(Utf16JsonProjection::plain(
+                        serde_json::json!({
+                            "decision":"reject","source":"hook","reason_type":"hook","hook_framing":{"lead":lead}
+                        }),
+                    ));
+                }
+            }
             publish_or_defer_tool_result(
                 orch,
                 publication_fence.as_deref(),
@@ -6905,6 +6944,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         let mut decision_otel_source: &'static str = "config";
         let mut permission_decision = None;
         let mut permission_rule_source = None;
+        let mut permission_hook_event = None;
         let mut file_rule_rejection = false;
         let mod_changed_tool_check_decision;
         let decision = if let Some(forced) = forced_decision {
@@ -7521,6 +7561,29 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                 } else {
                                     "config"
                                 };
+                            if orch.output.wants_native_stream_frames()
+                                && matches!(hook_decision, PermissionDecision::Allow)
+                            {
+                                permission_hook_event =
+                                    Some(hooks::HookEventType::PermissionRequest);
+                                permission_decision =
+                                    Some(Utf16JsonProjection::plain(serde_json::json!({
+                                        "decision":"accept","source":"hook","reason_type":"hook"
+                                    })));
+                                use lingxi_core::host::permission_gate::{
+                                    PermissionToolCheckBehavior, PermissionToolCheckResult,
+                                };
+                                if let Some(PermissionToolCheckResult::Ask { reason, .. }) =
+                                    normal_tool_check_evaluation
+                                        .as_ref()
+                                        .map(|check| &check.result)
+                                {
+                                    permission_rule_source = tool_check_result_rule_source(
+                                        reason,
+                                        PermissionToolCheckBehavior::Ask,
+                                    );
+                                }
+                            }
                             hook_decision
                         }
                         Some(HookDecision::Block) => {
@@ -7530,12 +7593,33 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                     cancel.cancel();
                                 }
                             }
-                            PermissionDecision::Deny {
-                                reason: req_agg
-                                    .reason
-                                    .map(hooks::ExactHookText::into_projection)
-                                    .unwrap_or_else(|| "permission denied by hook".into()),
+                            let reason = req_agg
+                                .reason
+                                .map(hooks::ExactHookText::into_projection)
+                                .unwrap_or_else(|| "permission denied by hook".into());
+                            if orch.output.wants_native_stream_frames() {
+                                permission_hook_event =
+                                    Some(hooks::HookEventType::PermissionRequest);
+                                permission_decision =
+                                    Some(Utf16JsonProjection::plain(serde_json::json!({
+                                        "decision":"reject","source":"hook","reason_type":"hook"
+                                    })));
+                                let denied =
+                                    lingxi_core::host::permission_gate::PermissionCheckContext {
+                                        tool_use_id: Some(tool_use_id.to_string()),
+                                        ..Default::default()
+                                    };
+                                orch.perms
+                                    .on_permission_denied(
+                                        name,
+                                        &denied,
+                                        Some("hook"),
+                                        Some(&reason),
+                                        &reason,
+                                    )
+                                    .await;
                             }
+                            PermissionDecision::Deny { reason }
                         }
                         _ => {
                             // Delegate to the inner prompt transport, carrying the
@@ -7569,27 +7653,70 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                             // Ask arm reaches after it has decided to prompt).
                             // Unreachable unless a tool returned `Ask` above, so
                             // every policy-originated ask keeps the old call.
-                            let outcome = if tool_ask_reason.is_some()
-                                || ask_reason_context.0.as_deref() == Some("hook")
+                            let ask_source = if orch.output.wants_native_stream_frames()
+                                && !mod_changed_decision
+                                && !hook_ask
                             {
-                                orch.perms
-                                    .ask_via_transport(name, &effective_input, &permission_ctx)
-                                    .await
-                            } else if let Some(evaluation) = normal_tool_check_evaluation.as_ref() {
-                                orch.perms
-                                    .ask_tool_check_via_transport(
-                                        name,
-                                        &effective_input,
-                                        &permission_ctx,
-                                        evaluation,
-                                        &resolution,
-                                    )
-                                    .await
+                                use lingxi_core::host::permission_gate::{
+                                    PermissionToolCheckBehavior, PermissionToolCheckResult,
+                                };
+                                normal_tool_check_evaluation
+                                    .as_ref()
+                                    .and_then(|evaluation| {
+                                        let PermissionToolCheckResult::Ask { reason, .. } =
+                                            &evaluation.result
+                                        else {
+                                            return None;
+                                        };
+                                        tool_check_result_rule_source(
+                                            reason,
+                                            PermissionToolCheckBehavior::Ask,
+                                        )
+                                    })
                             } else {
-                                orch.perms
-                                    .check_with_context(name, &effective_input, &permission_ctx)
-                                    .await
+                                None
                             };
+                            let scope = ask_source.as_ref().map(|source| {
+                                (name.clone(), tool_use_id.to_string(), source.clone())
+                            });
+                            let outcome = SDK_ASK_RULE
+                                .scope(scope, async {
+                                    if tool_ask_reason.is_some()
+                                        || ask_reason_context.0.as_deref() == Some("hook")
+                                    {
+                                        orch.perms
+                                            .ask_via_transport(
+                                                name,
+                                                &effective_input,
+                                                &permission_ctx,
+                                            )
+                                            .await
+                                    } else if let Some(evaluation) =
+                                        normal_tool_check_evaluation.as_ref()
+                                    {
+                                        orch.perms
+                                            .ask_tool_check_via_transport(
+                                                name,
+                                                &effective_input,
+                                                &permission_ctx,
+                                                evaluation,
+                                                &resolution,
+                                            )
+                                            .await
+                                    } else {
+                                        orch.perms
+                                            .check_with_context(
+                                                name,
+                                                &effective_input,
+                                                &permission_ctx,
+                                            )
+                                            .await
+                                    }
+                                })
+                                .await;
+                            if ask_source.is_some() {
+                                permission_rule_source = ask_source;
+                            }
                             match outcome {
                                 lingxi_core::host::permission_gate::PermissionOutcome::Allow {
                                     updated_input,
@@ -7908,6 +8035,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                     frame.denial_kind = Some(denial_kind.to_owned());
                     frame.permission_decision = permission_decision;
                     frame.permission_rule_source = permission_rule_source;
+                    frame.permission_hook_event = permission_hook_event;
                 }
                 publish_or_defer_tool_result(
                     orch,
@@ -8618,6 +8746,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             frame.denial_kind = denial_kind;
             frame.permission_decision = permission_decision;
             frame.permission_rule_source = permission_rule_source;
+            frame.permission_hook_event = permission_hook_event;
         }
         publish_or_defer_tool_result(
             orch,
@@ -9752,6 +9881,22 @@ mod native_tool_check_metadata_tests {
     use tool_api::tool_trait::{
         DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
     };
+
+    #[tokio::test]
+    async fn native_358_prompt_provenance_is_scoped_to_one_call() {
+        let source = Some(("Bash".into(), "first".into(), "flagSettings".into()));
+        SDK_ASK_RULE
+            .scope(source, async {
+                assert_eq!(
+                    sdk_ask_rule_source("Bash", "first").as_deref(),
+                    Some("flagSettings")
+                );
+                assert!(sdk_ask_rule_source("Bash", "second").is_none());
+                assert!(sdk_ask_rule_source("Read", "first").is_none());
+            })
+            .await;
+        assert!(sdk_ask_rule_source("Bash", "first").is_none());
+    }
 
     #[test]
     fn mod_tool_check_event_emits_trusted_agent_and_ask_ceiling_only() {

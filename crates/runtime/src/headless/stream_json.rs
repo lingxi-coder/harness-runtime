@@ -34,6 +34,8 @@
 
 #[path = "stream_json/agent_events.rs"]
 mod agent_events;
+#[path = "stream_json/hook_calls.rs"]
+mod hook_calls;
 pub(super) use agent_events::PeerWake;
 #[path = "request_markers.rs"]
 mod request_markers;
@@ -1225,6 +1227,7 @@ pub struct StreamJsonStream {
     native_agent_sdk: AtomicBool,
     pub(super) permission_prompts_none: AtomicBool,
     native_agent_events: StdMutex<agent_events::AgentEvents>,
+    hook_calls: StdMutex<hook_calls::HookCalls>,
     sdk_sandbox: AtomicBool,
     sdk_served_by_anthropic: AtomicBool,
     account_routing:
@@ -1333,6 +1336,7 @@ impl StreamJsonStream {
             native_agent_sdk: AtomicBool::new(false),
             permission_prompts_none: AtomicBool::new(false),
             native_agent_events: StdMutex::new(agent_events::AgentEvents::default()),
+            hook_calls: StdMutex::new(hook_calls::HookCalls::default()),
             sdk_sandbox: AtomicBool::new(false),
             sdk_served_by_anthropic: AtomicBool::new(false),
             account_routing: StdMutex::new(Vec::new()),
@@ -2634,7 +2638,7 @@ impl StreamJsonStream {
         model_text: &Utf16JsonProjection,
         result: &Utf16JsonProjection,
     ) -> Utf16JsonProjection {
-        self.build_tool_result_frame_with_denial(tool_use_id, model_text, result, None, None)
+        self.build_tool_result_frame_with_denial(tool_use_id, model_text, result, None, None, None)
             .await
     }
 
@@ -2658,6 +2662,7 @@ impl StreamJsonStream {
         result: &Utf16JsonProjection,
         denial_kind: Option<&str>,
         user_feedback: Option<&str>,
+        tool: Option<&str>,
     ) -> Utf16JsonProjection {
         let is_error = result.get_property("error").is_some()
             || tool_api::tool_result_media::shell_result_is_error(result);
@@ -2667,7 +2672,13 @@ impl StreamJsonStream {
         let content_value = model_text
             .string_at("")
             .expect("tool-result model text is a root string");
-        let content_block = if denial_kind.is_some() {
+        // A failed shell process ran. Its error has the same wire ordering
+        // as a denial but must not receive non_execution_kind.
+        let shell_failure = tool == Some("Bash")
+            && self.native_agent_sdk()
+            && is_error
+            && tool_api::tool_result_media::failed_exit_code(result).is_some();
+        let content_block = if denial_kind.is_some() || shell_failure {
             json!({"type":"tool_result", "content":content_value, "is_error":is_error, "tool_use_id":tool_use_id})
         } else {
             json!({"tool_use_id":tool_use_id, "type":"tool_result", "content":content_value, "is_error":is_error})
@@ -2691,19 +2702,20 @@ impl StreamJsonStream {
                 .expect("frame is a JSON object")
                 .insert("tool_result_meta".to_string(), Value::Array(meta));
         }
-        let wire_result = if denial_kind.is_some() && result.get_property("error").is_some() {
-            let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
-            units.extend(
-                result
-                    .string_units("/error")
-                    .or_else(|| model_text.string_units(""))
-                    .expect("tool-result text is a string"),
-            );
-            Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
-                .expect("permission error is a root string")
-        } else {
-            result.clone()
-        };
+        let wire_result =
+            if shell_failure || (denial_kind.is_some() && result.get_property("error").is_some()) {
+                let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
+                units.extend(
+                    result
+                        .string_units("/error")
+                        .or_else(|| model_text.string_units(""))
+                        .expect("tool-result text is a string"),
+                );
+                Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
+                    .expect("permission error is a root string")
+            } else {
+                result.clone()
+            };
         let mut projection = project_json_value(&frame);
         projection
             .replace_pointer_projection("/tool_use_result", wire_result)
@@ -3279,6 +3291,10 @@ impl StreamJsonStream {
     /// Begin one admitted external query before its init/status/driver setup.
     /// Internal tool-loop requests keep these first-observation markers.
     pub fn begin_query_timing(&self) {
+        *self
+            .hook_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook_calls::HookCalls::default();
         self.account_routing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3433,6 +3449,14 @@ impl StreamJsonStream {
         obj.insert("type".into(), json!("result"));
         obj.insert("duration_ms".into(), json!(duration_ms));
         obj.insert("uuid".into(), json!(uuid));
+        if let Some(counts) = self
+            .hook_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .summary(&obj["permission_denials"])
+        {
+            obj.insert("tool_calls".into(), counts);
+        }
         if let Some(value) = metadata.ttft_stream_ms.filter(|_| !metadata.is_error) {
             obj.insert("ttft_stream_ms".into(), json!(value));
         }
@@ -4343,6 +4367,12 @@ impl OutputStream for StreamJsonStream {
                     input,
                     provider_id,
                 } => {
+                    if self.native_agent_sdk() {
+                        self.hook_calls
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .observe(id.as_str(), name, input);
+                    }
                     let mut value = project_json_value(
                         &json!({"type":"tool_use", "id":provider_id.as_deref().unwrap_or(id.as_str()), "name":name, "input":null}),
                     );
@@ -4579,6 +4609,7 @@ impl OutputStream for StreamJsonStream {
                 result,
                 Some(denial_kind),
                 None,
+                None,
             )
             .await;
         self.enqueue_tool_result_frame(frame, model_text, result, _projection, None);
@@ -4623,7 +4654,14 @@ impl OutputStream for StreamJsonStream {
             denial_kind
         };
         let mut frame = self
-            .build_tool_result_frame_with_denial(id.as_str(), model_text, result, denial_kind, None)
+            .build_tool_result_frame_with_denial(
+                id.as_str(),
+                model_text,
+                result,
+                denial_kind,
+                None,
+                Some(tool),
+            )
             .await;
         if let Some(id) = metadata.row_id {
             if frame
@@ -4686,6 +4724,23 @@ impl OutputStream for StreamJsonStream {
                     let reason = decision.string_at("/reason_type");
                     let message = model_text.string_at("").unwrap_or_default();
                     match (denial_kind, reason) {
+                        (Some("permission-rule"), None)
+                            if decision.string_at("/source") == Some("user_reject") =>
+                        {
+                            self.hook_calls
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .refused();
+                        }
+                        (Some("permission-rule"), Some("hook"))
+                            if decision.string_at("/source") == Some("hook") =>
+                        {
+                            entry.set_field("refused_by", "hook".into())?;
+                            self.hook_calls
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .refused();
+                        }
                         (Some("permission-rule"), Some("rule" | "subcommandResults")) => {
                             if matches!(tool, "Read" | "Write" | "Edit") && reason == Some("rule") {
                                 entry.remove_field("non_execution_kind")?;
@@ -7184,6 +7239,7 @@ mod tests {
                     &project_json_value(&err),
                     Some("permission-rule"),
                     None,
+                    Some("Bash"),
                 )
                 .await,
         );

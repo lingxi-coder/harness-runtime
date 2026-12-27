@@ -13,8 +13,8 @@ import {startProvider} from './headless-fixtures/loopback-provider.mjs';
 
 const [mode, executable, output, ...args] = process.argv.slice(2);
 assert.ok(['native', 'harness'].includes(mode) && output,
-  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--no-background] [--candidate=harness-r2]');
-const {hooks, scenarios, label: candidate} = suite358(args, mode);
+  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--hook-paths|--hook-host|--hook-grant|--no-background] [--candidate=harness-r2]');
+const {hooks, paths, scenarios, label: candidate} = suite358(args, mode);
 const root = resolve(output);
 if (mode === 'native') await mkdir(root);
 const workspace = join(root, 'work');
@@ -40,10 +40,18 @@ if (mode === 'native') {
   assert.notEqual(hash, pinned, 'Expected an independent candidate');
   assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), pinned);
 }
-function hookFlags(dir) {
+function hookFlags(dir, fixture) {
   const recorder = fileURLToPath(new URL('./headless-fixtures/hook-recorder-358.mjs', import.meta.url));
-  const command = [process.execPath, recorder, join(dir, 'hooks.jsonl')]
+  const command = [process.execPath, recorder, join(dir, 'hooks.jsonl'), ...fixture.path ? [fixture.path] : []]
     .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+  if (fixture.event) {
+    const spec = {type: 'command', command};
+    if (fixture.path === 'timeout') spec.timeout = 1;
+    const settings = {hooks: {[fixture.event]: [{hooks: [spec]}]}};
+    if (fixture.event === 'PermissionRequest' || fixture.approval) settings.permissions = {ask: ['Bash']};
+    if (fixture.rule) settings.permissions = {allow: [fixture.rule]};
+    return ['--include-hook-events', '--settings', JSON.stringify(settings)];
+  }
   const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'SubagentStart',
     'SubagentStop', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd'];
   const hooks = Object.fromEntries(events.map(event => [event, [{hooks: [{type: 'command', command}]}]]));
@@ -60,7 +68,7 @@ try {
       if (label === 'native-a') await mkdir(join(root, fixture.id));
       await mkdir(captureDir);
       await mkdir(locations.state);
-      if (hooks) fixture.flags.push(...hookFlags(captureDir));
+      if (hooks || paths) fixture.flags.push(...hookFlags(captureDir, fixture));
       const providerState = provider.begin(fixture, captureDir);
       if (engine.provisionAnthropicAccount) {
         await provisionAnthropicFixtureAccount(engine, locations, provider, captureDir, 30000);

@@ -3070,6 +3070,75 @@ async fn spawn_records_handle_for_kill() {
 }
 
 #[tokio::test]
+async fn remote_agent_stop_after_reconnect_has_one_owner_and_one_receipt() {
+    let fs: Arc<dyn FileSystem> = Arc::new(InMemoryFs::new());
+    let output = Arc::new(TaskOutputManager::new(std::env::temp_dir(), fs.clone()));
+    let mut registry = TaskRegistry::new(Arc::new(MockRuntimeSpawner::default()), fs, output);
+    let cleanup = Arc::new(AtomicUsize::new(0));
+    let kind = TaskType::RemoteAgent;
+    let first = RecordingHandler::with_cleanup_counter(kind, "rretry", cleanup.clone());
+    first.fail_next_kill();
+    registry.register_handler(kind, first.clone());
+    let id = registry
+        .spawn_with_aliases(
+            kind,
+            TaskSpawnInput::RemoteAgent {
+                endpoint: "https://example.invalid/agent".into(),
+                prompt: "private assignment".into(),
+            },
+            "bounded".into(),
+            &["restored".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.spawn_count(), 1);
+    let mut events = registry.subscribe_task_lifecycle();
+    assert!(registry.kill("restored").await.is_err());
+    assert!(registry.is_alive(&id).await);
+    assert!(events.try_recv().is_err());
+    assert_eq!(cleanup.load(Ordering::SeqCst), 0);
+
+    // Simulate restoring the transport without re-spawning the task. Hold
+    // the first acknowledgement while a second client sends Stop by ID.
+    let (entered, mut stops) = tokio::sync::mpsc::unbounded_channel();
+    let owner = Arc::new(ConcurrentShutdownHandler {
+        task_type: kind,
+        entered,
+        release: tokio::sync::Semaphore::new(0),
+        started: AtomicUsize::new(0),
+        completed: AtomicUsize::new(0),
+    });
+    registry.register_handler(kind, owner.clone());
+    let mut retry = Box::pin(registry.kill("restored"));
+    let mut duplicate = Box::pin(registry.kill(&id));
+    assert!(futures::poll!(&mut retry).is_pending());
+    assert_eq!(stops.try_recv().unwrap(), id);
+    assert!(futures::poll!(&mut duplicate).is_pending());
+    assert!(stops.try_recv().is_err());
+    assert!(events.try_recv().is_err());
+    owner.release.add_permits(1);
+    retry.await.unwrap();
+    duplicate.await.unwrap();
+    assert_eq!(owner.completed.load(Ordering::SeqCst), 1);
+    assert_eq!(cleanup.load(Ordering::SeqCst), 1);
+    let stopped = registry.get("restored").await.unwrap();
+    let end = stopped
+        .base()
+        .end_time
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    assert_eq!(
+        events.try_recv().unwrap().to_json_string().unwrap(),
+        format!(
+            r#"{{"type":"system","subtype":"task_updated","task_id":"rretry","patch":{{"status":"killed","end_time":{end}}}}}"#
+        )
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn failed_handler_kill_preserves_route_and_cleanup_for_retry() {
     let (_d, mut registry) = make_registry();
     let cleanup_count = Arc::new(AtomicUsize::new(0));

@@ -1025,6 +1025,17 @@ impl TaskRegistry {
         Ok(())
     }
 
+    fn validate_remote_input(task_type: TaskType, input: &TaskSpawnInput) -> Result<(), TaskError> {
+        if (task_type == TaskType::RemoteAgent)
+            != matches!(input, TaskSpawnInput::RemoteAgent { .. })
+        {
+            return Err(TaskError::Internal(
+                "remote task type and input disagree".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Create a new task entry. Allocates the output file and returns the
     /// generated task ID. Spawning the actual worker is done by handlers.
     pub async fn create(
@@ -1037,6 +1048,7 @@ impl TaskRegistry {
         if !self.accepting_tasks.load(Ordering::Acquire) {
             return Err(TaskError::Internal("task registry is shutting down".into()));
         }
+        Self::validate_remote_input(task_type, &input)?;
         let id = generate_task_id(task_type);
         let path = self
             .output_manager
@@ -1129,6 +1141,9 @@ impl TaskRegistry {
                     outcome: Default::default(),
                 })
             }
+            // A pending remote record has no server session yet. Preserve its
+            // endpoint without giving it a shell command or shell stop receipt.
+            TaskType::RemoteAgent => state_for_spawn(base, &input),
             TaskType::AutoModeScan => {
                 TaskState::AutoModeScan(crate::state::AutoModeScanTaskState { base })
             }
@@ -2823,6 +2838,7 @@ impl TaskRegistry {
         if !self.accepting_tasks.load(Ordering::Acquire) {
             return Err(TaskError::Internal("task registry is shutting down".into()));
         }
+        Self::validate_remote_input(task_type, &input)?;
         // 1. Look up the per-type handler first — a missing handler is a clean
         //    error before any side effects (spool allocation, state insert).
         let handler = self
@@ -3609,10 +3625,8 @@ impl TaskRegistry {
     }
 
     /// Force `task_id`'s status to `status`. Returns
-    /// [`TaskError::NotFound`] if the id is unknown. Only Bash and Agent
-    /// variants currently carry a writable `status` field in the M1 surface;
-    /// other variants are no-ops on the variant but still return the
-    /// (possibly unchanged) state for the caller's consumption.
+    /// [`TaskError::NotFound`] if the id is unknown. An already terminated
+    /// task retains its original outcome.
     pub async fn set_status(
         &self,
         task_id: &str,
@@ -3726,7 +3740,12 @@ impl TaskRegistry {
                         a.error = None;
                     }
                 }
-                TaskState::RemoteAgent(r) => r.base.status = status,
+                TaskState::RemoteAgent(r) => {
+                    r.base.status = status;
+                    if status.is_terminal() {
+                        self.cleanups.lock().await.remove(&task_id);
+                    }
+                }
                 TaskState::InProcessTeammate(t) => {
                     t.base.status = status;
                     t.is_idle = false;
@@ -5512,23 +5531,22 @@ impl TaskRegistry {
     ///   to cancel.
     /// - Otherwise the legacy [`create`](Self::create) /
     ///   [`RuntimeSpawner`]-cancel path runs: cancel any recorded
-    ///   [`BackgroundTaskHandle`] and mark the Bash/Agent variant `Killed`.
-    ///
-    /// Note: only Bash and Agent states currently carry a writable `status`
-    /// field in the M1 surface; other variants are no-ops on cancel.
+    ///   [`BackgroundTaskHandle`] and mark the local record `Killed`.
+    ///   Cancelling a bound remote session requires its owning handler.
     pub async fn kill(&self, task_id: &str) -> Result<(), TaskError> {
         let canonical = self.canonical_or_raw(task_id).await;
         self.invalidate_handback_for_task(&canonical).await;
         // A source handoff and explicit shell teardown are exclusive ownership
         // decisions. Native completion may still win under the task-row lock.
-        let is_shell = self
-            .tasks
-            .read()
-            .await
-            .get(&canonical)
-            .is_some_and(|state| matches!(state, TaskState::LocalBash(_)));
+        let (is_shell, is_remote) = match self.tasks.read().await.get(&canonical) {
+            Some(TaskState::LocalBash(_)) => (true, false),
+            Some(TaskState::RemoteAgent(_)) => (false, true),
+            _ => (false, false),
+        };
         let has_runtime_handle = self.handles.lock().await.contains_key(&canonical);
-        let _task_stop = if is_shell || has_runtime_handle {
+        // Reconnected clients can concurrently request Stop through an alias
+        // and the canonical ID. Only one request may own the remote receipt.
+        let _task_stop = if is_shell || is_remote || has_runtime_handle {
             let lock = self
                 .stop_locks
                 .lock()
@@ -5609,12 +5627,14 @@ impl TaskRegistry {
         // already settled on its own" (do NOT stamp: a shell that hit its own
         // timeout also settles as `Killed`, `handlers/local_bash.rs:422`, and
         // still owes the model the notification it has not drained yet).
-        let was_live = !self
-            .tasks
-            .read()
-            .await
-            .get(task_id_ref)
-            .is_some_and(TaskState::is_terminated);
+        let (was_live, bound_remote) = {
+            let rows = self.tasks.read().await;
+            let state = rows.get(task_id_ref);
+            (
+                !state.is_some_and(TaskState::is_terminated),
+                matches!(state, Some(TaskState::RemoteAgent(remote)) if !remote.remote_session_id.is_empty()),
+            )
+        };
         if was_live {
             if let Some(token) = self.agent_spawn_token(task_id_ref) {
                 token.killed(lingxi_core::host::agent_statistics::AgentKillReason::User);
@@ -5751,6 +5771,11 @@ impl TaskRegistry {
             return Ok(());
         }
 
+        // The legacy path can retire a pending placeholder. A local status
+        // change cannot acknowledge cancellation of a server-owned session.
+        if was_live && bound_remote {
+            return Err(TaskError::Unsupported);
+        }
         // Keep the handle and cleanup discoverable until cancellation succeeds.
         // Per-task exclusion above prevents duplicate cancellation, while the
         // global map lock must not serialize unrelated runtime acknowledgments.
@@ -5842,7 +5867,7 @@ impl TaskRegistry {
             }
             return;
         }
-        let mut killed_bash_output = None;
+        let mut killed_output = None;
         state.base_mut().status = TaskStatus::Killed;
         state.base_mut().end_time = Some(SystemTime::now());
         if let TaskState::LocalAgent(agent) = state {
@@ -5856,8 +5881,8 @@ impl TaskRegistry {
             .and_then(|_| monitor_stopped_note(state));
         stamp_kill_notified(state);
         match state {
-            TaskState::LocalBash(bash) => {
-                killed_bash_output = Some(bash.base.output_file.clone());
+            TaskState::LocalBash(_) | TaskState::RemoteAgent(_) => {
+                killed_output = Some(state.base().output_file.clone());
             }
             // A backgrounded MCP call: mark killed + `mcpStatus:"cancelled"`
             // (the poll loop's `status==="killed"` → `cancelTask` branch).
@@ -5870,10 +5895,13 @@ impl TaskRegistry {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push_back(note);
         }
+        let append_shell_trailer = matches!(state, TaskState::LocalBash(_));
         drop(map);
         self.discard_task_hook_origin(task_id).await;
-        self.append_killed_trailer(killed_bash_output.clone()).await;
-        if let Some(output) = killed_bash_output {
+        if append_shell_trailer {
+            self.append_killed_trailer(killed_output.clone()).await;
+        }
+        if let Some(output) = killed_output {
             self.output_manager.evict_writer(&output).await;
         }
         if let Some(event) = stopped_event {
@@ -7049,14 +7077,181 @@ mod registry_api_test {
 
     fn make_registry() -> (tempfile::TempDir, Arc<InMemoryFs>, TaskRegistry) {
         let dir = tempfile::tempdir().unwrap();
+        let (fs, registry) = memory_registry(dir.path().to_owned());
+        (dir, fs, registry)
+    }
+
+    fn memory_registry(output_dir: std::path::PathBuf) -> (Arc<InMemoryFs>, TaskRegistry) {
         let in_memory_fs = Arc::new(InMemoryFs::new());
         let fs: Arc<dyn FileSystem> = in_memory_fs.clone();
         let runtime = Arc::new(test_harness::mocks::MockRuntimeSpawner::default());
         let out_mgr = Arc::new(crate::output_manager::TaskOutputManager::new(
-            std::path::PathBuf::from(dir.path()),
+            output_dir,
             fs.clone(),
         ));
-        (dir, in_memory_fs, TaskRegistry::new(runtime, fs, out_mgr))
+        (in_memory_fs, TaskRegistry::new(runtime, fs, out_mgr))
+    }
+
+    #[tokio::test]
+    async fn remote_agent_placeholder_stop_is_local_idempotent_and_preserves_output() {
+        use lingxi_core::host::task_registry::{TaskCreateInput, TaskRegistryHandle};
+
+        let (fs, registry) = memory_registry(std::env::temp_dir());
+        let handle: &dyn TaskRegistryHandle = &registry;
+        let mut events = registry.subscribe_task_lifecycle();
+        let created = handle
+            .create(TaskCreateInput {
+                task_type: "remote_agent".into(),
+                description: "远程 🌿".into(),
+            })
+            .await
+            .unwrap();
+        let id = &created.task_id;
+        assert!(id.starts_with('r'));
+        assert_eq!(
+            events.try_recv().unwrap().to_json_string().unwrap(),
+            format!(
+                r#"{{"type":"system","subtype":"task_started","task_id":"{id}","description":"远程 🌿","task_type":"remote_agent"}}"#
+            )
+        );
+        let record = handle.get(id).await.unwrap().unwrap();
+        assert_eq!(record.status, "pending");
+        assert!(record.command.is_none());
+        let TaskState::RemoteAgent(remote) = registry.get(id).await.unwrap() else {
+            panic!("expected remote task");
+        };
+        assert!(remote.remote_session_id.is_empty());
+        let output = remote.base.output_file;
+        registry
+            .output_manager
+            .append(&output, "partial 🌿")
+            .await
+            .unwrap();
+        assert_eq!(handle.kill(id).await.unwrap().status, "killed");
+        let stopped = registry.get(id).await.unwrap();
+        let end = stopped.base().end_time.unwrap();
+        assert!(stopped.base().notified);
+        let update = events.try_recv().unwrap();
+        assert_eq!(update.string_at("/subtype"), Some("task_updated"));
+        assert_eq!(update.string_at("/patch/status"), Some("killed"));
+        assert_eq!(handle.kill(id).await.unwrap().status, "killed");
+        assert_eq!(
+            handle.set_status(id, "running").await.unwrap().status,
+            "killed"
+        );
+        assert_eq!(registry.get(id).await.unwrap().base().end_time, Some(end));
+        assert!(
+            events.try_recv().is_err(),
+            "unexpected shell receipt or repeated stop"
+        );
+        assert!(!registry.output_manager.has_writer_for_test(&output).await);
+        assert_eq!(
+            fs.files.lock().await[output.to_str().unwrap()],
+            "partial 🌿"
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_agent_resume_keeps_identity_and_requires_owner_for_remote_stop() {
+        let (_, registry) = memory_registry(std::env::temp_dir());
+        let id = registry
+            .create(
+                TaskType::RemoteAgent,
+                TaskSpawnInput::RemoteAgent {
+                    endpoint: "https://example.invalid/agent".into(),
+                    prompt: "private prompt".into(),
+                },
+                "job".into(),
+            )
+            .await
+            .unwrap();
+        // Simulate a restored local record with no connected transport owner.
+        {
+            let mut rows = registry.tasks.write().await;
+            let TaskState::RemoteAgent(remote) = rows.get_mut(&id).unwrap() else {
+                panic!("expected remote task");
+            };
+            remote.remote_session_id = "session-1".into();
+        }
+        let mut events = registry.subscribe_task_lifecycle();
+        for status in [TaskStatus::Running, TaskStatus::Paused, TaskStatus::Running] {
+            let state = registry.set_status(&id, status).await.unwrap();
+            let TaskState::RemoteAgent(remote) = state else {
+                panic!("expected remote task");
+            };
+            assert_eq!(remote.remote_endpoint, "https://example.invalid/agent");
+            assert_eq!(remote.remote_session_id, "session-1");
+            assert_eq!(remote.base.status, status);
+            assert_eq!(
+                events.try_recv().unwrap().to_json_string().unwrap(),
+                format!(
+                    r#"{{"type":"system","subtype":"task_updated","task_id":"{id}","patch":{{"status":"{}"}}}}"#,
+                    crate::handle::status_to_wire(status)
+                )
+            );
+        }
+        assert!(matches!(
+            registry.kill(&id).await,
+            Err(TaskError::Unsupported)
+        ));
+        assert_eq!(
+            registry.get(&id).await.unwrap().base().status,
+            TaskStatus::Running
+        );
+        assert!(events.try_recv().is_err());
+        registry
+            .set_status(&id, TaskStatus::Completed)
+            .await
+            .unwrap();
+        assert_eq!(
+            events.try_recv().unwrap().string_at("/patch/status"),
+            Some("completed")
+        );
+        assert_eq!(
+            events.try_recv().unwrap().string_at("/subtype"),
+            Some("task_notification")
+        );
+        assert_eq!(
+            events.try_recv().unwrap().string_at("/feature_name"),
+            Some("task_remote_agent")
+        );
+        registry.kill(&id).await.unwrap();
+        assert_eq!(
+            registry.get(&id).await.unwrap().base().status,
+            TaskStatus::Completed
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_agent_invalid_create_and_unwired_spawn_allocate_nothing() {
+        let (fs, registry) = memory_registry(std::env::temp_dir());
+        let mut events = registry.subscribe_task_lifecycle();
+        let input = TaskSpawnInput::RemoteAgent {
+            endpoint: String::new(),
+            prompt: String::new(),
+        };
+        for (kind, input) in [
+            (TaskType::RemoteAgent, TaskSpawnInput::AutoModeScan),
+            (TaskType::LocalBash, input.clone()),
+        ] {
+            assert!(registry
+                .create(kind, input.clone(), "job".into())
+                .await
+                .is_err());
+            assert!(matches!(
+                registry.spawn(kind, input, "job".into()).await,
+                Err(TaskError::Internal(_))
+            ));
+        }
+        assert!(matches!(
+            registry
+                .spawn(TaskType::RemoteAgent, input, "job".into())
+                .await,
+            Err(TaskError::UnknownType)
+        ));
+        assert!(events.try_recv().is_err());
+        assert!(fs.files.lock().await.is_empty());
     }
 
     #[tokio::test]

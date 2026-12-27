@@ -90,6 +90,7 @@ mod mod_session_messages;
 mod refusal_retry;
 mod response;
 pub(crate) mod tool_dispatch;
+pub use tool_dispatch::sdk_ask_rule_source;
 mod tool_results;
 mod visible_response;
 pub(crate) use api_recovery::call_api_with_ptl_recovery;

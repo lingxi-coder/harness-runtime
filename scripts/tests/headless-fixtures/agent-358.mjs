@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import {parseArgs} from 'node:util';
 import {agentProbes} from './agent-347.mjs';
+import {hookPaths358, hookHost358, hookGrant358} from './hook-paths-358.mjs';
 
 export const native358Sha256 = '3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763';
 
@@ -22,17 +23,22 @@ export const agent358Probes = ['foreground', 'background', 'default-background',
 export function suite358(args, mode) {
   const {values} = parseArgs({args, options: {
     hooks: {type: 'boolean'},
+    'hook-paths': {type: 'boolean'},
+    'hook-host': {type: 'boolean'},
+    'hook-grant': {type: 'boolean'},
     'no-background': {type: 'boolean'},
     ...mode === 'compare' ? {'reference-only': {type: 'boolean'}} : {},
     ...mode !== 'native' ? {candidate: {type: 'string'}} : {},
   }});
   const hooks = !!values.hooks, disabled = !!values['no-background'];
-  assert.ok(!(hooks && disabled), 'Choose one suite');
+  const suites = {'hook-paths': hookPaths358, 'hook-host': hookHost358, 'hook-grant': hookGrant358};
+  const selected = Object.keys(suites).filter(key => values[key]);
+  assert.ok(Number(hooks) + Number(disabled) + selected.length <= 1, 'Choose one suite');
   const referenceOnly = !!values['reference-only'];
   assert.ok(!referenceOnly || values.candidate === undefined, 'Reference-only has no candidate');
   const label = values.candidate ?? 'harness';
   assert.match(label, /^harness(?:-[a-z0-9]+)?$/);
-  const scenarios = agent358Probes.filter(p => hooks ? p.id === 'agent-358-remote-foreground'
+  const scenarios = suites[selected[0]] ?? agent358Probes.filter(p => hooks ? p.id === 'agent-358-remote-foreground'
     : p.id.endsWith('-no-background') === disabled);
-  return {hooks, scenarios, label, referenceOnly};
+  return {hooks, paths: selected.length > 0, scenarios, label, referenceOnly};
 }

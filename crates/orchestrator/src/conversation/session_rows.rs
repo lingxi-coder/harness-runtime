@@ -266,6 +266,61 @@ fn set(row: &mut JsonlMessage, key: &str, value: Source) {
         .expect("transcript metadata is an object");
 }
 
+/// The accepted tool's provenance travels with its ID until the JSONL row
+/// is emitted. A similarly shaped Mod or MCP payload is not a Bash failure.
+pub(crate) struct SessionToolResult {
+    fields: Source,
+    failed_bash: bool,
+}
+
+fn stamp_tool_result(row: &mut JsonlMessage, result: Option<SessionToolResult>) {
+    if row.extra.contains_property("sourceToolAssistantUUID") {
+        if let Ok(block) = row.message.subprojection("/content/0") {
+            if block.string_at("/type") == Some("tool_result") {
+                let failed_bash = result.as_ref().is_some_and(|r| r.failed_bash)
+                    && block.get_property("is_error").and_then(|v| v.as_bool()) == Some(true);
+                if failed_bash {
+                    // Keep the original structured data for Mods and the
+                    // live history. Only the transcript has this scalar.
+                    if let Some(content) = block.string_units("/content") {
+                        let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
+                        units.extend(content);
+                        row.tool_use_result_projection = Some(
+                            Source::root_string(String::from_utf16_lossy(&units), units)
+                                .expect("tool error display derives from exact UTF-16"),
+                        );
+                    }
+                }
+                let order: &[&str] = if row.extra.contains_property("toolDenialKind") || failed_bash
+                {
+                    &["type", "content", "is_error", "tool_use_id"]
+                } else {
+                    &["tool_use_id", "type", "content"]
+                };
+                let mut ordered = block.pick_object_fields(order).expect("result object");
+                ordered
+                    .merge_object_projection(&block)
+                    .expect("tool result");
+                row.message
+                    .replace_pointer_projection("/content/0", ordered)
+                    .expect("tool result block");
+            }
+        }
+    }
+    if let Some(SessionToolResult { fields, .. }) = result {
+        // A path rule can reject a Read before the dialog. Hook refusals
+        // keep both their reasonCode and the non-execution kind.
+        if fields.string_at("/permissionDecision/reasonType") == Some("rule")
+            && fields.string_at("/permissionDecision/reasonCode").is_some()
+        {
+            row.extra.remove_field("toolDenialKind").expect("metadata");
+        }
+        row.extra
+            .merge_object_projection(&fields)
+            .expect("tool result metadata");
+    }
+}
+
 impl ConversationOrchestrator {
     /// Called by the CLI host only. A name provided by the user takes
     /// precedence over the optional first-prompt title request.
@@ -1012,6 +1067,25 @@ impl ConversationOrchestrator {
         if self.transcript.jsonl_writer.is_none() || !self.uses_native_session_rows().await {
             return;
         }
+        let failed_bash = self.output.wants_native_stream_frames()
+            && frame.tool == "Bash"
+            && fact.string_at("/decision") == Some("accept")
+            && tool_api::tool_result_media::failed_exit_code(&frame.result).is_some()
+            && tool_api::tool_result_media::shell_result_is_error(&frame.result);
+        let fields = Self::session_permission_fields(frame, fact);
+        self.transcript.session_permissions.lock().await.insert(
+            id.to_string(),
+            SessionToolResult {
+                fields,
+                failed_bash,
+            },
+        );
+    }
+
+    fn session_permission_fields(
+        frame: &crate::turn_loop::ToolResultFramePublication,
+        fact: &Source,
+    ) -> Source {
         let mut decision = fact
             .pick_object_fields(&["decision", "source"])
             .expect("permission fact");
@@ -1019,7 +1093,37 @@ impl ConversationOrchestrator {
             decision
                 .set_field("reasonType", reason.into())
                 .expect("permission fact");
-            if reason == "rule" {
+            if reason == "hook" && fact.string_at("/source") == Some("hook") {
+                use hooks::HookEventType::{PermissionRequest, PreToolUse};
+                match (&frame.permission_hook_event, fact.string_at("/decision")) {
+                    (Some(PermissionRequest), Some("accept")) => {
+                        if let Some(source) = &frame.permission_rule_source {
+                            decision
+                                .set_field("ruleSource", source.as_str().into())
+                                .expect("permission fact");
+                            decision
+                                .set_field("reasonCode", format!("rule:{source}").into())
+                                .expect("permission fact");
+                        }
+                    }
+                    (Some(PermissionRequest), Some("reject")) => {
+                        decision
+                            .set_field("reasonCode", "hook:PermissionRequest".into())
+                            .expect("permission fact");
+                    }
+                    (Some(PreToolUse), Some("reject")) => {
+                        decision
+                            .set_field("reasonCode", "hook:PreToolUse".into())
+                            .expect("permission fact");
+                        if let Ok(framing) = fact.subprojection("/hook_framing") {
+                            decision
+                                .set_field("hookFraming", framing)
+                                .expect("permission fact");
+                        }
+                    }
+                    _ => {}
+                }
+            } else if reason == "rule" {
                 if let Some(source) = &frame.permission_rule_source {
                     decision
                         .set_field("ruleSource", source.as_str().into())
@@ -1032,10 +1136,35 @@ impl ConversationOrchestrator {
                 }
             }
         }
+        let host_approval = fact.string_at("/source") == Some("user_temporary");
+        if host_approval || fact.string_at("/source") == Some("user_reject") {
+            if let Some(source) = &frame.permission_rule_source {
+                decision
+                    .set_field("ruleSource", source.as_str().into())
+                    .expect("rule source");
+                if host_approval {
+                    decision
+                        .set_field("grantScope", "once".into())
+                        .expect("grant scope");
+                }
+                decision
+                    .set_field("reasonCode", format!("rule:{source}").into())
+                    .expect("rule reason");
+            }
+        }
         let mut fields = Source::plain(serde_json::json!({}));
         // TaskUpdate's missing ID is a structured result with an error
         // field. A dispatch failure has only an error, no task identity.
         let direct = match frame.tool.as_str() {
+            "Bash" => {
+                (host_approval
+                    || matches!(
+                        &frame.permission_hook_event,
+                        Some(hooks::HookEventType::PermissionRequest)
+                    ))
+                    && frame.result.contains_property("stdout")
+                    && !tool_api::tool_result_media::shell_result_is_error(&frame.result)
+            }
             "Read" => !frame.result.contains_property("error"),
             "TaskCreate" | "TaskGet" => frame.result.contains_property("task"),
             "TaskList" => frame.result.contains_property("tasks"),
@@ -1064,14 +1193,15 @@ impl ConversationOrchestrator {
         fields
             .set_field("permissionDecision", decision)
             .expect("tool result metadata");
-        self.transcript
-            .session_permissions
-            .lock()
-            .await
-            .insert(id.to_string(), fields);
+        fields
     }
 
-    pub(super) fn stamp_sdk_user(&self, row: &mut JsonlMessage, admitted_at: i64) {
+    pub(super) fn stamp_sdk_user(
+        &self,
+        row: &mut JsonlMessage,
+        admitted_at: i64,
+        result: Option<SessionToolResult>,
+    ) {
         self.stamp_session_identity(row);
         let summary = row
             .extra
@@ -1083,24 +1213,7 @@ impl ConversationOrchestrator {
                 .remove_field("permissionMode")
                 .expect("transcript metadata is an object");
         }
-        if row.extra.contains_property("sourceToolAssistantUUID") {
-            if let Ok(block) = row.message.subprojection("/content/0") {
-                if block.string_at("/type") == Some("tool_result") {
-                    let order: &[&str] = if row.extra.contains_property("toolDenialKind") {
-                        &["type", "content", "is_error", "tool_use_id"]
-                    } else {
-                        &["tool_use_id", "type", "content"]
-                    };
-                    let mut ordered = block.pick_object_fields(order).expect("result object");
-                    ordered
-                        .merge_object_projection(&block)
-                        .expect("tool result");
-                    row.message
-                        .replace_pointer_projection("/content/0", ordered)
-                        .expect("tool result block");
-                }
-            }
-        }
+        stamp_tool_result(row, result);
         if self.config.interactive_session
             && !summary
             && !row.extra.contains_property("sourceToolAssistantUUID")
@@ -1302,6 +1415,113 @@ impl ConversationOrchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sdk_tool_result_row() -> JsonlMessage {
+        session::jsonl::route_lines(concat!(
+            r#"{"type":"user","uuid":"a","sessionId":"s","sourceToolAssistantUUID":"b","message":{"content":[{"tool_use_id":"t","type":"tool_result","content":"Exit code 1\nΩ \ud800","is_error":true}]}}"#,
+            "\n",
+        )).messages_in_order.remove(0)
+    }
+
+    #[test]
+    fn native_358_session_hook_decision_keeps_its_source_and_denial_kind() {
+        let mut frame = crate::turn_loop::ToolResultFramePublication {
+            tool: "Bash".into(),
+            model_text: "ok".into(),
+            result: Source::parse(r#"{"stdout":"ok","interrupted":false}"#).unwrap(),
+            denial_kind: None,
+            permission_decision: None,
+            permission_rule_source: Some("flagSettings".into()),
+            permission_hook_event: Some(hooks::HookEventType::PermissionRequest),
+        };
+        let allow =
+            Source::parse(r#"{"decision":"accept","source":"hook","reason_type":"hook"}"#).unwrap();
+        assert_eq!(
+            ConversationOrchestrator::session_permission_fields(&frame, &allow)
+                .to_json_string()
+                .unwrap(),
+            r#"{"toolResultScreened":false,"permissionDecision":{"decision":"accept","source":"hook","reasonType":"hook","ruleSource":"flagSettings","reasonCode":"rule:flagSettings"}}"#
+        );
+        frame.denial_kind = Some("permission-rule".into());
+        frame.permission_rule_source = None;
+        let mut reject =
+            Source::parse(r#"{"decision":"reject","source":"hook","reason_type":"hook"}"#).unwrap();
+        for (event, code) in [
+            (
+                hooks::HookEventType::PermissionRequest,
+                "hook:PermissionRequest",
+            ),
+            (hooks::HookEventType::PreToolUse, "hook:PreToolUse"),
+        ] {
+            if event == hooks::HookEventType::PreToolUse {
+                reject
+                    .set_field(
+                        "hook_framing",
+                        Source::parse(r#"{"lead":"PreToolUse:Bash hook error: "}"#).unwrap(),
+                    )
+                    .unwrap();
+            }
+            frame.permission_hook_event = Some(event);
+            let fields = ConversationOrchestrator::session_permission_fields(&frame, &reject);
+            let mut row = sdk_tool_result_row();
+            set(&mut row, "toolDenialKind", "permission-rule".into());
+            stamp_tool_result(
+                &mut row,
+                Some(SessionToolResult {
+                    fields,
+                    failed_bash: false,
+                }),
+            );
+            assert_eq!(
+                row.extra.string_at("/toolDenialKind"),
+                Some("permission-rule")
+            );
+            assert_eq!(
+                row.extra.string_at("/permissionDecision/reasonCode"),
+                Some(code)
+            );
+            assert_eq!(
+                row.extra.string_at("/permissionDecision/hookFraming/lead"),
+                reject.string_at("/hook_framing/lead")
+            );
+        }
+    }
+
+    #[test]
+    fn native_358_bash_failure_is_a_scalar_only_on_the_persisted_row() {
+        let raw = Source::parse(
+            r#"{"stdout":"","returnCodeInterpretation":"Command failed with exit code 1"}"#,
+        )
+        .unwrap();
+        let mut row = sdk_tool_result_row();
+        row.tool_use_result_projection = Some(raw.clone());
+        stamp_tool_result(&mut row, None);
+        assert_eq!(row.tool_use_result_projection.as_ref(), Some(&raw));
+        stamp_tool_result(
+            &mut row,
+            Some(SessionToolResult {
+                fields: Source::plain(serde_json::json!({})),
+                failed_bash: true,
+            }),
+        );
+        assert_eq!(
+            row.tool_use_result_projection
+                .unwrap()
+                .to_json_string()
+                .unwrap(),
+            r#""Error: Exit code 1\nΩ \ud800""#
+        );
+        assert_eq!(
+            row.message
+                .subprojection("/content/0")
+                .unwrap()
+                .to_json_string()
+                .unwrap(),
+            r#"{"type":"tool_result","content":"Exit code 1\nΩ \ud800","is_error":true,"tool_use_id":"t"}"#
+        );
+        assert!(!row.extra.contains_property("toolDenialKind"));
+        assert_eq!(raw.string_at("/stdout"), Some(""));
+    }
 
     #[test]
     fn bare_plan_identity_follows_the_selected_chain() {

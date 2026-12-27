@@ -894,6 +894,22 @@ impl StdioControlPermissionGate {
         // no CC `.type`).
         if let Some(rt) = &ctx.decision_reason_type {
             fields.push(("decision_reason_type".to_owned(), rt.as_str().into()));
+            if rt == "rule" {
+                if let Some(source) =
+                    orchestrator::turn_loop::sdk_ask_rule_source(name, &tool_use_id)
+                {
+                    // Only a confirmed local flag rule proves this isn't
+                    // a server-policy-only Ask. Keep the gate's action and
+                    // persistence metadata independent from SDK display.
+                    if source == "flagSettings" {
+                        fields.push((
+                            "server_policy_ask_only".to_owned(),
+                            Utf16JsonProjection::plain(serde_json::json!(false)),
+                        ));
+                    }
+                    fields.push(("decision_reason_rule_source".to_owned(), source.into()));
+                }
+            }
         }
         if let Some(approvable) = ctx.classifier_approvable {
             fields.push((
@@ -957,17 +973,16 @@ impl StdioControlPermissionGate {
         let _notify_guard =
             PermissionPromptNotifyGuard::arm(self.prompt_notifier.get(), &display_name);
         fields.push(("input".to_owned(), input.clone()));
-        if name == "Bash"
-            && input
-                .string_units("/description")
-                .is_some_and(|units| !units.is_empty())
-        {
-            fields.push((
-                "description".to_owned(),
-                input
-                    .subprojection("/description")
-                    .expect("the supplied Bash description is a source string"),
-            ));
+        if name == "Bash" {
+            if let Some(key) = ["/description", "/command"]
+                .into_iter()
+                .find(|key| input.string_at(key).is_some_and(|text| !text.is_empty()))
+            {
+                fields.push((
+                    "description".to_owned(),
+                    input.subprojection(key).expect("verified Bash description"),
+                ));
+            }
         }
         // 2.1.322's SDK request builder inserts these shared members in this
         // order. Preserve additional LingXi facts after the shared contract.

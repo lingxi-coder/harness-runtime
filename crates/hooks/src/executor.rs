@@ -89,11 +89,92 @@ fn stream_hook_name(
     if native_command_event(observer, hook) {
         match event {
             HookEvent::SubagentStart { agent_type, .. } => format!("SubagentStart:{agent_type}"),
+            HookEvent::PermissionRequest { tool_name, .. } => {
+                format!("PermissionRequest:{tool_name}")
+            }
             _ => attachment::hook_name_for_event(event),
         }
     } else {
         hook.name.clone()
     }
+}
+
+struct HookResponseFrame<'a> {
+    output: &'a str,
+    stdout: &'a str,
+    stderr: &'a str,
+    exit_code: Option<i32>,
+    outcome: &'static str,
+}
+
+// Only the native command SDK presents a deadline as cancellation. Keep
+// the internal timeout diagnostic for policy, telemetry and attachments.
+fn hook_response_frame<'a>(
+    native_command: bool,
+    result: &'a HookResult,
+    output: &'a str,
+) -> HookResponseFrame<'a> {
+    if native_command && result.outcome == HookOutcome::Timeout {
+        return HookResponseFrame {
+            output: "",
+            stdout: "",
+            stderr: "",
+            exit_code: Some(1),
+            outcome: "cancelled",
+        };
+    }
+    let stderr_only = native_command
+        && result.outcome == HookOutcome::Error
+        && result.exit_code.is_some_and(|code| code != 0)
+        && output.is_empty();
+    HookResponseFrame {
+        output: if stderr_only {
+            &result.stderr.display
+        } else {
+            output
+        },
+        stdout: &result.stdout.display,
+        stderr: &result.stderr.display,
+        exit_code: result.exit_code,
+        outcome: match result.outcome {
+            HookOutcome::Success => "success",
+            HookOutcome::Error | HookOutcome::Cancelled => "error",
+            HookOutcome::Timeout => "timeout",
+        },
+    }
+}
+
+#[test]
+fn native_358_command_response_keeps_internal_failure_and_timeout_facts() {
+    let diagnostic = "Hook failed Ω 🌿\nsecond line\n";
+    for code in [1, 2] {
+        let result = HookResult {
+            stdout: ExactHookText::default(),
+            stderr: diagnostic.into(),
+            outcome: HookOutcome::Error,
+            exit_code: Some(code),
+            response: None,
+        };
+        let native = hook_response_frame(true, &result, "");
+        assert_eq!(native.output, diagnostic);
+        assert_eq!(native.stderr, diagnostic);
+        assert_eq!(native.exit_code, Some(code));
+        assert_eq!(native.outcome, "error");
+        assert_eq!(hook_response_frame(false, &result, "").output, "");
+    }
+    let result = HookResult {
+        stdout: ExactHookText::default(),
+        stderr: "internal command timed out".into(),
+        outcome: HookOutcome::Timeout,
+        exit_code: None,
+        response: None,
+    };
+    let native = hook_response_frame(true, &result, "");
+    assert_eq!((native.stdout, native.stderr, native.output), ("", "", ""));
+    assert_eq!((native.exit_code, native.outcome), (Some(1), "cancelled"));
+    let other = hook_response_frame(false, &result, "");
+    assert_eq!((other.exit_code, other.outcome), (None, "timeout"));
+    assert_eq!(other.stderr, "internal command timed out");
 }
 
 /// Default HTTP hook timeout (10 minutes — matches
@@ -634,12 +715,6 @@ impl HookExecutorImpl {
         ctx: &HookContext,
         result: &HookResult,
     ) {
-        let outcome_str = match result.outcome {
-            HookOutcome::Success => "success",
-            HookOutcome::Error => "error",
-            HookOutcome::Cancelled => "error",
-            HookOutcome::Timeout => "timeout",
-        };
         let response_text = result
             .response
             .as_ref()
@@ -654,17 +729,22 @@ impl HookExecutorImpl {
             combined_output.push(response_text.expect("response text exists"));
             combined_output
         };
+        let frame = hook_response_frame(
+            native_command_event(observer, hook),
+            result,
+            &combined_output.display,
+        );
         let _ = publish_hook_side_effect(
             ctx.publication_guard.as_deref(),
             observer.emit_hook_response(
                 &stream_hook_id(observer, hook),
                 &stream_hook_name(observer, hook, event),
                 hook_event,
-                &combined_output.display,
-                &result.stdout.display,
-                &result.stderr.display,
-                result.exit_code,
-                outcome_str,
+                frame.output,
+                frame.stdout,
+                frame.stderr,
+                frame.exit_code,
+                frame.outcome,
             ),
         )
         .await;
@@ -2482,12 +2562,13 @@ impl Dispatcher {
         let hook_id = stream_hook_id(observer.as_ref(), hook);
         let hook_name = stream_hook_name(observer.as_ref(), hook, event);
         let event = hook_event;
+        let native_command = native_command_event(observer.as_ref(), hook);
         let poll_publication_guard = publication_guard.clone();
         let sleeper = self.runtime.clone();
         let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> =
             Box::pin(async move {
                 // `let t=""` — the last emitted aggregate.
-                let mut last: Option<String> = None;
+                let mut last = native_command.then(String::new);
                 loop {
                     sleeper
                         .sleep(Duration::from_millis(HOOK_PROGRESS_INTERVAL_MS))
