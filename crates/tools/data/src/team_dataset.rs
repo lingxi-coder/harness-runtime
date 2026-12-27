@@ -12,7 +12,7 @@ pub fn spec() -> &'static Value {
 
 /// Only these operations can be replayed without a durable step.
 pub fn read_only(action: &str) -> bool {
-    matches!(action, "list" | "query")
+    matches!(action, "list" | "describe" | "query")
 }
 
 fn field_id(key: &str) -> bool {
@@ -84,7 +84,21 @@ pub fn validate(input: &Value) -> Result<bool, String> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     match action {
-        "list" => only(args, &["action"], &[])?,
+        "list" => {
+            only(args, &["action"], &["after", "limit"])?;
+            if args.contains_key("after") {
+                id(args, "after")?;
+            }
+            if let Some(limit) = args.get("limit") {
+                if !matches!(limit.as_u64(), Some(1..=20)) {
+                    return Err("List limit must be an integer from 1 to 20.".into());
+                }
+            }
+        }
+        "describe" => {
+            only(args, &["action", "dataset"], &[])?;
+            id(args, "dataset")?;
+        }
         "query" => {
             only(args, &["action", "dataset", "query"], &[])?;
             // Share the structured query grammar; this does not dispatch to an owner host.
@@ -145,7 +159,7 @@ pub fn validate(input: &Value) -> Result<bool, String> {
             id(args, "record")?;
             row(&args["changes"], None)?;
         }
-        _ => return Err("Expected list, query, create, insert or patch.".into()),
+        _ => return Err("Expected list, describe, query, create, insert or patch.".into()),
     }
     Ok(read_only(action))
 }
