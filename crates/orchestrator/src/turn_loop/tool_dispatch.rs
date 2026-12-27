@@ -8260,9 +8260,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                                 }
                             };
                             let physical_call = tool_mcp::mcp_tool::scope_resource_list(
-                                headless_resource
-                                    && tool_handle.name()
-                                        == tool_mcp::mcp_tool::LIST_MCP_RESOURCES_TOOL_NAME,
+                                headless_resource,
                                 physical_call,
                             );
                             let tool_call = hooks::cwd_changed_firer::scope_cwd_change_authority(
@@ -8596,11 +8594,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
                 // O1: on the ERROR arm Native stores the plain STRING
                 // `` `Error: ${ae}` `` in `toolUseResult` (2.1.220 BIN off
                 // 235424595), separately from the bare model-facing message.
+                let mut payload = source_error_payload(bare.clone());
+                if headless_resource
+                    && matches!(err, tool_api::ToolError::InvalidInput(_))
+                    && orch.output.wants_native_agent_sdk()
+                {
+                    // This dispatch has passed schema validation. Distinguish
+                    // target lookup failures from untrusted remote RPC text.
+                    payload
+                        .set_field("call_ended", "target_unavailable".into())
+                        .expect("tool error payload is a JSON object");
+                }
                 (
-                    bare.clone(),
+                    bare,
                     true,
-                    Utf16JsonProjection::object(vec![("error".into(), bare.into())])
-                        .expect("tool error payload is a JSON object"),
+                    payload,
                     is_abort,
                     Some(display_text),
                     None,

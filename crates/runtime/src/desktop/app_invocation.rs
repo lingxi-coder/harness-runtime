@@ -575,6 +575,7 @@ pub(super) fn enforce_app_config(config: &mut DesktopConfig) -> Result<(), AppIn
     config.cli_agent = None;
     config.cli_agents_json = None;
     config.cli_plugin_dirs.clear();
+    config.cli_plugin_dirs_no_mcp.clear();
     config.injected_plugin_secrets.clear();
     config.mcp_paths.clear();
     config.strict_mcp_config = true;
@@ -749,6 +750,7 @@ mod tests {
         config.add_dir.push("/private".into());
         config.cli_agents_json = Some("{}".into());
         config.cli_plugin_dirs.push("/private/plugin".into());
+        config.cli_plugin_dirs_no_mcp.push("/private/host".into());
         config.session_started_as_coordinator = true;
         config.fallback_model = Some("other-provider/model".into());
         config.routing =
@@ -765,6 +767,7 @@ mod tests {
         assert!(config.initial_conversation_mode.is_none());
         assert!(config.mcp_paths.is_empty() && config.add_dir.is_empty());
         assert!(config.cli_agents_json.is_none() && config.cli_plugin_dirs.is_empty());
+        assert!(config.cli_plugin_dirs_no_mcp.is_empty());
         assert!(!config.session_started_as_coordinator && !config.session_persistence);
         assert!(!config.enable_automation_scheduler && config.fallback_model.is_none());
         assert!(config.routing.is_none());

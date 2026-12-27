@@ -625,12 +625,12 @@ pub fn feature_enabled() -> bool {
     lingxi_core::host::env::is_env_truthy(std::env::var(ENV_ENABLED).ok().as_deref())
 }
 
-/// Whether the MCP skills capability gate is enabled. This reads the
-/// independent `tengu_mcp_skills` feature flag rather than the discovery-cache
-/// opt-in, matching the two separate gates in the reference implementation.
+/// MCP skills require an eligible interactive session, including when the
+/// feature flag is on. A server's declaration alone cannot enable them.
+/// This gate is independent of the discovery-cache opt-in.
 #[must_use]
-fn skills_feature_enabled() -> bool {
-    telemetry::flag_bool(FLAG_SKILLS, false)
+pub fn skills_feature_enabled(session_interactive: bool) -> bool {
+    session_interactive && telemetry::flag_bool(FLAG_SKILLS, false)
 }
 
 /// Plain, non-negative-integer env parse shared by the three numeric knobs
@@ -1215,8 +1215,9 @@ pub fn decide_with_metadata(
     // the real fields, so this reads them directly — byte-exact with the
     // oracle expression, not a flattened approximation.
     let degenerate = entry.capabilities.tools && entry.tools.is_empty();
-    let skills_capable = skills_feature_enabled()
-        && entry.capabilities.resources
+    let skills_capable = skills_feature_enabled(
+        !lingxi_core::host::session_flags::effective_non_interactive_session(),
+    ) && entry.capabilities.resources
         && entry
             .capabilities
             .extensions
@@ -1811,8 +1812,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn skills_flag_is_independent_and_skills_miss_precedes_channel_miss() {
+    #[tokio::test]
+    async fn skills_flag_is_independent_and_skills_miss_precedes_channel_miss() {
         let mut capabilities = caps_tools(false);
         capabilities.resources = true;
         capabilities
@@ -1845,30 +1846,33 @@ mod tests {
             strike_threshold: 3,
         };
         let spec = http_spec("https://x.example", None);
-        telemetry::test_set_flag("tengu_mcp_skills", true);
-        assert!(matches!(
+        telemetry::test_set_flag(FLAG_SKILLS, true);
+        let decision = || async {
             decide_with_metadata(
                 &spec,
                 None,
                 true,
                 EntryLookup::Found(entry.clone()),
                 policy,
-                &Default::default()
-            ),
+                &Default::default(),
+            )
+        };
+        use lingxi_core::host::session_flags::scope_non_interactive_session;
+        assert!(matches!(
+            scope_non_interactive_session(false, decision()).await,
             Decision::Miss {
                 reason: MissReason::SkillsCapable
             }
         ));
-        telemetry::test_set_flag("tengu_mcp_skills", false);
         assert!(matches!(
-            decide_with_metadata(
-                &spec,
-                None,
-                true,
-                EntryLookup::Found(entry.clone()),
-                policy,
-                &Default::default()
-            ),
+            scope_non_interactive_session(true, decision()).await,
+            Decision::Miss {
+                reason: MissReason::ChannelCapable
+            }
+        ));
+        telemetry::test_set_flag(FLAG_SKILLS, false);
+        assert!(matches!(
+            scope_non_interactive_session(false, decision()).await,
             Decision::Miss {
                 reason: MissReason::ChannelCapable
             }
@@ -1905,7 +1909,7 @@ mod tests {
             ),
             Decision::Stale { .. }
         ));
-        telemetry::test_clear_flag("tengu_mcp_skills");
+        telemetry::test_clear_flag(FLAG_SKILLS);
     }
 
     #[test]

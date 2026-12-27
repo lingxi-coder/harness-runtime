@@ -274,6 +274,171 @@ async fn cli_plugin_dir_loads_a_directory() {
     assert_eq!(discovered[0].1.name, "myplugin");
 }
 
+/// Claude Code 2.1.358 accepts a .mcp.json-only --plugin-dir. The fallback
+/// must never hide damaged metadata or affect installed plugin scans.
+#[tokio::test]
+async fn cli_mcp_only_plugin_uses_basename_only_when_manifest_is_absent() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("plain");
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join(".mcp.json"), r#"{"stdio":{"command":"no-exec"}}"#).unwrap();
+    let dirs = std::slice::from_ref(&path);
+    assert!(plugin::discover_installed_plugins(root.path())
+        .await
+        .is_empty());
+    let discovered = plugin::discover_cli_plugin_dirs(dirs).await;
+    assert_eq!(discovered.len(), 1);
+    let (_, manifest, _) = &discovered[0];
+    assert_eq!(manifest.name, "plain");
+    assert!(manifest.components.mcp_servers.contains_key("stdio"));
+    fs::create_dir(path.join("commands")).unwrap();
+    fs::write(path.join("commands/hello.md"), "# Hello").unwrap();
+    let suppressed = plugin::discovery::discover_cli_plugin_dirs_no_mcp(dirs).await;
+    assert_eq!(suppressed.len(), 1);
+    assert!(suppressed[0].1.components.skip_mcp_discovery);
+    assert!(suppressed[0].1.components.mcp_servers.is_empty());
+    assert_eq!(suppressed[0].1.components.commands.len(), 1);
+
+    fs::create_dir(path.join(".claude-plugin")).unwrap();
+    fs::write(path.join(".claude-plugin/plugin.json"), b"{").unwrap();
+    assert!(plugin::discover_cli_plugin_dirs(dirs).await.is_empty());
+}
+
+#[tokio::test]
+async fn plugin_mcp_declaration_order_and_session_paths_match_358() {
+    use lingxi_core::host::McpTransportSpec;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("dir");
+    let project = root.path().join("project with spaces");
+    let plugins = root.path().join("plugins");
+    fs::create_dir_all(path.join(".claude-plugin")).unwrap();
+    fs::write(
+        path.join(".mcp.json"),
+        r#"{"mcpServers":{
+        "zeta":{"command":"tool"},
+        "a":{"command":"replaced"},
+        "10":{"command":"tool"},
+        "01":{"command":"tool"},
+        "bad":{"command":"${user_config.binary}"}
+    }}"#,
+    )
+    .unwrap();
+    fs::write(
+        path.join("extra.json"),
+        r#"{"b":{"command":"b"},"2":{"command":"two"}}"#,
+    )
+    .unwrap();
+    let manifest = serde_json::json!({
+        "name":"probe","mcpServers":["./extra.json",{
+            "a":{"command":"${CLAUDE_PLUGIN_ROOT}/tool",
+                "args":["${CLAUDE_PROJECT_DIR}",format!("${{{}}}", branding::PROJECT_DIR_ENV),"${CLAUDE_PLUGIN_DATA}",format!("${{{}:-fallback}}", branding::PROJECT_DIR_ENV)],
+                "env":{"CLAUDE_PLUGIN_ROOT":"explicit","CLAUDE_PROJECT_DIR":"custom","OUT":"${CLAUDE_PROJECT_DIR}"}
+            },
+            "remote":{"type":"http","url":"http://localhost${CLAUDE_PROJECT_DIR}","headers":{"X-Test":format!("${{{}}}", branding::PLUGIN_DATA_ENV)}}
+        }]
+    });
+    fs::write(
+        path.join(".claude-plugin/plugin.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    let discovered = plugin::discover_cli_plugin_dirs(&[path]).await;
+    let (_, manifest, dir) = &discovered[0];
+    let configs = plugin::plugin_mcp_server_configs(manifest, dir, &plugins, &project);
+    let names: Vec<_> = configs.iter().map(|config| config.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "plugin:probe:2",
+            "plugin:probe:10",
+            "plugin:probe:zeta",
+            "plugin:probe:a",
+            "plugin:probe:01",
+            "plugin:probe:b",
+            "plugin:probe:remote",
+        ]
+    );
+    assert!(configs
+        .iter()
+        .all(|c| matches!(c.scope, mcp::ConfigScope::Dynamic)));
+    let data = plugins.join("data/probe-inline").display().to_string();
+    let project = project.display().to_string();
+    let McpTransportSpec::Stdio { env, .. } = &configs[2].spec else {
+        panic!()
+    };
+    for key in ["CLAUDE_PLUGIN_DATA", branding::PLUGIN_DATA_ENV] {
+        assert_eq!(env[key], data);
+    }
+    for key in ["CLAUDE_PROJECT_DIR", branding::PROJECT_DIR_ENV] {
+        assert_eq!(env[key], project);
+    }
+    let McpTransportSpec::Stdio { command, args, env } = &configs[3].spec else {
+        panic!()
+    };
+    assert_eq!(
+        configs[3].metadata.authored_env_keys,
+        ["CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "OUT"]
+    );
+    assert_eq!(command, &format!("{}/tool", dir.display()));
+    let fallback = std::env::var(branding::PROJECT_DIR_ENV).unwrap_or_else(|_| "fallback".into());
+    assert_eq!(
+        args,
+        &[
+            project.as_str(),
+            project.as_str(),
+            data.as_str(),
+            fallback.as_str()
+        ]
+    );
+    assert_eq!(env["CLAUDE_PLUGIN_ROOT"], "explicit");
+    assert_eq!(env["CLAUDE_PROJECT_DIR"], "custom");
+    assert_eq!(env["OUT"], project);
+    let McpTransportSpec::Http { url, headers, .. } = &configs[6].spec else {
+        panic!()
+    };
+    assert_eq!(url, &format!("http://localhost{project}"));
+    assert_eq!(headers["X-Test"], data);
+    assert!(
+        !plugins.exists(),
+        "inspection must not create data directories"
+    );
+}
+
+#[tokio::test]
+async fn plugin_mcp_invocation_handles_optional_and_missing_options_per_server() {
+    use lingxi_core::host::McpTransportSpec;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("options");
+    let manifest_dir = path.join(branding::PLUGIN_MANIFEST_DIR);
+    fs::create_dir_all(&manifest_dir).unwrap();
+    fs::write(manifest_dir.join("plugin.json"), r#"{
+        "name":"options",
+        "userConfig":{
+            "region":{"type":"string","title":"Region","description":"region","default":"east"},
+            "absent":{"type":"number","title":"Port","description":"port"},
+            "token":{"type":"string","title":"Token","description":"secret","sensitive":true,"default":"ignored"},
+            "required":{"type":"string","title":"Unset","description":"missing","required":true}
+        },
+        "mcpServers":{
+            "good":{"command":"tool","args":["${user_config.region}","${user_config.absent}","${user_config.token}"]},
+            "invalid":{"command":"tool","env":{"X":"prefix-${user_config.unknown}"}},
+            "unavailable":{"type":"http","url":"http://localhost","headers":{"X":"${user_config.required}"}},
+            "unrelated":{"command":"tool"}
+        }
+    }"#).unwrap();
+    let discovered = plugin::discover_cli_plugin_dirs(&[path]).await;
+    let (_, manifest, dir) = &discovered[0];
+    let configs = plugin::plugin_mcp_server_configs(manifest, dir, root.path(), root.path());
+    let names: Vec<_> = configs.iter().map(|config| config.name.as_str()).collect();
+    assert_eq!(names, ["plugin:options:good", "plugin:options:unrelated"]);
+    let McpTransportSpec::Stdio { args, .. } = &configs[0].spec else {
+        panic!()
+    };
+    assert_eq!(args, &["east", "", ""]);
+}
+
 /// A missing path is a warn + skip (binary `Plugin path does not exist: …,
 /// skipping`), never an error; other entries still load.
 #[tokio::test]

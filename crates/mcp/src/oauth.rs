@@ -175,6 +175,7 @@ fn oauth_flow_error_fields(err: &OAuthError) -> (&'static str, Option<&'static s
     match err {
         OAuthError::Discovery(_) => ("discovery_failed", None, status),
         OAuthError::Registration(_) => ("dcr_failed", None, status),
+        OAuthError::RegistrationHtml(status) => ("dcr_failed", None, Some(*status)),
         OAuthError::Callback(message) if message.contains("timed out") => ("timeout", None, None),
         OAuthError::Callback(message) if message.contains("state mismatch") => {
             ("state_mismatch", None, None)
@@ -488,6 +489,9 @@ pub enum OAuthError {
     /// Dynamic client registration (RFC 7591) failed.
     #[error("oauth client registration failed: {0}")]
     Registration(String),
+    /// A gateway or login page is not a DCR response. Never retain its body.
+    #[error("Sign-in unavailable (HTTP {0}). Check your proxy or firewall, or {advice}.", advice = registration_advice(*.0))]
+    RegistrationHtml(u16),
     /// Loopback callback failed (bind, parse, or state mismatch).
     #[error("oauth callback failed: {0}")]
     Callback(String),
@@ -497,6 +501,45 @@ pub enum OAuthError {
     /// Stored `refresh_token` was rejected (`invalid_grant`); re-auth required.
     #[error("oauth refresh rejected: {0}")]
     RefreshRejected(String),
+}
+
+fn registration_advice(status: u16) -> &'static str {
+    if status == 429 || status >= 500 {
+        "try again later"
+    } else {
+        "ask the server's owner"
+    }
+}
+
+fn registration_is_html(resp: &lingxi_core::types::HttpResponse) -> bool {
+    if resp.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+    }) {
+        return true;
+    }
+    // Some proxies send a branded HTML error with a missing or incorrect MIME type.
+    // Leave structured OAuth error JSON on the normal sanitization path.
+    let body = resp.body.trim_start();
+    if body.starts_with(['{', '[']) {
+        return false;
+    }
+    let prefix = body
+        .chars()
+        .take(512)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    prefix.contains("<!doctype html") || prefix.contains("<html") || prefix.contains("<body")
+}
+
+impl OAuthError {
+    pub(crate) fn is_registration_rejection(&self) -> bool {
+        matches!(self, Self::Registration(_))
+            || matches!(self, Self::RegistrationHtml(status) if *status < 500 && *status != 429)
+    }
 }
 
 /// Which Native credential fields are cleared after a terminal refresh error.
@@ -700,14 +743,57 @@ fn validate_resource_indicator(server_url: &str, resource: &str) -> Result<(), O
     }
 }
 
-fn validated_resource_url(server_url: &str, resource: &str) -> Result<String, OAuthError> {
+/// URL serialization inserts a slash for a bare origin. Remember whether
+/// the PRM actually supplied that slash until the authorization host is known.
+#[derive(Clone)]
+struct ValidatedResource {
+    canonical: String,
+    bare_origin: bool,
+}
+
+impl ValidatedResource {
+    fn for_authorization_endpoint(mut self, endpoint: &str) -> String {
+        // Claude Code 2.1.358 preserves a bare Entra audience exactly in
+        // both the authorization URL and the authorization-code exchange.
+        if self.bare_origin
+            && url::Url::parse(endpoint).is_ok_and(|url| {
+                matches!(
+                    url.host_str(),
+                    Some(
+                        "login.microsoftonline.com"
+                            | "login.microsoftonline.us"
+                            | "login.chinacloudapi.cn"
+                            | "login.partner.microsoftonline.cn"
+                    )
+                )
+            })
+        {
+            self.canonical.pop();
+        }
+        self.canonical
+    }
+}
+
+fn validated_resource_url(
+    server_url: &str,
+    resource: &str,
+) -> Result<ValidatedResource, OAuthError> {
     validate_resource_indicator(server_url, resource)?;
     let configured = url::Url::parse(resource).map_err(|e| {
         OAuthError::Discovery(format!(
             "protected-resource metadata `resource` is not a valid URL: '{resource}' ({e})"
         ))
     })?;
-    Ok(configured.to_string())
+    let bare_origin = configured.path() == "/"
+        && configured.query().is_none()
+        && configured.fragment().is_none()
+        && resource
+            .split_once("://")
+            .is_some_and(|(_, rest)| !rest.contains('/'));
+    Ok(ValidatedResource {
+        canonical: configured.to_string(),
+        bare_origin,
+    })
 }
 
 /// Oracle `js({requestedResource, configuredResource})`: same origin, and the
@@ -786,9 +872,8 @@ struct AuthServerMetadataDocument {
 #[derive(Debug, Clone)]
 struct DiscoveredAuthServer {
     metadata: AuthServerMetadata,
-    /// Canonical `new URL(PRM.resource).href`, after the existing origin/path
-    /// guard. The standard SDK carries this exact value through authorize and
-    /// authorization-code requests.
+    /// Validated resource indicator, including Entra's bare-origin exception.
+    /// Both authorization and code exchange must use this exact spelling.
     resource: Option<String>,
     resource_scopes_supported: Option<Vec<String>>,
     /// RFC 8414's issuer field, not `authorization_servers[0]` from PRM.
@@ -1132,7 +1217,7 @@ async fn discover_auth_server_for_flow(
 
 fn default_discovered(
     issuer: &str,
-    resource: Option<String>,
+    resource: Option<ValidatedResource>,
     resource_scopes: Option<Vec<String>>,
 ) -> Result<DiscoveredAuthServer, OAuthError> {
     let issuer =
@@ -1143,9 +1228,11 @@ fn default_discovered(
             .map(String::from)
             .map_err(|error| OAuthError::Discovery(error.to_string()))
     };
+    let authorization_endpoint = endpoint("/authorize")?;
+    let resource = resource.map(|value| value.for_authorization_endpoint(&authorization_endpoint));
     Ok(DiscoveredAuthServer {
         metadata: AuthServerMetadata {
-            authorization_endpoint: endpoint("/authorize")?,
+            authorization_endpoint,
             token_endpoint: endpoint("/token")?,
             registration_endpoint: Some(endpoint("/register")?),
             scopes_supported: None,
@@ -1170,7 +1257,7 @@ async fn discover_protected_resource(
     http: &Arc<dyn HttpTransport>,
     server_url: &str,
     resource_metadata_url: Option<&str>,
-) -> Result<Option<(ProtectedResourceMetadata, String)>, OAuthError> {
+) -> Result<Option<(ProtectedResourceMetadata, ValidatedResource)>, OAuthError> {
     let mut pr_url = match resource_metadata_url {
         Some(named) => url::Url::parse(named)
             .map_err(|error| {
@@ -1211,7 +1298,7 @@ async fn discover_protected_resource(
 
 fn discovered_metadata(
     document: AuthServerMetadataDocument,
-    resource: Option<String>,
+    resource: Option<ValidatedResource>,
     resource_scopes_supported: Option<Vec<String>>,
     authorization_server_url: &str,
 ) -> Result<DiscoveredAuthServer, OAuthError> {
@@ -1222,6 +1309,8 @@ fn discovered_metadata(
         url::Url::parse(endpoint)
             .map_err(|error| OAuthError::Discovery(format!("invalid OAuth endpoint: {error}")))?;
     }
+    let resource = resource
+        .map(|value| value.for_authorization_endpoint(&document.metadata.authorization_endpoint));
     Ok(DiscoveredAuthServer {
         metadata: document.metadata,
         resource,
@@ -1364,8 +1453,8 @@ struct RegistrationResponse {
 /// Register a public client with the authorization server (RFC 7591).
 ///
 /// # Errors
-/// [`OAuthError::Registration`] on transport failure, non-2xx, or a body
-/// without a `client_id`.
+/// [`OAuthError::RegistrationHtml`] for an HTML response, or
+/// [`OAuthError::Registration`] on other network, status or schema failures.
 pub async fn register_client(
     http: &Arc<dyn HttpTransport>,
     registration_endpoint: &str,
@@ -1440,6 +1529,9 @@ async fn register_client_information(
         .request(req)
         .await
         .map_err(|e| OAuthError::Registration(format!("transport: {e}")))?;
+    if registration_is_html(&resp) {
+        return Err(OAuthError::RegistrationHtml(resp.status));
+    }
     // RFC 7591 mandates 201 Created; accept any 2xx for robustness.
     if !(200..300).contains(&resp.status) {
         return Err(OAuthError::Registration(format!(
@@ -4821,6 +4913,39 @@ mod tests {
     }
 
     #[test]
+    fn native_358_preserves_an_explicit_resource_slash_and_bare_entra_audiences() {
+        let server = "https://mcp.example.test/service";
+        let origin = "https://mcp.example.test";
+        for host in [
+            "login.microsoftonline.com",
+            "login.microsoftonline.us",
+            "login.chinacloudapi.cn",
+            "login.partner.microsoftonline.cn",
+        ] {
+            let endpoint = format!("https://{host}/tenant/oauth2/v2.0/authorize");
+            for value in [origin, "https://mcp.example.test/", server] {
+                let resource = validated_resource_url(server, value).unwrap();
+                assert_eq!(resource.for_authorization_endpoint(&endpoint), value);
+            }
+        }
+        for host in [
+            "login.microsoftonline.com.example.test",
+            "login.microsoftonline.de",
+            "login.windows.net",
+            "as.example.test",
+        ] {
+            let endpoint = format!("https://{host}/authorize");
+            let resource = validated_resource_url(server, origin).unwrap();
+            assert_eq!(
+                resource.for_authorization_endpoint(&endpoint),
+                "https://mcp.example.test/"
+            );
+        }
+        assert!(validated_resource_url(server, "https://other.example.test").is_err());
+        assert!(validated_resource_url(server, "https://mcp.example.test/other").is_err());
+    }
+
+    #[test]
     fn resource_matches_same_origin_path_prefix() {
         let requested = url::Url::parse("https://mcp.example.com/v1/sub").unwrap();
         let configured = url::Url::parse("https://mcp.example.com/v1").unwrap();
@@ -4937,6 +5062,46 @@ mod tests {
         ) -> Result<lingxi_core::host::http::SseStream, lingxi_core::host::HttpError> {
             Err(lingxi_core::host::HttpError::Connection("unused".into()))
         }
+    }
+
+    #[tokio::test]
+    async fn native_358_html_registration_failure_never_retains_the_error_page() {
+        let url = "https://as.example.test/register";
+        for status in [400, 401, 403, 404, 429, 500] {
+            let http: Arc<dyn HttpTransport> = MockPrmHttp::new(&[(
+                url,
+                status,
+                "proxy response: <!DOCTYPE html><html>secret-test-marker</html>",
+            )]);
+            let error =
+                register_client(&http, url, "http://localhost:4567/callback", "server", None)
+                    .await
+                    .unwrap_err();
+            assert!(!format!("{error:?}").contains("secret-test-marker"));
+            let permanent = matches!(status, 400 | 401 | 403 | 404);
+            assert_eq!(error.is_registration_rejection(), permanent);
+            let advice = if permanent {
+                "ask the server's owner"
+            } else {
+                "try again later"
+            };
+            let expected = format!(
+                "Sign-in unavailable (HTTP {status}). Check your proxy or firewall, or {advice}."
+            );
+            assert_eq!(sdk_flow::error_detail(&error), expected);
+            assert_eq!(
+                oauth_flow_error_fields(&error),
+                ("dcr_failed", None, Some(status))
+            );
+        }
+        let http: Arc<dyn HttpTransport> = MockPrmHttp::new(&[(url, 403, "Service unavailable")]);
+        let error = register_client(&http, url, "http://localhost:4567/callback", "server", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            sdk_flow::error_detail(&error),
+            "Dynamic Client Registration rejected (HTTP 403): Service unavailable"
+        );
     }
 
     #[tokio::test]

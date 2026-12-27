@@ -23,7 +23,7 @@ function peer(mode) {
   let lists = 0;
   const capabilities = {tools: {listChanged: true}};
   if (mode === 'resources') Object.assign(capabilities, {resources: {}, prompts: {}});
-  const modern = mode === 'http-modern';
+  const modern = mode === 'http-modern' || mode === 'http-modern-malformed';
   return ({method, id, params}, notify) => {
     if (id === undefined) return;
     const reply = result => ({jsonrpc: '2.0', id, result});
@@ -45,7 +45,18 @@ function peer(mode) {
           return reply({tools: [zed]});
         }
         if (mode === 'retry' && lists === 1) return failure(-32603, 'unavailable');
-        return reply({tools: [zed, echo, apple],
+        const extra = mode.endsWith('malformed') ? [
+          null, {}, {name: 'missingSchema'}, {...zed, name: 42},
+          {...zed, name: 'badSchema', inputSchema: {}}, {...zed, name: 'badIcons', icons: 'wrong'},
+          {...zed, name: 'badAnnotations', annotations: 42}, {...zed, name: 'badDescription', description: 1},
+          {...zed, name: 'badMetadata', _meta: 1},
+        ] : mode === 'visibility' ? [
+          {...zed, name: 'panel', _meta: {ui: {resourceUri: 'ui://fixture/panel', visibility: ['app']}}},
+          {...zed, name: 'hidden', _meta: {ui: {visibility: []}}},
+          {...zed, name: 'invalid', _meta: {ui: {resourceUri: 'ui://bad', visibility: ['other', 'app']}}},
+          {...zed, name: 'scalar', _meta: {ui: {visibility: 'model'}}},
+        ] : [];
+        return reply({tools: [zed, ...extra, echo, apple],
           ...modern ? {resultType: 'complete', ttlMs: 1000, cacheScope: 'private'} : {}});
       case 'resources/list': return reply({resources: [resource]});
       case 'resources/templates/list': return reply({resourceTemplates: []});

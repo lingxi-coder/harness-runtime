@@ -151,6 +151,17 @@ pub struct ManagedModSeats {
 }
 
 impl ManagedModSeats {
+    fn plugin_seat(
+        &self,
+        manifest: &PluginManifest,
+        identity: &str,
+    ) -> Option<(&'static str, Option<u32>)> {
+        if manifest.components.inline_path.is_some() {
+            return None;
+        }
+        self.seat(identity)
+    }
+
     fn seat(&self, identity: &str) -> Option<(&'static str, Option<u32>)> {
         if !identity.contains('@') || !self.enabled.contains(identity) {
             return None;
@@ -317,6 +328,7 @@ pub struct PluginManager {
     analytics_bus: Arc<AnalyticsBus>,
     safe_mode: bool,
     local_apps_enabled: bool,
+    plugin_mcp_enabled: bool,
     mods_enabled: bool,
     workspace_trusted: bool,
     disable_all_mods: bool,
@@ -441,7 +453,7 @@ async fn build_mod_replay_modules(
         }
 
         let is_builtin = matches!(&manifest.source, PluginSource::BuiltIn);
-        let seat = managed_mod_seats.seat(&key.storage_id);
+        let seat = managed_mod_seats.plugin_seat(manifest, &key.storage_id);
         if (view.safe_mode || view.managed_mods_only) && !is_builtin && seat.is_none() {
             continue;
         }
@@ -450,8 +462,7 @@ async fn build_mod_replay_modules(
             |(tier, order)| (tier, order),
         );
         let plugin_key = installed_plugin_identity(manifest, install_dir);
-        let options = configs
-            .get(&plugin_key)
+        let options = configured_plugin_options(&configs, manifest, &plugin_key)
             .map(|config| config.options.clone())
             .unwrap_or_else(|| {
                 Utf16JsonProjection::parse("{}")
@@ -585,6 +596,7 @@ impl PluginManager {
             analytics_bus: Arc::new(AnalyticsBus::with_default_sink()),
             safe_mode: false,
             local_apps_enabled: true,
+            plugin_mcp_enabled: true,
             mods_enabled: true,
             workspace_trusted: true,
             disable_all_mods: false,
@@ -751,6 +763,14 @@ impl PluginManager {
     #[must_use]
     pub fn with_managed_mod_seats(mut self, seats: ManagedModSeats) -> Self {
         self.managed_mod_seats = Arc::new(RwLock::new(seats));
+        self
+    }
+
+    /// Exclude plugin servers before the registry publishes pending rows.
+    /// A strict MCP session can still use commands and other components.
+    #[must_use]
+    pub fn with_plugin_mcp_enabled(mut self, enabled: bool) -> Self {
+        self.plugin_mcp_enabled = enabled;
         self
     }
 
@@ -949,9 +969,13 @@ impl PluginManager {
     pub async fn enable(
         &self,
         id: &PluginId,
-        manifest: PluginManifest,
+        mut manifest: PluginManifest,
         install_dir: PathBuf,
     ) -> Result<(), PluginManagerError> {
+        if !self.plugin_mcp_enabled {
+            manifest.components.mcp_servers.clear();
+            manifest.channels.clear();
+        }
         if !self.local_apps_enabled && manifest.name.eq_ignore_ascii_case("local-app-builder") {
             return Err(PluginManagerError::Validation(
                 "Local Apps are unavailable on this host".into(),
@@ -1339,6 +1363,17 @@ impl PluginManager {
             .collect()
     }
 
+    /// Registered plugin servers after host suppression, option validation and
+    /// deduplication. The manifest itself still describes the authored set.
+    pub async fn registered_plugin_mcp_count(&self) -> usize {
+        self.plugin_mcp_owners
+            .read()
+            .await
+            .values()
+            .map(Vec::len)
+            .sum()
+    }
+
     /// Snapshot one plugin's lifecycle state. Builtin hosts use this to
     /// distinguish an explicitly present `Disabled` plugin from a bundle that
     /// failed before registration and is therefore absent.
@@ -1359,23 +1394,21 @@ impl PluginManager {
         // secure storage (see `resolve_user_config`). The result is CONSUMED
         // below (substituted into the plugin's MCP server configs), not dropped.
         //
-        // The plugin identity used for both the secret namespace and the
-        // pluginConfigs lookup is the installed `name@marketplace` id for
-        // cache-installed plugins, else the bare manifest name.
+        // Keep the installed credential namespace. Inline settings can
+        // use the explicit name@inline scope or the legacy local name.
         let plugin_key = installed_plugin_identity(manifest, install_dir);
-        let options = self
-            .plugin_configs
-            .read()
-            .await
-            .get(&plugin_key)
-            .map(|c| c.options.clone())
-            .unwrap_or_else(|| {
-                Utf16JsonProjection::parse("{}")
-                    .expect("empty plugin userConfig options are valid JSON")
-            });
-        let user_config = resolve_user_config(manifest, &plugin_key, &options, &self.credentials)
-            .await
-            .map_err(|e| PluginManagerError::Loader(e.to_string()))?;
+        let configured =
+            configured_plugin_options(&*self.plugin_configs.read().await, manifest, &plugin_key)
+                .cloned()
+                .unwrap_or_default();
+        let user_config = resolve_user_config(
+            manifest,
+            &plugin_key,
+            &configured.options,
+            &self.credentials,
+        )
+        .await
+        .map_err(|e| PluginManagerError::Loader(e.to_string()))?;
         // The substitution context keyed by the bare field name.
         let mod_options = user_config.clone();
         let subst_ctx = user_config.clone();
@@ -1384,11 +1417,12 @@ impl PluginManager {
         // Create the writable plugin-data directory before mutating any live
         // registry. A filesystem failure must not leave a partially loaded
         // plugin behind.
+        let data_key = plugin_data_identity(manifest, &plugin_key);
         let mcp_uses_plugin_data = manifest
             .components
             .mcp_servers
             .values()
-            .any(mcp_config_references_plugin_data);
+            .any(mcp_needs_plugin_data);
         let hooks_use_plugin_data = manifest
             .components
             .hooks
@@ -1400,7 +1434,7 @@ impl PluginManager {
         {
             None
         } else {
-            Some(ensure_plugin_data_dir(&self.install_dir, &plugin_key).await?)
+            Some(ensure_plugin_data_dir(&self.install_dir, &data_key).await?)
         };
 
         // All-or-nothing ordering: VALIDATE every fallible input BEFORE
@@ -1512,7 +1546,7 @@ impl PluginManager {
                         if let Some(prompt) = def.system_prompt.take() {
                             if plugin_data_dir.is_none() && text_references_plugin_data(&prompt) {
                                 plugin_data_dir = Some(
-                                    ensure_plugin_data_dir(&self.install_dir, &plugin_key).await?,
+                                    ensure_plugin_data_dir(&self.install_dir, &data_key).await?,
                                 );
                             }
                             def.system_prompt = Some(substitute_plugin_instance_text(
@@ -1590,7 +1624,7 @@ impl PluginManager {
                 };
                 if plugin_data_dir.is_none() && text_references_plugin_data(&prompt_template) {
                     plugin_data_dir =
-                        Some(ensure_plugin_data_dir(&self.install_dir, &plugin_key).await?);
+                        Some(ensure_plugin_data_dir(&self.install_dir, &data_key).await?);
                 }
                 let prompt_template = substitute_plugin_instance_text_paths(
                     &prompt_template,
@@ -1610,6 +1644,7 @@ impl PluginManager {
                         .filter(|s| s.encode_utf16().count() > 128)
                         .map(Into::into),
                     name: namespaced_name,
+                    user_invocable: frontmatter.user_invocable,
                     source: command_api::CommandSource::Plugin,
                     kind: command_api::SlashCommandKind::Plugin {
                         plugin_id: manifest.id,
@@ -1683,11 +1718,11 @@ impl PluginManager {
                 skill.plugin_id = Some(manifest.id);
                 if plugin_data_dir.is_none() && text_references_plugin_data(&skill.description) {
                     plugin_data_dir =
-                        Some(ensure_plugin_data_dir(&self.install_dir, &plugin_key).await?);
+                        Some(ensure_plugin_data_dir(&self.install_dir, &data_key).await?);
                 }
                 if plugin_data_dir.is_none() && text_references_plugin_data(&skill.content) {
                     plugin_data_dir =
-                        Some(ensure_plugin_data_dir(&self.install_dir, &plugin_key).await?);
+                        Some(ensure_plugin_data_dir(&self.install_dir, &data_key).await?);
                 }
                 skill.description = substitute_plugin_instance_text(
                     &skill.description,
@@ -1853,52 +1888,39 @@ impl PluginManager {
         // A strict-plugin-only MCP lock rejects non-plugin sources; this code is
         // the trusted plugin materialization path and therefore remains
         // eligible under the lock.
-        let mcp_scoped: Vec<PluginMcpServerOwner> = manifest
-            .components
-            .mcp_servers
-            .values()
-            .filter_map(|cfg| {
-                let raw_server_key = cfg.name.clone();
-                let scoped_name = format!("plugin:{plugin_name}:{raw_server_key}");
-                // Deferred-substitution-site gate (claude `mcp-config-invalid`):
-                // a stdio `command` (the shell-executed field) referencing
-                // `${user_config.*}` would pass the substituted value to a
-                // shell — reject the server (byte-faithful msg). `args` / `env`
-                // ARE safe to substitute (discrete argv / env block), so only
-                // the `command` field is gated.
-                if let lingxi_core::host::McpTransportSpec::Stdio { command, .. } = &cfg.spec {
-                    if user_config::references_user_config(command) {
-                        tracing::warn!(
-                            "{}",
-                            user_config::mcp_stdio_reference_rejection(&scoped_name)
-                        );
-                        return None;
-                    }
-                }
-                let mut scoped = cfg.clone();
-                scoped.prepend_authored_name(&format!("plugin:{plugin_name}:"));
-                stamp_plugin_mcp_metadata(&mut scoped);
-                // Substitute `${user_config.KEY}` references (command / args
-                // / env, and remote url / headers) with the resolved values
-                // — the primary consumption path for a plugin's userConfig.
-                substitute_mcp_config(
-                    &mut scoped,
-                    &subst_ctx,
-                    install_dir,
-                    plugin_data_dir.as_deref(),
-                );
-                Some(PluginMcpServerOwner {
-                    storage_id: plugin_key.clone(),
-                    raw_server_key,
-                    expected_config: scoped,
-                })
-            })
-            .collect();
+        let mut mcp_scoped: Vec<PluginMcpServerOwner> = scoped_plugin_mcp_servers(
+            manifest,
+            install_dir,
+            plugin_data_dir.as_deref(),
+            &self.project_dir,
+            &subst_ctx,
+            &configured.mcp_servers,
+        )
+        .into_iter()
+        .map(|(raw_server_key, expected_config)| PluginMcpServerOwner {
+            storage_id: plugin_key.clone(),
+            raw_server_key,
+            expected_config,
+        })
+        .collect();
+
+        if !mcp_scoped.is_empty() {
+            let connections = self.mcp_registry.connections.read().await;
+            let shared = connections.iter().filter_map(|(key, state)| {
+                let config = state.config();
+                (key == &config.name && config.scope != mcp::ConfigScope::Agent).then_some(config)
+            });
+            retain_distinct_mcp_servers(&mut mcp_scoped, |owner| &owner.expected_config, shared);
+        }
 
         // Register the Mod before changing the other registries. A syntax or
         // module-load error must not leave declarative components half loaded.
         let mod_identity = installed_plugin_identity(manifest, install_dir);
-        let managed_seat = self.managed_mod_seats.read().await.seat(&mod_identity);
+        let managed_seat = self
+            .managed_mod_seats
+            .read()
+            .await
+            .plugin_seat(manifest, &mod_identity);
         let is_builtin = matches!(&manifest.source, PluginSource::BuiltIn);
         let can_load_mod = self.mods_enabled
             && self.workspace_trusted
@@ -2094,11 +2116,12 @@ impl PluginManager {
             &self.project_dir,
         );
         let hook_personal_origin = if matches!(manifest.source, PluginSource::BuiltIn)
-            || self
-                .managed_plugin_names
-                .read()
-                .await
-                .contains(&manifest.name)
+            || (manifest.components.inline_path.is_none()
+                && self
+                    .managed_plugin_names
+                    .read()
+                    .await
+                    .contains(&manifest.name))
         {
             Some(false)
         } else {
@@ -3287,15 +3310,217 @@ fn normalize_plugin_tokens_for_powershell(command: &str) -> String {
         )
 }
 
-fn mcp_config_references_plugin_data(cfg: &McpServerConfig) -> bool {
+/// The first active manual endpoint takes precedence over plugin entries.
+/// For two plugin stdio entries the environment is also part of the identity.
+/// Index borrowed fields so comparisons never copy credential values.
+pub fn retain_distinct_mcp_servers<'a, T>(
+    plugins: &mut Vec<T>,
+    config: impl Fn(&T) -> &McpServerConfig,
+    existing: impl IntoIterator<Item = &'a McpServerConfig>,
+) {
+    use lingxi_core::host::McpTransportSpec::{Http, Sse, Stdio, WebSocket};
+    let mut manual = HashSet::new();
+    let mut plugin_stdio = HashSet::new();
+    let mut urls = HashSet::new();
+    let mut decisions = Vec::with_capacity(plugins.len());
+    for (server, candidate) in existing
+        .into_iter()
+        .filter(|c| !c.disabled)
+        .map(|c| (c, false))
+        .chain(plugins.iter().map(|entry| (config(entry), true)))
+    {
+        let keep = match &server.spec {
+            // Preserve disabled rows for inspection, without reserving the
+            // endpoint ahead of a later, enabled declaration.
+            _ if server.disabled => true,
+            Stdio { command, args, env } => {
+                if !candidate && server.metadata.provenance_source.as_deref() != Some("plugin") {
+                    manual.insert((command, args))
+                } else {
+                    let mut vars = env.iter().collect::<Vec<_>>();
+                    vars.sort_unstable();
+                    !manual.contains(&(command, args)) && plugin_stdio.insert((command, args, vars))
+                }
+            }
+            Http { url, .. } | Sse { url, .. } | WebSocket { url, .. } => urls.insert(url),
+            _ => true,
+        };
+        if candidate {
+            decisions.push(keep);
+        }
+    }
+    let mut decisions = decisions.into_iter();
+    plugins.retain(|_| decisions.next().expect("one decision per plugin server"));
+}
+
+/// Project the plugin's MCP servers for host inspection without connecting
+/// them, creating data directories, reading credentials or running hooks.
+/// Non-sensitive defaults are honored. Only PluginManager supplies persisted
+/// options or secret values to the live server.
+/// Callers must still apply workspace trust and managed policy before dialing.
+#[must_use]
+pub fn plugin_mcp_server_configs(
+    manifest: &PluginManifest,
+    install_dir: &Path,
+    plugins_dir: &Path,
+    project_dir: &Path,
+) -> Vec<McpServerConfig> {
+    let key = installed_plugin_identity(manifest, install_dir);
+    let data = plugin_data_path(plugins_dir, &plugin_data_identity(manifest, &key));
+    let ctx = Utf16JsonProjection::parse("{}").expect("valid empty options");
+    scoped_plugin_mcp_servers(
+        manifest,
+        install_dir,
+        Some(&data),
+        project_dir,
+        &ctx,
+        &HashMap::new(),
+    )
+    .into_iter()
+    .map(|(_, config)| config)
+    .collect()
+}
+
+fn scoped_plugin_mcp_servers(
+    manifest: &PluginManifest,
+    install_dir: &Path,
+    plugin_data_dir: Option<&Path>,
+    project_dir: &Path,
+    ctx: &Utf16JsonProjection,
+    server_options: &HashMap<String, Utf16JsonProjection>,
+) -> Vec<(String, McpServerConfig)> {
+    if manifest.components.skip_mcp_discovery {
+        return Vec::new();
+    }
+    let prefix = format!("plugin:{}:", manifest.name);
+    manifest
+        .components
+        .mcp_servers
+        .values()
+        .filter_map(|config| {
+            let options = mcp_option_context(manifest, config, ctx, server_options.get(&config.name));
+            if let Some(options) = &options {
+                if let Some(key) = missing_mcp_option(config, options) {
+                    tracing::warn!(
+                        server = %config.name,
+                        "Plugin option \"{key}\" isn't set. Open /plugin manage to configure it, or check that the plugin's userConfig schema declares \"{key}\"."
+                    );
+                    return None;
+                }
+            }
+            let mut scoped = config.clone();
+            scoped.prepend_authored_name(&prefix);
+            stamp_plugin_mcp_metadata(&mut scoped);
+            if !substitute_mcp_config(
+                &mut scoped,
+                options.as_ref().unwrap_or(ctx),
+                install_dir,
+                plugin_data_dir,
+                project_dir,
+            ) {
+                return None;
+            }
+            Some((config.name.clone(), scoped))
+        })
+        .collect()
+}
+
+// 2.1.358 only checks references when a schema is present. A declared,
+// optional field with no value contributes "", including in argv. Restrict
+// this behavior to MCP so hook and prompt substitution remain independent.
+fn mcp_option_context(
+    manifest: &PluginManifest,
+    config: &McpServerConfig,
+    resolved: &Utf16JsonProjection,
+    server_options: Option<&Utf16JsonProjection>,
+) -> Option<Utf16JsonProjection> {
+    let channel = manifest
+        .channels
+        .iter()
+        .find(|channel| channel.server == config.name)
+        .and_then(|channel| channel.user_config.as_ref());
+    if manifest.user_config.is_none() && channel.is_none() {
+        return None;
+    }
+    let mut fields = HashMap::new();
+    for schema in manifest.user_config.iter().chain(channel) {
+        for (key, field) in &schema.fields {
+            // A channel can override a declared option for its own server.
+            // Neither a settings value nor an authored default may supply
+            // any key declared sensitive in either scope.
+            let plugin_secret = manifest
+                .user_config
+                .as_ref()
+                .and_then(|schema| schema.fields.get(key))
+                .is_some_and(|field| field.sensitive);
+            let sensitive = plugin_secret
+                || channel
+                    .and_then(|schema| schema.fields.get(key))
+                    .is_some_and(|field| field.sensitive);
+            let value = server_options
+                .filter(|_| channel.is_some() && !sensitive)
+                .and_then(|source| source.get_property(key))
+                .or_else(|| {
+                    resolved
+                        .get_property(key)
+                        .filter(|_| !sensitive || plugin_secret)
+                })
+                .and_then(|value| value.to_projection().ok())
+                .or_else(|| {
+                    field
+                        .default
+                        .as_ref()
+                        .filter(|_| !sensitive)
+                        .and_then(|default| Utf16JsonProjection::from_serde_value(default).ok())
+                })
+                .or_else(|| (!field.required).then(|| Utf16JsonProjection::from("")));
+            if let Some(value) = value {
+                fields.insert(key.clone(), value);
+            } else {
+                // A required channel option must not inherit an empty
+                // placeholder from a same-named optional plugin field.
+                fields.remove(key);
+            }
+        }
+    }
+    Some(
+        Utf16JsonProjection::object(fields.into_iter().collect())
+            .expect("valid MCP option context"),
+    )
+}
+
+fn missing_mcp_option(config: &McpServerConfig, options: &Utf16JsonProjection) -> Option<String> {
+    use lingxi_core::host::McpTransportSpec;
+    static REFERENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let reference = REFERENCE.get_or_init(|| {
+        regex::Regex::new(r"\$\{user_config\.([^}]+)\}").expect("static option reference")
+    });
+    let missing = |text: &String| {
+        reference
+            .captures_iter(text)
+            .find(|capture| options.get_property(&capture[1]).is_none())
+            .map(|capture| capture[1].to_owned())
+    };
+    match &config.spec {
+        McpTransportSpec::Stdio { args, env, .. } => {
+            args.iter().chain(env.values()).find_map(missing)
+        }
+        McpTransportSpec::Sse { url, headers, .. }
+        | McpTransportSpec::Http { url, headers, .. }
+        | McpTransportSpec::WebSocket { url, headers, .. } => std::iter::once(url)
+            .chain(headers.values())
+            .find_map(missing),
+        _ => None,
+    }
+}
+
+fn mcp_needs_plugin_data(cfg: &McpServerConfig) -> bool {
     use lingxi_core::host::McpTransportSpec;
 
     match &cfg.spec {
-        McpTransportSpec::Stdio { command, args, env } => {
-            plugin_data_reference(command)
-                || args.iter().any(|value| plugin_data_reference(value))
-                || env.values().any(|value| plugin_data_reference(value))
-        }
+        // Claude Code 2.1.358 supplies a writable data directory even
+        // when the process reads it solely from its child environment.
+        McpTransportSpec::Stdio { command, .. } => !user_config::references_user_config(command),
         McpTransportSpec::Sse {
             url,
             headers,
@@ -3327,35 +3552,37 @@ fn mcp_config_references_plugin_data(cfg: &McpServerConfig) -> bool {
 /// Substitute per-plugin root/data paths and `${user_config.KEY}` references
 /// into an MCP server config before registration. Stdio environment entries
 /// are part of this server's dynamic-scoped config; no process-global or other
-/// session environment is changed.
+/// session environment is changed. Return false for an unsafe command or helper.
 fn substitute_mcp_config(
     cfg: &mut McpServerConfig,
     ctx: &Utf16JsonProjection,
     install_dir: &Path,
     plugin_data_dir: Option<&Path>,
-) {
+    project_dir: &Path,
+) -> bool {
     use lingxi_core::host::McpTransportSpec;
-    let plugin_root = install_dir.to_string_lossy().into_owned();
-    let plugin_data = mcp_config_references_plugin_data(cfg)
-        .then(|| plugin_data_dir.map(|path| path.to_string_lossy().into_owned()))
-        .flatten();
+    let instance_paths = [
+        ("CLAUDE_PLUGIN_ROOT", Some(install_dir)),
+        (branding::PLUGIN_ROOT_ENV, Some(install_dir)),
+        ("CLAUDE_PLUGIN_DATA", plugin_data_dir),
+        (branding::PLUGIN_DATA_ENV, plugin_data_dir),
+        ("CLAUDE_PROJECT_DIR", Some(project_dir)),
+        (branding::PROJECT_DIR_ENV, Some(project_dir)),
+    ];
     let substitute_plugin_paths = |value: &str| {
-        let value = value
-            .replace("${CLAUDE_PLUGIN_ROOT}", &plugin_root)
-            .replace(&format!("${{{}}}", branding::PLUGIN_ROOT_ENV), &plugin_root);
-        if let Some(plugin_data) = plugin_data.as_deref() {
-            value
-                .replace("${CLAUDE_PLUGIN_DATA}", plugin_data)
-                .replace(&format!("${{{}}}", branding::PLUGIN_DATA_ENV), plugin_data)
-        } else {
-            value
-        }
+        substitute_plugin_instance_string_paths(value, install_dir, plugin_data_dir, project_dir)
     };
     let expand_field =
         |value: &str| user_config::substitute_string_field(&substitute_plugin_paths(value), ctx);
     match &mut cfg.spec {
         McpTransportSpec::Stdio { command, args, env } => {
-            *command = expand_field(command);
+            // User options are allowed in discrete arguments and environment
+            // values, never in executable text.
+            if user_config::references_user_config(command) {
+                tracing::warn!("{}", user_config::mcp_stdio_reference_rejection(&cfg.name));
+                return false;
+            }
+            *command = substitute_plugin_paths(command);
             let plugin_path_args = args
                 .iter()
                 .map(|arg| substitute_plugin_paths(arg))
@@ -3364,15 +3591,13 @@ fn substitute_mcp_config(
             for v in env.values_mut() {
                 *v = expand_field(v);
             }
-            env.entry("CLAUDE_PLUGIN_ROOT".to_string())
-                .or_insert_with(|| plugin_root.clone());
-            env.entry(branding::PLUGIN_ROOT_ENV.to_string())
-                .or_insert_with(|| plugin_root.clone());
-            if let Some(plugin_data) = plugin_data.as_ref() {
-                env.entry("CLAUDE_PLUGIN_DATA".to_string())
-                    .or_insert_with(|| plugin_data.clone());
-                env.entry(branding::PLUGIN_DATA_ENV.to_string())
-                    .or_insert_with(|| plugin_data.clone());
+            // Explicit plugin env entries override the host defaults. Keep
+            // the LingXi aliases scoped to this process as well.
+            for (name, path) in instance_paths {
+                if let Some(path) = path {
+                    env.entry(name.to_string())
+                        .or_insert_with(|| path.to_string_lossy().into_owned());
+                }
             }
         }
         McpTransportSpec::Sse {
@@ -3380,30 +3605,14 @@ fn substitute_mcp_config(
             headers,
             headers_helper,
             ..
-        } => {
-            *url = expand_field(url);
-            for v in headers.values_mut() {
-                *v = expand_field(v);
-            }
-            if let Some(helper) = headers_helper {
-                *helper = expand_field(helper);
-            }
         }
-        McpTransportSpec::Http {
+        | McpTransportSpec::Http {
             url,
             headers,
             headers_helper,
             ..
-        } => {
-            *url = expand_field(url);
-            for v in headers.values_mut() {
-                *v = expand_field(v);
-            }
-            if let Some(helper) = headers_helper {
-                *helper = expand_field(helper);
-            }
         }
-        McpTransportSpec::WebSocket {
+        | McpTransportSpec::WebSocket {
             url,
             headers,
             headers_helper,
@@ -3413,7 +3622,28 @@ fn substitute_mcp_config(
                 *v = expand_field(v);
             }
             if let Some(helper) = headers_helper {
-                *helper = expand_field(helper);
+                // This field goes to sh -c or cmd /C. Test only the paths
+                // interpolated into shell text, not the script authored by
+                // the plugin, or ordinary argv, headers and URLs.
+                if user_config::references_user_config(helper) {
+                    tracing::warn!(server = %cfg.name, "skipping MCP headersHelper with a user_config reference");
+                    return false;
+                }
+                for (name, path) in instance_paths {
+                    if let Some(path) = path.filter(|_| helper.contains(&format!("${{{name}}}"))) {
+                        let unsafe_path = path.to_string_lossy().chars().any(|ch| {
+                            ch.is_control()
+                                || "\"`$;&|<>()'".contains(ch)
+                                || (cfg!(windows) && "%!^".contains(ch))
+                                || (cfg!(unix) && ch == '\\')
+                        });
+                        if unsafe_path {
+                            tracing::warn!(server = %cfg.name, "skipping MCP headersHelper with unsafe path interpolation");
+                            return false;
+                        }
+                    }
+                }
+                *helper = substitute_plugin_paths(helper);
             }
         }
         McpTransportSpec::SseIde { url, .. } | McpTransportSpec::WsIde { url, .. } => {
@@ -3421,6 +3651,7 @@ fn substitute_mcp_config(
         }
         McpTransportSpec::InProcess { .. } | McpTransportSpec::SdkControl { .. } => {}
     }
+    true
 }
 
 /// Apply the public plugin-LSP substitution pass before registration.
@@ -3705,6 +3936,16 @@ fn stamp_plugin_mcp_metadata(config: &mut McpServerConfig) {
 /// namespaces: `name@marketplace` for cache-installed plugins, else bare
 /// `manifest.name`.
 fn installed_plugin_identity(manifest: &PluginManifest, install_dir: &Path) -> String {
+    if manifest.components.inline_path.is_some() {
+        // Directory layout cannot grant access to a marketplace plugin's
+        // credentials. Keep legacy bare local keys unless the name itself
+        // looks like a qualified identity.
+        return if manifest.name.contains('@') {
+            format!("{}@inline", manifest.name)
+        } else {
+            manifest.name.clone()
+        };
+    }
     match cache_marketplace_name(install_dir) {
         Some(marketplace) => format!("{}@{marketplace}", manifest.name),
         None => manifest.name.clone(),
@@ -3712,7 +3953,9 @@ fn installed_plugin_identity(manifest: &PluginManifest, install_dir: &Path) -> S
 }
 
 fn mod_plugin_provenance(manifest: &PluginManifest, install_dir: &Path) -> String {
-    if let Some(marketplace) = cache_marketplace_name(install_dir) {
+    if manifest.components.inline_path.is_some() {
+        format!("{}@inline", manifest.name)
+    } else if let Some(marketplace) = cache_marketplace_name(install_dir) {
         format!("{}@{marketplace}", manifest.name)
     } else if matches!(&manifest.source, PluginSource::BuiltIn) {
         format!("{}@builtin", manifest.name)
@@ -3790,6 +4033,7 @@ fn plugin_event_scope(
     let marketplace_name = cache_marketplace_name(install_dir);
     match &manifest.source {
         PluginSource::BuiltIn => "default-bundle",
+        _ if manifest.components.inline_path.is_some() => "user-local",
         _ if is_official_marketplace_name(marketplace_name.as_deref()) => "official",
         _ if managed_plugin_names.contains(&manifest.name) => "org",
         _ => "user-local",
@@ -3832,6 +4076,7 @@ fn plugin_enabled_via(
 ) -> plugin_telemetry::EnabledVia {
     match &manifest.source {
         PluginSource::BuiltIn => plugin_telemetry::EnabledVia::DefaultEnable,
+        _ if manifest.components.inline_path.is_some() => plugin_telemetry::EnabledVia::UserInstall,
         _ if managed_plugin_names.contains(&manifest.name) => {
             plugin_telemetry::EnabledVia::OrgPolicy
         }
@@ -3902,7 +4147,12 @@ impl PluginManager {
         install_dir: &Path,
         bare_skill_names: &[String],
     ) {
-        let marketplace_name = cache_marketplace_name(install_dir);
+        let marketplace_name = manifest
+            .components
+            .inline_path
+            .is_none()
+            .then(|| cache_marketplace_name(install_dir))
+            .flatten();
         let managed_plugin_names = self.managed_plugin_names.read().await.clone();
         let plugin_scope = plugin_event_scope(manifest, install_dir, &managed_plugin_names);
         let emit_skill_hashes =
@@ -3963,12 +4213,40 @@ impl PluginManager {
     }
 }
 
+// Inline plugins have a distinct writable data namespace. Keep existing
+// LingXi installation and credential keys independent of the data directory.
+fn plugin_data_identity(manifest: &PluginManifest, installed_key: &str) -> String {
+    if manifest.components.inline_path.is_some() {
+        format!("{}@inline", manifest.name)
+    } else {
+        installed_key.to_owned()
+    }
+}
+
+fn configured_plugin_options<'a>(
+    configs: &'a HashMap<String, PluginUserConfig>,
+    manifest: &PluginManifest,
+    installed_key: &str,
+) -> Option<&'a PluginUserConfig> {
+    if manifest.components.inline_path.is_some() {
+        if let Some(inline) = configs.get(&format!("{}@inline", manifest.name)) {
+            return Some(inline);
+        }
+    }
+    configs.get(installed_key)
+}
+
+fn plugin_data_path(install_root: &Path, plugin_key: &str) -> PathBuf {
+    install_root
+        .join("data")
+        .join(crate::discovery::sanitize_segment(plugin_key, false))
+}
+
 async fn ensure_plugin_data_dir(
     install_root: &Path,
     plugin_key: &str,
 ) -> Result<PathBuf, PluginManagerError> {
-    let data_key = crate::discovery::sanitize_segment(plugin_key, false);
-    let path = install_root.join("data").join(data_key);
+    let path = plugin_data_path(install_root, plugin_key);
     tokio::fs::create_dir_all(&path).await.map_err(|err| {
         PluginManagerError::Io(format!(
             "failed to create plugin data dir for {plugin_key}: {err}"
@@ -4012,6 +4290,136 @@ mod user_config_tests {
         }
     }
 
+    #[tokio::test]
+    async fn inline_plugin_cannot_claim_marketplace_identity_from_path_or_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cache/official/demo/1.0");
+        let meta = dir.join(branding::PLUGIN_MANIFEST_DIR);
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("plugin.json"), r#"{"name":"demo"}"#).unwrap();
+        let mut discovered = crate::discovery::discover_cli_plugin_dirs_no_mcp(&[dir]).await;
+        let (_, mut manifest, path) = discovered.pop().unwrap();
+        let claimed = "demo@official";
+        let seats = ManagedModSeats {
+            enabled: HashSet::from([claimed.to_string()]),
+            ..Default::default()
+        };
+        let configs = HashMap::from([(claimed.to_string(), PluginUserConfig::default())]);
+        let key = installed_plugin_identity(&manifest, &path);
+        assert_eq!(key, "demo");
+        assert!(configured_plugin_options(&configs, &manifest, &key).is_none());
+        assert_eq!(mod_plugin_provenance(&manifest, &path), "demo@inline");
+        assert_eq!(seats.plugin_seat(&manifest, claimed), None);
+        let descriptor = crate::discovery::plugin_source_descriptor(&manifest, &path);
+        assert_eq!(descriptor.scope, "user-local");
+        assert!(!descriptor.official);
+        assert_eq!(
+            plugin_event_scope(&manifest, &path, &HashSet::from(["demo".into()])),
+            "user-local"
+        );
+
+        manifest.name = claimed.to_string();
+        assert_eq!(
+            installed_plugin_identity(&manifest, &path),
+            "demo@official@inline"
+        );
+
+        manifest.name = "demo".into();
+        manifest.components.inline_path = None;
+        assert_eq!(installed_plugin_identity(&manifest, &path), claimed);
+        assert!(seats.plugin_seat(&manifest, claimed).is_some());
+    }
+
+    #[tokio::test]
+    async fn plugin_mcp_helpers_reject_option_and_shell_path_interpolation_only() {
+        use lingxi_core::host::McpTransportSpec;
+        let _guard = crate::discovery::skip_mcp_test_env_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = tmp.path().join(branding::PLUGIN_MANIFEST_DIR);
+        std::fs::create_dir_all(&meta).unwrap();
+        let project = format!("${{{}}}", branding::PROJECT_DIR_ENV);
+        std::fs::write(meta.join("plugin.json"), serde_json::json!({
+            "name":"helpers",
+            "userConfig":{"key":{"type":"string","title":"Key","description":"Key","default":"value"}},
+            "mcpServers":{
+                "http":{"type":"http","url":"http://localhost","headersHelper":"auth ${user_config.key}"},
+                "sse":{"type":"sse","url":"http://localhost","headersHelper":"auth ${user_config.key}"},
+                "ws":{"type":"ws","url":"ws://localhost","headersHelper":"auth ${user_config.key}"},
+                "path":{"type":"http","url":"http://localhost","headersHelper":format!("auth \"{project}\"")},
+                "static":{"type":"http","url":"http://localhost","headersHelper":"auth && echo ok","headers":{"X-Key":"${user_config.key}"}}
+            }
+        }).to_string()).unwrap();
+        let mut entries = crate::discover_cli_plugin_dirs(&[tmp.path().to_path_buf()]).await;
+        let (_, manifest, path) = entries.pop().unwrap();
+        assert_eq!(manifest.components.mcp_servers.len(), 5);
+        let inspect = |project: &str| {
+            plugin_mcp_server_configs(&manifest, &path, tmp.path(), Path::new(project))
+        };
+        let ordinary = inspect("project with spaces");
+        assert_eq!(ordinary.len(), 2);
+        let McpTransportSpec::Http { headers_helper, .. } = &ordinary[0].spec else {
+            panic!()
+        };
+        assert_eq!(
+            headers_helper.as_deref(),
+            Some("auth \"project with spaces\"")
+        );
+        let risky = inspect("project;other");
+        assert_eq!(risky.len(), 1);
+        assert_eq!(risky[0].name, "plugin:helpers:static");
+        let McpTransportSpec::Http {
+            headers_helper,
+            headers,
+            ..
+        } = &risky[0].spec
+        else {
+            panic!()
+        };
+        assert_eq!(headers_helper.as_deref(), Some("auth && echo ok"));
+        assert_eq!(headers["X-Key"], "value");
+    }
+
+    #[test]
+    fn manually_configured_mcp_takes_precedence_without_collapsing_different_plugin_envs() {
+        use lingxi_core::host::McpTransportSpec;
+        let make = |command: &str, value: &str| {
+            plugin_mcp_config(McpTransportSpec::Stdio {
+                command: command.into(),
+                args: vec!["--stdio".into()],
+                env: HashMap::from([("MODE".into(), value.into())]),
+            })
+        };
+        let mut pending = make("pending", "n");
+        pending.disabled = true;
+        let existing = [make("manual", "m"), pending];
+        let mut disabled = make("tool", "first");
+        disabled.disabled = true;
+        let mut candidates = vec![
+            disabled,
+            make("manual", "ignored"),
+            make("pending", "n"),
+            make("tool", "first"),
+            make("tool", "second"),
+            make("tool", "first"),
+        ];
+        retain_distinct_mcp_servers(&mut candidates, |entry| entry, &existing);
+        assert!(candidates[0].disabled);
+        let rows: Vec<_> = candidates
+            .iter()
+            .filter(|entry| !entry.disabled)
+            .map(|entry| match &entry.spec {
+                McpTransportSpec::Stdio { command, env, .. } => {
+                    (command.as_str(), env["MODE"].as_str())
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [("pending", "n"), ("tool", "first"), ("tool", "second")]
+        );
+    }
+
     #[test]
     fn claude_plugin_mcp_paths_resolve_inside_only_the_owning_server_config() {
         use lingxi_core::host::McpTransportSpec;
@@ -4031,12 +4439,13 @@ mod user_config_tests {
         let process_root_before = std::env::var("CLAUDE_PLUGIN_ROOT").ok();
         let process_data_before = std::env::var("CLAUDE_PLUGIN_DATA").ok();
 
-        assert!(mcp_config_references_plugin_data(&config));
+        assert!(mcp_needs_plugin_data(&config));
         substitute_mcp_config(
             &mut config,
             &Utf16JsonProjection::parse("{}").unwrap(),
             &plugin_root,
             Some(&plugin_data),
+            tmp.path(),
         );
 
         let McpTransportSpec::Stdio { args, env, .. } = &config.spec else {
@@ -4077,12 +4486,13 @@ mod user_config_tests {
                 mcp::parse_plugin_mcp_json_string(&raw.to_string(), mcp::ConfigScope::Dynamic)
                     .unwrap();
             let server = &mut servers[0];
-            assert!(mcp_config_references_plugin_data(server));
+            assert!(mcp_needs_plugin_data(server));
             substitute_mcp_config(
                 server,
                 &Utf16JsonProjection::parse("{}").unwrap(),
                 Path::new("root"),
                 Some(Path::new("data")),
+                Path::new("project"),
             );
             match &server.spec {
                 McpTransportSpec::SseIde { url, .. } | McpTransportSpec::WsIde { url, .. } => {
@@ -4094,7 +4504,7 @@ mod user_config_tests {
     }
 
     #[test]
-    fn plugin_data_directory_is_created_only_for_a_referencing_mcp_instance() {
+    fn stdio_mcp_always_receives_data_and_remote_mcp_resolves_references() {
         use lingxi_core::host::McpTransportSpec;
 
         let config = plugin_mcp_config(McpTransportSpec::Stdio {
@@ -4102,7 +4512,7 @@ mod user_config_tests {
             args: vec!["${CLAUDE_PLUGIN_ROOT}/server.js".into()],
             env: HashMap::new(),
         });
-        assert!(!mcp_config_references_plugin_data(&config));
+        assert!(mcp_needs_plugin_data(&config));
 
         let mut remote = plugin_mcp_config(McpTransportSpec::Http {
             url: "https://mcp.example.test/${CLAUDE_PLUGIN_ROOT}".into(),
@@ -4113,7 +4523,7 @@ mod user_config_tests {
             headers_helper: Some("${CLAUDE_PLUGIN_ROOT}/headers.sh".into()),
             oauth: None,
         });
-        assert!(mcp_config_references_plugin_data(&remote));
+        assert!(mcp_needs_plugin_data(&remote));
         let root = Path::new("/lingxi/plugins/cache/ora/plugin/1.0.0");
         let data = Path::new("/lingxi/plugins/data/plugin-ora");
         substitute_mcp_config(
@@ -4121,6 +4531,7 @@ mod user_config_tests {
             &Utf16JsonProjection::parse("{}").unwrap(),
             root,
             Some(data),
+            Path::new("project"),
         );
         let McpTransportSpec::Http {
             url,

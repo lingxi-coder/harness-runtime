@@ -171,7 +171,7 @@ impl McpRegistry {
                         let startup=task_control.ready.borrow().is_none();
                         SdkMcpAuthenticationError {
                             message:if startup {format!("SDK auth failed: {}",sdk_flow::error_detail(&error))}else{sdk_flow::error_detail(&error)},
-                            error_code:(startup && matches!(error,oauth::OAuthError::Registration(_))).then(||if redirect_only {"mcp_redirect_uri_unusable"}else{"mcp_client_registration_unavailable"}.into()),
+                            error_code:(startup && error.is_registration_rejection()).then(||if redirect_only {"mcp_redirect_uri_unusable"}else{"mcp_client_registration_unavailable"}.into()),
                         }
                     })?;
                     Ok(tokens)

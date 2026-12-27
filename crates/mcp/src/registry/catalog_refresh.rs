@@ -43,6 +43,7 @@ pub(super) fn modern_listen_request_params(
 
 pub(super) fn modern_listen_notifications_filter(
     capabilities: &ServerCapabilitiesDto,
+    raw: Option<&Utf16JsonProjection>,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     let mut notifications = serde_json::Map::new();
     if capabilities.tools {
@@ -57,7 +58,15 @@ pub(super) fn modern_listen_notifications_filter(
             serde_json::Value::Bool(true),
         );
     }
-    if capabilities.resources {
+    // Resource reads alone do not imply notifications. Keep the DTO
+    // fallback for embedded transports without raw discovery metadata.
+    if capabilities.resources
+        && raw.is_none_or(|caps| {
+            caps.at_pointer("/resources/listChanged")
+                .and_then(|value| value.as_bool())
+                == Some(true)
+        })
+    {
         notifications.insert(
             "resourcesListChanged".to_string(),
             serde_json::Value::Bool(true),
@@ -416,7 +425,11 @@ impl McpRegistry {
         negotiated: lingxi_core::host::McpNegotiatedProtocol,
         open_telemetry: ModernListenOpenTelemetry,
     ) {
-        let Some(filter) = modern_listen_notifications_filter(&capabilities) else {
+        let metadata = self.transport.server_metadata(connection_id);
+        let raw = metadata
+            .as_ref()
+            .and_then(|meta| meta.raw_capabilities.as_ref());
+        let Some(filter) = modern_listen_notifications_filter(&capabilities, raw) else {
             return;
         };
         let Some(elicitation) = self
@@ -870,6 +883,31 @@ impl McpRegistry {
                 telemetry_cause: Some(LISTEN_REOPEN_CAUSE),
             })
             .await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod resource_listener_tests {
+    use super::*;
+
+    #[test]
+    fn modern_resources_subscribe_only_to_declared_changes_358() {
+        let capabilities = ServerCapabilitiesDto {
+            resources: true,
+            ..Default::default()
+        };
+        for raw in [
+            r#"{"resources":{}}"#,
+            r#"{"resources":{"listChanged":false}}"#,
+        ] {
+            let raw = Utf16JsonProjection::parse(raw).unwrap();
+            assert!(modern_listen_notifications_filter(&capabilities, Some(&raw)).is_none());
+        }
+        let raw = Utf16JsonProjection::parse(r#"{"resources":{"listChanged":true}}"#).unwrap();
+        for source in [Some(&raw), None] {
+            let filter = modern_listen_notifications_filter(&capabilities, source).unwrap();
+            assert_eq!(filter["resourcesListChanged"], true);
         }
     }
 }

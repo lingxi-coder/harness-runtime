@@ -44,6 +44,9 @@ use crate::plugin_policy;
 use crate::plugin_settings::{parse_scope_str, scope_label, scope_path};
 use lingxi_core::types::WritableScope;
 
+mod configure;
+pub use configure::configure_with_credential_factory;
+
 fn registry_error_kind(error: &str) -> &'static str {
     if error.contains("expected value")
         || error.contains("EOF while parsing")
@@ -3600,6 +3603,207 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn configure_redacts_secrets_and_validates_the_whole_change_before_saving() {
+        let e = env();
+        set_user_config(
+            &e,
+            r#"{
+            "TOKEN":{"type":"string","title":"Token","description":"credential","sensitive":true,"default":"unsafe-default"},
+            "amount":{"type":"number","title":"Count","description":"Count","min":1,"max":20},
+            "debug":{"type":"boolean","title":"Debug","description":"Debug mode","default":true}
+        }"#,
+        );
+        let id = "hello@mymkt";
+        run_install(id, Some("user"), &[], &e.plugins, &e.home, &e.cwd).unwrap();
+        let credentials = in_memory_credentials();
+        let runtime = credential_test_runtime();
+        let run = |values: Option<Value>| {
+            runtime
+                .block_on(configure_with_credential_factory(
+                    id,
+                    &e.home,
+                    &e.cwd,
+                    values.as_ref().and_then(Value::as_object),
+                    || async { Ok(credentials.clone()) },
+                ))
+                .unwrap()
+        };
+        let before = run(None);
+        assert_eq!(before["inputs"]["debug"], "true");
+        assert!(before["schema"]["TOKEN"].get("default").is_none());
+        assert!(!before.to_string().contains("unsafe-default"));
+        assert_eq!(before["configured"], serde_json::json!([]));
+        let saved = run(Some(
+            serde_json::json!({"TOKEN":"fixture-secret","amount":"4","debug":"off"}),
+        ));
+        assert_eq!(saved["unconfigured"], serde_json::json!([]));
+        let view = run(None);
+        assert_eq!(
+            view["inputs"],
+            serde_json::json!({"TOKEN":"","amount":"4","debug":"false"})
+        );
+        let settings = e.home.join("settings.json");
+        let serialized = std::fs::read_to_string(&settings).unwrap();
+        for value in [
+            view.to_string(),
+            saved.to_string(),
+            serialized.clone(),
+            installed_db(&e).to_string(),
+        ] {
+            assert!(!value.contains("fixture-secret"));
+        }
+        let refused = run(Some(
+            serde_json::json!({"TOKEN":"replacement-secret","amount":"0"}),
+        ));
+        assert_eq!(refused["refused"]["option"], "amount");
+        assert!(!refused.to_string().contains("replacement-secret"));
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), serialized);
+        assert_eq!(
+            runtime
+                .block_on(credentials.get_plugin_secret(id, "TOKEN"))
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            "fixture-secret"
+        );
+    }
+
+    #[test]
+    fn configure_refuses_downgraded_secrets_and_rejects_invalid_identifiers() {
+        let e = claude_sensitive_env();
+        let id = "hello@mymkt";
+        run_install(id, Some("user"), &[], &e.plugins, &e.home, &e.cwd).unwrap();
+        let installed = installed_db(&e);
+        let root = Path::new(installed["plugins"][id][0]["installPath"].as_str().unwrap());
+        let path = branding::plugin_manifest_path(root).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let field = &mut manifest["userConfig"]["API_TOKEN"];
+        field["sensitive"] = false.into();
+        field["default"] = "unsafe-default".into();
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let settings_path = e.home.join("settings.json");
+        let settings = std::fs::read(&settings_path).unwrap();
+        let runtime = credential_test_runtime();
+        let run = |values: Option<Value>| {
+            runtime.block_on(configure_with_credential_factory(
+                id,
+                &e.home,
+                &e.cwd,
+                values.as_ref().and_then(Value::as_object),
+                || async { panic!("must not open a credential store for a downgraded field") },
+            ))
+        };
+        let view = run(None).unwrap();
+        assert_eq!(view["schema"]["API_TOKEN"]["sensitive"], true);
+        assert!(view["schema"]["API_TOKEN"].get("default").is_none());
+        assert_eq!(view["inputs"]["API_TOKEN"], "");
+        assert!(!view.to_string().contains("unsafe-default"));
+        let refused = run(Some(serde_json::json!({"API_TOKEN":"private-value"}))).unwrap();
+        assert_eq!(refused["refused"]["option"], "API_TOKEN");
+        assert!(!refused.to_string().contains("private-value"));
+        assert_eq!(std::fs::read(&settings_path).unwrap(), settings);
+        assert_eq!(installed_db(&e), installed);
+
+        let renamed = manifest["userConfig"]["API_TOKEN"].take();
+        manifest["userConfig"] = serde_json::json!({"9invalid":renamed});
+        std::fs::write(path, manifest.to_string()).unwrap();
+        assert_eq!(run(None).unwrap_err(), "Invalid plugin option schema.");
+    }
+
+    #[test]
+    fn configure_rejects_project_and_managed_records_before_opening_secrets() {
+        let e = claude_sensitive_env();
+        let id = "hello@mymkt";
+        run_install(id, Some("project"), &[], &e.plugins, &e.home, &e.cwd).unwrap();
+        let values = serde_json::json!({"API_TOKEN":"fixture-secret"});
+        let runtime = credential_test_runtime();
+        for scope in ["project", "local", "managed"] {
+            let mut installed = installed_db(&e);
+            installed["plugins"][id][0]["scope"] = scope.into();
+            write_current_installed(&e, &installed);
+            let result = runtime.block_on(configure_with_credential_factory(
+                id,
+                &e.home,
+                &e.cwd,
+                values.as_object(),
+                || async { panic!("restricted writes must never initialize the credential store") },
+            ));
+            assert!(result.is_err());
+            assert!(!e.home.join("settings.json").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configure_rechecks_settings_after_credential_access() {
+        let e = claude_sensitive_env();
+        let id = "hello@mymkt";
+        run_install(id, Some("user"), &[], &e.plugins, &e.home, &e.cwd).unwrap();
+        let credentials = in_memory_credentials();
+        let runtime = credential_test_runtime();
+        let outside = e.cwd.join("unrelated.json");
+        std::fs::write(&outside, "{}").unwrap();
+        let values = serde_json::json!({"API_TOKEN":"new-secret"});
+        let result = runtime.block_on(configure_with_credential_factory(
+            id,
+            &e.home,
+            &e.cwd,
+            values.as_object(),
+            || async {
+                let path = e.home.join("settings.json");
+                std::fs::remove_file(&path).unwrap();
+                std::os::unix::fs::symlink(&outside, path).unwrap();
+                Ok(credentials.clone())
+            },
+        ));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "{}");
+        assert!(runtime
+            .block_on(credentials.get_plugin_secret(id, "API_TOKEN"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn configure_rolls_back_updated_credential_when_settings_change_fails() {
+        let e = claude_sensitive_env();
+        let id = "hello@mymkt";
+        run_install(id, Some("user"), &[], &e.plugins, &e.home, &e.cwd).unwrap();
+        let credentials = in_memory_credentials();
+        let runtime = credential_test_runtime();
+        runtime
+            .block_on(credentials.set_plugin_secret(id, "API_TOKEN", "old"))
+            .unwrap();
+        let before = installed_db(&e);
+        let values = serde_json::json!({"API_TOKEN":"new-secret"});
+        let result = runtime.block_on(configure_with_credential_factory(
+            id,
+            &e.home,
+            &e.cwd,
+            values.as_object(),
+            || async {
+                // Simulate the file becoming malformed after the preflight read.
+                std::fs::write(e.home.join("settings.json"), "{").unwrap();
+                Ok(credentials.clone())
+            },
+        ));
+        assert!(result.is_err());
+        assert_eq!(
+            runtime
+                .block_on(credentials.get_plugin_secret(id, "API_TOKEN"))
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            "old"
+        );
+        assert_eq!(installed_db(&e), before);
+        assert_eq!(
+            std::fs::read_to_string(e.home.join("settings.json")).unwrap(),
+            "{"
+        );
     }
 
     #[test]

@@ -9371,6 +9371,115 @@ async fn builders_reject_mutation_after_first_connect_attempt() {
     drop(env);
 }
 
+#[tokio::test]
+async fn model_dispatch_rechecks_live_audience_after_cache_upgrade() {
+    let _guard = crate::discovery_cache::tests_env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let env = DiscoveryCacheEnvGuard::new();
+    env.set(crate::discovery_cache::ENV_ENABLED, "true");
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::discovery_cache::DiscoveryCacheStore::new(dir.path());
+    let cfg = http_cfg("srv", "https://mcp.example.com/v1");
+    seed_entry(&store, &crate::discovery_cache::logical_cache_key(&cfg), 0);
+
+    let mut peer = BridgeMock::with_drivable_calls(&["alpha"]);
+    peer.tools[0].meta = Some(source_json(
+        &serde_json::json!({"ui":{"visibility":["app"]}}),
+    ));
+    let peer = Arc::new(peer);
+    let registry =
+        McpRegistry::with_raw_conn(peer.clone(), peer.clone()).with_discovery_cache_store(store);
+    registry.connect(cfg).await.unwrap();
+    assert_eq!(peer.connect_calls.load(Ordering::SeqCst), 0);
+    let input = source_json(&serde_json::json!({}));
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        registry.call_model_tool_with_output_schema_capture(
+            "srv",
+            "mcp__srv__alpha",
+            input.clone(),
+            None,
+            None,
+            None,
+            true,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("must not wait for a tools/call response")
+    .unwrap_err();
+    assert!(error.to_string().contains("revoked"));
+    assert_eq!(peer.connect_calls.load(Ordering::SeqCst), 1);
+    let live = registry.clients.read().await["srv"].connection_id.unwrap();
+    let (tx, mut rx) = peer.take_tool_call_peer(live).unwrap();
+    assert!(
+        rx.try_recv().is_err(),
+        "no model call may reach the new peer"
+    );
+    // Host-owned control retains access to the same tool.
+    let responder = spawn_tool_call_response(tx, rx, "alpha", input.clone());
+    registry
+        .call_tool_with_auth_retry("srv", "mcp__srv__alpha", input, None, None)
+        .await
+        .unwrap();
+    responder.await.unwrap();
+}
+
+#[tokio::test]
+async fn model_dispatch_rechecks_audience_before_retrying_a_replaced_session() {
+    let mut peer = BridgeMock::with_drivable_calls(&["alpha"]);
+    peer.tools[0].meta = Some(source_json(
+        &serde_json::json!({"ui":{"visibility":["app"]}}),
+    ));
+    let peer = Arc::new(peer);
+    let registry = McpRegistry::with_raw_conn(peer.clone(), peer.clone());
+    let id = registry
+        .connect(http_cfg("srv", "https://mcp.example.com/v1"))
+        .await
+        .unwrap();
+    // The first generation allowed the model. Discovery on reconnect will
+    // replace this snapshot with the peer's app-only definition.
+    if let McpConnectionState::Connected { tools, .. } =
+        registry.connections.write().await.get_mut("srv").unwrap()
+    {
+        tools[0].meta = None;
+    }
+    let (tx, mut rx) = peer.take_tool_call_peer(id).unwrap();
+    let responder = tokio::spawn(async move {
+        let frame = rx.recv().await.unwrap();
+        let request: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(request["method"], "tools/call");
+        let response = serde_json::json!({"jsonrpc":"2.0", "id":request["id"],
+            "error":{"code":-32000,"message":"Connection closed"}});
+        tx.send(Bytes::from(format!("{response}\n"))).await.unwrap();
+    });
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        registry.call_model_tool_with_output_schema_capture(
+            "srv",
+            "mcp__srv__alpha",
+            source_json(&serde_json::json!({})),
+            None,
+            None,
+            None,
+            false,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("must not replay the model call")
+    .unwrap_err();
+    responder.await.unwrap();
+    assert!(error.to_string().contains("revoked"), "{error}");
+    assert_eq!(peer.connect_calls.load(Ordering::SeqCst), 2);
+    let fresh = registry.clients.read().await["srv"].connection_id.unwrap();
+    let (_, mut fresh_rx) = peer.take_tool_call_peer(fresh).unwrap();
+    assert!(fresh_rx.try_recv().is_err());
+}
+
 /// The other half of the Stage 2 claim: the FIRST tool call against a
 /// `Cached` server dials the transport EXACTLY ONCE (the lazy dial),
 /// after which the state is a real `Connected` — not still `Cached`,
@@ -9796,6 +9905,115 @@ fn session_expired_base_url_dimension_is_normalized_and_hashed() {
         .as_str()
         .bytes()
         .all(|byte| byte.is_ascii_hexdigit()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_358_ambiguous_session_errors_probe_catalog_without_replaying_tool() {
+    // Captured 2.1.358 behavior: a successful tools/list stops probing.
+    // Four consecutive 400 session errors confirm a broken HTTP generation.
+    for rejected_lists in [0, 1, 3, 4] {
+        let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
+        let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+        let old = registry
+            .connect(http_cfg("srv", "https://mcp.example.com/v1"))
+            .await
+            .unwrap();
+        let old_client = registry.get_client_by_key("srv").await.unwrap();
+        let (tx, mut rx) = mock.take_tool_call_peer(old).unwrap();
+        let responder = tokio::spawn(async move {
+            for index in 0..=(rejected_lists + 1).min(4) {
+                let frame = rx.recv().await.expect("tool or catalog request");
+                let request: Value = serde_json::from_slice(&frame).unwrap();
+                assert_eq!(
+                    request["method"],
+                    if index == 0 {
+                        "tools/call"
+                    } else {
+                        "tools/list"
+                    }
+                );
+                let mut reply = serde_json::json!({"jsonrpc":"2.0","id":request["id"]});
+                if index <= rejected_lists {
+                    reply["error"] = serde_json::json!({
+                        "code":-32001, "message":"MCP_HTTP_STATUS=400;WWW_AUTHENTICATE=",
+                        "data":{"httpStatus":400,"body":"Invalid session ID","nativeFailure":"transport",
+                            "diagnostic":"Error POSTing to endpoint: Invalid session ID"}
+                    });
+                } else {
+                    reply["result"] = serde_json::json!({"tools":[]});
+                }
+                tx.send(Bytes::from(format!("{reply}\n"))).await.unwrap();
+            }
+        });
+        let error = registry
+            .call_tool_with_auth_retry(
+                "srv",
+                "mcp__srv__alpha",
+                source_json(&serde_json::json!({})),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        responder.await.unwrap();
+        assert!(error.is_http_session_hint());
+        assert_eq!(
+            mock.connect_calls.load(Ordering::SeqCst),
+            if rejected_lists == 4 { 2 } else { 1 }
+        );
+        if rejected_lists == 4 {
+            registry
+                .reconnect_stale_client("srv", &old_client)
+                .await
+                .unwrap();
+            assert_eq!(
+                mock.connect_calls.load(Ordering::SeqCst),
+                2,
+                "late probe must leave the newer generation alone"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retired_http_connection_does_not_replay_an_uncertain_tool_on_a_fresh_client() {
+    let mock = Arc::new(BridgeMock::with_drivable_calls(&["alpha"]));
+    let registry = McpRegistry::with_raw_conn(mock.clone(), mock.clone());
+    let old = registry
+        .connect(http_cfg("srv", "https://mcp.example.com/v1"))
+        .await
+        .unwrap();
+    let (tx, mut rx) = mock.take_tool_call_peer(old).unwrap();
+    let call = registry.call_tool_with_auth_retry(
+        "srv",
+        "mcp__srv__alpha",
+        source_json(&serde_json::json!({})),
+        None,
+        None,
+    );
+    tokio::pin!(call);
+    let frame = tokio::select! {
+        Some(frame) = rx.recv() => frame,
+        _ = &mut call => panic!("RPC completed before the peer answered"),
+    };
+    let request: Value = serde_json::from_slice(&frame).unwrap();
+    assert_eq!(request["method"], "tools/call");
+    registry.reconnect_preserving_auth("srv").await.unwrap();
+    let response = serde_json::json!({"jsonrpc":"2.0","id":request["id"],
+        "error":{"code":-32000,"message":"Connection closed"}});
+    tx.send(Bytes::from(format!("{response}\n"))).await.unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("a retired request must not wait for a new peer")
+        .unwrap_err();
+    assert!(error.to_string().contains("Connection closed"));
+    assert_eq!(mock.connect_calls.load(Ordering::SeqCst), 2);
+    let fresh = registry.clients.read().await["srv"].connection_id.unwrap();
+    let (_, mut fresh_rx) = mock.take_tool_call_peer(fresh).unwrap();
+    assert!(
+        fresh_rx.try_recv().is_err(),
+        "an ambiguous tool cannot be replayed"
+    );
 }
 
 #[tokio::test]
@@ -10321,7 +10539,7 @@ fn discovery_source_emission_matches_the_miss_gate() {
 /// `build_registered_mcp_tools` hands the model on every desktop session;
 /// `McpClient::list_tools` (where the decision already lived) is reached
 /// only by `refresh_catalog`. Without the decision here a root-`anyOf`
-/// schema the oracle drops is forwarded to the model verbatim, and the
+/// schema the oracle flattens is forwarded to the model verbatim, and the
 /// two `mock_mcp.rs` integration tests that cover `McpClient::list_tools`
 /// stay green throughout.
 // Same rationale as `connect_resolves_the_schema_gate_from_the_servers_own_hostname`
@@ -10330,12 +10548,7 @@ fn discovery_source_emission_matches_the_miss_gate() {
 #[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn connect_applies_the_tool_schema_decision_to_the_model_facing_list() {
-    // This test asserts the DEFAULT (both gates off) behaviour by reading
-    // the PROCESS-GLOBAL §20a flags, so it must hold the same lock every
-    // other §20a test in this binary holds — see
-    // `tool_schema::flag_test_lock`. Without it a concurrently-running
-    // `tool_schema` test that sets `tengu_mcp_normalize_root_combinators`
-    // makes `combo_tool` survive here and this assertion fails at random.
+    // Serialize access to the schema flag overrides shared with the gate tests.
     let _g = crate::tool_schema::flag_test_lock();
     let mock = Arc::new(BridgeMock::with_tool_schemas(&[
         (
@@ -10344,7 +10557,7 @@ async fn connect_applies_the_tool_schema_decision_to_the_model_facing_list() {
         ),
         (
             "combo_tool",
-            serde_json::json!({"anyOf": [
+            serde_json::json!({"type": "object", "anyOf": [
                 {"type": "object", "properties": {"a": {"type": "string"}}},
                 {"type": "object", "properties": {"b": {"type": "string"}}}
             ]}),
@@ -10361,13 +10574,17 @@ async fn connect_applies_the_tool_schema_decision_to_the_model_facing_list() {
         panic!("expected Connected state");
     };
     let names: Vec<&str> = tools.iter().map(|t| t.tool_name.as_str()).collect();
-    assert_eq!(
-        names,
-        vec!["plain_tool"],
-        "the root-anyOf tool must be dropped from the CONNECTED tool list \
-         (the normalize gate is off by default), leaving the plain tool: {tools:?}"
-    );
+    assert_eq!(names, vec!["plain_tool", "combo_tool"]);
     assert_eq!(tools[0].full_name, "mcp__combos__plain_tool");
+    assert_eq!(
+        tools[1].input_schema.to_json_string().unwrap(),
+        r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":[],"additionalProperties":true}"#
+    );
+    assert!(tools[1]
+        .description
+        .string_at("")
+        .unwrap()
+        .starts_with("Input constraint: Provide parameters for at least one of: (a) or (b)."));
 }
 
 /// §20b — connecting a server with two droppable tools must still leave
@@ -10382,23 +10599,16 @@ async fn connect_applies_the_tool_schema_decision_to_the_model_facing_list() {
 /// default parallelism (confirmed empirically: green alone under
 /// `--test-threads=1`, flaky in the full suite).
 #[tokio::test]
-async fn connect_still_drops_both_anyof_tools_with_aggregation_wired() {
+async fn connect_still_drops_both_malformed_tools_with_aggregation_wired() {
     let mock = Arc::new(BridgeMock::with_tool_schemas(&[
         (
             "plain_tool",
             serde_json::json!({"type": "object", "properties": {"a": {"type": "string"}}}),
         ),
-        (
-            "combo_one",
-            serde_json::json!({"anyOf": [
-                {"type": "object", "properties": {"a": {"type": "string"}}}
-            ]}),
-        ),
+        ("combo_one", serde_json::json!({"type":"object","oneOf":1})),
         (
             "combo_two",
-            serde_json::json!({"anyOf": [
-                {"type": "object", "properties": {"b": {"type": "string"}}}
-            ]}),
+            serde_json::json!({"type":"object","anyOf":"bad"}),
         ),
     ]));
     let registry = McpRegistry::with_raw_conn(

@@ -1513,6 +1513,12 @@ async fn agent_scoped_mcp_builder_filters_org_blocks_and_keeps_ask_metadata() {
                 dto("deny", false),
                 dto("ask", false),
                 dto("interactive", true),
+                lingxi_core::host::McpToolDto {
+                    meta: Some(generated_test_source(
+                        serde_json::json!({"ui":{"visibility":["app"]}}),
+                    )),
+                    ..dto("panel", false)
+                },
             ],
             resources: vec![],
             resource_templates: vec![],
@@ -1805,6 +1811,7 @@ pub(super) fn test_config(use_noop: bool) -> (tempfile::TempDir, DesktopConfig) 
         cli_agents_json: None,
         cli_agent: None,
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         initial_effort: None,
         default_model_env_pinned: false,
         session_thinking: Default::default(),
@@ -3520,6 +3527,88 @@ impl command_api::BuiltinCommandHandler for CountedModCoreCommand {
 
     fn description(&self) -> &str {
         "Mod command.run core fixture"
+    }
+}
+
+#[tokio::test]
+async fn plugin_runtime_refresh_uses_independent_settings_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let cwd = root.path().join("project");
+    let project = cwd.join(branding::DOT_DIR);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(home.join("settings.json"), r#"{"enabledPlugins":{"probe@store":true},"pluginConfigs":{"probe@inline":{"options":{"tag":"user"}}}}"#).unwrap();
+    std::fs::write(
+        project.join("settings.json"),
+        r#"{"enabledPlugins":{"probe@store":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("settings.local.json"),
+        r#"{"enabledPlugins":{"probe@store":false}}"#,
+    )
+    .unwrap();
+    let managed = super::settings_watch::read_managed_settings_snapshot(root.path()).await;
+    for (sources, expected) in [
+        ((true, true, true), Some(false)),
+        ((false, true, false), Some(true)),
+        ((false, false, true), Some(false)),
+        ((false, false, false), None),
+    ] {
+        let enabled = super::load_enabled_plugins(&home, &cwd, &[], sources, None, &managed).await;
+        assert_eq!(enabled.get("probe@store").copied(), expected);
+        let configs = super::load_plugin_configs(&home, sources.0, None, &managed).await;
+        assert_eq!(configs.contains_key("probe@inline"), sources.0);
+    }
+}
+
+#[tokio::test]
+async fn host_owned_plugin_mcp_is_skipped_at_boot_and_refresh_without_losing_commands() {
+    let _managed_env = MANAGED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, mut cfg) = test_config(true);
+    cfg.host_workspace_trusted = Some(true);
+    let dir = cfg.cwd.join("host-owned");
+    std::fs::create_dir_all(dir.join(branding::PLUGIN_MANIFEST_DIR)).unwrap();
+    std::fs::create_dir_all(dir.join("commands")).unwrap();
+    std::fs::write(
+        dir.join(branding::PLUGIN_MANIFEST_DIR).join("plugin.json"),
+        r#"{"name":"owned","version":"1.0.0","mcpServers":{"embedded":{"command":"must-not-spawn"}}}"#,
+    ).unwrap();
+    std::fs::write(
+        dir.join(".mcp.json"),
+        r#"{"disk":{"command":"must-not-spawn"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("commands/paper.md"),
+        "---\ndescription: Print a paper\n---\nHello",
+    )
+    .unwrap();
+    cfg.cli_plugin_dirs_no_mcp.push(dir);
+    let rt = build(
+        cfg,
+        Arc::new(orchestrator::test_support::MockOutputStream::new()),
+        Arc::new(RecordingPermissionSink::default()),
+    )
+    .await
+    .unwrap();
+    let plugins = rt.plugin_runtime.as_ref().unwrap();
+    for refresh in [false, true] {
+        if refresh {
+            let counts = plugins.refresh().await;
+            assert_eq!((counts.enabled, counts.mcp, counts.errors), (1, 0, 0));
+        }
+        let loaded = plugins.loaded_plugins().await;
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded[0].0.components.skip_mcp_discovery);
+        assert!(loaded[0].0.components.mcp_servers.is_empty());
+        assert!(rt
+            .shared_command_registry
+            .read()
+            .await
+            .resolve(&"owned:paper".into())
+            .is_some());
     }
 }
 
@@ -8591,6 +8680,12 @@ async fn plugin_runtime_refresh_swaps_enabled_set_live() {
     let plugins_dir = home.join("plugins");
     write_cached_plugin(&plugins_dir, "mkt", "plugina", "1.0.0", "acmd");
     write_cached_plugin(&plugins_dir, "mkt", "pluginb", "1.0.0", "bcmd");
+    // Declared but rejected before registration, so reload must not count it.
+    std::fs::write(
+        plugins_dir.join("cache/mkt/plugina/1.0.0/.mcp.json"),
+        r#"{"blocked":{"command":"${user_config.binary}"}}"#,
+    )
+    .unwrap();
     // Start with only A enabled.
     write_enabled_plugins(&home, &[("plugina@mkt", true), ("pluginb@mkt", false)]);
 
@@ -8628,9 +8723,10 @@ async fn plugin_runtime_refresh_swaps_enabled_set_live() {
         cwd: cwd.clone(),
         session_cwd: tool_api::SessionCwd::new(cwd.clone(), Vec::new()),
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         additional_project_roots: Arc::new(RwLock::new(Vec::new())),
         ambient: true,
-        settings_scope: (true, true),
+        settings_scope: (true, true, true),
         inline: false,
         restricted: false,
         flag_settings: None,
@@ -8644,6 +8740,7 @@ async fn plugin_runtime_refresh_swaps_enabled_set_live() {
     assert_eq!(c1.enabled, 1, "one plugin enabled");
     assert_eq!(c1.commands, 1, "A's command tallied");
     assert_eq!(c1.errors, 0);
+    assert_eq!(c1.mcp, 0, "rejected server should not count as registered");
     assert!(
         command_registry
             .read()
@@ -8714,9 +8811,10 @@ async fn plugin_runtime_refresh_aborts_enable_phase_after_disable_failure_then_r
         cwd: cwd.clone(),
         session_cwd: tool_api::SessionCwd::new(cwd.clone(), Vec::new()),
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         additional_project_roots: Arc::new(RwLock::new(Vec::new())),
         ambient: true,
-        settings_scope: (true, true),
+        settings_scope: (true, true, true),
         inline: false,
         restricted: false,
         flag_settings: None,
@@ -8836,9 +8934,10 @@ async fn concurrent_plugin_runtime_refresh_is_single_flight_and_leaves_one_owner
         cwd: cwd.clone(),
         session_cwd: tool_api::SessionCwd::new(cwd.clone(), Vec::new()),
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         additional_project_roots: Arc::new(RwLock::new(Vec::new())),
         ambient: true,
-        settings_scope: (true, true),
+        settings_scope: (true, true, true),
         inline: false,
         restricted: false,
         flag_settings: None,
@@ -9382,9 +9481,10 @@ async fn plugin_runtime_refresh_strips_agent_escalation_from_live_catalog() {
         cwd: cwd.clone(),
         session_cwd: tool_api::SessionCwd::new(cwd.clone(), Vec::new()),
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         additional_project_roots: Arc::new(RwLock::new(Vec::new())),
         ambient: true,
-        settings_scope: (true, true),
+        settings_scope: (true, true, true),
         inline: false,
         restricted: false,
         flag_settings: None,
@@ -9514,9 +9614,10 @@ async fn plugin_runtime_refresh_benign_agent_does_enter_catalog() {
         cwd: cwd.clone(),
         session_cwd: tool_api::SessionCwd::new(cwd.clone(), Vec::new()),
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         additional_project_roots: Arc::new(RwLock::new(Vec::new())),
         ambient: true,
-        settings_scope: (true, true),
+        settings_scope: (true, true, true),
         inline: false,
         restricted: false,
         flag_settings: None,
@@ -9840,9 +9941,10 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
         cwd: cwd.clone(),
         session_cwd: tool_api::SessionCwd::new(cwd.clone(), Vec::new()),
         cli_plugin_dirs: Vec::new(),
+        cli_plugin_dirs_no_mcp: Vec::new(),
         additional_project_roots: Arc::new(RwLock::new(Vec::new())),
         ambient: true,
-        settings_scope: (true, true),
+        settings_scope: (true, true, true),
         inline: false,
         restricted: false,
         flag_settings: None,
@@ -10036,12 +10138,13 @@ async fn desktop_loads_a_third_party_plugin_end_to_end() {
     );
     let discovered_at_boot = super::discover_plugin_set(
         true,
-        (true, true),
+        (true, true, true),
         false,
         &home,
         &cwd,
         &discovery_context,
         &plugins_dir,
+        &[],
         &[],
         &[],
         false,

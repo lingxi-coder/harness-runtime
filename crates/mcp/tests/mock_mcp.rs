@@ -405,8 +405,8 @@ async fn list_tools_prefixes_full_name_with_double_underscores() {
                 }),
                 "tools/list" => json!({
                     "tools": [
-                        { "name": "read_file", "description": "Read", "inputSchema": {} },
-                        { "name": "write_file", "description": "Write", "inputSchema": {} }
+                        { "name": "read_file", "description": "Read", "inputSchema": {"type":"object"} },
+                        { "name": "write_file", "description": "Write", "inputSchema": {"type":"object"} }
                     ]
                 }),
                 _ => return None,
@@ -451,7 +451,7 @@ async fn list_tools_aggregates_paginated_pages() {
                         assert!(req["params"].get("cursor").is_none());
                         json!({
                             "tools": [
-                                { "name": "read_file", "description": "Read", "inputSchema": {} }
+                                { "name": "read_file", "description": "Read", "inputSchema": {"type":"object"} }
                             ],
                             "nextCursor": "next"
                         })
@@ -460,7 +460,7 @@ async fn list_tools_aggregates_paginated_pages() {
                         assert_eq!(req["params"]["cursor"], json!("next"));
                         json!({
                             "tools": [
-                                { "name": "write_file", "description": "Write", "inputSchema": {} }
+                                { "name": "write_file", "description": "Write", "inputSchema": {"type":"object"} }
                             ]
                         })
                     }
@@ -567,7 +567,7 @@ async fn full_name_normalizes_invalid_server_name_and_round_trips() {
                     "serverInfo": { "name": "m", "version": "0" }
                 }),
                 "tools/list" => json!({
-                    "tools": [ { "name": "read_file", "description": "Read", "inputSchema": {} } ]
+                    "tools": [ { "name": "read_file", "description": "Read", "inputSchema": {"type":"object"} } ]
                 }),
                 "tools/call" => {
                     json!({ "content": [{ "type": "text", "text": "ok" }], "isError": false })
@@ -719,7 +719,7 @@ async fn list_tools_preserves_full_description_for_prompt_budget_selection() {
                 }),
                 "tools/list" => json!({
                     "tools": [
-                        { "name": "noisy", "description": long_clone, "inputSchema": {} }
+                        { "name": "noisy", "description": long_clone, "inputSchema": {"type":"object"} }
                     ]
                 }),
                 _ => return None,
@@ -759,7 +759,7 @@ async fn raw_tool_decodes_anthropic_meta_block() {
                     "tools": [{
                         "name": "x",
                         "description": "y",
-                        "inputSchema": {},
+                        "inputSchema": {"type":"object"},
                         "_meta": {
                             "anthropic/searchHint": "shell",
                             "anthropic/alwaysLoad": true,
@@ -1277,7 +1277,7 @@ async fn list_tools_emits_capped_paginated_telemetry() {
                     }
                     json!({
                         "tools": [
-                            { "name": format!("tool_{index}"), "description": "Read", "inputSchema": {} }
+                            { "name": format!("tool_{index}"), "description": "Read", "inputSchema": {"type":"object"} }
                         ],
                         "nextCursor": format!("next-{}", index + 1)
                     })
@@ -1720,13 +1720,8 @@ async fn inbound_elicitation_create_returns_cancel_literal() {
 // ── §20a — MCP tool JSON-Schema normalization (`mcp::tool_schema`) ─────────
 
 #[tokio::test]
-async fn list_tools_drops_root_combinator_schema_by_default() {
-    // The oracle's `tengu_mcp_normalize_root_combinators` gate defaults to an
-    // empty allowlist (off for everyone) with no flag fetcher wired, so a
-    // tool whose `inputSchema` root is a top-level `anyOf`/`oneOf`/`allOf` is
-    // unconditionally dropped from the list — never forwarded verbatim, and
-    // never silently normalized either. This is the list-length-changing
-    // half of §20a: a plain tool from the same server survives untouched.
+async fn list_tools_rejects_root_combinator_without_required_object_type() {
+    // A schema must have type: object before its combinators can be flattened.
     let (client, _cap, _h) =
         make_client_against_mock("combos", std::path::PathBuf::from("/tmp/work"), |req| {
             let id = req["id"].clone();
@@ -1773,13 +1768,7 @@ async fn list_tools_drops_root_combinator_schema_by_default() {
 }
 
 #[tokio::test]
-async fn list_tools_keeps_a_meta_invalid_schema_with_warning_by_default() {
-    // The oracle's `tengu_mcp_drop_invalid_tool_schemas` gate also defaults
-    // to off, so a tool whose schema fails JSON-Schema-2020-12 meta
-    // validation (here: `"type": 5`, not a valid type keyword value) is KEPT
-    // — not dropped — matching the oracle's default "requests that include
-    // it may fail" warn-and-keep behavior rather than silently forwarding it
-    // as verbatim-valid OR dropping the tool from the list.
+async fn list_tools_isolates_malformed_entries_and_normalizes_typed_combinators() {
     let (client, _cap, _h) =
         make_client_against_mock("badschema", std::path::PathBuf::from("/tmp/work"), |req| {
             let id = req["id"].clone();
@@ -1793,10 +1782,18 @@ async fn list_tools_keeps_a_meta_invalid_schema_with_warning_by_default() {
                 "tools/list" => json!({
                     "tools": [
                         {
-                            "name": "invalid_type_tool",
-                            "description": "Bad type keyword",
-                            "inputSchema": { "type": 5 }
-                        }
+                            "name": "invalid_type_tool", "inputSchema": { "type": 5 }
+                        },
+                        null, {}, { "name": 7 }, { "name":"absent" }, { "name":"empty", "inputSchema": {} },
+                        { "name":"bad_hint", "inputSchema":{"type":"object"}, "annotations":42 },
+                        { "name":"invalid_key", "inputSchema":{"type":"object","properties":{"bad key":{}}} },
+                        { "name":"bad_type", "inputSchema":{"type":"object","properties":{"key":{"type":12}}} },
+                        { "name":"combo", "description":"A", "inputSchema":{"type":"object","anyOf":[
+                            {"properties":{"a":{"type":"string"}}},{"properties":{"b":{"type":"number"}}}
+                        ]} },
+                        { "name":"plain", "description":null, "icons":null, "_meta":null, "inputSchema":{
+                            "title":"ordered","properties":{"x":{"default":null}},"type":"object","required":null
+                        } }
                     ]
                 }),
                 _ => return None,
@@ -1807,25 +1804,21 @@ async fn list_tools_keeps_a_meta_invalid_schema_with_warning_by_default() {
 
     client.initialize().await.expect("init");
     let tools = client.list_tools().await.expect("list");
-    assert_eq!(tools.len(), 1, "kept-with-warning, not dropped: {tools:?}");
-    assert_eq!(tools[0].input_schema, source_json(&json!({ "type": 5 })));
-
-    // "Kept" alone is what the PRE-§20a code already did, so the assertions
-    // above cannot tell warn-and-keep apart from silent forwarding. Pin the
-    // decision this schema produced: a `warning` (not a `drop_reason`) is the
-    // half of §20a that the list length can never show.
-    let decision = mcp::tool_schema::decide_tool_schema(None, &json!({ "type": 5 }));
-    assert!(
-        decision.drop_reason.is_none(),
-        "drop gate is off by default: {decision:?}"
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].tool_name, "combo");
+    assert_eq!(
+        tools[0].description.string_at(""),
+        Some("Input constraint: Provide parameters for at least one of: (a) or (b).\n\nA")
     );
-    let warning = decision
-        .warning
-        .expect("a meta-invalid schema must be KEPT WITH A WARNING, not silently forwarded");
-    assert!(
-        warning.starts_with("input schema would be rejected by the Anthropic API (")
-            && warning.ends_with("); requests that include it may fail"),
-        "oracle warn copy, got: {warning}"
+    assert_eq!(
+        tools[0].input_schema.to_json_string().unwrap(),
+        r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"}},"required":[],"additionalProperties":true}"#
+    );
+    assert_eq!(tools[1].tool_name, "plain");
+    assert_eq!(tools[1].description.string_at(""), Some(""));
+    assert_eq!(
+        tools[1].input_schema.to_json_string().unwrap(),
+        r#"{"type":"object","properties":{"x":{"default":null}},"title":"ordered"}"#
     );
 }
 

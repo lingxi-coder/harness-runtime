@@ -1021,6 +1021,14 @@ impl CommandRegistry {
                     && self.native_headless_factory_available(command, false)
                     && self.execution_allowed(command)
             })
+            // In 2.1.358 the plugin commands/ rows participate in slash
+            // completion but only manual-only ones enter the SDK skills list.
+            // Keep the plugin loader identity for unload and host policy.
+            .filter(|command| {
+                !matches!(command.kind, SlashCommandKind::Plugin { .. })
+                    || command.skill_root.is_some()
+                    || command.disable_model_invocation
+            })
             .filter(|command| {
                 command
                     .native_source
@@ -2810,6 +2818,30 @@ mod tests {
 
         let plugin_one = PluginId::new();
         let plugin_two = PluginId::new();
+        {
+            let mut sdk = CommandRegistry::new();
+            let id = PluginId::new();
+            let mut manual = plugin_command("probe", "manual", id, None);
+            manual.disable_model_invocation = true;
+            sdk.register_command(plugin_skill("probe", "paper", id, None));
+            sdk.register_command(plugin_command("probe", "helpme", id, None));
+            sdk.register_command(manual);
+            let names = |commands: Vec<&SlashCommand>| {
+                commands
+                    .into_iter()
+                    .map(|c| c.name.string_at("").unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                names(sdk.headless_init_commands()),
+                ["probe:helpme", "probe:manual", "probe:paper"]
+            );
+            assert_eq!(
+                names(sdk.headless_init_skills()),
+                ["probe:manual", "probe:paper"]
+            );
+        }
+
         let mut registry = CommandRegistry::new();
 
         // PluginManager installs each plugin as one vector. Across plugins the

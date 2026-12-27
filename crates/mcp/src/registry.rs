@@ -278,6 +278,13 @@ struct RegisteredClient {
     client: Arc<McpClient>,
 }
 
+/// A model call always observes the live audience, even outside a leased
+/// session. Host and SDK calls have their own authorization boundary.
+struct ToolDispatchPolicy {
+    grant: Option<crate::tool_identity::McpToolDispatchGuard>,
+    model: bool,
+}
+
 #[derive(Clone, Default)]
 struct OutputParserBinding {
     client: Option<Arc<McpClient>>,
@@ -2758,29 +2765,51 @@ impl McpRegistry {
         &self,
         server: &str,
         full_name: &str,
-        guard: &Option<crate::tool_identity::McpToolDispatchGuard>,
+        policy: &ToolDispatchPolicy,
     ) -> Result<(), crate::client::McpClientError> {
-        let Some(guard) = guard else {
+        if !policy.model && policy.grant.is_none() {
             return Ok(());
-        };
+        }
         let connections = self.connections.read().await;
+        // A host can explicitly attach a bare client with register_client()
+        // without a discovery catalog. Do not apply this compatibility path
+        // to a retired catalog or a session requiring a capability grant.
+        if !connections.contains_key(server) && policy.grant.is_none() {
+            drop(connections);
+            if self
+                .clients
+                .read()
+                .await
+                .get(server)
+                .is_some_and(|entry| entry.connection_id.is_none())
+            {
+                return Ok(());
+            }
+            return Err(crate::client::McpClientError::Rpc(
+                "MCP tool capability changed or was revoked".into(),
+            ));
+        }
         // Guarded dispatch requires the exact raw config table key. Never pick a
         // normalized-name match: different raw names can normalize to one FQN.
         let allowed = connections.get(server).is_some_and(|state| match state {
             McpConnectionState::Connected { config, tools, .. }
             | McpConnectionState::Cached { config, tools, .. } => {
                 let prefix = format!("mcp__{}__", config.normalized_name_for_mcp());
-                full_name.strip_prefix(&prefix).is_some_and(|raw_name| {
-                    let mut matches = tools.iter().filter(|tool| tool.tool_name == raw_name);
-                    let first = matches.next();
-                    // Ambiguous duplicate raw definitions fail closed as well.
-                    first.is_some_and(|tool| {
-                        matches.next().is_none()
-                            && guard(&crate::tool_identity::McpToolIdentity::from_config_tool(
-                                config, tool,
-                            ))
+                !config.disabled
+                    && full_name.strip_prefix(&prefix).is_some_and(|raw_name| {
+                        let mut matches = tools.iter().filter(|tool| tool.tool_name == raw_name);
+                        let first = matches.next();
+                        // Ambiguous duplicate raw definitions fail closed as well.
+                        first.is_some_and(|tool| {
+                            matches.next().is_none()
+                                && (!policy.model || crate::tool_policy::visible_to_model(tool))
+                                && policy.grant.as_ref().is_none_or(|guard| {
+                                    guard(&crate::tool_identity::McpToolIdentity::from_config_tool(
+                                        config, tool,
+                                    ))
+                                })
+                        })
                     })
-                })
             }
             _ => false,
         });
@@ -2924,27 +2953,26 @@ impl McpRegistry {
         sdk_verdict: Option<crate::sdk_verdict::SdkAutoModeVerdictAuthority>,
         output_schema_capture: Option<crate::client::McpOutputSchemaCallback>,
     ) -> Result<lingxi_core::host::McpToolResultDto, crate::client::McpClientError> {
-        let key = if key_is_internal {
-            server.to_owned()
-        } else {
-            self.public_server_key(server)
-                .await
-                .unwrap_or_else(|| server.to_owned())
-        };
-        self.call_tool_with_auth_retry_guarded_by_key(
-            &key,
+        self.dispatch_tool(
+            server,
             full_name,
             input,
             tool_use_id,
             on_progress,
-            guard,
+            ToolDispatchPolicy {
+                grant: guard,
+                model: false,
+            },
+            key_is_internal,
             sdk_verdict,
             output_schema_capture,
         )
         .await
     }
 
-    async fn call_tool_with_auth_retry_guarded_by_key(
+    /// Dispatch a model-facing tool, rechecking its audience after lazy
+    /// discovery and before any retry on a replacement connection.
+    pub async fn call_model_tool_with_output_schema_capture(
         &self,
         server: &str,
         full_name: &str,
@@ -2952,10 +2980,46 @@ impl McpRegistry {
         tool_use_id: Option<&str>,
         on_progress: Option<crate::client::McpProgressCallback>,
         guard: Option<crate::tool_identity::McpToolDispatchGuard>,
+        key_is_internal: bool,
         sdk_verdict: Option<crate::sdk_verdict::SdkAutoModeVerdictAuthority>,
         output_schema_capture: Option<crate::client::McpOutputSchemaCallback>,
     ) -> Result<lingxi_core::host::McpToolResultDto, crate::client::McpClientError> {
-        if guard.is_some() {
+        self.dispatch_tool(
+            server,
+            full_name,
+            input,
+            tool_use_id,
+            on_progress,
+            ToolDispatchPolicy {
+                grant: guard,
+                model: true,
+            },
+            key_is_internal,
+            sdk_verdict,
+            output_schema_capture,
+        )
+        .await
+    }
+
+    async fn dispatch_tool(
+        &self,
+        server: &str,
+        full_name: &str,
+        input: Utf16JsonProjection,
+        tool_use_id: Option<&str>,
+        on_progress: Option<crate::client::McpProgressCallback>,
+        guard: ToolDispatchPolicy,
+        key_is_internal: bool,
+        sdk_verdict: Option<crate::sdk_verdict::SdkAutoModeVerdictAuthority>,
+        output_schema_capture: Option<crate::client::McpOutputSchemaCallback>,
+    ) -> Result<lingxi_core::host::McpToolResultDto, crate::client::McpClientError> {
+        let key = if key_is_internal {
+            None
+        } else {
+            self.public_server_key(server).await
+        };
+        let server = key.as_deref().unwrap_or(server);
+        if guard.grant.is_some() {
             loop {
                 // Inspect slot + state under the same lifecycle lock used by
                 // Cached -> Connecting publication. The strict check cannot
@@ -3060,9 +3124,9 @@ impl McpRegistry {
                     crate::client::McpClientError::Rpc(mcp_error_source_diagnostic(&error))
                 });
         };
+        let config = self.get_config_by_key(server).await;
         self.verify_tool_dispatch_guard(server, full_name, &guard)
             .await?;
-        let config = self.get_config_by_key(server).await;
         let first = client
             .call_tool_with_output_schema_capture(
                 full_name,
@@ -3098,10 +3162,23 @@ impl McpRegistry {
         } else {
             None
         };
-        let session_expired = config
+        let http = config
             .as_ref()
-            .is_some_and(|config| config.spec.kind() == "http" && error.is_session_expired());
+            .is_some_and(|config| config.spec.kind() == "http");
+        let session_expired = http && error.is_session_expired();
         if !error.is_auth_response() && !session_expired {
+            // A generic "Invalid session ID" may be an application error.
+            // Confirm on a read-only RPC before retiring this generation.
+            // Never replay the original tool in this ambiguous case.
+            if http && error.is_http_session_hint() {
+                if let Some(name) = raw_name.as_deref() {
+                    self.verify_tool_dispatch_guard(server, full_name, &guard)
+                        .await?;
+                    if client.confirm_session_loss().await {
+                        let _ = self.reconnect_stale_client(name, &client).await;
+                    }
+                }
+            }
             return Err(error);
         }
 
@@ -3132,15 +3209,24 @@ impl McpRegistry {
         };
         self.verify_tool_dispatch_guard(server, full_name, &guard)
             .await?;
+        let retry_error = |error: McpError| {
+            crate::client::McpClientError::Rpc(mcp_error_source_diagnostic(&error))
+        };
         if session_expired {
-            self.reconnect_preserving_auth(&raw_name).await
+            if !self
+                .reconnect_stale_client(&raw_name, &client)
+                .await
+                .map_err(retry_error)?
+            {
+                // Another call may have refreshed authentication and retired
+                // our connection while this tool was already running.
+                return Err(error);
+            }
         } else {
             self.reconnect_after_auth_rejection(&raw_name, &client)
                 .await
+                .map_err(retry_error)?;
         }
-        .map_err(|retry_error| {
-            crate::client::McpClientError::Rpc(mcp_error_source_diagnostic(&retry_error))
-        })?;
         let mut _refreshed_from_cache = false;
         let refreshed =
             if let Some(client) = self.client_for_guarded_dispatch(server, true).await {
@@ -3166,9 +3252,9 @@ impl McpRegistry {
                     .into(),
                 )
             })?;
+        let config = self.get_config_by_key(server).await;
         self.verify_tool_dispatch_guard(server, full_name, &guard)
             .await?;
-        let config = self.get_config_by_key(server).await;
         let second = refreshed
             .call_tool_with_output_schema_capture(
                 full_name,
@@ -4603,9 +4689,10 @@ impl McpRegistry {
                 let exact=dto.wire_tool_name_source();
                 dto.tool_name=crate::client::sanitize_catalog_name_units(&exact.string_units("").unwrap_or_default());
                 dto.wire_tool_name=None;
-                let decision = crate::tool_schema::decide_tool_schema_source(
+                let decision = crate::tool_schema::decide_catalog_schema(
                     gate_url.as_deref(),
                     &dto.input_schema,
+                    !crate::client::transport_kind_is_in_process(config.spec.transport_kind()),
                 );
                 if decision.normalized {
                     *degraded_counts
@@ -6707,6 +6794,28 @@ impl McpRegistry {
                 format!("MCP authentication publication task failed: {error}").into(),
             )
         })?
+    }
+
+    /// A stale response from a retired generation must not disconnect a
+    /// replacement installed while its request or health probe was in flight.
+    async fn reconnect_stale_client(
+        &self,
+        name: &str,
+        client: &Arc<McpClient>,
+    ) -> Result<bool, McpError> {
+        let lifecycle = self.lifecycle_lock(name);
+        let _guard = lifecycle.lock().await;
+        if !self
+            .clients
+            .read()
+            .await
+            .get(name)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.client, client))
+        {
+            return Ok(false);
+        }
+        self.reconnect_preserving_auth_locked(name).await?;
+        Ok(true)
     }
 
     /// Re-establish a stale Streamable HTTP session without revoking the

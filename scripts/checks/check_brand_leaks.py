@@ -890,11 +890,17 @@ G7_INTEROP_TOKEN_PATTERNS = {
 # keep_findings entries predate this boundary and remain in the existing
 # baseline while still receiving the same strict scope check.
 G7_PLUGIN_INTEROP_ALLOWANCES = (
-    # Imported MCP config must retain both unresolved path tokens until the
+    # Imported MCP config must retain all three unresolved path tokens until the
     # owning plugin instance is known. Reject them anywhere else in this file.
     (
-        "crates/mcp/src/json_config.rs", "fn", "expand_field",
-        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1)), True,
+        "crates/mcp/src/json_config.rs", "fn", "is_plugin_instance_path",
+        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1),
+         ("CLAUDE_PROJECT_DIR", 1)), True,
+    ),
+    (
+        "crates/mcp/src/json_config.rs", "fn",
+        "plugin_display_hides_secret_references_without_hiding_local_paths",
+        (("CLAUDE_PLUGIN_ROOT", 2), ("CLAUDE_PLUGIN_DATA", 1)), True,
     ),
     (
         "crates/branding/src/lib.rs", "const", "CLAUDE_PLUGIN_MANIFEST_DIR",
@@ -980,6 +986,18 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
         "plugin_mcp_path_tokens_are_not_expanded_from_process_environment",
         (("CLAUDE_PLUGIN_ROOT", 10), ("CLAUDE_PLUGIN_DATA", 8)), True,
     ),
+    # Raw --plugin-dir compatibility inputs and their expected projections.
+    (
+        "crates/plugin/tests/discovery_bootstrap.rs", "fn",
+        "cli_mcp_only_plugin_uses_basename_only_when_manifest_is_absent",
+        ((".claude-plugin", 2),), True,
+    ),
+    (
+        "crates/plugin/tests/discovery_bootstrap.rs", "fn",
+        "plugin_mcp_declaration_order_and_session_paths_match_358",
+        ((".claude-plugin", 2), ("CLAUDE_PLUGIN_ROOT", 4),
+         ("CLAUDE_PLUGIN_DATA", 2), ("CLAUDE_PROJECT_DIR", 7)), True,
+    ),
     (
         "crates/plugin/src/mcpb.rs", "fn",
         "ensure_manifest_preserves_current_upstream_plugin_json",
@@ -1013,7 +1031,8 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
     ),
     (
         "crates/plugin/src/manager.rs", "fn", "substitute_mcp_config",
-        (("CLAUDE_PLUGIN_ROOT", 2), ("CLAUDE_PLUGIN_DATA", 2)), True,
+        (("CLAUDE_PLUGIN_ROOT", 1), ("CLAUDE_PLUGIN_DATA", 1),
+         ("CLAUDE_PROJECT_DIR", 1)), True,
     ),
     (
         "crates/plugin/src/manager.rs", "fn", "substitute_lsp_config",
@@ -1040,7 +1059,7 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
     ),
     (
         "crates/plugin/src/manager.rs", "fn",
-        "plugin_data_directory_is_created_only_for_a_referencing_mcp_instance",
+        "stdio_mcp_always_receives_data_and_remote_mcp_resolves_references",
         (("CLAUDE_PLUGIN_ROOT", 3), ("CLAUDE_PLUGIN_DATA", 1)), True,
     ),
     (
@@ -1071,13 +1090,16 @@ G7_PLUGIN_INTEROP_ALLOWANCES = (
 )
 
 G7_PLUGIN_INTEROP_BOUNDARY_NEEDLES = {
-    "crates/mcp/src/json_config.rs": frozenset({"CLAUDE_PLUGIN_"}),
+    "crates/mcp/src/json_config.rs": frozenset({"CLAUDE_PLUGIN_", "CLAUDE_PROJECT_DIR"}),
     "crates/branding/src/lib.rs": frozenset({r"\.claude-plugin", "CLAUDE_PLUGIN_"}),
     "crates/plugin/src/command_source.rs": frozenset({"CLAUDE_PLUGIN_"}),
     "crates/configuration-admin/src/plugin_admin.rs": frozenset({"CLAUDE_PLUGIN_"}),
     "crates/configuration-admin/src/plugin_install.rs": frozenset({"CLAUDE_PLUGIN_"}),
     "crates/configuration-admin/src/plugin_marketplace.rs": frozenset({"CLAUDE_PLUGIN_"}),
     "crates/plugin/src/discovery.rs": frozenset({"CLAUDE_PLUGIN_"}),
+    "crates/plugin/tests/discovery_bootstrap.rs": frozenset(
+        {r"\.claude-plugin", "CLAUDE_PLUGIN_", "CLAUDE_PROJECT_DIR"}
+    ),
     "crates/plugin/src/manager.rs": frozenset({"CLAUDE_PLUGIN_", "CLAUDE_PROJECT_DIR"}),
     "crates/plugin/src/mcpb.rs": frozenset({"CLAUDE_PLUGIN_"}),
 }

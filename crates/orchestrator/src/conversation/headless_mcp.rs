@@ -1168,6 +1168,20 @@ fn native_tool_ui_meta(meta: Utf16JsonProjection) -> Result<Option<Utf16JsonProj
                 <= 4096
         {
             result.set_field("ui", ui).map_err(source_error)?;
+        } else if let Some(visibility) = mcp::tool_policy::tool_visibility(&meta) {
+            // Native keeps the recognized audiences even when the UI payload
+            // is too large or malformed. Never turn app-only into default.
+            let mut allowed = Vec::new();
+            if visibility.model {
+                allowed.push(source_text("model"));
+            }
+            if visibility.app {
+                allowed.push(source_text("app"));
+            }
+            let audiences = Utf16JsonProjection::array(allowed).map_err(source_error)?;
+            result
+                .set_field("ui", source_object(vec![("visibility".into(), audiences)])?)
+                .map_err(source_error)?;
         }
     }
     if let Ok(uri) = meta.subprojection("/ui~1resourceUri") {
@@ -1407,13 +1421,32 @@ mod tests {
                 .unwrap()
                 .to_json_string()
                 .unwrap(),
-            r#"{"ui/resourceUri":"ui://fixture/valid"}"#
+            r#"{"ui":{"visibility":["model"]},"ui/resourceUri":"ui://fixture/valid"}"#
         );
         let unsupported = Utf16JsonProjection::from_serde_value(&json!({
             "ui":{"visibility":["unknown"]},"private":true
         }))
         .unwrap();
-        assert!(native_tool_ui_meta(unsupported).unwrap().is_none());
+        assert_eq!(
+            native_tool_ui_meta(unsupported)
+                .unwrap()
+                .unwrap()
+                .to_json_string()
+                .unwrap(),
+            r#"{"ui":{"visibility":[]}}"#
+        );
+        let large = Utf16JsonProjection::from_serde_value(&json!({
+            "ui":{"visibility":["app"],"extra":"X".repeat(4100)}
+        }))
+        .unwrap();
+        assert_eq!(
+            native_tool_ui_meta(large)
+                .unwrap()
+                .unwrap()
+                .to_json_string()
+                .unwrap(),
+            r#"{"ui":{"visibility":["app"]}}"#
+        );
     }
 
     #[test]

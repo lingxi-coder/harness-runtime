@@ -2890,6 +2890,8 @@ pub struct DesktopRuntime {
     /// effect calls `add_root(...)` + `notify_roots_list_changed_all()` on it so
     /// every connected server's `roots/list` reflects the new working directory.
     pub mcp_registry: Arc<mcp::McpRegistry>,
+    /// Keep SDK diagnostics within the same user, project and local sources as discovery.
+    pub(crate) mcp_setting_sources: (bool, bool, bool),
     /// Provider-neutral local IDE endpoint lifecycle. The handle owns secure
     /// lockfile discovery and local auth tokens; callers only see redacted
     /// status and action results.
@@ -4689,7 +4691,10 @@ async fn build_agent_mcp_tool_set(
             plain_name,
             dtos.len()
         );
-        for dto in &dtos {
+        for dto in dtos
+            .iter()
+            .filter(|dto| mcp::tool_policy::visible_to_model(dto))
+        {
             let organization_ceiling = tool_mcp::mcp_tool::configured_organization_max_permission(
                 &entry_config,
                 &dto.tool_name,
@@ -4767,8 +4772,8 @@ fn merge_enabled_plugins_source(merged: &mut BTreeMap<String, bool>, source: &Ut
 }
 
 /// Read the merged `settings.enabledPlugins` allowlist (`plugin@marketplace` →
-/// enabled). Ambient user/project roots are optional; restricted sessions pass
-/// `include_ambient = false` and therefore receive only explicit flagSettings
+/// enabled). Restricted sessions skip user, project and local settings
+/// and therefore receive only explicit flagSettings
 /// and managed policy entries. Mirrors `loadPluginsFromMarketplaces`'s
 /// `{...getAddDirEnabledPlugins(), ...settings.enabledPlugins}` merge
 /// (`pluginLoader.ts:1898`) at the priority that matters for the cache-only
@@ -4778,15 +4783,15 @@ async fn load_enabled_plugins(
     lingxi_home: &std::path::Path,
     cwd: &std::path::Path,
     additional_project_roots: &[std::path::PathBuf],
-    include_ambient: (bool, bool),
+    include_ambient: (bool, bool, bool),
     flag_settings: Option<&lingxi_core::settings::SettingsJson>,
     managed_snapshot: &settings_watch::ManagedSettingsSnapshot,
 ) -> std::collections::BTreeMap<String, bool> {
     let mut merged: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
-    if include_ambient.0 || include_ambient.1 {
+    if include_ambient.0 || include_ambient.1 || include_ambient.2 {
         let user = lingxi_home.join("settings.json");
         let project = cwd.join(branding::DOT_DIR).join("settings.json");
-        // User first, project second → project overrides on identical keys.
+        // Local overrides project and user entries before flag and managed policy.
         let mut paths = Vec::new();
         if include_ambient.0 {
             paths.push(user);
@@ -4798,6 +4803,9 @@ async fn load_enabled_plugins(
                     .iter()
                     .map(|root| root.join(branding::DOT_DIR).join("settings.json")),
             );
+        }
+        if include_ambient.2 {
+            paths.push(cwd.join(branding::DOT_DIR).join("settings.local.json"));
         }
         for path in paths {
             let Ok(raw) = tokio::fs::read_to_string(&path).await else {
@@ -4846,13 +4854,13 @@ async fn load_enabled_plugins(
 /// key degrade to an empty map (no persisted config), matching resilient boot.
 async fn load_plugin_configs(
     lingxi_home: &std::path::Path,
-    restricted: bool,
+    include_user: bool,
     flag_settings: Option<&lingxi_core::settings::SettingsJson>,
     managed_snapshot: &settings_watch::ManagedSettingsSnapshot,
 ) -> std::collections::HashMap<String, plugin::PluginUserConfig> {
     let mut merged: std::collections::HashMap<String, plugin::PluginUserConfig> =
         std::collections::HashMap::new();
-    if !restricted {
+    if include_user {
         let user = lingxi_home.join("settings.json");
         if let Ok(raw) = tokio::fs::read_to_string(&user).await {
             if let (Ok(typed), Ok(source)) = (
@@ -5132,13 +5140,14 @@ fn load_blocked_marketplaces(
 /// consumes.
 async fn discover_plugin_set(
     ambient: bool,
-    settings_scope: (bool, bool),
+    settings_scope: (bool, bool, bool),
     inline: bool,
     lingxi_home: &std::path::Path,
     cwd: &std::path::Path,
     discovery_context: &plugin::PluginDiscoveryContext,
     plugins_dir: &std::path::Path,
     cli_plugin_dirs: &[std::path::PathBuf],
+    cli_plugin_dirs_no_mcp: &[std::path::PathBuf],
     additional_project_roots: &[std::path::PathBuf],
     restricted: bool,
     flag_settings: Option<&lingxi_core::settings::SettingsJson>,
@@ -5163,7 +5172,7 @@ async fn discover_plugin_set(
             if ambient && !restricted {
                 settings_scope
             } else {
-                (false, false)
+                (false, false, false)
             },
             flag_settings,
             managed_snapshot,
@@ -5182,8 +5191,9 @@ async fn discover_plugin_set(
     };
     if inline {
         discovered.extend(
-            plugin::discovery::discover_cli_plugin_dirs_with_bus(
+            plugin::discovery::discover_session_plugin_dirs(
                 cli_plugin_dirs,
+                cli_plugin_dirs_no_mcp,
                 Some(analytics_bus),
             )
             .await,
@@ -5403,9 +5413,10 @@ pub struct PluginRuntime {
     cwd: std::path::PathBuf,
     session_cwd: Arc<SessionCwd>,
     cli_plugin_dirs: Vec<std::path::PathBuf>,
+    cli_plugin_dirs_no_mcp: Vec<std::path::PathBuf>,
     additional_project_roots: Arc<RwLock<Vec<std::path::PathBuf>>>,
     ambient: bool,
-    settings_scope: (bool, bool),
+    settings_scope: (bool, bool, bool),
     inline: bool,
     /// Session settings provenance. Restricted refreshes must not re-open
     /// ambient user/project/local plugin configuration.
@@ -5448,14 +5459,18 @@ impl PluginRuntime {
         }
         // Stable sorting preserves discovery order for each category; it does
         // not manufacture an ordering for marketplace or builtin sources.
-        result.sort_by_key(|(_, dir)| {
+        result.sort_by_key(|(manifest, _)| {
+            let Some(dir) = &manifest.components.inline_path else {
+                return usize::MAX;
+            };
             self.cli_plugin_dirs
                 .iter()
+                .chain(&self.cli_plugin_dirs_no_mcp)
                 .position(|configured| {
                     dir.starts_with(configured)
                         || (!configured.is_absolute() && dir.starts_with(self.cwd.join(configured)))
                 })
-                .unwrap_or(usize::MAX)
+                .unwrap_or(usize::MAX - 1)
         });
         result
     }
@@ -5473,7 +5488,7 @@ impl PluginRuntime {
         .await;
         let plugin_configs = load_plugin_configs(
             &self.home,
-            self.restricted,
+            !self.restricted && self.settings_scope.0,
             self.flag_settings.as_ref(),
             &managed_snapshot,
         )
@@ -5510,6 +5525,7 @@ impl PluginRuntime {
             &discovery_context,
             &self.plugins_dir,
             &self.cli_plugin_dirs,
+            &self.cli_plugin_dirs_no_mcp,
             &additional_project_roots,
             self.restricted,
             self.flag_settings.as_ref(),
@@ -5551,7 +5567,6 @@ impl PluginRuntime {
                 c.commands.len() + c.skills.len(),
                 c.agents.len(),
                 c.hooks.len(),
-                c.mcp_servers.len(),
                 c.lsp_servers.len(),
             );
             match self.manager.enable(&id, manifest, dir).await {
@@ -5561,8 +5576,7 @@ impl PluginRuntime {
                     counts.commands += this.0;
                     counts.agents += this.1;
                     counts.hooks += this.2;
-                    counts.mcp += this.3;
-                    counts.lsp += this.4;
+                    counts.lsp += this.3;
                 }
                 Err(e) => {
                     counts.errors += 1;
@@ -5570,6 +5584,7 @@ impl PluginRuntime {
                 }
             }
         }
+        counts.mcp = self.manager.registered_plugin_mcp_count().await;
         self.workflow_command_snapshot.refresh().await;
         counts
     }
@@ -5604,12 +5619,18 @@ async fn cli_plugin_dir_collection_snapshot(
 /// children added or removed while running reload the live plugin set.
 fn spawn_cli_plugin_dir_collection_watch(runtime: Arc<PluginRuntime>) {
     tokio::spawn(async move {
-        let mut snapshot = cli_plugin_dir_collection_snapshot(&runtime.cli_plugin_dirs).await;
+        let paths: Vec<_> = runtime
+            .cli_plugin_dirs
+            .iter()
+            .chain(&runtime.cli_plugin_dirs_no_mcp)
+            .cloned()
+            .collect();
+        let mut snapshot = cli_plugin_dir_collection_snapshot(&paths).await;
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            let next = cli_plugin_dir_collection_snapshot(&runtime.cli_plugin_dirs).await;
+            let next = cli_plugin_dir_collection_snapshot(&paths).await;
             if next != snapshot {
                 snapshot = next;
                 let _ = runtime.refresh().await;

@@ -12,22 +12,11 @@
 //! The tool object declares no `isEnabled`, so `es()`'s default
 //! `isEnabled:()=>!0` applies — once pushed, it is always advertised.
 //!
-//! ## Ported scope
-//!
-//! The oracle's `call` has three legs:
-//!
-//! 1. resolve the server (`Ami`) — must exist, be connected, and declare
-//!    `capabilities.resources`;
-//! 2. `if(!eA())` → `{resources:[],error:"Directory listing is not enabled in this build."}`
-//!    where `eA(){return it("tengu_mcp_skills",!1)}` (`cc-238.js @224764491`) —
-//!    a **default-false** gate, so this is the branch every shipped default
-//!    build takes;
-//! 3. `if(!serverDeclaresDirectoryRead(i.capabilities))` →
-//!    `Server "<name>" does not support directory listing.`, then the paginated
-//!    `resources/directory/read` RPC.
-//!
-//! All three legs are now ported, plus leg 4 (the RPC itself) — see
-//! [`server_declares_directory_read`] for the predicate
+//! Claude Code 2.1.358 resolves the server before checking directory listing
+//! eligibility. A missing server is a target error. A known resource server
+//! in a print/SDK session yields a permission denial, even with an allow rule.
+//! Neither case issues a directory RPC. Eligible sessions must still satisfy
+//! [`server_declares_directory_read_source`]
 //! (`caps.extensions["io.modelcontextprotocol/skills"].directoryRead === true`,
 //! `FSf`) and [`mcp::McpClient::read_mcp_directory`] for the paginated
 //! `resources/directory/read` driver (`Cpv`, 20-page cap, cursor omitted on the
@@ -39,22 +28,11 @@
 //! persists that DTO bit, and this tool resolves cached/live registry state,
 //! lazy-dials if needed, then re-verifies the CURRENT live `Connected` DTO
 //! before issuing `resources/directory/read`.
-//!
-//! [`server_declares_directory_read`] remains as the raw oracle predicate for
-//! direct-client semantics and byte-faithful tests; the production tool path
-//! does not treat missing raw capabilities as support.
-//!
-//! **INERT IN A DEFAULT BUILD.** Leg 2's `eA()` gate is
-//! `it("tengu_mcp_skills", !1)` — default FALSE — so every shipped default
-//! session returns [`NOT_ENABLED_ERROR`] and never reaches legs 3/4. The
-//! machinery exists so that flipping the flag matches upstream rather than
-//! diverging; it moves zero wire bytes today.
 
 use async_trait::async_trait;
 use lingxi_core::types::utf16_json::Utf16JsonProjection as UJP;
 use once_cell::sync::Lazy;
-use permission::result::PermissionMetadata;
-use permission::{PermissionDecisionReason, PermissionResult};
+use permission::PermissionResult;
 #[cfg(test)]
 use serde_json::{json, Value};
 
@@ -74,15 +52,30 @@ pub const READ_MCP_RESOURCE_DIR_TOOL_NAME: &str = "ReadMcpResourceDirTool";
 /// `llm-runtime/src/convert.rs`) — this is the implementation they pointed at.
 pub const READ_MCP_RESOURCE_DIR_ALIAS: &str = "ReadMcpResourceDir";
 
-/// The MCP-skills gate (`eA(){return it("tengu_mcp_skills",!1)}`). Default
-/// FALSE, so the shipped binary's `call` returns [`NOT_ENABLED_ERROR`].
-const MCP_SKILLS_GATE: &str = "tengu_mcp_skills";
-
 /// Oracle `"inode/directory"` (`JBn`, `cc-238.js @222722720`).
 pub const DIRECTORY_MIME_TYPE: &str = "inode/directory";
 
-/// Oracle: `{data:{resources:[],error:"Directory listing is not enabled in this build."}}`.
 const NOT_ENABLED_ERROR: &str = "Directory listing is not enabled in this build.";
+
+fn directory_listing_enabled(ctx: &ToolUseContext) -> bool {
+    // A background agent may be unable to prompt within an interactive session.
+    mcp::discovery_cache::skills_feature_enabled(
+        ctx.options
+            .session_interactive
+            .unwrap_or(!ctx.options.is_non_interactive_session),
+    )
+}
+
+fn requested_server(input: &UJP) -> Result<String, ToolError> {
+    String::from_utf16(&input.string_units("/server").ok_or_else(|| {
+        ToolError::InvalidInput("ReadMcpResourceDirTool: missing or non-string server".into())
+    })?)
+    .map_err(|_| {
+        ToolError::InvalidInput(
+            "ReadMcpResourceDirTool: server must be a valid UTF-8 registry name".into(),
+        )
+    })
+}
 
 /// Oracle `h_p` (`cc-238.js @222722775`). Note the LEADING newline — the
 /// template literal opens with one — and the trailing newline before the
@@ -153,89 +146,37 @@ fn ambiguous_server_message(requested: &str, candidates: &[String]) -> String {
     )
 }
 
-/// Oracle `Ami(clients, name)` (`cc-238.js @224079500`) — resolve a server by
-/// name, erroring with the oracle's three messages in the oracle's order.
-/// Returns the server's raw display name on success.
-async fn resolve_server(registry: &mcp::McpRegistry, requested: &str) -> Result<String, ToolError> {
-    use mcp::McpConnectionState;
-    let conns = registry.connections.read().await;
-    let mut names: Vec<String> = conns
-        .iter()
-        .filter(|&(table_key, state)| is_shared_registry_entry(table_key, state))
-        .map(|(_table_key, state)| state.name().to_string())
-        .collect();
-    names.sort();
-
-    if let Some(state) = conns.get(requested) {
-        if is_shared_registry_entry(requested, state) {
-            let name = state.name().to_string();
-            let capabilities = match state {
-                McpConnectionState::Connected { capabilities, .. }
-                | McpConnectionState::Cached { capabilities, .. } => capabilities,
-                _ => {
-                    return Err(ToolError::InvalidInput(
-                        format!("Server \"{name}\" is not connected").into(),
-                    ));
-                }
-            };
-            if !capabilities.resources {
-                return Err(ToolError::InvalidInput(
-                    format!("Server \"{name}\" does not support resources").into(),
-                ));
-            }
-            return Ok(name);
-        }
-    }
-
-    let requested_normalized = mcp::normalization::normalize_name_for_mcp(requested);
-    let mut matched = conns
-        .iter()
-        .filter_map(|(table_key, state)| {
-            if !is_shared_registry_entry(table_key, state) {
-                return None;
-            }
-            let name = state.name();
-            (mcp::normalization::normalize_name_for_mcp(name) == requested_normalized)
-                .then_some(name.to_string())
-        })
-        .collect::<Vec<_>>();
-    matched.sort();
-    matched.dedup();
-    let Some(name) = (match matched.len() {
-        0 => None,
-        1 => matched.pop(),
-        _ => {
-            return Err(ToolError::InvalidInput(
-                ambiguous_server_message(requested, &matched).into(),
-            ));
-        }
-    }) else {
-        return Err(ToolError::InvalidInput(
-            format!(
-                "Server \"{requested}\" not found. Available servers: {}",
-                names.join(", ")
-            )
-            .into(),
-        ));
+/// Resolve the shared target before checking the server's resource support.
+/// The disabled feature takes priority for a known, connected target.
+async fn resolve_server(
+    registry: &mcp::McpRegistry,
+    requested: &str,
+    enabled: bool,
+) -> Result<String, ToolError> {
+    use crate::mcp_tool::{
+        resolve_resource_server_name, resource_target_names, ResourceServerLookupError,
     };
-    let state = conns
-        .get(&name)
-        .expect("shared raw name candidates must be present by exact key");
-    let capabilities = match state {
-        McpConnectionState::Connected { capabilities, .. }
-        | McpConnectionState::Cached { capabilities, .. } => capabilities,
-        _ => {
-            return Err(ToolError::InvalidInput(
-                format!("Server \"{name}\" is not connected").into(),
-            ));
+    let error = match resolve_resource_server_name(registry, requested).await {
+        Ok(_) | Err(ResourceServerLookupError::NoResources { .. }) if !enabled => {
+            return Err(ToolError::PermissionDenied(NOT_ENABLED_ERROR.into()));
         }
+        Ok(name) => return Ok(name),
+        Err(ResourceServerLookupError::NotRegistered) => {
+            let available = resource_target_names(registry).await;
+            format!("Server \"{requested}\" not found. Available servers: {available}")
+        }
+        Err(ResourceServerLookupError::NotConnected { raw_name }) => {
+            format!("Server \"{raw_name}\" is not connected")
+        }
+        Err(ResourceServerLookupError::NoResources { raw_name }) => {
+            format!("Server \"{raw_name}\" does not support resources")
+        }
+        Err(ResourceServerLookupError::Ambiguous {
+            requested,
+            candidates,
+        }) => ambiguous_server_message(&requested, &candidates),
     };
-    if !capabilities.resources {
-        return Err(ToolError::InvalidInput(
-            format!("Server \"{name}\" does not support resources").into(),
-        ));
-    }
-    Ok(name)
+    Err(ToolError::InvalidInput(error.into()))
 }
 
 async fn live_resource_directory_capabilities(
@@ -342,15 +283,22 @@ impl Tool for ReadMcpResourceDirTool {
         true
     }
 
-    async fn check_permissions(&self, _: &UJP, _: &ToolUseContext) -> PermissionResult {
-        PermissionResult::Allow {
-            reason: PermissionDecisionReason::Other {
-                reason: "list MCP directory resource".into(),
-            },
-            updated_input: None,
-            update_destination: None,
-            metadata: PermissionMetadata::default(),
+    async fn check_permissions(&self, input: &UJP, ctx: &ToolUseContext) -> PermissionResult {
+        // Leave unavailable targets to call() so a missing or scoped-only
+        // server keeps its own diagnostic. This lookup never dials a server.
+        if !directory_listing_enabled(ctx) {
+            if let (Some(registry), Ok(server)) =
+                (self.ctx.mcp_registry.as_ref(), requested_server(input))
+            {
+                if matches!(
+                    resolve_server(registry, &server, false).await,
+                    Err(ToolError::PermissionDenied(_))
+                ) {
+                    return crate::mcp_tool::deny_mcp(NOT_ENABLED_ERROR);
+                }
+            }
         }
+        crate::mcp_tool::allow_mcp("list MCP directory resource")
     }
 
     async fn description(&self, _: &UJP, _: &DescriptionOptions) -> String {
@@ -364,17 +312,10 @@ impl Tool for ReadMcpResourceDirTool {
     async fn call(
         &self,
         input: UJP,
-        _ctx: ToolUseContext,
+        ctx: ToolUseContext,
         _progress: ToolProgressSender,
     ) -> Result<ToolCallResult, ToolError> {
-        let server = String::from_utf16(&input.string_units("/server").ok_or_else(|| {
-            ToolError::InvalidInput("ReadMcpResourceDirTool: missing or non-string server".into())
-        })?)
-        .map_err(|_| {
-            ToolError::InvalidInput(
-                "ReadMcpResourceDirTool: server must be a valid UTF-8 registry name".into(),
-            )
-        })?;
+        let server = requested_server(&input)?;
         // `uri` is destructured alongside `server` in the oracle; validated here
         // so a malformed call fails before the gate branch.
         let uri = input
@@ -391,14 +332,8 @@ impl Tool for ReadMcpResourceDirTool {
             ));
         };
 
-        // Leg 1 — oracle `let i=Ami(t,n)`, which THROWS before the gate check.
-        let name = resolve_server(registry, &server).await?;
-
-        // Leg 2 — oracle `if(!eA())return{data:{resources:[],error:…}}`.
-        // `tengu_mcp_skills` is default-false, so this is the shipped default.
-        if !telemetry::flag_bool(MCP_SKILLS_GATE, false) {
-            return Ok(dir_error(NOT_ENABLED_ERROR.into()));
-        }
+        // Recheck for direct invocations and changes between approval and use.
+        let name = resolve_server(registry, &server, directory_listing_enabled(&ctx)).await?;
 
         // Leg 3 — oracle
         // `if(!kJp().serverDeclaresDirectoryRead(i.capabilities))return{data:{resources:[],error:…}}`.
@@ -663,6 +598,7 @@ mod tests {
     }
 
     static MCP_SKILLS_FLAG_TEST_MUTEX: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    const MCP_SKILLS_GATE: &str = "tengu_mcp_skills";
 
     struct ScopedMcpSkillsFlag {
         _guard: MutexGuard<'static, ()>,
@@ -731,22 +667,65 @@ mod tests {
         ));
     }
 
-    /// The default-false `tengu_mcp_skills` gate's error text.
-    #[test]
-    fn not_enabled_error_is_byte_exact() {
+    #[tokio::test]
+    async fn disabled_directory_reads_are_denied_before_dial_except_unavailable_targets_358() {
+        let (registry, transport) = new_cached_registry().await;
+        seed_cached_server(
+            &registry,
+            &transport,
+            "fixture",
+            CachedServerBehavior {
+                cached_capabilities: resource_caps(true),
+                live_capabilities: resource_caps(true),
+                ..Default::default()
+            },
+        )
+        .await;
+        let tool = ReadMcpResourceDirTool::new(ctx_with_registry(registry));
+        let input = source_value(&json!({"server":"fixture", "uri":"skill://wiki/notes/"}));
+        let missing = source_value(&json!({"server":"other", "uri":"skill://wiki/notes/"}));
+        let message = "Directory listing is not enabled in this build.";
+        for (flag, session_interactive) in [(false, Some(true)), (true, Some(false)), (true, None)]
+        {
+            let _flag = ScopedMcpSkillsFlag::set(flag);
+            let mut ctx = tool_api::test_support::fresh_ctx();
+            ctx.options.session_interactive = session_interactive;
+            ctx.options.is_non_interactive_session = session_interactive.is_none();
+            assert!(matches!(
+                tool.check_permissions(&input, &ctx).await,
+                PermissionResult::Deny {
+                    reason: permission::PermissionDecisionReason::Other { .. },
+                    explanation: Some(text),
+                    ..
+                } if text.string_at("") == Some(message)
+            ));
+            let err = tool
+                .call(
+                    input.clone(),
+                    ctx.clone(),
+                    tool_api::test_support::fresh_tx(),
+                )
+                .await
+                .expect_err("direct calls must enforce the same gate");
+            assert_eq!(model_facing_text(&err), message);
+            assert!(matches!(
+                tool.check_permissions(&missing, &ctx).await,
+                PermissionResult::Allow { .. }
+            ));
+            let err = tool
+                .call(missing.clone(), ctx, tool_api::test_support::fresh_tx())
+                .await
+                .expect_err("missing target");
+            assert_eq!(
+                model_facing_text(&err),
+                "Server \"other\" not found. Available servers: fixture"
+            );
+        }
+        assert_eq!(transport.connect_calls("fixture"), 0);
         assert_eq!(
-            NOT_ENABLED_ERROR,
-            "Directory listing is not enabled in this build."
+            transport.rpc_call_count("fixture", "resources/directory/read"),
+            0
         );
-        let r = dir_error(NOT_ENABLED_ERROR.into());
-        assert_eq!(
-            r.model_content
-                .as_ref()
-                .and_then(|value| value.string_at("")),
-            Some("Directory listing is not enabled in this build.")
-        );
-        assert_eq!(json_value(&r.data)["resources"], json!([]));
-        assert!(!r.is_error);
     }
 
     /// `FSf`'s three conjuncts: non-null OBJECT under the extension key, the
@@ -861,7 +840,7 @@ mod tests {
         )
         .await;
 
-        let resolved = resolve_server(&registry, "cached")
+        let resolved = resolve_server(&registry, "cached", true)
             .await
             .expect("cached server counts as connectable");
         assert_eq!(resolved, "cached");
@@ -894,7 +873,7 @@ mod tests {
             },
         );
 
-        let err = resolve_server(&registry, "cached")
+        let err = resolve_server(&registry, "cached", true)
             .await
             .expect_err("scoped-only row must not satisfy shared lookup");
         assert!(model_facing_text(&err).contains("Server \"cached\" not found"));
@@ -923,12 +902,16 @@ mod tests {
         .await;
 
         let tool = ReadMcpResourceDirTool::new(ctx_with_registry(registry));
+        let mut ctx = tool_api::test_support::fresh_ctx();
+        ctx.options.session_interactive = Some(true);
+        ctx.options.is_non_interactive_session = true;
+        let input = source_value(&json!({ "server": "cached", "uri": "cached://docs" }));
+        assert!(matches!(
+            tool.check_permissions(&input, &ctx).await,
+            PermissionResult::Allow { .. }
+        ));
         let result = tool
-            .call(
-                source_value(&json!({ "server": "cached", "uri": "cached://docs" })),
-                tool_api::test_support::fresh_ctx(),
-                tool_api::test_support::fresh_tx(),
-            )
+            .call(input, ctx, tool_api::test_support::fresh_tx())
             .await
             .expect("cached directory read succeeds");
 

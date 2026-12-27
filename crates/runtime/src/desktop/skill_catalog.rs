@@ -317,12 +317,13 @@ impl DesktopSkillPreviewBatch {
         let plugins_dir = super::assembly::plugin_cache_dir(home);
         let plugins = super::discover_plugin_set(
             true,
-            (true, false),
+            (true, false, false),
             false,
             home,
             cwd,
             &context,
             &plugins_dir,
+            &[],
             &[],
             &[],
             false,

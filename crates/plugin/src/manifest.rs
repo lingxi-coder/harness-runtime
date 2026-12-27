@@ -312,9 +312,13 @@ pub struct PluginComponents {
     /// live hook definitions.
     #[serde(default)]
     pub hooks_declared: bool,
-    /// MCP servers contributed by this plugin, keyed by logical name. Always
+    /// SDK display path for an explicit session plugin, including a collection
+    /// child. Never used for filesystem access or accepted from a manifest.
+    #[serde(skip)]
+    pub inline_path: Option<PathBuf>,
+    /// MCP servers contributed by this plugin, in declaration order. Always
     /// empty when [`Self::skip_mcp_discovery`] is `true`.
-    pub mcp_servers: HashMap<String, McpServerConfig>,
+    pub mcp_servers: IndexMap<String, McpServerConfig>,
     /// Whether `plugin.json` declared `mcpServers`, even if it normalized to
     /// an empty map.
     #[serde(default)]

@@ -455,8 +455,25 @@ pub fn read_effective_mcp_policy_with_scope(
     flag_settings: Option<&Value>,
     source_scope: (bool, bool),
 ) -> McpPolicy {
+    let (user, project) = source_scope;
+    read_effective_mcp_policy_with_file_scope(
+        lingxi_home,
+        cwd,
+        flag_settings,
+        (user, project, project),
+    )
+}
+
+/// Preserve independent user, project and local settings on every admission,
+/// including plugin reloads and reconnects after the initial policy snapshot.
+#[must_use]
+pub fn read_effective_mcp_policy_with_file_scope(
+    lingxi_home: &Path,
+    cwd: &Path,
+    flag_settings: Option<&Value>,
+    (include_user, include_project, include_local): (bool, bool, bool),
+) -> McpPolicy {
     let mut ordinary = Vec::new();
-    let (include_user, include_project) = source_scope;
     for (path, included) in [
         (lingxi_home.join("settings.json"), include_user),
         (
@@ -465,7 +482,7 @@ pub fn read_effective_mcp_policy_with_scope(
         ),
         (
             cwd.join(branding::DOT_DIR).join("settings.local.json"),
-            include_project,
+            include_local,
         ),
     ] {
         if !included {
@@ -2924,6 +2941,18 @@ mod tests {
         assert!(!contains(&project_only, "scope-user"));
         assert!(contains(&project_only, "scope-project"));
         assert!(contains(&project_only, "scope-local"));
+        for (project, local) in [(true, false), (false, true), (false, false)] {
+            let scoped = read_effective_mcp_policy_with_file_scope(
+                &home,
+                &cwd,
+                Some(&flag),
+                (false, project, local),
+            );
+            assert_eq!(contains(&scoped, "scope-project"), project);
+            assert_eq!(contains(&scoped, "scope-local"), local);
+            assert!(contains(&scoped, "scope-flag"));
+            assert!(!contains(&scoped, "scope-user"));
+        }
     }
 
     #[test]

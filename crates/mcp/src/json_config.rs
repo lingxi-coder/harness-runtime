@@ -57,20 +57,55 @@ pub fn apply_sdk_mcp_settings(
         .is_some_and(|value| value.as_bool() == Some(true));
 }
 
+fn is_plugin_instance_path(name: &str) -> bool {
+    matches!(
+        name,
+        "CLAUDE_PLUGIN_ROOT"
+            | "CLAUDE_PLUGIN_DATA"
+            | "CLAUDE_PROJECT_DIR"
+            | branding::PLUGIN_ROOT_ENV
+            | branding::PLUGIN_DATA_ENV
+            | branding::PROJECT_DIR_ENV
+    )
+}
+
+/// Bare instance paths are safe to display. Other references, including
+/// defaults, can read process environment variables or plugin options.
+fn plugin_display_has_substitutions(entry: &serde_json::Value) -> bool {
+    let sensitive = |value: &serde_json::Value| {
+        value.as_str().is_some_and(|text| {
+            text.split("${").skip(1).any(|part| {
+                !part
+                    .split_once('}')
+                    .is_some_and(|(key, _)| is_plugin_instance_path(key))
+            })
+        })
+    };
+    ["command", "url", "headersHelper", "headers_helper"]
+        .iter()
+        .any(|key| entry.get(*key).is_some_and(sensitive))
+        || entry["args"]
+            .as_array()
+            .is_some_and(|args| args.iter().any(sensitive))
+        || entry["headers"]
+            .as_object()
+            .is_some_and(|headers| headers.values().any(sensitive))
+}
+
 /// Expand `${VAR}` / `${VAR:-default}` references in one string against the
 /// process environment, appending any missing-variable names to `missing`.
 /// 1:1 with the inner `expandString` of claude-code `expandEnvVars`
 /// (`services/mcp/config.ts:562-566`).
 fn expand_field(value: &str, missing: &mut Vec<String>, plugin: bool) -> String {
     let r = if plugin {
-        crate::env_expansion::expand_with_lookups(
+        crate::env_expansion::expand_with_reference_lookup(
             value,
-            &|name| match name {
-                "CLAUDE_PLUGIN_ROOT"
-                | "CLAUDE_PLUGIN_DATA"
-                | branding::PLUGIN_ROOT_ENV
-                | branding::PLUGIN_DATA_ENV => Some(format!("${{{name}}}")),
-                _ => std::env::var(name).ok(),
+            &|name, has_default| {
+                if !has_default && is_plugin_instance_path(name) {
+                    Some(format!("${{{name}}}"))
+                } else {
+                    std::env::var(name).ok()
+                }
             },
             None,
         )
@@ -670,6 +705,17 @@ pub fn parse_mcp_json_string(
     raw: &str,
     scope: ConfigScope,
 ) -> Result<Vec<McpServerConfig>, McpJsonError> {
+    let mut configs = parse_mcp_json_in_source_order(raw, scope)?;
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(configs)
+}
+
+/// Parse an ordinary MCP configuration in JavaScript property order for
+/// CLI admission and SDK status. Internal plugin transports stay excluded.
+pub fn parse_mcp_json_in_source_order(
+    raw: &str,
+    scope: ConfigScope,
+) -> Result<Vec<McpServerConfig>, McpJsonError> {
     // Parse to a generic value first so we can apply the `parsed.mcpServers ||
     // parsed` precedence before committing to the entry shape. Genuinely
     // invalid JSON still fails here (the `Json` error path), matching the JS
@@ -683,12 +729,12 @@ pub fn parse_mcp_json_string(
     // usable.
     let root = parsed.at_pointer("").expect("parsed config root");
     let server_map = root.get_property("mcpServers").unwrap_or(root);
-    Ok(build_servers_from_source_map(server_map, scope, false))
+    Ok(build_servers_in_source_order(server_map, scope, false))
 }
 
 /// Parse a PLUGIN `.mcp.json` payload (or a plugin manifest's inline
-/// `mcpServers` record). Identical to [`parse_mcp_json_string`] except that
-/// the two internal-only IDE transports ([`IDE_ONLY_TYPES`]) are recognized.
+/// `mcpServers` record). Keeps JavaScript property order and recognizes the
+/// two internal-only IDE transports ([`IDE_ONLY_TYPES`]).
 ///
 /// The oracle's plugin loader `vve` validates each entry against the FULL
 /// 8-arm union — `let B=KY().safeParse(U); if(B.success) M[F]=B.data; else
@@ -705,7 +751,7 @@ pub fn parse_plugin_mcp_json_string(
     let parsed = parse_source_config(raw)?;
     let root = parsed.at_pointer("").expect("parsed config root");
     let server_map = root.get_property("mcpServers").unwrap_or(root);
-    Ok(build_servers_from_source_map(server_map, scope, true))
+    Ok(build_servers_in_source_order(server_map, scope, true))
 }
 
 /// Parse MCP servers from a GLOBAL CONFIG file (`~/.lingxi.json`): reads ONLY the
@@ -755,6 +801,16 @@ fn build_servers_from_source_map(
     scope: ConfigScope,
     ide_transports_allowed: bool,
 ) -> Vec<McpServerConfig> {
+    let mut out = build_servers_in_source_order(source, scope, ide_transports_allowed);
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn build_servers_in_source_order(
+    source: lingxi_core::types::utf16_json::JsonValueView<'_>,
+    scope: ConfigScope,
+    ide_transports_allowed: bool,
+) -> Vec<McpServerConfig> {
     let mut out = Vec::new();
     for entry in source.object_entries().unwrap_or_default() {
         let Ok(raw_entry) = entry
@@ -777,8 +833,20 @@ fn build_servers_from_source_map(
         }
     }
     crate::finalize_mcp_server_names(&mut out);
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    sort_js_index_names_first(&mut out);
     out
+}
+
+// Object.entries emits array indices before other own keys. A stable sort
+// leaves every ordinary name (including "01" and "4294967295") in place.
+fn sort_js_index_names_first(configs: &mut [McpServerConfig]) {
+    configs.sort_by_key(|config| {
+        let name = &config.name;
+        if name.starts_with('+') || (name.len() > 1 && name.starts_with('0')) {
+            return u32::MAX;
+        }
+        name.parse::<u32>().unwrap_or(u32::MAX)
+    });
 }
 
 /// Build a host record from an exact authored server-name key. The body keeps
@@ -1344,6 +1412,19 @@ fn build_entry(
             tool_permissions: entry.tool_permissions,
             config_error,
             metadata: McpServerMetadata {
+                redact_plugin_details: ide_transports_allowed
+                    && plugin_display_has_substitutions(raw_entry.as_ref()),
+                authored_env_keys: if is_stdio {
+                    // The source projection emits JavaScript property order.
+                    // Stdio transport env is a HashMap and loses that order.
+                    raw_entry
+                        .get("env")
+                        .and_then(serde_json::Value::as_object)
+                        .map(|env| env.keys().cloned().collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
                 bare_elicitation_capability,
                 sdk_disable_auto_background: ty == Some("sdk")
                     && entry.disable_auto_background == Some(serde_json::Value::Bool(true)),
@@ -1471,7 +1552,28 @@ pub fn load_mcp_servers(
     global_config_path: &Path,
     cwd: &Path,
 ) -> Vec<McpServerConfig> {
-    load_scopes(project_mcp_path, global_config_path, cwd, false).unwrap_or_default()
+    let mut configs = load_mcp_servers_in_source_order(
+        project_mcp_path,
+        global_config_path,
+        cwd,
+        (true, true, true),
+    );
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    configs
+}
+
+/// Same scoped loader and approval decisions as [`load_mcp_servers`], retaining
+/// the object spread order used by `mcp list`. Overwrites keep their first slot.
+/// Select (user, project, local) before applying overrides. An excluded local
+/// entry must neither hide a user entry nor become a candidate for a dial.
+#[must_use]
+pub fn load_mcp_servers_in_source_order(
+    project_mcp_path: &Path,
+    global_config_path: &Path,
+    cwd: &Path,
+    sources: (bool, bool, bool),
+) -> Vec<McpServerConfig> {
+    load_scopes(project_mcp_path, global_config_path, cwd, false, sources).unwrap_or_default()
 }
 
 /// Live reconciliation must never interpret unreadable settings as deletions.
@@ -1482,7 +1584,9 @@ pub fn load_writable_snapshot(
     global: &Path,
     cwd: &Path,
 ) -> Result<Vec<McpServerConfig>, String> {
-    load_scopes(project, global, cwd, true)
+    let mut configs = load_scopes(project, global, cwd, true, (true, true, true))?;
+    configs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(configs)
 }
 
 fn load_scopes(
@@ -1490,6 +1594,7 @@ fn load_scopes(
     global_config_path: &Path,
     cwd: &Path,
     strict: bool,
+    (user, project, local): (bool, bool, bool),
 ) -> Result<Vec<McpServerConfig>, String> {
     use lingxi_core::types::SettingsScope;
     let read = |path: &Path, project: bool| -> Result<String, String> {
@@ -1514,8 +1619,10 @@ fn load_scopes(
             }
         }
     };
-    let global_raw = read(global_config_path, false)?;
-    let project_raw = read(project_mcp_path, true)?;
+    let global_raw = (user || local)
+        .then(|| read(global_config_path, false))
+        .transpose()?;
+    let project_raw = project.then(|| read(project_mcp_path, true)).transpose()?;
     let project_key = migrations::global_config::project_path_for_config(cwd);
     let parse = |raw: &str, scope: SettingsScope| -> Result<Vec<McpServerConfig>, String> {
         let parsed = match parse_source_config(raw) {
@@ -1546,7 +1653,7 @@ fn load_scopes(
             None if scope == SettingsScope::Project => root,
             None => return Ok(vec![]),
         };
-        let configs = build_servers_from_source_map(map, ConfigScope::Settings(scope), false);
+        let configs = build_servers_in_source_order(map, ConfigScope::Settings(scope), false);
         if strict
             && map
                 .object_entries()
@@ -1556,11 +1663,17 @@ fn load_scopes(
         }
         Ok(configs)
     };
-    let mut by_name: HashMap<Vec<u16>, McpServerConfig> = HashMap::new();
-    for c in parse(&global_raw, SettingsScope::User)? {
-        by_name.insert(c.authored_name_units(), c);
+    let mut by_name = indexmap::IndexMap::<Vec<u16>, McpServerConfig>::new();
+    if let Some(raw) = global_raw.as_deref().filter(|_| user) {
+        for c in parse(raw, SettingsScope::User)? {
+            by_name.insert(c.authored_name_units(), c);
+        }
     }
-    let cfgs = parse(&project_raw, SettingsScope::Project)?;
+    let cfgs = project_raw
+        .as_deref()
+        .map(|raw| parse(raw, SettingsScope::Project))
+        .transpose()?
+        .unwrap_or_default();
     if !cfgs.is_empty() {
         // Approval is evaluated before precedence. A pending/rejected
         // project entry remains visible when it is the only candidate,
@@ -1584,13 +1697,113 @@ fn load_scopes(
             }
         }
     }
-    for c in parse(&global_raw, SettingsScope::Local)? {
-        by_name.insert(c.authored_name_units(), c);
+    if let Some(raw) = global_raw.as_deref().filter(|_| local) {
+        for c in parse(raw, SettingsScope::Local)? {
+            by_name.insert(c.authored_name_units(), c);
+        }
     }
     let mut out: Vec<McpServerConfig> = by_name.into_values().collect();
     crate::finalize_mcp_server_names(&mut out);
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    sort_js_index_names_first(&mut out);
     Ok(out)
+}
+
+#[test]
+fn authored_stdio_env_keys_are_display_only_and_retain_javascript_order() {
+    let raw = r#"{"peer":{"command":"tool","env":{"z":"ok","10":"ok","a":"ok","2":"ok"}}}"#;
+    let configs = parse_plugin_mcp_json_string(raw, ConfigScope::Dynamic).unwrap();
+    let cfg = &configs[0];
+    assert_eq!(cfg.metadata.authored_env_keys, ["2", "10", "z", "a"]);
+    assert!(cfg.metadata.is_empty());
+    assert!(serde_json::to_value(cfg).unwrap().get("metadata").is_none());
+}
+
+#[test]
+fn plugin_display_hides_secret_references_without_hiding_local_paths() {
+    let raw = r#"{
+        "paths":{"command":"${CLAUDE_PLUGIN_ROOT}/run","args":["${LINGXI_PROJECT_DIR}","${CLAUDE_PLUGIN_DATA}"]},
+        "fallback":{"command":"tool","args":["${CLAUDE_PLUGIN_ROOT:-secret}"]},
+        "env":{"command":"tool","args":["--key=${TOKEN}"]},
+        "url":{"type":"http","url":"https://example.org/${user_config.key}"},
+        "header":{"type":"sse","url":"https://example.org","headers":{"foo":"${SECRET}"}}
+    }"#;
+    let configs = parse_plugin_mcp_json_string(raw, ConfigScope::Dynamic).unwrap();
+    assert_eq!(configs.len(), 5);
+    for cfg in configs {
+        assert_eq!(cfg.metadata.redact_plugin_details, cfg.name != "paths");
+        assert!(cfg.metadata.is_empty());
+    }
+}
+
+#[test]
+fn plugin_and_cli_listing_keep_source_order_without_changing_sorted_runtime_loads() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join(".mcp.json");
+    let global = root.path().join("global.json");
+    let raw = r#"{"mcpServers":{"z":{"command":"z"},"3":{"command":"3"},"b":{"command":"b"},"1":{"command":"1"}}}"#;
+    std::fs::write(&global, raw).unwrap();
+    std::fs::write(&project, r#"{"mcpServers":{"a":{"command":"a"}}}"#).unwrap();
+    let names =
+        |configs: Vec<McpServerConfig>| configs.into_iter().map(|cfg| cfg.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(parse_plugin_mcp_json_string(raw, ConfigScope::Dynamic).unwrap()),
+        ["1", "3", "z", "b"]
+    );
+    assert_eq!(
+        names(load_mcp_servers_in_source_order(
+            &project,
+            &global,
+            root.path(),
+            (true, true, true)
+        )),
+        ["1", "3", "z", "b", "a"]
+    );
+    assert_eq!(
+        names(load_mcp_servers(&project, &global, root.path())),
+        ["1", "3", "a", "b", "z"]
+    );
+}
+
+#[test]
+fn scoped_discovery_filters_before_overrides_and_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join(".mcp.json");
+    let global = root.path().join("global.json");
+    let key = migrations::global_config::project_path_for_config(root.path());
+    std::fs::write(
+        &global,
+        serde_json::json!({
+            "mcpServers": {"same": {"command": "user"}},
+            "projects": { (key): {"mcpServers": {"same":{"command":"local"}}} }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&project, "invalid").unwrap();
+    let load = |sources| load_mcp_servers_in_source_order(&project, &global, root.path(), sources);
+    let user = load((true, false, false));
+    let local = load((true, false, true));
+    assert_eq!(user.len(), 1);
+    assert_eq!(local.len(), 1);
+    assert_eq!(
+        user[0].scope,
+        ConfigScope::Settings(lingxi_core::types::SettingsScope::User)
+    );
+    assert_eq!(
+        local[0].scope,
+        ConfigScope::Settings(lingxi_core::types::SettingsScope::Local)
+    );
+    assert!(load((false, false, false)).is_empty());
+    let warnings = |sources| {
+        crate::config_diagnostics::collect_scoped_mcp_config_warnings_at(
+            &project,
+            root.path(),
+            Some(&global),
+            sources,
+        )
+    };
+    assert!(warnings((true, false, true)).is_empty());
+    assert_eq!(warnings((false, true, false)).len(), 1);
 }
 
 #[test]

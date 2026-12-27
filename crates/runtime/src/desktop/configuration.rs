@@ -752,6 +752,9 @@ pub struct DesktopConfig {
     /// `.zip` is extracted to a temp dir (wrapper-dir detection like `Yor`)
     /// before the normal dir load. Empty (the default) ⟶ none.
     pub cli_plugin_dirs: Vec<std::path::PathBuf>,
+    /// Session plugins whose MCP connections are owned by the calling host.
+    /// Other components load under the same policy as `cli_plugin_dirs`.
+    pub cli_plugin_dirs_no_mcp: Vec<std::path::PathBuf>,
     /// (M4 cc2.1.198) CLI `--effort <level>` — the session's initial effort
     /// level, already validated/normalized by the CLI (`u4i` argParser port:
     /// trim+lowercase, `med`→`medium`, must be one of low/medium/high/xhigh/
@@ -1268,6 +1271,7 @@ impl std::fmt::Debug for DesktopConfig {
             )
             .field("cli_agent", &self.cli_agent)
             .field("cli_plugin_dirs", &self.cli_plugin_dirs)
+            .field("cli_plugin_dirs_no_mcp", &self.cli_plugin_dirs_no_mcp)
             .field("initial_effort", &self.initial_effort)
             .field("default_model_env_pinned", &self.default_model_env_pinned)
             .field("session_thinking", &self.session_thinking)
@@ -1402,6 +1406,7 @@ impl Default for DesktopConfig {
             cli_agents_json: None,
             cli_agent: None,
             cli_plugin_dirs: Vec::new(),
+            cli_plugin_dirs_no_mcp: Vec::new(),
             initial_effort: None,
             // Default: no ANTHROPIC_MODEL env pin; the adaptive-thinking default.
             default_model_env_pinned: false,

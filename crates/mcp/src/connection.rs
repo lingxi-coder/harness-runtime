@@ -19,6 +19,15 @@ use std::time::SystemTime;
 /// persists an LLM provider credential, profile, or account identifier.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerMetadata {
+    /// Authored stdio env names in JavaScript property order, before any
+    /// plugin defaults are injected. Used only for redacted CLI inspection.
+    /// Never persist the display order or duplicate the environment values.
+    #[serde(skip)]
+    pub authored_env_keys: Vec<String>,
+    /// A plugin command, argument or endpoint contains substitutions whose
+    /// expanded values must stay out of CLI listings and diagnostics.
+    #[serde(skip)]
+    pub redact_plugin_details: bool,
     /// Only the private Desktop descriptor grants session ownership.
     /// Never accept this authority from a serialized server definition.
     #[serde(skip)]
@@ -275,7 +284,11 @@ impl McpServerMetadata {
     /// Whether this is the compatibility/default metadata value.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self == &Self::default()
+        self == &Self {
+            authored_env_keys: self.authored_env_keys.clone(),
+            redact_plugin_details: self.redact_plugin_details,
+            ..Self::default()
+        }
     }
 }
 

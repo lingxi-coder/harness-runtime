@@ -11,6 +11,40 @@ use lingxi_core::host::permission_gate::{
 };
 use lingxi_core::host::{McpConfiguredToolPolicyDto, McpToolPermissionPolicy, McpTransportSpec};
 
+/// Explicit MCP Apps tool audiences. Absent or null visibility leaves the
+/// default audience intact. An explicit malformed value grants no access.
+/// Keep the original DTO for SDK controls, including app-only definitions.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolVisibility {
+    pub model: bool,
+    pub app: bool,
+}
+
+pub fn tool_visibility(
+    meta: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+) -> Option<ToolVisibility> {
+    let visibility = meta.at_pointer("/ui/visibility")?;
+    if visibility.is_null() {
+        return None;
+    }
+    let mut audiences = ToolVisibility::default();
+    for index in 0..visibility.array_len().unwrap_or_default() {
+        match visibility.get_index(index).and_then(|item| item.as_str()) {
+            Some("model") => audiences.model = true,
+            Some("app") => audiences.app = true,
+            _ => {}
+        }
+    }
+    Some(audiences)
+}
+
+pub fn visible_to_model(tool: &lingxi_core::host::McpToolDto) -> bool {
+    tool.meta
+        .as_ref()
+        .and_then(tool_visibility)
+        .is_none_or(|audience| audience.model)
+}
+
 pub(crate) type SdkInitializeRules = std::collections::HashMap<
     String,
     std::collections::BTreeMap<String, PermissionToolCheckBehavior>,
@@ -309,6 +343,33 @@ pub async fn synchronize_permission_policies(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_apps_358_visibility_treats_invalid_entries_as_unrecognized_audiences() {
+        use lingxi_core::types::utf16_json::Utf16JsonProjection;
+        for (raw, expected) in [
+            (r#"{}"#, None),
+            (r#"{"ui":{"visibility":null}}"#, None),
+            (r#"{"ui":{"visibility":"model"}}"#, Some((false, false))),
+            (r#"{"ui":{"visibility":[]}}"#, Some((false, false))),
+            (
+                r#"{"ui":{"visibility":["app","other"]}}"#,
+                Some((false, true)),
+            ),
+            (r#"{"ui":{"visibility":["model",42]}}"#, Some((true, false))),
+            (
+                r#"{"ui":{"visibility":["app","model","app"]}}"#,
+                Some((true, true)),
+            ),
+        ] {
+            let meta = Utf16JsonProjection::parse(raw).unwrap();
+            assert_eq!(
+                tool_visibility(&meta).map(|v| (v.model, v.app)),
+                expected,
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn catalog_policy_snapshot_keeps_other_servers_and_retracts_retired_entries() {

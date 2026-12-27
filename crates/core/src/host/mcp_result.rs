@@ -511,6 +511,123 @@ fn tool_entry_valid(value: JsonValueView<'_>) -> bool {
         })
 }
 
+/// Claude Code 2.1.358 treats each advertised tool independently. Keep the
+/// envelope intact so wrong array/cursor types still fail the complete page.
+/// This is intentionally separate from embedded sampling request validation.
+pub fn normalize_catalog_tools(
+    page: &mut Utf16JsonProjection,
+    era: mcp_wire::transport::McpProtocolEra,
+) {
+    let Some((_, rows)) = page.get_property("tools").and_then(|v| v.array_entries()) else {
+        return;
+    };
+    let count = rows.len();
+    let tools: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(_, row)| normalize_catalog_tool(row, era))
+        .collect();
+    if tools.len() != count {
+        tracing::warn!(
+            skipped = count - tools.len(),
+            "Skipping malformed MCP tools/list entries"
+        );
+    }
+    page.set_field(
+        "tools",
+        Utf16JsonProjection::array(tools).expect("valid catalog rows"),
+    )
+    .expect("a tools member belongs to an object");
+}
+
+fn normalize_catalog_tool(
+    row: JsonValueView<'_>,
+    era: mcp_wire::transport::McpProtocolEra,
+) -> Option<Utf16JsonProjection> {
+    let legacy = era == mcp_wire::transport::McpProtocolEra::Legacy;
+    let mut builder = crate::types::utf16_json::Utf16JsonBuilder::new();
+    let mut fields = Vec::new();
+    for entry in row.object_entries()? {
+        // Optional null fields are absent in the catalog. Never strip null
+        // recursively from schema defaults, opaque metadata or vendor data.
+        if entry.value.is_null()
+            && matches!(
+                entry.display_key,
+                "title"
+                    | "description"
+                    | "annotations"
+                    | "icons"
+                    | "_meta"
+                    | "outputSchema"
+                    | "execution"
+            )
+        {
+            continue;
+        }
+        let value = match entry.display_key {
+            "inputSchema" | "annotations" => {
+                let mut members = entry.value.object_entries()?;
+                if entry.display_key == "annotations" {
+                    members.retain(|member| {
+                        !member.value.is_null()
+                            || !matches!(
+                                member.display_key,
+                                "title"
+                                    | "readOnlyHint"
+                                    | "destructiveHint"
+                                    | "idempotentHint"
+                                    | "openWorldHint"
+                            )
+                    });
+                } else {
+                    members.retain(|member| !member.value.is_null());
+                    // Both SDKs decode type first. Legacy pulls properties
+                    // and required forward too. Extension keys stay ordered.
+                    members.sort_by_key(|member| match member.display_key {
+                        "type" => 0,
+                        "properties" if legacy => 1,
+                        "required" if legacy => 2,
+                        _ => 3,
+                    });
+                }
+                let members = members
+                    .into_iter()
+                    .map(|member| {
+                        Some((
+                            member.code_units.to_vec(),
+                            builder.import_view(member.value).ok()?,
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                builder.push_object_units(members).ok()?
+            }
+            // The icon DTO preserves src and extensions as source JSON, but
+            // decodes mimeType and sizes into UTF-8 strings. Check those at
+            // the row boundary so a lone surrogate cannot sink the page.
+            "icons"
+                if !array_all(entry.value, |icon| {
+                    let utf8_string = |value: JsonValueView<'_>| {
+                        value.code_units().is_some_and(|units| {
+                            char::decode_utf16(units.iter().copied()).all(|unit| unit.is_ok())
+                        })
+                    };
+                    icon.get_property("mimeType").is_none_or(utf8_string)
+                        && icon
+                            .get_property("sizes")
+                            .is_none_or(|sizes| array_all(sizes, utf8_string))
+                }) =>
+            {
+                return None
+            }
+            "execution" if legacy && !is_object(entry.value) => return None,
+            _ => builder.import_view(entry.value).ok()?,
+        };
+        fields.push((entry.code_units.to_vec(), value));
+    }
+    let root = builder.push_object_units(fields).ok()?;
+    let tool = builder.finish(root).ok()?;
+    tool_entry_valid(tool.at_pointer("")?).then_some(tool)
+}
+
 fn prompt_entry_valid(value: JsonValueView<'_>) -> bool {
     common_entry_valid(value)
         && value.get_property("arguments").is_none_or(|arguments| {
@@ -679,13 +796,11 @@ fn validate_complete(method: &str, value: &Utf16JsonProjection) -> Result<(), St
         return Ok(());
     }
     optional_type(root, "_meta", "object")?;
+    // The modern cache envelope belongs to discovery pages. A single
+    // resources/read response may contain just resultType and contents.
     if matches!(
         method,
-        "tools/list"
-            | "prompts/list"
-            | "resources/list"
-            | "resources/templates/list"
-            | "resources/read"
+        "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list"
     ) {
         let ttl = required(root, "ttlMs", "number", &[])?;
         if !is_integer(ttl) || ttl.as_number().is_none_or(|number| number < 0.0) {
@@ -858,6 +973,10 @@ pub fn decode_modern_result(
     };
     match tag {
         "complete" => {
+            let mut value = value;
+            if method == "tools/list" {
+                normalize_catalog_tools(&mut value, mcp_wire::transport::McpProtocolEra::Modern);
+            }
             validate_complete(method, &value).map_err(|reason| {
                 McpSdkError::new(
                     "INVALID_RESULT",
@@ -2269,5 +2388,23 @@ impl McpInputRequiredIo for JsonrpcMcpResultIo {
             return Ok(result);
         }
         Ok(project_local_result(&method, &result))
+    }
+}
+
+#[cfg(test)]
+mod resource_read_tests {
+    use super::*;
+
+    #[test]
+    fn resource_read_does_not_require_catalog_cache_metadata_358() {
+        let value = Utf16JsonProjection::parse(
+            r#"{"resultType":"complete","contents":[{"uri":"skill://notes","text":"guide"}]}"#,
+        )
+        .unwrap();
+        validate_complete("resources/read", &value).unwrap();
+        let invalid = Utf16JsonProjection::parse(r#"{"contents":{}}"#).unwrap();
+        assert!(validate_complete("resources/read", &invalid).is_err());
+        let page = Utf16JsonProjection::parse(r#"{"resources":[]}"#).unwrap();
+        assert!(validate_complete("resources/list", &page).is_err());
     }
 }

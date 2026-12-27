@@ -2857,11 +2857,32 @@ pub async fn build_with_credential_stack(
     // A host (including Fusion evaluation) can enable safe mode after the CLI
     // resolved these paths. Enforce the discovery gate at consumption too;
     // explicit servers and managed policy are still folded below.
-    let mut mcp_configs = if cfg.customization_gates.disables_mcp_discovery() {
+    // Policy and plugin options retain their own file scope even when
+    // --strict-mcp-config suppresses ambient server definitions.
+    let plugin_settings_scope = (
+        cfg.setting_source_scope.0,
+        cfg.setting_source_scope.1,
+        cfg.local_settings_enabled(),
+    );
+    let mcp_setting_sources =
+        if cfg.customization_gates.disables_mcp_discovery() || cfg.strict_mcp_config {
+            (false, false, false)
+        } else {
+            plugin_settings_scope
+        };
+    let mut mcp_configs = if mcp_setting_sources == (false, false, false) {
         Vec::new()
     } else {
-        mcp::load_mcp_servers(&project_mcp_path, &global_mcp_path, &cwd)
+        mcp::json_config::load_mcp_servers_in_source_order(
+            &project_mcp_path,
+            &global_mcp_path,
+            &cwd,
+            mcp_setting_sources,
+        )
     };
+    if cfg.composition != Some(super::DesktopSessionComposition::HeadlessCli) {
+        mcp_configs.sort_by(|a, b| a.name.cmp(&b.name));
+    }
     if cfg.local_apps
         && !cfg.strict_mcp_config
         && !cfg.customization_gates.disables_mcp_discovery()
@@ -2971,9 +2992,12 @@ pub async fn build_with_credential_stack(
     // claude logs them. Silent when every config is clean, so a healthy setup
     // prints nothing.
     if cfg.team_invocation.is_none() {
-        for w in
-            mcp::config_diagnostics::collect_all_mcp_config_warnings(&cwd, Some(&global_mcp_path))
-        {
+        for w in mcp::config_diagnostics::collect_scoped_mcp_config_warnings_at(
+            &cwd.join(".mcp.json"),
+            &cwd,
+            Some(&global_mcp_path),
+            mcp_setting_sources,
+        ) {
             if let Some(diagnostics) = &cfg.diagnostics {
                 diagnostics.stderr_line(&w.to_stderr_line()).await;
             }
@@ -4282,18 +4306,17 @@ pub async fn build_with_credential_stack(
     let plugin_mcp_safe_mode = cfg.customization_gates.safe_mode;
     let plugin_mcp_bare_mode = cfg.customization_gates.bare;
     let plugin_mcp_strict_config = cfg.strict_mcp_config;
-    let plugin_mcp_setting_source_scope = cfg.setting_source_scope;
     let connection_policy_home = plugin_mcp_policy_home.clone();
     let connection_policy_cwd = plugin_mcp_policy_cwd.clone();
     let connection_flag_settings = plugin_mcp_flag_settings.clone();
     let connection_admission: Arc<mcp::registry::PluginMcpAdmission> = Arc::new(move |config| {
         let managed_exclusive = config.scope == mcp::ConfigScope::Agent
             && mcp::enterprise_policy::enterprise_mcp_active();
-        let policy = mcp::enterprise_policy::read_effective_mcp_policy_with_scope(
+        let policy = mcp::enterprise_policy::read_effective_mcp_policy_with_file_scope(
             &connection_policy_home,
             &connection_policy_cwd,
             connection_flag_settings.as_ref(),
-            plugin_mcp_setting_source_scope,
+            plugin_settings_scope,
         );
         if !managed_exclusive && mcp::enterprise_policy::is_server_allowed(config, &policy) {
             return None;
@@ -4321,11 +4344,11 @@ pub async fn build_with_credential_stack(
             "Your organization's managed MCP config has exclusive control over MCP servers in this session."
                 .to_string()
         } else {
-            let policy = mcp::enterprise_policy::read_effective_mcp_policy_with_scope(
+            let policy = mcp::enterprise_policy::read_effective_mcp_policy_with_file_scope(
                 &plugin_mcp_policy_home,
                 &plugin_mcp_policy_cwd,
                 plugin_mcp_flag_settings.as_ref(),
-                plugin_mcp_setting_source_scope,
+                plugin_settings_scope,
             );
             if mcp::enterprise_policy::is_server_allowed(config, &policy) {
                 return None;
@@ -7795,7 +7818,8 @@ pub async fn build_with_credential_stack(
     //       the marketplace-installed discovery through the SAME `pm.enable`
     //       materialisation path (binary `EBm` → the shared plugin merge).
     let ambient_plugins = !cfg.restricted && !cfg.customization_gates.disables_plugins();
-    let inline_plugins = !cfg.cli_plugin_dirs.is_empty() && !cfg.customization_gates.safe_mode;
+    let inline_plugins = !cfg.customization_gates.safe_mode
+        && (!cfg.cli_plugin_dirs.is_empty() || !cfg.cli_plugin_dirs_no_mcp.is_empty());
     // Restricted mode suppresses ambient user/project/local plugin settings,
     // but it must still materialise the trusted managed/flag settings tier.
     // Keep the existing safe/bare gates authoritative: those modes disable
@@ -7826,13 +7850,14 @@ pub async fn build_with_credential_stack(
         // `discover_plugin_set`, reused by [`PluginRuntime::refresh`].
         let discovered = discover_plugin_set(
             ambient_plugins,
-            cfg.setting_source_scope,
+            plugin_settings_scope,
             inline_plugins,
             &cfg.lingxi_home,
             &plugin_discovery_cwd,
             &plugin_discovery_context,
             &plugins_dir,
             &cfg.cli_plugin_dirs,
+            &cfg.cli_plugin_dirs_no_mcp,
             &[],
             cfg.restricted,
             cfg.flag_settings.as_ref(),
@@ -7864,7 +7889,7 @@ pub async fn build_with_credential_stack(
         // `CredentialManager`.
         let plugin_configs = load_plugin_configs(
             &cfg.lingxi_home,
-            cfg.restricted,
+            !cfg.restricted && plugin_settings_scope.0,
             cfg.flag_settings.as_ref(),
             &managed_snapshot,
         )
@@ -7892,6 +7917,7 @@ pub async fn build_with_credential_stack(
             .with_agent_catalog(plugin_agent_catalog.clone())
             .with_analytics_bus(analytics_bus.clone())
             .with_local_apps_enabled(cfg.local_apps)
+            .with_plugin_mcp_enabled(!cfg.strict_mcp_config && !cfg.customization_gates.bare)
             .with_plugin_configs(plugin_configs)
             .with_blocked_marketplaces(blocked_marketplaces)
             .with_managed_plugin_names(managed_plugin_names)
@@ -7939,9 +7965,10 @@ pub async fn build_with_credential_stack(
             cwd: cwd_for_plugins.clone(),
             session_cwd: session_cwd.clone(),
             cli_plugin_dirs: cfg.cli_plugin_dirs.clone(),
+            cli_plugin_dirs_no_mcp: cfg.cli_plugin_dirs_no_mcp.clone(),
             additional_project_roots: repo_root_reloader.registered_roots(),
             ambient: ambient_plugins,
-            settings_scope: cfg.setting_source_scope,
+            settings_scope: plugin_settings_scope,
             inline: inline_plugins,
             restricted: cfg.restricted,
             flag_settings: cfg.flag_settings.clone(),
@@ -8729,6 +8756,7 @@ pub async fn build_with_credential_stack(
         working_directory_config,
         command_visibility_settings_loader,
         mcp_registry: runtime_mcp_registry,
+        mcp_setting_sources,
         ide_handle,
         workflow_events: Some(workflow_event_rx),
         tools: runtime_tools,

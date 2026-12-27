@@ -168,6 +168,8 @@ pub(crate) fn error_detail(error: &OAuthError) -> String {
             })
             .unwrap_or_else(|| message.clone()),
         OAuthError::Callback(message) => message.clone(),
+        // This diagnostic is generated entirely from the numeric status.
+        OAuthError::RegistrationHtml(_) => return error.to_string(),
         OAuthError::Registration(message) => message
             .strip_prefix("status ")
             .and_then(|value| value.split_once(": "))

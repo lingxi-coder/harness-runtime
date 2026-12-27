@@ -34,15 +34,10 @@
 //! only for servers whose URL hostname matches exactly or as a dot-suffix —
 //! see [`gate_enabled`], the same idiom as
 //! `mcp/src/protocol_negotiation.rs`'s `tengu_mcp_negotiation_server_denylist`
-//! denylist, which is `telemetry::flag_string_list`'s worked example). With
-//! no flag fetcher wired (this port's default, matching the shipped
-//! binary's GrowthBook-absent state) both gates read empty and are always
-//! OFF, so:
-//!
-//! * a root-combinator schema is unconditionally **dropped** (normalization
-//!   never applies without the gate); and
-//! * an otherwise-invalid schema is **kept, with a warning** — the
-//!   drop-invalid transform never actually drops anything without its gate.
+//! denylist, which is `telemetry::flag_string_list`'s worked example).
+//! Claude Code 2.1.358 enables both transforms by default for a wire catalog.
+//! The standalone helpers and LingXi's host-owned tools retain the historical
+//! opt-in policy. An explicit flag list, including an empty list, always wins.
 //!
 //! Per-tool telemetry classification (`tengu_mcp_degraded` with reasons
 //! `tool_schema_normalized` / `tool_schema_normalize_gated` /
@@ -99,7 +94,11 @@ fn property_key_regex() -> &'static regex::Regex {
 /// suffix-of-a-dot, case-insensitive) or wildcarded via a bare `"*"` entry
 /// (which also enables a url-less/stdio server)?
 fn gate_enabled(flag: &str, server_url: Option<&str>) -> bool {
-    let list = telemetry::flag_string_list(flag, &[]);
+    gate_with_default(flag, server_url, false)
+}
+
+fn gate_with_default(flag: &str, server_url: Option<&str>, wire: bool) -> bool {
+    let list = telemetry::flag_string_list(flag, if wire { &["*"] } else { &[] });
     if list.is_empty() {
         return false;
     }
@@ -887,13 +886,31 @@ pub fn decide_tool_schema_source(
     server_url: Option<&str>,
     schema: &Utf16JsonProjection,
 ) -> ToolSchemaProjectionDecision {
+    decide_catalog_schema(server_url, schema, false)
+}
+
+pub(crate) fn decide_catalog_schema(
+    server_url: Option<&str>,
+    schema: &Utf16JsonProjection,
+    wire: bool,
+) -> ToolSchemaProjectionDecision {
     use telemetry::tengu::mcp::DegradedReason;
 
-    let normalize_gate = gate_enabled(FLAG_NORMALIZE_ROOT_COMBINATORS, server_url);
-    let drop_gate = gate_enabled(FLAG_DROP_INVALID_TOOL_SCHEMAS, server_url);
+    let normalize_gate = gate_with_default(FLAG_NORMALIZE_ROOT_COMBINATORS, server_url, wire);
+    let drop_gate = gate_with_default(FLAG_DROP_INVALID_TOOL_SCHEMAS, server_url, wire);
     let (working, note, normalized) = match source_flatten_root_combinators(schema) {
         Ok(None) => (schema.clone(), None, false),
-        Ok(Some((flattened, note, _))) if normalize_gate => (flattened, Some(note), true),
+        Ok(Some((mut flattened, note, _))) if normalize_gate => {
+            if wire && !flattened.contains_property("additionalProperties") {
+                flattened
+                    .set_field(
+                        "additionalProperties",
+                        Utf16JsonProjection::parse("true").unwrap(),
+                    )
+                    .expect("flattening constructs an object");
+            }
+            (flattened, Some(note), true)
+        }
         Ok(Some((_, _, combinators))) => {
             return ToolSchemaProjectionDecision {
                 schema: schema.clone(),

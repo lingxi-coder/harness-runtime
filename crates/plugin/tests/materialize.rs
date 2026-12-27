@@ -605,10 +605,31 @@ async fn managed_mod_seat_survives_managed_only_but_not_disable_all() {
         Arc::new(PosixClock::new()),
         Arc::new(PosixHttp::new()),
     ));
-    for (managed_enabled, disable_all, expected_loaded) in [
-        (true, false, true),
-        (false, false, false),
-        (true, true, false),
+    // A directory name is not evidence of a managed installation. Exercise
+    // the real registry path and a CLI path to the very same on-disk files.
+    fs::write(
+        tmp.path().join("installed_plugins.json"),
+        serde_json::json!({
+            "version": 2,
+            "plugins": {"guard@org": [{
+                "scope":"user", "installPath":plugin_dir, "version":"1.0.0",
+                "installedAt":"2026-08-31T00:00:00.000Z",
+                "lastUpdated":"2026-08-31T00:00:00.000Z"
+            }]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let context = plugin::PluginDiscoveryContext::new(
+        tmp.path().to_path_buf(),
+        tmp.path().to_path_buf(),
+        Arc::new(PluginArchiveSession::new()),
+    );
+    for (inline, managed_enabled, disable_all, expected_loaded) in [
+        (false, true, false, true),
+        (false, false, false, false),
+        (false, true, true, false),
+        (true, true, false, false),
     ] {
         let hook_registry = Arc::new(RwLock::new(HookRegistry::new()));
         let seats = ManagedModSeats {
@@ -638,10 +659,19 @@ async fn managed_mod_seat_survives_managed_only_but_not_disable_all() {
         )
         .with_managed_mod_seats(seats)
         .with_mod_hook_policy(disable_all, true);
-        let (id, manifest, dir) =
-            plugin::discover_cli_plugin_dirs(std::slice::from_ref(&plugin_dir))
-                .await
-                .remove(0);
+        let mut plugins = if inline {
+            plugin::discover_cli_plugin_dirs(std::slice::from_ref(&plugin_dir)).await
+        } else {
+            plugin::discover_enabled_plugins(
+                tmp.path(),
+                &std::collections::BTreeMap::from([("guard@org".into(), true)]),
+                &context,
+            )
+            .await
+        };
+        assert_eq!(plugins.len(), 1);
+        let (id, manifest, dir) = plugins.remove(0);
+        assert_eq!(manifest.components.inline_path.is_some(), inline);
         manager.enable(&id, manifest, dir).await.unwrap();
         let host = hook_registry.read().await.mod_host();
         assert_eq!(host.is_some(), expected_loaded);
@@ -2313,14 +2343,26 @@ fn write_userconfig_mcp_plugin(root: &Path, dir_name: &str, plugin_name: &str) {
     fs::create_dir_all(plugin_dir.join(".lingxi-plugin")).unwrap();
     fs::write(
         plugin_dir.join(".lingxi-plugin").join("plugin.json"),
-        format!(
-            r#"{{"name":"{plugin_name}","version":"1.0.0","userConfig":{{"API_TOKEN":{{"type":"string","title":"API token","description":"token","sensitive":true,"required":true}},"REGION":{{"type":"string","title":"Region","description":"region","sensitive":false,"required":false,"default":"us-east"}}}}}}"#
-        ),
+        serde_json::json!({
+            "name": plugin_name, "version": "1.0.0",
+            "userConfig": {
+                "API_TOKEN": {"type":"string","title":"API token","description":"token","sensitive":true,"required":true},
+                "REGION": {"type":"string","title":"Region","description":"region","default":"us-east"},
+                "KEY": {"type":"string","title":"Key","description":"ordinary option","default":"not-a-secret"}
+            },
+            "channels":[{"server":"chat","userConfig":{
+                "PORT":{"type":"number","title":"Port","description":"port","default":8080},
+                "KEY":{"type":"string","title":"Channel key","description":"secret","sensitive":true}
+            }}]
+        }).to_string(),
     )
     .unwrap();
     fs::write(
         plugin_dir.join(".mcp.json"),
-        r#"{"mcpServers":{"api":{"command":"echo","args":["--region","${user_config.REGION}"],"env":{"TOKEN":"${user_config.API_TOKEN}","R":"${user_config.REGION}"}}}}"#,
+        r#"{"mcpServers":{
+            "api":{"command":"echo","args":["--region","${user_config.REGION}"],"env":{"TOKEN":"${user_config.API_TOKEN}","R":"${user_config.REGION}"}},
+            "chat":{"command":"echo","args":["${user_config.PORT}","${user_config.REGION}"],"env":{"TOKEN":"${user_config.API_TOKEN}","KEY":"${user_config.KEY}"}}
+        }}"#,
     )
     .unwrap();
 }
@@ -2349,6 +2391,14 @@ async fn enable_substitutes_user_config_into_scoped_mcp_env() {
         .set_plugin_secret("ucplugin", "API_TOKEN", "sk-live-secret")
         .await
         .unwrap();
+    let configs = plugin::PluginUserConfig::from_plugin_configs_source(&source(
+        &serde_json::json!({
+            "ucplugin":{"mcpServers":{
+                "chat":{"PORT":9090,"REGION":"us-west","API_TOKEN":"not-a-secret-source","KEY":"untrusted"},
+                "api":{"REGION":"not-a-channel"}
+            }}
+        }),
+    ));
 
     let manager = PluginManager::new(
         Arc::new(PluginArchiveSession::new()),
@@ -2365,7 +2415,8 @@ async fn enable_substitutes_user_config_into_scoped_mcp_env() {
         mcp_registry.clone(),
         Arc::new(LspRegistry::new(Arc::new(PosixLspTransport::new()))),
         Arc::new(RwLock::new(ToolRegistry::new())),
-    );
+    )
+    .with_plugin_configs(configs);
 
     let discovered = plugin::discover_installed_plugins(tmp.path()).await;
     let (id, manifest, dir) = discovered.into_iter().next().unwrap();
@@ -2391,6 +2442,29 @@ async fn enable_substitutes_user_config_into_scoped_mcp_env() {
     );
     assert_eq!(stdio["env"]["R"], "us-east", "non-sensitive from default");
     assert_eq!(stdio["args"][1], "us-east", "arg substituted");
+    let channel = conns.get("plugin:ucplugin:chat").unwrap();
+    let McpTransportSpec::Stdio { args, env, .. } = &channel.config().spec else {
+        panic!("expected stdio channel server");
+    };
+    assert_eq!(args, &["9090", "us-west"]);
+    assert_eq!(env["TOKEN"], "sk-live-secret");
+    assert_eq!(
+        env["KEY"], "",
+        "a sensitive channel option may not inherit a plain plugin value"
+    );
+    let data_dir = tmp.path().join("data/ucplugin");
+    assert!(
+        data_dir.is_dir(),
+        "stdio receives a real data directory without an explicit token"
+    );
+    assert_eq!(
+        stdio["env"][branding::PLUGIN_DATA_ENV],
+        data_dir.display().to_string()
+    );
+    assert_eq!(
+        stdio["env"][branding::PROJECT_DIR_ENV],
+        std::env::current_dir().unwrap().display().to_string()
+    );
     // The literal template must NOT survive anywhere.
     assert!(
         !cfg.to_string().contains("${user_config."),

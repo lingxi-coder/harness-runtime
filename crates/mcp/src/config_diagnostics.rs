@@ -216,19 +216,52 @@ fn io_error_warning(
     }
 }
 
-/// Byte-faithful port of `Iqe`'s post-read JSON-parse guard
-/// (`let C=Ut(_,!1);if(!C)return ...`).
-///
-/// The oracle emits TWO different strings here, not one: an internal log
-/// line with full detail (`` `MCP config is not valid JSON: ${t} (scope=${o},
-/// length=${_.length}, first100=${b(_.slice(0,100))})` ``) and a SHORT, FIXED
-/// (non-interpolated) user-facing message — `"MCP config is not a valid
-/// JSON"` — with no path/scope/length in it at all. This port reproduces
-/// both, but the `length`/`first100` reproduction in the log line is
-/// best-effort (Rust `char` count vs JS UTF-16 `.length`; `first100` quoted
-/// via [`serde_json::to_string`], matching this port's existing convention
-/// for the oracle's `b()` stringify helper — see
-/// `json_config::McpTransportSpec` construction's `url_invalid` diagnostic).
+/// When an unrelated field contains an isolated UTF-16 unit, serde cannot
+/// decode the whole document. Recover only the diagnostic fields, decoding
+/// each entry independently just like the server loader. Never reserialize
+/// this read-only view as a replacement for the authored configuration.
+fn diagnostic_config(raw: &str, project: Option<&str>) -> Option<Value> {
+    use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
+    fn fields(scope: JsonValueView<'_>) -> Value {
+        let mut result = serde_json::Map::new();
+        if let Some(servers) = scope.get_property("mcpServers") {
+            let mut entries = serde_json::Map::new();
+            for entry in servers.object_entries().unwrap_or_default() {
+                let value = entry
+                    .value
+                    .to_projection()
+                    .ok()
+                    .and_then(|view| view.to_json_string().ok())
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(Value::Null);
+                entries.insert(entry.display_key.to_owned(), value);
+            }
+            result.insert("mcpServers".to_owned(), Value::Object(entries));
+        } else if scope.get_property("servers").is_some() {
+            result.insert("servers".to_owned(), Value::Null);
+        }
+        Value::Object(result)
+    }
+    if let Ok(value) = serde_json::from_str(raw) {
+        return Some(value);
+    }
+    let source = Utf16JsonProjection::parse(raw).ok()?;
+    let root = source.at_pointer("")?;
+    let mut result = fields(root);
+    if let Some(key) = project {
+        if let Some(local) = root
+            .get_property("projects")
+            .and_then(|projects| projects.get_property(key))
+        {
+            result["projects"][key] = fields(local);
+        }
+    }
+    Some(result)
+}
+
+/// Parse a read-only MCP diagnostic view. A malformed config can contain
+/// credentials anywhere, including the first line. Only log its location,
+/// scope and JavaScript string length.
 ///
 /// # Errors
 /// Returns a fatal [`McpConfigWarning`] when `raw` is not valid JSON.
@@ -237,18 +270,15 @@ pub fn parse_mcp_config_json(
     path: &Path,
     scope: ConfigScope,
 ) -> Result<Value, McpConfigWarning> {
-    serde_json::from_str::<Value>(raw).map_err(|_| {
+    diagnostic_config(raw, None).ok_or_else(|| {
         let file = path.to_string_lossy().into_owned();
         let label = oracle_scope_label(scope);
-        let length = raw.chars().count();
-        let first100: String = raw.chars().take(100).collect();
-        let quoted =
-            serde_json::to_string(&first100).unwrap_or_else(|_| format!("{first100:?}"));
+        let length = raw.encode_utf16().count();
         tracing::error!(
             path = %file,
             scope = label,
             length,
-            "MCP config is not valid JSON: {file} (scope={label}, length={length}, first100={quoted})"
+            "MCP config is not valid JSON"
         );
         telemetry::emit_mcp_config_parse_gate(Some(telemetry::MCP_CONFIG_INVALID_JSON));
         McpConfigWarning {
@@ -418,7 +448,8 @@ pub fn collect_mcp_config_warnings(
 /// Complete, stable issue list for one MCP entry. Unlike the old single
 /// best-effort reason, this retains every failing field path so users can fix a
 /// malformed record in one pass.
-fn validation_issues(entry: &Value, ty: &str) -> Vec<String> {
+#[must_use]
+pub fn validation_issues(entry: &Value, ty: &str) -> Vec<String> {
     let Some(object) = entry.as_object() else {
         return vec![format!(
             "<root>: expected object, received {}",
@@ -427,10 +458,8 @@ fn validation_issues(entry: &Value, ty: &str) -> Vec<String> {
     };
     let mut issues = Vec::new();
     let require_nonempty_string = |key: &str, issues: &mut Vec<String>| match object.get(key) {
-        Some(Value::String(value)) if !value.trim().is_empty() => {}
-        Some(Value::String(_)) => issues.push(format!(
-            "{key}: Too small: expected string to have >=1 characters"
-        )),
+        Some(Value::String(value)) if !value.is_empty() => {}
+        Some(Value::String(_)) => issues.push(format!("{key}: Command cannot be empty")),
         None => issues.push(format!("{key}: expected string, received undefined")),
         Some(value) => issues.push(format!(
             "{key}: expected string, received {}",
@@ -554,14 +583,34 @@ fn validation_issues(entry: &Value, ty: &str) -> Vec<String> {
             }
         }
     }
-    if let Some(timeout) = object.get("timeout") {
-        if timeout.as_u64().is_none_or(|value| value == 0) {
-            issues.push("timeout: expected positive integer".to_string());
+    if matches!(ty, "http" | "streamable-http" | "sse" | "ws") {
+        if let Some(helper) = object.get("headersHelper").filter(|v| !v.is_string()) {
+            issues.push(format!(
+                "headersHelper: expected string, received {}",
+                json_type_name(helper)
+            ));
         }
+    }
+    if matches!(ty, "http" | "streamable-http" | "sse") {
+        if let Some(oauth) = object.get("oauth") {
+            validate_oauth_fields(oauth, &mut issues);
+        }
+        if let Some(tools) = object.get("tools").filter(|v| !v.is_array()) {
+            issues.push(format!(
+                "tools: expected array, received {}",
+                json_type_name(tools)
+            ));
+        }
+    }
+    if let Some(timeout) = object.get("timeout") {
+        validate_positive_integer("timeout", timeout, &mut issues);
     }
     if let Some(always_load) = object.get("alwaysLoad") {
         if !always_load.is_boolean() {
-            issues.push("alwaysLoad: expected boolean".to_string());
+            issues.push(format!(
+                "alwaysLoad: expected boolean, received {}",
+                json_type_name(always_load)
+            ));
         }
     }
     if crate::json_config::bare_elicitation_is_schema_key_for(Some(ty)) {
@@ -592,6 +641,56 @@ fn validation_issues(entry: &Value, ty: &str) -> Vec<String> {
         }
     }
     issues
+}
+
+fn validate_positive_integer(field: &str, value: &Value, issues: &mut Vec<String>) {
+    match value.as_f64() {
+        None => issues.push(format!(
+            "{field}: expected number, received {}",
+            json_type_name(value)
+        )),
+        Some(n) if n.fract() != 0.0 => {
+            issues.push(format!("{field}: expected int, received number"))
+        }
+        Some(n) if n <= 0.0 => issues.push(format!("{field}: Too small: expected number to be >0")),
+        _ => {}
+    }
+}
+
+fn validate_oauth_fields(oauth: &Value, issues: &mut Vec<String>) {
+    let Some(fields) = oauth.as_object() else {
+        issues.push(format!(
+            "oauth: expected object, received {}",
+            json_type_name(oauth)
+        ));
+        return;
+    };
+    if let Some(id) = fields.get("clientId").filter(|v| !v.is_string()) {
+        issues.push(format!(
+            "oauth.clientId: expected string, received {}",
+            json_type_name(id)
+        ));
+    }
+    if let Some(port) = fields.get("callbackPort") {
+        validate_positive_integer("oauth.callbackPort", port, issues);
+    }
+    if let Some(value) = fields.get("authServerMetadataUrl") {
+        if let Some(raw) = value.as_str() {
+            if url::Url::parse(raw).is_err() {
+                issues.push("oauth.authServerMetadataUrl: Invalid URL".into());
+            }
+            if !raw.starts_with("https://") {
+                issues.push(
+                    "oauth.authServerMetadataUrl: authServerMetadataUrl must use https://".into(),
+                );
+            }
+        } else {
+            issues.push(format!(
+                "oauth.authServerMetadataUrl: expected string, received {}",
+                json_type_name(value)
+            ));
+        }
+    }
 }
 
 fn json_type_name(value: &Value) -> &'static str {
@@ -748,6 +847,23 @@ pub fn collect_all_mcp_config_warnings_at(
     cwd: &std::path::Path,
     global_config_path: Option<&std::path::Path>,
 ) -> Vec<McpConfigWarning> {
+    collect_scoped_mcp_config_warnings_at(
+        project_mcp_path,
+        cwd,
+        global_config_path,
+        (true, true, true),
+    )
+}
+
+/// Inspect only enabled (user, project, local) files and sections. The global
+/// file contains both user and local servers, independently selectable.
+#[must_use]
+pub fn collect_scoped_mcp_config_warnings_at(
+    project_mcp_path: &std::path::Path,
+    cwd: &std::path::Path,
+    global_config_path: Option<&std::path::Path>,
+    (user, project, local): (bool, bool, bool),
+) -> Vec<McpConfigWarning> {
     let mut out = Vec::new();
 
     // Project scope: the discovered `.mcp.json`. Byte-faithful `Iqe` guard
@@ -757,31 +873,33 @@ pub fn collect_all_mcp_config_warnings_at(
     // see [`McpConfigWarning::is_not_found`]) so it is silently skipped here
     // too, matching the oracle; every OTHER rejection (shape/size, other I/O
     // error, invalid JSON) is surfaced as a typed warning.
-    let project = project_mcp_path;
-    match read_mcp_config_file(
-        project,
-        ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
-    ) {
-        Ok(raw) => match parse_mcp_config_json(
-            &raw,
+    if project {
+        let project = project_mcp_path;
+        match read_mcp_config_file(
             project,
             ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
         ) {
-            Ok(v) => {
-                // oracle: `return y("mcp_config_parse"), xqe({...})` — the
-                // success half of the gate, fired right where `Iqe` hands the
-                // parsed object off to its caller.
-                telemetry::emit_mcp_config_parse_gate(None);
-                out.extend(collect_mcp_config_warnings(
-                    &v,
-                    ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
-                    Some(&project.to_string_lossy()),
-                ))
-            }
+            Ok(raw) => match parse_mcp_config_json(
+                &raw,
+                project,
+                ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
+            ) {
+                Ok(v) => {
+                    // oracle: `return y("mcp_config_parse"), xqe({...})` — the
+                    // success half of the gate, fired right where `Iqe` hands the
+                    // parsed object off to its caller.
+                    telemetry::emit_mcp_config_parse_gate(None);
+                    out.extend(collect_mcp_config_warnings(
+                        &v,
+                        ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
+                        Some(&project.to_string_lossy()),
+                    ))
+                }
+                Err(warning) => out.push(warning),
+            },
+            Err(warning) if warning.is_not_found() => {}
             Err(warning) => out.push(warning),
-        },
-        Err(warning) if warning.is_not_found() => {}
-        Err(warning) => out.push(warning),
+        }
     }
 
     // User + Local scope: the global config file's top-level `mcpServers`
@@ -793,19 +911,25 @@ pub fn collect_all_mcp_config_warnings_at(
     // lenient handling rather than the shape/size guard above — applying that
     // guard's byte-exact strings here would misrepresent oracle behaviour,
     // not port it.
-    let read_json_lenient = |p: &std::path::Path| -> Option<Value> {
-        serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
-    };
-    if let Some(gp) = global_config_path {
-        if let Some(v) = read_json_lenient(gp) {
+    if let Some(gp) = global_config_path.filter(|_| user || local) {
+        let key = migrations::global_config::project_path_for_config(cwd);
+        if let Some(v) = std::fs::read_to_string(gp)
+            .ok()
+            .and_then(|raw| diagnostic_config(&raw, Some(&key)))
+        {
             let file = gp.to_string_lossy();
-            out.extend(collect_mcp_config_warnings(
-                &v,
-                ConfigScope::Settings(lingxi_core::types::SettingsScope::User),
-                Some(&file),
-            ));
-            let key = migrations::global_config::project_path_for_config(cwd);
-            if let Some(proj) = v.get("projects").and_then(|p| p.get(&key)) {
+            if user {
+                out.extend(collect_mcp_config_warnings(
+                    &v,
+                    ConfigScope::Settings(lingxi_core::types::SettingsScope::User),
+                    Some(&file),
+                ));
+            }
+            if let Some(proj) = v
+                .get("projects")
+                .and_then(|p| p.get(&key))
+                .filter(|_| local)
+            {
                 out.extend(collect_mcp_config_warnings(
                     proj,
                     ConfigScope::Settings(lingxi_core::types::SettingsScope::Local),
@@ -1202,8 +1326,8 @@ mod tests {
             "args.0: expected string, received number",
             "args.2: expected string, received boolean",
             "env.TOKEN: expected string, received number",
-            "timeout: expected positive integer",
-            "alwaysLoad: expected boolean",
+            "timeout: Too small: expected number to be >0",
+            "alwaysLoad: expected boolean, received string",
         ] {
             assert!(message.contains(issue), "missing diagnostic issue: {issue}");
         }
@@ -1393,10 +1517,44 @@ mod tests {
     }
 
     #[test]
+    fn diagnostic_config_preserves_valid_siblings_with_isolated_utf16_units() {
+        let raw = r#"{"skipped":"\ud800","mcpServers":{"bad":{"command":"\udfff"},"good":{"command":"echo","args":["${FAKE_TEST}"]}},"projects":{"/test":{"mcpServers":{"local":{"command":"echo"}}}}}"#;
+        let v = diagnostic_config(raw, Some("/test")).expect("JS-compatible configuration");
+        assert_eq!(v["mcpServers"]["good"]["command"], "echo");
+        assert_eq!(
+            v["projects"]["/test"]["mcpServers"]["local"]["command"],
+            "echo"
+        );
+        assert!(only(&v)
+            .iter()
+            .all(|warning| warning.severity != McpConfigSeverity::Fatal));
+    }
+
+    #[test]
+    fn malformed_mcp_config_never_logs_a_credential_sample() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            parse_mcp_config_json(
+                r#"{"mcpServers":{"broken":{"headers":{"Authorization":"Bearer private-marker"}"#,
+                Path::new("/p/.mcp.json"),
+                ConfigScope::Settings(lingxi_core::types::SettingsScope::Project),
+            )
+            .unwrap_err();
+        });
+        let output = std::fs::read_to_string(log.path()).unwrap();
+        assert!(output.contains("MCP config is not valid JSON"));
+        assert!(!output.contains("private-marker"));
+        assert!(!output.contains("Authorization"));
+    }
+
+    #[test]
     fn invalid_json_returns_the_short_fixed_message() {
         let (_cap, _guard) = install_gate_capture();
-        // Oracle returns a SHORT literal here — NOT the detailed
-        // path/scope/length/first100 string, which is log-only.
+        // The public warning remains a fixed string.
         let path = Path::new("/p/.mcp.json");
         let err = parse_mcp_config_json(
             "{ not json",

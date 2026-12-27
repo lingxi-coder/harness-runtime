@@ -789,7 +789,9 @@ pub(super) fn oauth_refresh_failure_reason(error: &oauth::OAuthError) -> &'stati
         }
         oauth::OAuthError::Token(_) => "request_failed",
         oauth::OAuthError::Callback(_) => "request_failed",
-        oauth::OAuthError::Registration(_) => "request_failed",
+        oauth::OAuthError::Registration(_) | oauth::OAuthError::RegistrationHtml(_) => {
+            "request_failed"
+        }
     }
 }
 

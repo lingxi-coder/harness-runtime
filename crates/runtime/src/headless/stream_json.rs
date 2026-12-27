@@ -34,6 +34,7 @@
 
 #[path = "stream_json/agent_events.rs"]
 mod agent_events;
+mod mcp_resources;
 #[cfg(test)]
 mod output_358_tests;
 mod query_output;
@@ -4756,6 +4757,9 @@ impl OutputStream for StreamJsonStream {
                 return;
             }
         }
+        if self.native_agent_sdk() && denial_kind.is_none() {
+            mcp_resources::project(&mut frame, id.as_str(), tool, model_text, result);
+        }
         if let Some(decision) = grant.or(metadata.permission_decision.as_ref()) {
             let meta = (|| {
                 let accepted = decision.string_at("/decision") == Some("accept");
@@ -4835,7 +4839,12 @@ impl OutputStream for StreamJsonStream {
                         _ => {}
                     }
                 }
-                entry.set_field("permission_decision", decision.clone())?;
+                let decision = if self.native_agent_sdk() {
+                    mcp_resources::project_decision(tool, decision)
+                } else {
+                    decision.clone()
+                };
+                entry.set_field("permission_decision", decision)?;
                 frame.set_field("tool_result_meta", Utf16JsonProjection::array(vec![entry])?)
             })();
             if let Err(error) = meta {
@@ -5516,24 +5525,37 @@ pub fn collect_mcp_server_errors(
     cwd: &std::path::Path,
     global: Option<&std::path::Path>,
 ) -> Vec<Value> {
-    mcp::config_diagnostics::collect_all_mcp_config_warnings(cwd, global)
-        .into_iter()
-        .map(|w| {
-            let mut e = serde_json::Map::new();
-            if let Some(f) = w.file {
-                e.insert("file".into(), json!(f));
-            }
-            e.insert("path".into(), json!(w.path));
-            e.insert("message".into(), json!(w.message));
-            if let Some(sug) = w.suggestion {
-                e.insert("suggestion".into(), json!(sug));
-            }
-            if let Some(name) = w.server_name {
-                e.insert("server_name".into(), json!(name));
-            }
-            Value::Object(e)
-        })
-        .collect()
+    collect_scoped_mcp_server_errors(cwd, global, (true, true, true))
+}
+
+pub(super) fn collect_scoped_mcp_server_errors(
+    cwd: &std::path::Path,
+    global: Option<&std::path::Path>,
+    sources: (bool, bool, bool),
+) -> Vec<Value> {
+    mcp::config_diagnostics::collect_scoped_mcp_config_warnings_at(
+        &cwd.join(".mcp.json"),
+        cwd,
+        global,
+        sources,
+    )
+    .into_iter()
+    .map(|w| {
+        let mut e = serde_json::Map::new();
+        if let Some(f) = w.file {
+            e.insert("file".into(), json!(f));
+        }
+        e.insert("path".into(), json!(w.path));
+        e.insert("message".into(), json!(w.message));
+        if let Some(sug) = w.suggestion {
+            e.insert("suggestion".into(), json!(sug));
+        }
+        if let Some(name) = w.server_name {
+            e.insert("server_name".into(), json!(name));
+        }
+        Value::Object(e)
+    })
+    .collect()
 }
 
 /// Host snapshots needed for init metadata. Hosts resolve their own cwd,

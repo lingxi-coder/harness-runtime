@@ -84,7 +84,7 @@ pub use git::{
 };
 pub use lifecycle::PluginState;
 pub use loader::{resolve_user_config, LoaderError};
-pub use manager::{PluginManager, PluginManagerError};
+pub use manager::{plugin_mcp_server_configs, PluginManager, PluginManagerError};
 pub use manifest::{
     ComponentPath, PluginChannel, PluginComponents, PluginManifest, PluginUserConfig,
     UserConfigField, UserConfigSchema,

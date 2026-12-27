@@ -30,8 +30,8 @@
 //!   a Claude Code plugins dir it finds nothing, by design.
 //!
 //! Recorded marketplace paths may omit `plugin.json`; that path uses the
-//! matching validated local marketplace entry as the manifest source. Direct
-//! directory/CLI discovery still requires a readable root `plugin.json`.
+//! matching validated local marketplace entry as the manifest source. Only
+//! explicit inline directories may infer a plugin from the directory name.
 //! `load_plugin_from_path` mirrors `createPluginFromPath` (`pluginLoader.ts:1348`)
 //! for those direct paths: read the manifest (Step 1) and auto-detect the
 //! optional component directories (Step 3).
@@ -1968,24 +1968,20 @@ pub async fn discover_cli_plugin_dirs_with_bus(
     paths: &[PathBuf],
     analytics_bus: Option<&Arc<AnalyticsBus>>,
 ) -> Vec<(PluginId, PluginManifest, PathBuf)> {
-    discover_cli_plugin_dirs_impl(paths, false, analytics_bus).await
+    discover_session_plugin_dirs(paths, &[], analytics_bus).await
 }
 
 /// Sibling of [`discover_cli_plugin_dirs`] for plugin directories whose MCP
 /// connections the CALLER already owns — oracle SDK-host
 /// `extensionsConfig.inlinePluginsNoMcp()` (`M4()`), the `skipMcpDiscovery`
 /// twin of `inlinePlugins()` (`L4()`, i.e. plain `discover_cli_plugin_dirs`).
-/// This crate's stand-in entry point is the parsed-but-unwired
-/// `--plugin-dir-no-mcp` flag (`apps/cli/src/argv.rs`'s
-/// `plugin_dir_no_mcp` / `apps/cli/src/commands/agents.rs`'s twin) — wiring
-/// it from `DesktopConfig` through to this function is a companion change,
-/// out of this file's scope. Every plugin loaded through this path gets
+/// Every plugin loaded through `--plugin-dir-no-mcp` gets
 /// [`PluginComponents::skip_mcp_discovery`] stamped `true`, so its
 /// `.mcp.json` and manifest `mcpServers` are never read.
 pub async fn discover_cli_plugin_dirs_no_mcp(
     paths: &[PathBuf],
 ) -> Vec<(PluginId, PluginManifest, PathBuf)> {
-    discover_cli_plugin_dirs_impl(paths, true, None).await
+    discover_session_plugin_dirs(&[], paths, None).await
 }
 
 /// Oracle `KMe` (2.1.265): a `--plugin-dir` path is either one plugin or a
@@ -2132,13 +2128,16 @@ pub async fn cli_plugin_dir_collection_children(path: &Path) -> Option<Vec<Strin
     }
 }
 
-async fn discover_cli_plugin_dirs_impl(
+/// Resolve both groups together so archives have distinct extraction slots
+/// and dependencies are resolved across the entire session plugin set.
+pub async fn discover_session_plugin_dirs(
     paths: &[PathBuf],
-    sdk_skip_mcp_discovery: bool,
+    host_owned_mcp: &[PathBuf],
     analytics_bus: Option<&Arc<AnalyticsBus>>,
 ) -> Vec<(PluginId, PluginManifest, PathBuf)> {
     let mut out = Vec::new();
-    for (i, raw) in paths.iter().enumerate() {
+    for (i, raw) in paths.iter().chain(host_owned_mcp).enumerate() {
+        let sdk_skip_mcp_discovery = i >= paths.len();
         if tokio::fs::symlink_metadata(raw)
             .await
             .map(|metadata| metadata.file_type().is_symlink())
@@ -2202,7 +2201,7 @@ async fn discover_cli_plugin_dirs_impl(
             vec![unwrap_zip_root(&dest).await]
         } else {
             match classify_cli_plugin_dir(&path).await {
-                CliPluginDirKind::Plugin => vec![path],
+                CliPluginDirKind::Plugin => vec![path.clone()],
                 CliPluginDirKind::Collection { children, skipped } => {
                     let loading = if children.is_empty() {
                         "none".to_string()
@@ -2223,15 +2222,27 @@ async fn discover_cli_plugin_dirs_impl(
             }
         };
         for plugin_root in plugin_roots {
-            match load_plugin_from_path_with_mcp_gate_and_bus(
+            match load_plugin_from_path_internal(
                 &plugin_root,
                 sdk_skip_mcp_discovery,
                 None,
+                ManifestFallback::Inline,
                 analytics_bus,
             )
             .await
             {
-                Some((id, manifest)) => {
+                Some((id, mut manifest)) => {
+                    // The SDK reports the caller's spelling, e.g. /var on macOS.
+                    // Continue loading every component from the checked root.
+                    let display = plugin_root.strip_prefix(&path).ok().and_then(|relative| {
+                        let mut display = std::path::absolute(raw).ok()?;
+                        if !relative.as_os_str().is_empty() {
+                            display.push(relative);
+                        }
+                        Some(display)
+                    });
+                    manifest.components.inline_path =
+                        Some(display.unwrap_or_else(|| plugin_root.clone()));
                     tracing::debug!("Loaded inline plugin from path: {}", manifest.name);
                     out.push((id, manifest, plugin_root));
                 }
@@ -2365,7 +2376,7 @@ pub(crate) async fn load_plugin_from_path_with_mcp_gate_and_bus(
         plugin_dir,
         sdk_skip_mcp_discovery,
         install_source_id,
-        None,
+        ManifestFallback::None,
         analytics_bus,
     )
     .await
@@ -2534,17 +2545,24 @@ async fn load_plugin_from_recorded_marketplace_with_bus(
         plugin_dir,
         false,
         Some(install_source_id),
-        Some((plugins_dir, install_source_id)),
+        ManifestFallback::Marketplace(plugins_dir, install_source_id),
         analytics_bus,
     )
     .await
+}
+
+#[derive(Clone, Copy)]
+enum ManifestFallback<'a> {
+    None,
+    Inline,
+    Marketplace(&'a Path, &'a str),
 }
 
 async fn load_plugin_from_path_internal(
     plugin_dir: &Path,
     sdk_skip_mcp_discovery: bool,
     install_source_id: Option<&str>,
-    marketplace_fallback: Option<(&Path, &str)>,
+    fallback: ManifestFallback<'_>,
     analytics_bus: Option<&Arc<AnalyticsBus>>,
 ) -> Option<(PluginId, PluginManifest)> {
     // Resolve the root once and refuse a symlink-spelled plugin directory.
@@ -2584,8 +2602,15 @@ async fn load_plugin_from_path_internal(
                 return None;
             }
         },
+        // Only explicit --plugin-dir inputs may omit plugin.json. Use the
+        // directory name and the regular component discovery and validation
+        // path. A malformed, unsafe or unreadable manifest still fails closed.
+        Ok(None) if matches!(fallback, ManifestFallback::Inline) => {
+            let name = plugin_dir.file_name()?.to_str()?;
+            serde_json::from_value(serde_json::json!({ "name": name })).ok()?
+        }
         Ok(None) => {
-            let Some((plugins_dir, plugin_key)) = marketplace_fallback else {
+            let ManifestFallback::Marketplace(plugins_dir, plugin_key) = fallback else {
                 return None;
             };
             let Some(manifest) = load_marketplace_manifest_fallback(plugins_dir, plugin_key).await
@@ -2683,8 +2708,13 @@ async fn load_plugin_from_path_internal(
 
     let id = PluginId::new();
 
-    let skip_mcp_discovery =
-        resolve_skip_mcp_discovery(&parsed.name, sdk_skip_mcp_discovery, install_source_id);
+    let inline = matches!(fallback, ManifestFallback::Inline);
+    let inline_source = inline.then(|| format!("{}@inline", parsed.name));
+    let skip_mcp_discovery = resolve_skip_mcp_discovery(
+        &parsed.name,
+        sdk_skip_mcp_discovery,
+        inline_source.as_deref().or(install_source_id),
+    );
     // Oracle `pM(e)` (@157119272), verbatim:
     // `e.scope==="project" && e.source.endsWith(`@${Zc}`)` with
     // `Zc="skills-dir"` — TRUE only for a plugin AUTO-LOADED from
@@ -2872,16 +2902,26 @@ pub(crate) fn plugin_source_descriptor(
     manifest: &PluginManifest,
     install_dir: &Path,
 ) -> PluginSourceDescriptor {
-    plugin_source_descriptor_for_name(&manifest.name, &manifest.source, install_dir)
+    plugin_source_descriptor_for_name(
+        &manifest.name,
+        &manifest.source,
+        install_dir,
+        manifest.components.inline_path.is_some(),
+    )
 }
 
 fn plugin_source_descriptor_for_name(
     plugin_name: &str,
     source: &PluginSource,
     install_dir: &Path,
+    inline: bool,
 ) -> PluginSourceDescriptor {
-    let marketplace = cache_marketplace_name(install_dir);
-    let seed = is_seed_path(install_dir);
+    let marketplace = if inline {
+        None
+    } else {
+        cache_marketplace_name(install_dir)
+    };
+    let seed = !inline && is_seed_path(install_dir);
     let (class, rank, scope) = match source {
         // `mergePluginSources` appends built-ins last, so they are the
         // lowest-precedence source when a session/local or cached plugin
@@ -3560,7 +3600,7 @@ async fn emit_plugin_renamed_event(
     if !should_emit {
         return;
     }
-    let descriptor = plugin_source_descriptor_for_name(old_name, source, install_dir);
+    let descriptor = plugin_source_descriptor_for_name(old_name, source, install_dir, false);
     let (outcome, chain_depth, reason) = match resolution {
         RenameResolution::Renamed { chain_depth, .. } => ("renamed", Some(*chain_depth), None),
         RenameResolution::Removed { chain_depth } => ("removed", Some(*chain_depth), None),
@@ -3593,7 +3633,7 @@ async fn emit_plugin_renamed_event(
 /// a same-named user/project MCP server.
 fn validate_plugin_channels(
     declared: &[RawPluginChannel],
-    mcp_servers: &HashMap<String, mcp::McpServerConfig>,
+    mcp_servers: &IndexMap<String, mcp::McpServerConfig>,
     manifest_path: &Path,
 ) -> Vec<PluginChannel> {
     let mut seen = BTreeSet::new();
@@ -3697,7 +3737,7 @@ async fn detect_components(
     let default_workflows = glob_ext_flat(&plugin_dir.join("workflows"), "js").await;
     let standard_hooks = load_standard_hooks(plugin_dir).await;
     let default_mcp_servers = if skip_mcp_discovery {
-        HashMap::new()
+        IndexMap::new()
     } else {
         load_mcp_servers(plugin_dir).await
     };
@@ -3751,6 +3791,15 @@ async fn detect_components(
             )
             .await,
         );
+        // Object.keys enumerates array indices numerically first. A later
+        // declaration can add a new index or replace a previously seen key
+        // without moving that key's original insertion position.
+        mcp_servers.sort_by_cached_key(|name, _| {
+            name.parse::<u32>()
+                .ok()
+                .filter(|index| index.to_string() == *name)
+                .unwrap_or(u32::MAX)
+        });
     }
     let mut lsp_servers = default_lsp_servers;
     lsp_servers.extend(load_declared_lsp_servers(plugin_dir, parsed.lsp_servers.clone()).await);
@@ -3779,6 +3828,7 @@ async fn detect_components(
         hooks,
         mod_module: standard_hooks.mod_module,
         hooks_declared,
+        inline_path: None,
         mcp_servers,
         mcp_servers_declared,
         lsp_servers,
@@ -4522,11 +4572,8 @@ async fn glob_skill_dirs(skills_dir: &Path) -> Vec<ComponentPath> {
 //      offset) names this plugin: comma-split, each trimmed entry containing
 //      `@` matches the plugin's `name@marketplace` install-source identity
 //      case-insensitively (oracle `qy`: `e===n||e.toLowerCase()===n.toLowerCase()`);
-//      an entry WITHOUT `@` matches the bare plugin name, but only when this
-//      plugin has a known install-source identity at all (oracle `!pM(e)` —
-//      `pM` gates the same "directory-loaded plugin" confinement checks a few
-//      lines later in `OL`, i.e. a raw `--plugin-dir`/ad-hoc directory load
-//      has no marketplace pedigree to match a bare name against).
+//      an explicit `--plugin-dir` has source `name@inline`. An entry WITHOUT
+//      `@` matches the bare plugin name on both paths.
 //
 // LINGXI_-prefixed aliases are accepted first, per this crate's env
 // convention (`tools/ui/src/brief.rs`'s `LINGXI_BRIEF`/`CLAUDE_CODE_BRIEF`
@@ -4592,7 +4639,7 @@ fn except_exempts(name: &str, install_source_id: Option<&str>) -> bool {
 /// `mcpServers`) should be suppressed for this load. See the module note
 /// above for the full oracle-derived order; `name` is the manifest's declared
 /// `name` (`RawManifest::name`), not a display label.
-fn resolve_skip_mcp_discovery(
+pub fn resolve_skip_mcp_discovery(
     name: &str,
     sdk_skip_mcp_discovery: bool,
     install_source_id: Option<&str>,
@@ -4655,13 +4702,13 @@ fn mcp_plugin_ide_urls_preserve_instance_tokens() {
 /// an individual invalid entry is skipped while valid siblings are kept.
 /// Manifest-declared `mcpServers` is merged separately by
 /// [`load_declared_mcp_servers`].
-async fn load_mcp_servers(plugin_dir: &Path) -> HashMap<String, mcp::McpServerConfig> {
+async fn load_mcp_servers(plugin_dir: &Path) -> IndexMap<String, mcp::McpServerConfig> {
     let path = plugin_dir.join(".mcp.json");
     let Some(path) = canonical_regular_path_under(plugin_dir, &path) else {
-        return HashMap::new();
+        return IndexMap::new();
     };
     let Ok(raw) = tokio::fs::read_to_string(&path).await else {
-        return HashMap::new();
+        return IndexMap::new();
     };
     let raw = raw.strip_prefix(UTF8_BOM).unwrap_or(raw.as_str());
     // Plugin MCP servers are dynamic-scoped (`addPluginScopeToServers` uses
@@ -4675,7 +4722,7 @@ async fn load_mcp_servers(plugin_dir: &Path) -> HashMap<String, mcp::McpServerCo
         Ok(configs) => configs.into_iter().map(|c| (c.name.clone(), c)).collect(),
         Err(e) => {
             tracing::warn!(error = %e, path = %path.display(), "skipping malformed plugin .mcp.json");
-            HashMap::new()
+            IndexMap::new()
         }
     }
 }
@@ -5040,11 +5087,11 @@ async fn load_declared_mcp_servers(
     value: Option<Value>,
     plugin_name: &str,
     confined: bool,
-) -> HashMap<String, mcp::McpServerConfig> {
+) -> IndexMap<String, mcp::McpServerConfig> {
     let Some(value) = value else {
-        return HashMap::new();
+        return IndexMap::new();
     };
-    let mut out = HashMap::new();
+    let mut out = IndexMap::new();
     match value {
         Value::String(raw) => {
             merge_one_declared_mcp_source(plugin_dir, &raw, plugin_name, confined, &mut out).await;
@@ -5094,7 +5141,7 @@ async fn merge_one_declared_mcp_source(
     raw: &str,
     plugin_name: &str,
     confined: bool,
-    out: &mut HashMap<String, mcp::McpServerConfig>,
+    out: &mut IndexMap<String, mcp::McpServerConfig>,
 ) {
     if is_mcpb_source(raw) {
         if confined {
@@ -5132,7 +5179,7 @@ async fn merge_one_declared_mcp_source(
         parse_plugin_mcp_json_with_instance_tokens(raw_json, mcp::ConfigScope::Dynamic).map(|v| {
             v.into_iter()
                 .map(|cfg| (cfg.name.clone(), cfg))
-                .collect::<HashMap<_, _>>()
+                .collect::<IndexMap<_, _>>()
         })
     };
     merge_declared_json_records(plugin_dir, raw, &parse, out).await;
@@ -5442,12 +5489,14 @@ async fn load_declared_json_records<T, E>(
     out
 }
 
-async fn merge_declared_json_records<T, E>(
+async fn merge_declared_json_records<M, E>(
     plugin_dir: &Path,
     raw_path: &str,
-    parse: &impl Fn(&str) -> Result<HashMap<String, T>, E>,
-    out: &mut HashMap<String, T>,
-) {
+    parse: &impl Fn(&str) -> Result<M, E>,
+    out: &mut M,
+) where
+    M: IntoIterator + Extend<<M as IntoIterator>::Item>,
+{
     let Some(path) = resolve_declared_relative_path(plugin_dir, raw_path) else {
         tracing::warn!(path = %raw_path, "skipping invalid plugin manifest json path");
         return;
@@ -7950,6 +7999,29 @@ mod tests {
         std::env::set_var("LINGXI_SKIP_PLUGIN_MCP_SERVERS", "1");
         let (_id, suppressed_alias) = load_plugin_from_path(plugin).await.unwrap();
         assert!(suppressed_alias.components.mcp_servers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn inline_exception_matches_cli_source_and_never_overrides_sdk_suppression() {
+        let _g = super::skip_mcp_test_env_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        write_plugin_with_mcp_and_command(tmp.path(), "demo");
+        let dirs = &[tmp.path().to_path_buf()];
+        std::env::set_var("CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS", "1");
+        std::env::set_var(
+            "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS_EXCEPT",
+            " DEMO@Inline ",
+        );
+        let cli = discover_cli_plugin_dirs(dirs).await;
+        assert_eq!(cli[0].1.components.mcp_servers.len(), 2);
+        let sdk = discover_cli_plugin_dirs_no_mcp(dirs).await;
+        assert!(sdk[0].1.components.skip_mcp_discovery);
+        assert!(sdk[0].1.components.mcp_servers.is_empty());
+        std::env::set_var("CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS_EXCEPT", "demo@market");
+        let unmatched = discover_cli_plugin_dirs(dirs).await;
+        assert!(unmatched[0].1.components.skip_mcp_discovery);
+        std::env::remove_var("CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS");
+        std::env::remove_var("CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS_EXCEPT");
     }
 
     #[tokio::test]

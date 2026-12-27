@@ -125,6 +125,16 @@ pub(crate) fn expand_with_lookups(
     env: &dyn Fn(&str) -> Option<String>,
     fallback: Option<&dyn Fn(&str) -> Option<String>>,
 ) -> EnvExpansion {
+    expand_with_reference_lookup(value, &|name, _| env(name), fallback)
+}
+
+/// The plugin loader reserves bare instance tokens only. A reference with
+/// an explicit default still follows normal environment lookup semantics.
+pub(crate) fn expand_with_reference_lookup(
+    value: &str,
+    env: &dyn Fn(&str, bool) -> Option<String>,
+    fallback: Option<&dyn Fn(&str) -> Option<String>>,
+) -> EnvExpansion {
     let mut missing_vars: Vec<String> = Vec::new();
     let mut wildcard_vars: Vec<String> = Vec::new();
 
@@ -144,7 +154,7 @@ pub(crate) fn expand_with_lookups(
             // Group 2 carries the `:-` prefix; strip it for the default value.
             let default_value = caps.get(2).map(|m| &m.as_str()[2..]);
 
-            if let Some(env_value) = env(name) {
+            if let Some(env_value) = env(name, default_value.is_some()) {
                 if value_has_wildcard_semantics(&env_value) {
                     wildcard_vars.push(name.to_string());
                 }

@@ -188,9 +188,10 @@ fn init_host_metadata(runtime: &Runtime) -> StreamJsonInitHostMetadata {
         .collect();
     let global = runtime.services.trust_config_path();
     StreamJsonInitHostMetadata {
-        mcp_server_errors: crate::headless::stream_json::collect_mcp_server_errors(
+        mcp_server_errors: crate::headless::stream_json::collect_scoped_mcp_server_errors(
             &cwd,
             global.as_deref(),
+            runtime.mcp_setting_sources,
         ),
         original_cwd: Some(cwd.clone()),
         additional_directories: Some(additional_directories),
@@ -232,6 +233,8 @@ async fn init_plugins(runtime: &Runtime) -> Vec<crate::headless::stream_json::St
                 manifest.name,
                 if builtin {
                     "builtin"
+                } else if manifest.components.inline_path.is_some() {
+                    "inline"
                 } else {
                     marketplace.unwrap_or("inline")
                 }
@@ -241,7 +244,13 @@ async fn init_plugins(runtime: &Runtime) -> Vec<crate::headless::stream_json::St
                 path: if builtin {
                     "builtin".into()
                 } else {
-                    path.to_string_lossy().into_owned()
+                    manifest
+                        .components
+                        .inline_path
+                        .as_deref()
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned()
                 },
                 source,
                 version: (!manifest.version.is_empty()).then_some(manifest.version),

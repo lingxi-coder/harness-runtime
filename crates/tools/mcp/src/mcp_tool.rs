@@ -797,7 +797,7 @@ fn persist_id_seed() -> (u128, String) {
 
 // -- Permission shape (shared by all four MCP tools) -------------------------
 
-fn allow_mcp(reason: &str) -> PermissionResult {
+pub(crate) fn allow_mcp(reason: &str) -> PermissionResult {
     PermissionResult::Allow {
         reason: PermissionDecisionReason::Other {
             reason: reason.into(),
@@ -808,7 +808,7 @@ fn allow_mcp(reason: &str) -> PermissionResult {
     }
 }
 
-fn deny_mcp(reason: &str) -> PermissionResult {
+pub(crate) fn deny_mcp(reason: &str) -> PermissionResult {
     PermissionResult::Deny {
         reason: PermissionDecisionReason::Other {
             reason: reason.into(),
@@ -1219,6 +1219,9 @@ impl MCPTool {
                 return None;
             }
             let dto = tools.iter().find(|dto| dto.full_name == full_name)?;
+            if !mcp::tool_policy::visible_to_model(dto) {
+                return None;
+            }
             let ceiling = configured_permission_ceiling(config, &dto.tool_name)
                 .map(max_permission_from_ceiling);
             Some((dto.requires_user_interaction, ceiling))
@@ -2457,7 +2460,7 @@ impl MCPTool {
         };
         let Some(task_registry) = bg_registry else {
             let res = registry
-                .call_tool_with_output_schema_capture(
+                .call_model_tool_with_output_schema_capture(
                     &dispatch_key,
                     &dispatch_full_name,
                     arguments,
@@ -2523,7 +2526,7 @@ impl MCPTool {
             let cancel = cancel.clone();
             let parent_cancel = parent_cancel.clone();
             tokio::spawn(async move {
-                let call_fut = registry.call_tool_with_output_schema_capture(
+                let call_fut = registry.call_model_tool_with_output_schema_capture(
                     &call_server,
                     &dispatch_full_name,
                     arguments,
@@ -2938,13 +2941,42 @@ impl Tool for McpAuthTool {
 }
 
 tokio::task_local! {
-    static HEADLESS_RESOURCE_LIST: bool;
+    static HEADLESS_RESOURCES: bool;
 }
 
-/// Bind the model-facing list format to this dispatch, including parser-backed
+/// Bind the model-facing resource format to this dispatch, including parser-backed
 /// calls. A nested call on a different route supplies its own selection.
 pub async fn scope_resource_list<F: std::future::Future>(headless: bool, call: F) -> F::Output {
-    HEADLESS_RESOURCE_LIST.scope(headless, call).await
+    HEADLESS_RESOURCES.scope(headless, call).await
+}
+
+fn headless_resources() -> bool {
+    HEADLESS_RESOURCES.try_with(|v| *v).unwrap_or(false)
+}
+
+/// Match the SDK's admission order while excluding agent-private table keys.
+pub(crate) async fn resource_target_names(registry: &McpRegistry) -> String {
+    let names = registry.control_server_names().await;
+    let connections = registry.connections.read().await;
+    names
+        .into_iter()
+        .filter(|name| {
+            connections
+                .get(name)
+                .is_some_and(|state| is_shared_registry_entry(name, state))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+async fn unknown_resource_server(registry: &McpRegistry, requested: &str, tool: &str) -> ToolError {
+    let message = if headless_resources() {
+        let available = resource_target_names(registry).await;
+        format!("Server \"{requested}\" not found. Available servers: {available}")
+    } else {
+        format!("{tool}: MCP server {requested:?} is not registered")
+    };
+    ToolError::InvalidInput(message.into())
 }
 
 #[derive(Default)]
@@ -2955,10 +2987,9 @@ struct ResourceList {
 
 impl ResourceList {
     fn new() -> Self {
-        let headless = HEADLESS_RESOURCE_LIST.try_with(|v| *v).unwrap_or(false);
         Self {
             host: Vec::new(),
-            model: headless.then(Vec::new),
+            model: headless_resources().then(Vec::new),
         }
     }
 
@@ -3154,19 +3185,7 @@ impl Tool for ListMcpResourcesTool {
                         ],
                     )
                     .await;
-                    if HEADLESS_RESOURCE_LIST.try_with(|v| *v).unwrap_or(false) {
-                        let available = resource_capable_server_names(registry).await.join(", ");
-                        return Err(ToolError::InvalidInput(
-                            format!(
-                                "Server {requested:?} not found. Available servers: {available}"
-                            )
-                            .into(),
-                        ));
-                    }
-                    return Err(ToolError::InvalidInput(
-                        format!("ListMcpResourcesTool: MCP server {requested:?} is not registered")
-                            .into(),
-                    ));
+                    return Err(unknown_resource_server(registry, requested, self.name()).await);
                 }
                 Err(ResourceServerLookupError::NotConnected { raw_name }) => {
                     emit(
@@ -3182,6 +3201,11 @@ impl Tool for ListMcpResourcesTool {
                         format!("ListMcpResourcesTool: MCP server {raw_name:?} is not connected")
                             .into(),
                     ));
+                }
+                Err(ResourceServerLookupError::NoResources { raw_name })
+                    if headless_resources() =>
+                {
+                    return Ok(ResourceList::new().finish(Some(raw_name)));
                 }
                 Err(ResourceServerLookupError::NoResources { raw_name }) => {
                     emit(
@@ -3256,12 +3280,7 @@ impl Tool for ListMcpResourcesTool {
                         ],
                     )
                     .await;
-                    return Err(ToolError::InvalidInput(
-                        format!(
-                            "ListMcpResourcesTool: MCP server {server_name:?} is not registered"
-                        )
-                        .into(),
-                    ));
+                    return Err(unknown_resource_server(registry, &server_name, self.name()).await);
                 }
                 Err(ResourceServerLookupError::NotConnected { raw_name }) => {
                     emit(
@@ -3277,6 +3296,11 @@ impl Tool for ListMcpResourcesTool {
                         format!("ListMcpResourcesTool: MCP server {raw_name:?} is not connected")
                             .into(),
                     ));
+                }
+                Err(ResourceServerLookupError::NoResources { raw_name })
+                    if headless_resources() =>
+                {
+                    return Ok(ResourceList::new().finish(Some(raw_name)));
                 }
                 Err(ResourceServerLookupError::NoResources { raw_name }) => {
                     emit(
@@ -3437,7 +3461,7 @@ impl Tool for ListMcpResourcesTool {
     }
 }
 
-enum ResourceServerLookupError {
+pub(crate) enum ResourceServerLookupError {
     NotRegistered,
     NotConnected {
         raw_name: String,
@@ -3464,7 +3488,7 @@ fn ambiguous_resource_server_message(requested: &str, candidates: &[String]) -> 
 
 /// Resolve `requested` to a raw server name when the registry currently holds a
 /// `Connected` or `Cached` entry that declares `capabilities.resources`.
-async fn resolve_resource_server_name(
+pub(crate) async fn resolve_resource_server_name(
     registry: &McpRegistry,
     requested: &str,
 ) -> Result<String, ResourceServerLookupError> {
@@ -3626,6 +3650,33 @@ fn tag_resource_with_server(r: &lingxi_core::host::McpResourceDto, server: &str)
 
 // -- impl Tool for ReadMcpResourceTool ---------------------------------------
 
+/// A stale resource is a recoverable result in the native model protocol.
+/// Preserve the original URI, including any unpaired UTF-16 units.
+fn missing_resource_result(uri: &UJP) -> ToolCallResult {
+    let mut message = "Resource not found: ".encode_utf16().collect::<Vec<_>>();
+    message.extend(uri.string_units("").expect("validated resource URI"));
+    message.extend(
+        concat!(
+            " — it may have been deleted or the URI is stale. Re-run ListMcpResourcesTool ",
+            "to refresh. If the URI is a directory resource, use ReadMcpResourceDirTool instead."
+        )
+        .encode_utf16(),
+    );
+    let error = source_text_units(message);
+    ToolCallResult {
+        data: source_object(vec![
+            ("contents".into(), source_array(Vec::new())),
+            ("error".into(), error.clone()),
+        ]),
+        model_content: Some(error),
+        new_messages: vec![],
+        context_modifier: None,
+        is_error: false,
+        mcp_meta: None,
+        subagent_hooks_fired: false,
+    }
+}
+
 #[async_trait]
 impl Tool for ReadMcpResourceTool {
     fn name(&self) -> &str {
@@ -3752,10 +3803,7 @@ impl Tool for ReadMcpResourceTool {
                     ],
                 )
                 .await;
-                return Err(ToolError::InvalidInput(
-                    format!("ReadMcpResourceTool: MCP server {server_name:?} is not registered")
-                        .into(),
-                ));
+                return Err(unknown_resource_server(registry, &server_name, self.name()).await);
             }
             Err(ResourceServerLookupError::NotConnected { raw_name }) => {
                 emit(
@@ -3769,6 +3817,11 @@ impl Tool for ReadMcpResourceTool {
                 .await;
                 return Err(ToolError::InvalidInput(
                     format!("ReadMcpResourceTool: MCP server {raw_name:?} is not connected").into(),
+                ));
+            }
+            Err(ResourceServerLookupError::NoResources { raw_name }) if headless_resources() => {
+                return Err(ToolError::InvalidInput(
+                    format!("Server \"{raw_name}\" does not support resources").into(),
                 ));
             }
             Err(ResourceServerLookupError::NoResources { raw_name }) => {
@@ -3842,10 +3895,7 @@ impl Tool for ReadMcpResourceTool {
                     ],
                 )
                 .await;
-                return Err(ToolError::InvalidInput(
-                    format!("ReadMcpResourceTool: MCP server {server_name:?} is not registered")
-                        .into(),
-                ));
+                return Err(unknown_resource_server(registry, &server_name, self.name()).await);
             }
             Err(ResourceServerLookupError::NotConnected { raw_name }) => {
                 emit(
@@ -3859,6 +3909,11 @@ impl Tool for ReadMcpResourceTool {
                 .await;
                 return Err(ToolError::InvalidInput(
                     format!("ReadMcpResourceTool: MCP server {raw_name:?} is not connected").into(),
+                ));
+            }
+            Err(ResourceServerLookupError::NoResources { raw_name }) if headless_resources() => {
+                return Err(ToolError::InvalidInput(
+                    format!("Server \"{raw_name}\" does not support resources").into(),
                 ));
             }
             Err(ResourceServerLookupError::NoResources { raw_name }) => {
@@ -3906,7 +3961,12 @@ impl Tool for ReadMcpResourceTool {
         // blobs to disk under a project-local tool-results dir, and surfacing
         // `blobSavedTo` paths. Mirrors `ReadMcpResourceTool.ts:95-143`.
         let output_dir = self.ctx.tool_results_dir();
-        match client.read_resource_rich(&uri, &output_dir).await {
+        let read = if headless_resources() {
+            client.read_resource_rich_detailed(&uri, &output_dir).await
+        } else {
+            client.read_resource_rich(&uri, &output_dir).await
+        };
+        match read {
             Ok(contents) => {
                 let bytes_approx = serde_json::to_vec(&contents)
                     .map(|v| v.len() as u64)
@@ -3954,6 +4014,15 @@ impl Tool for ReadMcpResourceTool {
                     ],
                 )
                 .await;
+                if let Some(remote) = e.remote_rpc_error() {
+                    // ResourceNotFound and InvalidParams both signal a stale URI.
+                    if matches!(remote.code, -32002 | -32602) {
+                        return Ok(missing_resource_result(&uri));
+                    }
+                    return Err(ToolError::Io(source_text_units(
+                        remote.message.code_units().to_vec(),
+                    )));
+                }
                 let detail = e.source_diagnostic().unwrap_or_else(|| {
                     format!("ReadMcpResourceTool: server {server_name:?} read_resource error: {e}")
                         .into()
@@ -4094,6 +4163,7 @@ pub async fn build_registered_mcp_tools(
             }
             let mut handles: Vec<Arc<dyn Tool>> = tools
                 .iter()
+                .filter(|dto| mcp::tool_policy::visible_to_model(dto))
                 // Native 2.1.318 `Qj` (@266988106) removes organization-
                 // blocked tools from the model catalog. `permission_policy`
                 // declarations are not organization metadata ceilings.
@@ -5274,6 +5344,7 @@ pub(crate) mod cached_resource_test_support {
         pub directory_entries: Vec<mcp::McpDirectoryEntry>,
         pub connect_error: Option<String>,
         pub resources_list_rpc_error: bool,
+        pub resource_read_rpc_error: Option<(i64, String)>,
         pub directory_read_rpc_error: Option<(i32, String)>,
     }
 
@@ -5287,6 +5358,7 @@ pub(crate) mod cached_resource_test_support {
                 directory_entries: Vec::new(),
                 connect_error: None,
                 resources_list_rpc_error: false,
+                resource_read_rpc_error: None,
                 directory_read_rpc_error: None,
             }
         }
@@ -5420,11 +5492,18 @@ pub(crate) mod cached_resource_test_support {
                                 .collect::<Vec<_>>()
                         }
                     }),
-                    "resources/read" => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": { "contents": behavior.read_contents }
-                    }),
+                    "resources/read" => match &behavior.resource_read_rpc_error {
+                        Some((code, message)) => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": code, "message": message }
+                        }),
+                        None => json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "contents": behavior.read_contents }
+                        }),
+                    },
                     "resources/directory/read" => {
                         if let Some((code, message)) = &behavior.directory_read_rpc_error {
                             json!({
@@ -7489,6 +7568,10 @@ mod resource_tool_gating_tests {
             std::collections::BTreeMap::from([("write".into(), McpPermissionCeiling::Deny)]);
         let mut interactive = dto("srv", "interactive");
         interactive.requires_user_interaction = true;
+        let mut app_only = dto("srv", "panel");
+        app_only.meta = Some(source_fixture(
+            &serde_json::json!({"ui":{"visibility":["app"]}}),
+        ));
         registry.connections.write().await.insert(
             "srv".into(),
             McpConnectionState::Connected {
@@ -7499,7 +7582,7 @@ mod resource_tool_gating_tests {
                     era: lingxi_core::host::McpProtocolEra::Legacy,
                     version: "2025-11-25".into(),
                 },
-                tools: vec![dto("srv", "write"), interactive],
+                tools: vec![dto("srv", "write"), interactive, app_only],
                 resources: vec![],
                 resource_templates: vec![],
                 prompts: vec![],
@@ -7510,6 +7593,10 @@ mod resource_tool_gating_tests {
             tool_api::test_support::make_dummy_fs(),
             Arc::new(telemetry::AnalyticsBus::new()),
             vec![std::path::PathBuf::from("/tmp")],
+        );
+        assert_eq!(
+            build_names_by_connection(&registry).await[0].1,
+            ["mcp__srv__interactive"]
         );
         ctx.mcp_registry = Some(registry);
         let dispatcher = MCPTool::new(ctx);
@@ -7541,6 +7628,14 @@ mod resource_tool_gating_tests {
                 ..
             } if tool_name == "mcp__srv__interactive"
         ));
+
+        let panel = dispatcher
+            .check_permissions(
+                &source_fixture(&serde_json::json!({"full_name":"mcp__srv__panel","arguments":{}})),
+                &tool_api::test_support::fresh_ctx(),
+            )
+            .await;
+        assert!(matches!(panel, PermissionResult::Deny { .. }));
 
         let unknown = dispatcher
             .check_permissions(
@@ -8434,6 +8529,131 @@ mod cached_resource_tool_tests {
             1,
             "shared row should be listed once even if a same-named scoped row exists"
         );
+    }
+
+    #[tokio::test]
+    async fn headless_resource_target_errors_precede_any_dial_358() {
+        let (registry, transport) = new_cached_registry().await;
+        // A server with no resources still participates in the error roster.
+        seed_connected_server(
+            &registry,
+            &transport,
+            "tools",
+            CachedServerBehavior {
+                live_capabilities: lingxi_core::host::ServerCapabilitiesDto {
+                    resources: false,
+                    ..resource_caps(false)
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+        seed_cached_server(
+            &registry,
+            &transport,
+            "fixture",
+            CachedServerBehavior::default(),
+        )
+        .await;
+        let input = source_fixture(&json!({"server_name":"other","uri":"skill://notes"}));
+        let expected = "Server \"other\" not found. Available servers: tools, fixture";
+        let error = scope_resource_list(true, call_read_tool(registry.clone(), input.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(model_facing_text(&error), expected);
+        let error = scope_resource_list(
+            true,
+            call_list_tool(
+                registry.clone(),
+                source_fixture(&json!({"server_name":"other"})),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(model_facing_text(&error), expected);
+        let empty = scope_resource_list(
+            true,
+            call_list_tool(
+                registry.clone(),
+                source_fixture(&json!({"server_name":"tools"})),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty.data.array_len("/resources"), Some(0));
+        assert_eq!(
+            empty.model_content.unwrap().string_at(""),
+            Some("No resources found. MCP servers may still provide tools even if they have no resources.")
+        );
+        let no_resources = scope_resource_list(
+            true,
+            call_read_tool(
+                registry.clone(),
+                source_fixture(&json!({"server_name":"tools","uri":"skill://notes"})),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            model_facing_text(&no_resources),
+            "Server \"tools\" does not support resources"
+        );
+        assert_eq!(transport.rpc_call_count("tools", "resources/read"), 0);
+        let host = call_read_tool(registry, input).await.unwrap_err();
+        assert_eq!(
+            model_facing_text(&host),
+            "ReadMcpResourceTool: MCP server \"other\" is not registered"
+        );
+        assert_eq!(transport.connect_calls("fixture"), 0);
+    }
+
+    #[test]
+    fn headless_resource_read_preserves_unpaired_uri_units_358() {
+        let uri = UJP::parse(r#""skill://notes/\ud800""#).unwrap();
+        let result = missing_resource_result(&uri);
+        let message = result.model_content.unwrap();
+        assert_eq!(message.string_units(""), result.data.string_units("/error"));
+        assert!(message
+            .to_json_string()
+            .unwrap()
+            .contains(r#"skill://notes/\ud800"#));
+    }
+
+    #[tokio::test]
+    async fn headless_resource_read_uses_rpc_code_358() {
+        let input = source_fixture(&json!({"server_name":"fixture","uri":"skill://notes/Ω"}));
+        let message = "other error, code=-32002, message=fake";
+        for code in [-32002, -32602, -32603] {
+            let (registry, transport) = new_cached_registry().await;
+            seed_cached_server(
+                &registry,
+                &transport,
+                "fixture",
+                CachedServerBehavior {
+                    resource_read_rpc_error: Some((code, message.into())),
+                    ..Default::default()
+                },
+            )
+            .await;
+            let read =
+                scope_resource_list(true, call_read_tool(registry.clone(), input.clone())).await;
+            if code == -32603 {
+                assert_eq!(model_facing_text(&read.unwrap_err()), message);
+            } else {
+                let result = read.unwrap();
+                assert!(!result.is_error);
+                assert_eq!(result.data.array_len("/contents"), Some(0));
+                let model = result.model_content.unwrap();
+                assert_eq!(model.string_units(""), result.data.string_units("/error"));
+                assert_eq!(
+                    model.to_json_string().unwrap(),
+                    r#""Resource not found: skill://notes/Ω — it may have been deleted or the URI is stale. Re-run ListMcpResourcesTool to refresh. If the URI is a directory resource, use ReadMcpResourceDirTool instead.""#
+                );
+            }
+            let host = call_read_tool(registry, input.clone()).await.unwrap_err();
+            assert!(model_facing_text(&host).contains(&format!("code={code},")));
+            assert_eq!(transport.rpc_call_count("fixture", "resources/read"), 2);
+        }
     }
 
     #[tokio::test]

@@ -7,6 +7,12 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {dummyApiKey} from './loopback-provider.mjs';
 
+export async function writeFixturePluginManifest(plugin, manifest) {
+  const folder = path.join(plugin, '.claude-plugin');
+  await mkdir(folder, {recursive: true});
+  await writeFile(path.join(folder, 'plugin.json'), JSON.stringify(manifest) + '\n');
+}
+
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export function sessionIdFor(id) {
   const hex = sha256(id);
@@ -126,8 +132,8 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
   if (fixture.mcp) common.push('--strict-mcp-config', '--mcp-config', JSON.stringify({mcpServers: {fixture: {command: process.execPath, args: [fileURLToPath(new URL('./mcp-stdio-host.mjs', import.meta.url)), ...(['probe-mcp-list-mixed', 'probe-mcp-list-empty', 'probe-mcp-list-text'].includes(fixture.id) ? [fixture.id] : [])]}}}));
   if (fixture.localPlugin) {
     const plugin = path.join(locations.state, 'local-plugin');
-    await mkdir(path.join(plugin, '.claude-plugin'), {recursive: true});
-    await writeFile(path.join(plugin, '.claude-plugin/plugin.json'), JSON.stringify({name: 'headless-local-plugin', version: '1.0.0', description: 'Owned local native catalog fixture', author: {name: 'Local fixture'}}) + '\n');
+    await writeFixturePluginManifest(plugin, {name: 'headless-local-plugin', version: '1.0.0',
+      description: 'Owned local native catalog fixture', author: {name: 'Local fixture'}});
     common.push('--plugin-dir', plugin);
   }
   if (fixture.input !== 'stream-json' && !fixture.textStdin) common.push(fixture.turns[0]);

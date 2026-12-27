@@ -267,7 +267,8 @@ pub async fn list_transport_catalog<T>(
     };
     list_catalog_pages(method, endpoint, |source, raw| {
         let cursor = decode_next_cursor(source.subprojection("/nextCursor").ok())?;
-        // Only modern results can be transformed by the input-required driver.
+        // The modern driver and the legacy tools/list decoder can both
+        // normalize catalog entries before the transport sees them.
         let encoded;
         let json = match raw {
             Some(original) => original,
@@ -373,7 +374,17 @@ impl CatalogEndpoint<'_> {
         }
         let result = reply.map_err(jsonrpc::ConnectionError::Router)?;
         JsonProjection::parse(&result)
-            .map(|page| (page, Some(result)))
+            .map(|mut page| {
+                if method == "tools/list" {
+                    lingxi_core::host::mcp_result::normalize_catalog_tools(
+                        &mut page,
+                        McpProtocolEra::Legacy,
+                    );
+                    (page, None)
+                } else {
+                    (page, Some(result))
+                }
+            })
             .map_err(|error| {
                 lingxi_core::host::mcp_result::McpSdkError::new(
                     "INVALID_RESULT",
@@ -1723,6 +1734,32 @@ impl McpClient {
         })
     }
 
+    /// A 400 mentioning "session" may be a tool argument error. Confirm it
+    /// on the same HTTP connection using only the read-only catalog request.
+    /// The probe neither publishes a catalog nor mutates output schema plans.
+    pub(crate) async fn confirm_session_loss(&self) -> bool {
+        let probe = async {
+            for delay in std::iter::once(std::time::Duration::ZERO).chain(MCP_LIST_RETRY_DELAYS) {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let Err(error) = self
+                    .request_result_projection("tools/list", source_object())
+                    .await
+                else {
+                    return false;
+                };
+                if !mcp_client_error_from_result(error).is_http_session_hint() {
+                    return false;
+                }
+            }
+            true
+        };
+        tokio::time::timeout(self.connection.default_request_timeout(), probe)
+            .await
+            .unwrap_or(false)
+    }
+
     async fn call_modern_tool(
         &self,
         tool: &str,
@@ -2060,9 +2097,10 @@ impl McpClient {
                 // reaches the model (oracle `Wrt`/`qrt`, see
                 // `crate::tool_schema`). Must run before the DTO is built so
                 // a dropped tool never gets constructed.
-                let decision = crate::tool_schema::decide_tool_schema_source(
+                let decision = crate::tool_schema::decide_catalog_schema(
                     self.server_url.as_deref(),
                     &t.input_schema,
+                    !transport_kind_is_in_process(self.transport_kind),
                 );
                 if let Some(reason) = decision.drop_reason {
                     dropped_tools.push(McpDroppedToolRecord {
@@ -2831,12 +2869,26 @@ impl McpClient {
         uri: &JsonProjection,
         output_dir: &std::path::Path,
     ) -> Result<Vec<lingxi_core::host::McpResourceContentsRich>, McpClientError> {
+        self.read_resource_rich_detailed(uri, output_dir)
+            .await
+            .map_err(|error| match error {
+                McpClientError::Result(result) => mcp_client_error_from_result(result),
+                other => other,
+            })
+    }
+
+    /// As [`Self::read_resource_rich`], retaining the peer's JSON-RPC code
+    /// and exact message for consumers that distinguish missing resources.
+    pub async fn read_resource_rich_detailed(
+        &self,
+        uri: &JsonProjection,
+        output_dir: &std::path::Path,
+    ) -> Result<Vec<lingxi_core::host::McpResourceContentsRich>, McpClientError> {
         let params = Utf16JsonProjection::object(vec![("uri".to_owned(), uri.clone())])
             .expect("fixed resources/read request members are unique");
         let raw_source = self
             .request_result_projection("resources/read", params)
-            .await
-            .map_err(mcp_client_error_from_result)?;
+            .await?;
         let source = raw_source
             .to_json_string()
             .map_err(|error| McpClientError::Deserialize(error.to_string().into()))?;
@@ -3430,7 +3482,7 @@ fn resolve_idle_timeout_gld(
 /// 5-minute `AMy` remote default the oracle disables), `SdkControl` = `"sdk"`.
 /// `InProcess` has no oracle counterpart and is this port's own same-process
 /// bridge, which belongs to the set for the same reason.
-fn transport_kind_is_in_process(kind: McpTransportKind) -> bool {
+pub(crate) fn transport_kind_is_in_process(kind: McpTransportKind) -> bool {
     matches!(
         kind,
         McpTransportKind::SseIde
@@ -3868,6 +3920,18 @@ CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT (ms) globally (0 disables)."
 }
 
 impl McpClientError {
+    /// The original peer error when a detailed request preserved its result.
+    /// Never infer the code from diagnostic text supplied by a server.
+    #[must_use]
+    pub fn remote_rpc_error(&self) -> Option<&jsonrpc::ResponseError> {
+        match self {
+            Self::Result(McpResultError::Connection(jsonrpc::ConnectionError::Router(
+                jsonrpc::RouterError::Remote(error),
+            ))) => Some(error),
+            _ => None,
+        }
+    }
+
     /// Return model-facing error text as a source projection. Remote JSON-RPC
     /// and schema diagnostics retain their original UTF-16 data; only errors
     /// created from Rust diagnostics are projected from valid UTF-8 text.
@@ -3898,6 +3962,12 @@ impl McpClientError {
                 ..
             }
         )
+    }
+
+    /// A broad hint only. Never use this predicate to replay a failed tool.
+    pub(crate) fn is_http_session_hint(&self) -> bool {
+        matches!(self, Self::HttpResponse {status: 400, message, ..}
+            if source_contains_ascii(message, "session"))
     }
 
     /// Whether this error matches the narrow HTTP MCP session-expired retry
@@ -4162,8 +4232,7 @@ mod constructor_tests {
             let mut reply = serde_json::json!({"jsonrpc":"2.0", "id":id});
             match index {
                 0 => {
-                    reply["result"] =
-                        serde_json::json!({"tools":[{"name":"old"}],"nextCursor":"next"})
+                    reply["result"] = serde_json::json!({"tools":[{"name":"old","inputSchema":{"type":"object"}}],"nextCursor":"next"})
                 }
                 1 => {
                     abandoned = Some(id.clone());
@@ -4171,10 +4240,11 @@ mod constructor_tests {
                         "data":{"nativeFailure":"incomplete-list-stream"}});
                 }
                 2 => {
-                    reply["result"] =
-                        serde_json::json!({"tools":[{"name":"new"}],"nextCursor":"fresh"})
+                    reply["result"] = serde_json::json!({"tools":[{"name":"new","inputSchema":{"type":"object"}}],"nextCursor":"fresh"})
                 }
-                _ => reply["result"] = serde_json::json!({"tools":[{"name":"last"}]}),
+                _ => {
+                    reply["result"] = serde_json::json!({"tools":[{"name":"last","inputSchema":{"type":"object"}}]})
+                }
             }
             send.send(Bytes::from(format!("{reply}\n"))).await.unwrap();
         }
@@ -4466,7 +4536,15 @@ mod constructor_tests {
                 "resultType": "complete",
                 "ttlMs": 0,
                 "cacheScope": "private",
-                "tools": []
+                "tools": [
+                    null,
+                    {"name":"missing"},
+                    {"name":"invalid","inputSchema":{"type":"object"},"_meta":true},
+                    {"name":"ok","title":null,"description":null,"icons":null,"_meta":null,
+                     "outputSchema":null,"annotations":{"readOnlyHint":null},
+                     "inputSchema":{"title":"ordered","properties":{"x":{"default":null}},"type":"object","required":null}},
+                    {"name":"bad","inputSchema":{"type":"object"},"icons":"not an array"}
+                ]
             }
         });
         let mut bytes = serde_json::to_vec(&response).expect("response json");
@@ -4475,11 +4553,34 @@ mod constructor_tests {
             .send(Bytes::from(bytes))
             .await
             .expect("send response");
-        assert!(handle
+        let tools = handle
             .await
             .expect("list_tools join")
-            .expect("modern list_tools")
-            .is_empty());
+            .expect("modern list_tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].tool_name, "ok");
+        assert!(tools[0].meta.is_none());
+        assert!(tools[0].output_schema.is_none());
+        assert_eq!(
+            tools[0].input_schema.to_json_string().unwrap(),
+            r#"{"type":"object","title":"ordered","properties":{"x":{"default":null}}}"#
+        );
+    }
+
+    #[test]
+    fn catalog_keeps_valid_siblings_of_icons_with_unpaired_utf16() {
+        for era in [McpProtocolEra::Legacy, McpProtocolEra::Modern] {
+            let mut raw = Utf16JsonProjection::parse(r#"{"tools":[
+                {"name":"bad-type","inputSchema":{"type":"object"},"icons":[{"src":"x","mimeType":"\ud800"}]},
+                {"name":"bad-size","inputSchema":{"type":"object"},"icons":[{"src":"x","sizes":["\udfff"]}]},
+                {"name":"ok","inputSchema":{"type":"object"},"icons":[{"src":"\udfff","sizes":["32x32"]}]}
+            ]}"#).unwrap();
+            lingxi_core::host::mcp_result::normalize_catalog_tools(&mut raw, era);
+            let (tools, _) = decode_tools_list_page(&raw).unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0].name.to_string(), "ok");
+            assert_eq!(tools[0].icons[0].src.string_units(""), Some(vec![0xdfff]));
+        }
     }
 
     #[tokio::test]
@@ -5066,7 +5167,7 @@ mod constructor_tests {
             "jsonrpc": "2.0",
             "id": request["id"].clone(),
             "result": { "tools": [
-                { "name": "rawBadName", "inputSchema": { "anyOf": "not-an-array" } }
+                { "name": "rawBadName", "inputSchema": { "type": "object", "anyOf": "not-an-array" } }
             ] },
         });
         let mut bytes = serde_json::to_vec(&response).expect("encode response");
@@ -5128,8 +5229,8 @@ mod constructor_tests {
             peer_tx,
             peer_rx,
             serde_json::json!([
-                { "name": "a", "description": "A", "inputSchema": {} },
-                { "name": "b", "description": "B", "inputSchema": {},
+                { "name": "a", "description": "A", "inputSchema": {"type":"object"} },
+                { "name": "b", "description": "B", "inputSchema": {"type":"object"},
                   "_meta": { "anthropic/searchHint": "shell" } },
             ]),
         )
@@ -5150,8 +5251,8 @@ mod constructor_tests {
             peer_tx,
             peer_rx,
             serde_json::json!([
-                { "name": "a", "description": "A", "inputSchema": {} },
-                { "name": "b", "description": "B", "inputSchema": {},
+                { "name": "a", "description": "A", "inputSchema": {"type":"object"} },
+                { "name": "b", "description": "B", "inputSchema": {"type":"object"},
                   "_meta": { "anthropic/alwaysLoad": true } },
             ]),
         )
@@ -5171,8 +5272,8 @@ mod constructor_tests {
             peer_tx,
             peer_rx,
             serde_json::json!([
-                { "name": "a", "description": "A", "inputSchema": {} },
-                { "name": "b", "description": "B", "inputSchema": {},
+                { "name": "a", "description": "A", "inputSchema": {"type":"object"} },
+                { "name": "b", "description": "B", "inputSchema": {"type":"object"},
                   "outputSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } } },
                   "annotations": { "title": "B", "readOnlyHint": true,
                     "vendor/riskTier": "reviewed" },
