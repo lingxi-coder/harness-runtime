@@ -1,4 +1,7 @@
 //! Native realtime Agent execution through the ordinary Harness tool dispatcher.
+#[path = "realtime_failure.rs"]
+mod realtime_failure;
+pub use self::realtime_failure::FailedRealtimeResponse;
 use super::*;
 use base64::Engine as _;
 use futures::{stream::FuturesUnordered, StreamExt};
@@ -1489,6 +1492,7 @@ impl ConversationOrchestrator {
         let mut deferred_payload_bytes = 0_usize;
         let mut replay_deferred = false;
         let mut explicit_cancel_tail: Option<ExplicitCancelTail> = None;
+        let mut failed_response: Option<FailedRealtimeResponse> = None;
         let mut deferred_terminal: Option<String> = None;
         let mut tool_tokens: HashMap<String, CancellationToken> = HashMap::new();
         let mut seen_calls = HashSet::new();
@@ -1537,7 +1541,7 @@ impl ConversationOrchestrator {
                 _ = session_cancel.cancelled()=>return Ok(RealtimeAgentEnd::Cancelled),
                 _ = tokio::time::sleep_until(deadline)=>return Ok(RealtimeAgentEnd::Deadline),
                 _ = tokio::time::sleep_until(idle), if pending.is_empty()=>return Ok(RealtimeAgentEnd::Idle),
-                completed = pending.next(), if !pending.is_empty()=>{
+                completed = pending.next(), if !pending.is_empty() && failed_response.is_none()=>{
                     let completed=completed.expect("nonempty tool futures")?;let cancelled = tool_tokens.remove(&completed.call_id).is_some_and(|token| token.is_cancelled());idle=Instant::now()+limits.idle_timeout;
                     if cancelled {
                         if pending.is_empty() {
@@ -1559,7 +1563,7 @@ impl ConversationOrchestrator {
                     // Submit every concurrent result before requesting the next response.
                     if pending.is_empty(){self.check_storage_pause().await?;control.continue_response().map_err(|error|failure(error.to_string()))?;turn.continued();}
                 },
-                input = async { match deferred { Some(input) => Some(input), None => inputs.recv().await } }, if pending_local_input.is_none() && input_capacity=>{
+                input = async { match deferred { Some(input) => Some(input), None => inputs.recv().await } }, if pending_local_input.is_none() && input_capacity && failed_response.is_none()=>{
                     let Some(input)=input else{return Ok(RealtimeAgentEnd::Closed);};idle=Instant::now()+limits.idle_timeout;
                     if replaying {
                         let consumed = deferred_inputs.pop_front().expect("deferred input was peeked");
@@ -1637,7 +1641,14 @@ impl ConversationOrchestrator {
                         }
                     }
                 },
-                event = ordered_events.next()=>{
+                event = async {
+                    if let Some(tail) = &mut failed_response {
+                        let next = tokio::time::timeout_at(tail.deadline, ordered_events.next()).await.ok().flatten();
+                        Some(RealtimeOrderedEvent::Provider(tail.consume(next)))
+                    } else {
+                        ordered_events.next().await
+                    }
+                }=>{
                     let Some(event)=event else{return Ok(RealtimeAgentEnd::Closed);};idle=Instant::now()+limits.idle_timeout;
                     let event = match event {
                         RealtimeOrderedEvent::Provider(event) => event,
@@ -1761,6 +1772,12 @@ impl ConversationOrchestrator {
                                 if !belongs { continue; }
                             }
                             if limits.completion_boundary == RealtimeCompletionBoundary::ExplicitResponse && stale_response_id { continue; }
+                            // The failure belongs to the admitted response. Do not release
+                            // the turn, run tools or re-open input before its error arrives.
+                            if limits.completion_boundary == RealtimeCompletionBoundary::ExplicitResponse && status.as_deref() == Some("failed") {
+                                failed_response = Some(FailedRealtimeResponse::new(turn_id.clone()));
+                                continue;
+                            }
                             let interrupted = turn.interrupted || matches!(status.as_deref(), Some("cancelled" | "interrupted"));
                             if interrupted { for token in tool_tokens.values() { token.cancel(); } }
                             match limits.completion_boundary {
@@ -1805,7 +1822,13 @@ impl ConversationOrchestrator {
                                 _ => return Err(failure("Gemini completion cannot confirm interactionStatus IDLE")),
                             }
                         },
-                        RealtimeEvent::ProviderError{message,..}|RealtimeEvent::ConnectionInterrupted{message}=>return Err(failure(format!("native realtime provider failed: {message}"))),
+                        RealtimeEvent::ProviderError { .. } => {
+                            // Preserve structured codes even when the message is opaque.
+                            // Notify the owner before aborting transport and draining tools.
+                            emit_agent_output!(RealtimeAgentOutput::Provider(event));
+                            return Err(failure("native realtime provider failed"));
+                        },
+                        RealtimeEvent::ConnectionInterrupted{message}=>return Err(failure(format!("native realtime provider failed: {message}"))),
                         RealtimeEvent::Closed{..}=>return Ok(RealtimeAgentEnd::Closed),
                         _=>{},
                     }

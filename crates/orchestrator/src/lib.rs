@@ -114,11 +114,12 @@ pub use config::{
     QUERY_SOURCE_SDK,
 };
 pub use conversation::{
-    realtime_history, skill_prompt_inputs, MediaAgentCapabilityContext, MediaAgentHandoffRequest,
-    MediaConversationAttachment, NativeProactivityRemountState, PendingPromptIdentity,
-    QueuedPromptInput, RealtimeAgentContext, RealtimeAgentEnd, RealtimeAgentInput,
-    RealtimeAgentLimits, RealtimeAgentOutput, RealtimeAgentSessionIo, RealtimeCompletionBoundary,
-    ScheduledLoopFire, ScheduledMediaChild, ScheduledMediaChildRoute, ScheduledMediaParentCheck,
+    realtime_history, skill_prompt_inputs, FailedRealtimeResponse, MediaAgentCapabilityContext,
+    MediaAgentHandoffRequest, MediaConversationAttachment, NativeProactivityRemountState,
+    PendingPromptIdentity, QueuedPromptInput, RealtimeAgentContext, RealtimeAgentEnd,
+    RealtimeAgentInput, RealtimeAgentLimits, RealtimeAgentOutput, RealtimeAgentSessionIo,
+    RealtimeCompletionBoundary, ScheduledLoopFire, ScheduledMediaChild, ScheduledMediaChildRoute,
+    ScheduledMediaParentCheck,
 };
 pub use conversation::{
     AppAgentPromptProfile, AutoMemoryHandle, ConversationOrchestrator, ConversationOutcome,

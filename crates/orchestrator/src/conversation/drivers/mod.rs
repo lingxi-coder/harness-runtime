@@ -27,10 +27,11 @@ mod realtime;
 mod streaming;
 pub(crate) use prepare::PreparedReminders;
 pub use realtime::{
-    realtime_history, MediaAgentCapabilityContext, MediaAgentHandoffRequest,
-    MediaConversationAttachment, RealtimeAgentContext, RealtimeAgentEnd, RealtimeAgentInput,
-    RealtimeAgentLimits, RealtimeAgentOutput, RealtimeAgentSessionIo, RealtimeCompletionBoundary,
-    ScheduledMediaChild, ScheduledMediaChildRoute, ScheduledMediaParentCheck,
+    realtime_history, FailedRealtimeResponse, MediaAgentCapabilityContext,
+    MediaAgentHandoffRequest, MediaConversationAttachment, RealtimeAgentContext, RealtimeAgentEnd,
+    RealtimeAgentInput, RealtimeAgentLimits, RealtimeAgentOutput, RealtimeAgentSessionIo,
+    RealtimeCompletionBoundary, ScheduledMediaChild, ScheduledMediaChildRoute,
+    ScheduledMediaParentCheck,
 };
 
 use super::context_state_impl::ProfileTurnGuard;
