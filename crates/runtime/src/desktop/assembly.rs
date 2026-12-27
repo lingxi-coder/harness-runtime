@@ -10,6 +10,7 @@ use command_api::model::BuiltinCommandHandler;
 use command_api::{CommandRegistry, RegistrySlashDispatcher};
 use cost::CostHydrator;
 use lingxi_core::host::fusion::FUSION_AVAILABLE;
+use lingxi_core::host::subagent_spawn::{REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE};
 use lingxi_core::host::{McpTransport, OrchestratorHandle, OutputStream};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use orchestrator::model::user_agent::UserAgentEnv;
@@ -1030,6 +1031,27 @@ mod memory_project_identity_tests {
             std::fs::canonicalize(&worktree).unwrap()
         );
     }
+}
+
+fn main_agent_available(definition: &agent::AgentDefinition) -> bool {
+    REMOTE_AGENT_AVAILABLE || definition.isolation != Some(agent::AgentIsolation::Remote)
+}
+
+#[test]
+fn native_358_main_agent_rejects_cloud_without_changing_the_saved_definition() {
+    let mut definition = agent::builtin_agent_definitions()
+        .into_iter()
+        .next()
+        .unwrap();
+    for isolation in [None, Some(agent::AgentIsolation::Worktree)] {
+        definition.isolation = isolation;
+        assert!(main_agent_available(&definition));
+    }
+    definition.isolation = Some(agent::AgentIsolation::Remote);
+    let saved = serde_json::to_value(&definition).unwrap();
+    let restored: agent::AgentDefinition = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(main_agent_available(&restored), REMOTE_AGENT_AVAILABLE);
+    assert_eq!(serde_json::to_value(restored).unwrap(), saved);
 }
 
 pub async fn build(
@@ -3123,6 +3145,14 @@ pub async fn build_with_credential_stack(
                         .cloned()
                 })
         });
+    // Check the selected definition before adopting its permission mode or
+    // connecting any MCP servers. Keep it in the catalog for history reads.
+    if main_agent_def_for_mcp
+        .as_ref()
+        .is_some_and(|a| !main_agent_available(a))
+    {
+        return Err(BuildError::Orchestrator(REMOTE_AGENT_UNAVAILABLE.into()));
+    }
     // Main-thread agent frontmatter `permissionMode` participates in the boot
     // mode precedence (`CLI / dangerous-skip > agent frontmatter > settings
     // defaultMode`). Resolve it once from the SAME selected agent / resume
@@ -8036,6 +8066,10 @@ pub async fn build_with_credential_stack(
                 })
             });
             match hit {
+                // Plugin agents are added after the initial MCP lookup.
+                Some(a) if !main_agent_available(a) => {
+                    return Err(BuildError::Orchestrator(REMOTE_AGENT_UNAVAILABLE.into()));
+                }
                 Some(a) => {
                     // claude `if(!userSpecifiedModel&&y.model&&y.model!=="inherit")
                     // {jb(Zo(y.model))}`. `Zo` = `resolve_user_specified_model`
@@ -8090,6 +8124,7 @@ pub async fn build_with_credential_stack(
                         tracing::warn!(
                             "Warning: agent \"{wanted}\" not found. Available agents: {}. Using default behavior.",
                             cat.iter()
+                                .filter(|a| main_agent_available(a))
                                 .map(|a| a.agent_type.as_str())
                                 .collect::<Vec<_>>()
                                 .join(", ")

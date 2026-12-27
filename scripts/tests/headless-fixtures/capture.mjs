@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {execFile, spawn} from 'node:child_process';
 import {StringDecoder} from 'node:string_decoder';
+import {writeFileSync} from 'node:fs';
 import {lstat, mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -163,6 +164,7 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
     } else send(turnBytes(turns, sentTurns++));
   };
   let controlIndex = 0;
+  let pendingReply, releaseHook, hookTimer;
   const advanceControls = () => {
     const control = fixture.controls?.[controlIndex++];
     if (control) send(jsonLine({type: 'control_request', request_id: `fixture-${control.id}`, request: control.request}));
@@ -206,8 +208,34 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
       if (row.type === 'control_request' && row.request?.subtype === 'can_use_tool') {
         event('permission-request', {tool: row.request.tool_name});
         const response = fixture.approval === 'allow' ? {behavior: 'allow', updatedInput: row.request.input} : {behavior: 'deny', message: 'The local fixture denied this tool.'};
-        send(jsonLine({type: 'control_response', response: {subtype: 'success', request_id: row.request_id, response}}));
+        const reply = () => {
+          send(jsonLine({type: 'control_response', response: {subtype: 'success', request_id: row.request_id, response}}));
+          if (fixture.race) event('permission-reply', {requestId: row.request_id});
+        };
+        // Reply after cancellation to exercise an opposing late decision.
+        if (fixture.race === 'hook') pendingReply = reply;
+        else {
+          reply();
+          if (fixture.race === 'host') {
+            // Let the host's tool receipt release the opposing hook. Also
+            // bound the wait for engines that defer execution until all
+            // permission decisions are in. The same schedule drives both.
+            releaseHook = () => {
+              clearTimeout(hookTimer);
+              writeFileSync(path.join(captureDir, 'hooks.jsonl.release'), 'ok', {flag: 'wx'});
+              releaseHook = undefined;
+            };
+            hookTimer = setTimeout(releaseHook, 1200);
+          }
+        }
       }
+      if (fixture.race === 'hook' && row.type === 'control_cancel_request' && pendingReply) {
+        event('permission-cancel', {requestId: row.request_id});
+        pendingReply();
+        pendingReply = undefined;
+      }
+      if (fixture.race && row.subtype === 'hook_response') event('permission-hook-response');
+      if (row.type === 'user') releaseHook?.();
       if (['after-tool-frame', 'after-tool-burst'].includes(fixture.inputSchedule) && sentTurns === 1 && row.type === 'assistant' && row.message?.content?.some(block => block.type === 'tool_use')) {
         event('midtool-submitted'); submit();
       }
@@ -241,6 +269,7 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
     });
   } finally {
     clearTimeout(timer); clearTimeout(forcedKill); clearTimeout(startupTimer);
+    clearTimeout(hookTimer);
     // This process group was created by this runner. Capture result and exit
     // first, then clear any fixture child left after its parent exited.
     if (typeof child.pid === 'number') { try { process.kill(-child.pid, 'SIGKILL'); event('own-process-group-cleanup'); } catch (error) { if (error.code !== 'ESRCH') event('cleanup-error', {code: error.code}); } }

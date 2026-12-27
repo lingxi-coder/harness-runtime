@@ -1,5 +1,9 @@
 # Remote Agent and command hook checks for Claude Code 2.1.358
 
+These results predate LingXi's cloud Agent availability guard. The
+[current checks](agent-availability-and-hook-races-2.1.358.md) cover that
+guard and the overlapping hook and host decisions described below.
+
 The reference is the [2.1.358 release](https://github.com/anthropics/claude-code/releases/tag/v2.1.358)
 on macOS arm64, with SHA-256 pinned in
 [agent-358.mjs](../../scripts/tests/headless-fixtures/agent-358.mjs).

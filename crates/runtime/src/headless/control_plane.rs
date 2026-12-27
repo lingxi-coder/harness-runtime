@@ -523,6 +523,26 @@ impl StdioControlPlane {
     /// so a late response is deduped), and let the awaiting future fall through.
     pub async fn cancel_request(&self, request_id: &Utf16JsonProjection) {
         self.retire_request(request_id).await;
+        self.emit_cancel(request_id);
+    }
+
+    // Claim the broker entry itself. An incoming deny can have removed it
+    // before the responder sends to the one-shot. Closed streams and already
+    // answered prompts must never look like a hook won this race.
+    async fn withdraw_permission(&self, id: &str) -> bool {
+        let mut ring = self.resolved_tool_use_ids.lock().await;
+        let mut pending = self.broker.pending.lock().await;
+        let Some(entry) = pending.remove(id) else {
+            return false;
+        };
+        if let Some(tool) = entry.tool_use_id {
+            Self::remember_resolved(&mut ring, tool);
+        }
+        self.emit_cancel(&id.into());
+        true
+    }
+
+    fn emit_cancel(&self, request_id: &Utf16JsonProjection) {
         let frame = Utf16JsonProjection::object(vec![
             ("type".into(), "control_cancel_request".into()),
             ("request_id".into(), request_id.clone()),
@@ -718,6 +738,10 @@ impl StdioControlPlane {
     /// ring lands in Phase 4.
     async fn track_resolved(&self, tool_use_id: String) {
         let mut ring = self.resolved_tool_use_ids.lock().await;
+        Self::remember_resolved(&mut ring, tool_use_id);
+    }
+
+    fn remember_resolved(ring: &mut VecDeque<String>, tool_use_id: String) {
         if ring.iter().any(|id| id == &tool_use_id) {
             return;
         }
@@ -1025,6 +1049,32 @@ impl StdioControlPermissionGate {
             .expect("permission request has unique source members");
         let (request_id, rx) = self.plane.send_request(request, Some(tool_use_id)).await;
         let mut guard = PendingPermissionGuard(self.plane.clone(), Some(request_id.clone()));
+        // Leave the raw reply in the one-shot until the hook can no longer
+        // veto it. In particular map_payload can interrupt the turn, and an
+        // allow may persist rules, so neither belongs on a losing prompt.
+        let mut aborted = false;
+        let superseded = orchestrator::turn_loop::stdio_hook_owns_prompt(async {
+            let turn = self.plane.active_turn_token().await;
+            let withdrawn = self.plane.withdraw_permission(&request_id).await;
+            // Even an interrupted turn must retire its pending prompt. It
+            // cannot grant the hook ownership of an approval, though.
+            aborted = turn.is_some_and(|token| token.is_cancelled())
+                || (withdrawn && self.plane.broker.closed.is_cancelled());
+            withdrawn && !aborted
+        })
+        .await;
+        if superseded || aborted {
+            guard.1 = None;
+            // Fail closed through the policy wrapper. The owning dispatcher
+            // discards this transport outcome and applies the hook verdict.
+            return PermissionOutcome::Deny {
+                reason: if aborted {
+                    "Tool permission request failed: AbortError".into()
+                } else {
+                    "Permission request superseded by hook".into()
+                },
+            };
+        }
 
         // There is NO timeout on the can_use_tool request (§3.1): block until a
         // control_response arrives, the channel drops, or the turn is aborted.
@@ -2095,6 +2145,53 @@ mod tests {
             value(&cmd.permission_decision)["updatedInput"]["command"],
             "ls -la"
         );
+    }
+
+    #[tokio::test]
+    async fn native_358_permission_request_withdrawal_is_atomic_and_rejects_late_replay() {
+        let (plane, mut lines) = plane_with_channel();
+        let (orphan_tx, mut orphan_rx) = mpsc::unbounded_channel();
+        plane.set_orphan_sender(orphan_tx).await;
+        let request = source(json!({"subtype":"can_use_tool","tool_use_id":"a"}));
+        let (id, reply) = plane.send_request(request, Some("a".into())).await;
+        assert_eq!(
+            outbound_line(lines.try_recv().unwrap()),
+            format!("{{\"type\":\"control_request\",\"request_id\":\"{id}\",\"request\":{{\"subtype\":\"can_use_tool\",\"tool_use_id\":\"a\"}}}}\n")
+        );
+        assert!(plane.withdraw_permission(&id).await);
+        assert!(!plane.withdraw_permission(&id).await);
+        assert!(reply.await.is_err());
+        assert_eq!(
+            outbound_line(lines.try_recv().unwrap()),
+            format!("{{\"type\":\"control_cancel_request\",\"request_id\":\"{id}\"}}\n")
+        );
+        plane
+            .resolve_response(&success_response(
+                &id,
+                json!({
+                    "toolUseID":"a","behavior":"allow","updatedInput":{}
+                }),
+            ))
+            .await;
+        assert!(orphan_rx.try_recv().is_err());
+
+        let request = source(json!({"subtype":"can_use_tool","tool_use_id":"b"}));
+        let (id, reply) = plane.send_request(request, Some("b".into())).await;
+        let _ = lines.try_recv().unwrap();
+        plane
+            .resolve_response(&success_response(
+                &id,
+                json!({
+                    "toolUseID":"b","behavior":"deny","message":"declined"
+                }),
+            ))
+            .await;
+        assert!(!plane.withdraw_permission(&id).await);
+        assert_eq!(
+            reply.await.unwrap().unwrap().string_at("/behavior"),
+            Some("deny")
+        );
+        assert!(lines.try_recv().is_err());
     }
 
     #[tokio::test]

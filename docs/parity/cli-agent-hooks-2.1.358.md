@@ -1,5 +1,11 @@
 # CLI Agent and command hooks in Claude Code 2.1.358
 
+The remote fallback below describes historical builds. Current LingXi
+builds hide cloud isolation and reject direct remote requests. See
+[the availability and permission checks](agent-availability-and-hook-races-2.1.358.md)
+for the current suite. Pass `--legacy-remote` to the capture and comparison
+commands only when reproducing the earlier local fallback results.
+
 The [2.1.358 release](https://github.com/anthropics/claude-code/releases/tag/v2.1.358)
 is pinned by executable SHA-256 in
 [agent-358.mjs](../../scripts/tests/headless-fixtures/agent-358.mjs). Both

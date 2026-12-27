@@ -16,18 +16,62 @@ const order = {
 
 // Check only the two scheduling properties of the Agent schema. Keep the
 // original JSON bytes, including description spelling and property order.
-export function agentScheduling358(bytes, fixture) {
+export function agentScheduling358(bytes, fixture, localOnly = false) {
   const body = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
   const tools = JSON.parse(body).tools.filter(t => t.name === 'Agent');
   assert.equal(tools.length, 1, 'Agent schema');
   const fields = tools[0].input_schema.properties;
   const disabled = fixture.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS === '1';
   assert.equal(Object.hasOwn(fields, 'run_in_background'), !disabled, 'background schema gate');
-  assert.deepEqual(fields.isolation.enum, ['worktree', 'remote']);
+  assert.deepEqual(fields.isolation.enum, localOnly ? ['worktree'] : ['worktree', 'remote']);
+  if (localOnly) assert.equal(fields.isolation.description,
+    'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo.');
   const parts = Object.keys(fields).filter(k => k === 'isolation' || k === 'run_in_background')
     .map(k => JSON.stringify(k) + ':' + JSON.stringify(fields[k]));
   for (const part of parts) assert.ok(body.includes(part), 'non-canonical Agent schema field');
   return parts.join(',');
+}
+
+// Match the reference after removing precisely the unavailable cloud option.
+// Raw scheduling equality is counted separately and never inferred from this.
+export function localScheduling358(raw) {
+  const fields = JSON.parse('{' + raw + '}');
+  const isolation = fields.isolation;
+  const cloud = ' "remote" launches the agent in a remote cloud environment (always runs in background; availability is gated).';
+  assert.deepEqual(isolation.enum, ['worktree', 'remote']);
+  assert.ok(isolation.description.endsWith(cloud), 'native cloud description changed');
+  isolation.description = isolation.description.slice(0, -cloud.length);
+  isolation.enum.pop();
+  return JSON.stringify(fields).slice(1, -1);
+}
+
+export function checkCloudOff358(stdout, bodies, fixture, child) {
+  assert.equal(child.length, 0, 'unexpected child transcript');
+  assert.equal(bodies.length, 2, 'unexpected child model request');
+  for (const body of bodies) agentScheduling358(body, fixture, true);
+  const rows = sdkFrames(new TextDecoder('utf-8', {fatal: true}).decode(stdout), fixture)
+    .map(frame => JSON.parse(frame.raw));
+  assert.ok(!rows.some(r => r.subtype?.startsWith('task_') || r.parent_tool_use_id ||
+    r.subtype === 'background_tasks_changed'), 'unexpected Agent lifecycle');
+  const first = rows.find(r => r.subtype === 'init');
+  assert.equal(first.session_id, sessionIdFor(fixture.id));
+  assert.ok(Array.isArray(first.agents) && !first.agents.includes('offline-cloud-role'), 'hidden role exposed');
+  const calls = rows.filter(r => r.type === 'assistant').flatMap(r => r.message.content)
+    .filter(b => b.type === 'tool_use');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 'Agent');
+  assert.equal(JSON.stringify(calls[0].input), JSON.stringify(fixture.responses[0].tool.input));
+  const results = rows.filter(r => r.type === 'user').flatMap(r => r.message.content)
+    .filter(b => b.type === 'tool_result');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].tool_use_id, calls[0].id);
+  assert.equal(results[0].is_error, true, 'cloud request was accepted');
+  assert.match(JSON.stringify(results[0].content), /isolation|cloud agent|offline-cloud-role/i);
+  const receipt = JSON.parse(bodies[1]).messages.at(-1).content.find(b => b.type === 'tool_result');
+  assert.equal(receipt.tool_use_id, calls[0].id);
+  assert.equal(receipt.is_error, true);
+  assert.deepEqual(receipt.content, results[0].content, 'provider must receive the rejection');
+  assert.equal(rows.at(-1).result, 'PARENT_DONE');
 }
 
 // The SDK must point to real durable rows. Native JSONL stores their

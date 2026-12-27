@@ -5,7 +5,7 @@ import {readFile, readdir} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {sessionIdFor, sha256} from './headless-fixtures/capture.mjs';
 import {suite358, native358Sha256} from './headless-fixtures/agent-358.mjs';
-import {agentScheduling358, childRows358, frames358} from './headless-fixtures/agent-sdk-358.mjs';
+import {agentScheduling358, checkCloudOff358, localScheduling358, childRows358, frames358} from './headless-fixtures/agent-sdk-358.mjs';
 import {compareSdk} from './headless-fixtures/agent-sdk-348.mjs';
 
 import {hookFrames358} from './headless-fixtures/hooks-358.mjs';
@@ -13,10 +13,10 @@ import {hookPathFrames358} from './headless-fixtures/hook-sdk-358.mjs';
 
 const [root, ...args] = process.argv.slice(2);
 assert.ok(root, 'Expected capture directory');
-const {hooks, paths, scenarios, referenceOnly, label: candidateLabel} = suite358(args, 'compare');
+const {hooks, paths, scenarios, referenceOnly, label: candidateLabel, cloudOff, legacy} = suite358(args, 'compare');
 const read = async file => JSON.parse(await readFile(file, 'utf8'));
-assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), native358Sha256);
-const labels = ['native-a', 'native-b'];
+if (!cloudOff) assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), native358Sha256);
+const labels = cloudOff ? [] : ['native-a', 'native-b'];
 const candidate = referenceOnly ? null : (await readFile(join(root, candidateLabel + '.sha256'), 'utf8')).trim();
 if (!referenceOnly) {
   assert.match(candidate, /^[a-f0-9]{64}$/);
@@ -59,6 +59,10 @@ async function load(fixture, label) {
     child.push(...childRows358(bytes, entry.path, fixture, label !== candidateLabel));
   }
   const bodies = await messageBodies(dir, provider.routes);
+  if (cloudOff) {
+    checkCloudOff358(stdout, bodies, fixture, child);
+    return {blocked: true};
+  }
   if (paths) {
     const sid = sessionIdFor(fixture.id);
     const parent = observation.sessions.filter(e => e.path.endsWith('/' + sid + '.jsonl'));
@@ -71,17 +75,20 @@ async function load(fixture, label) {
     assert.equal(sha256(stdin), observation.channels.stdin.sha256, 'stdin digest');
     return hookPathFrames358({
       stdin, saved,
+      events: fixture.race ? await readFile(join(dir, 'events.jsonl')) : undefined,
+      candidate: label === candidateLabel,
       stdout, records: await readFile(join(dir, 'hooks.jsonl')), bodies, fixture,
       transcript: resolve(dir, 'state', entry.path), argv: observation.argv, dir: resolve(dir),
     });
   }
-  const scheduling = agentScheduling358(bodies[0], fixture);
+  const scheduling = agentScheduling358(bodies[0], fixture, !legacy && label === candidateLabel);
   const hookRun = hooks
     ? hookFrames358(await readFile(join(dir, 'hooks.jsonl')), stdout, bodies, fixture) : {};
   return {scheduling, ...hookRun, frames: frames358(stdout, fixture, child, hookRun.sdk)};
 }
 
 const counts = {}, errors = [];
+if (cloudOff) counts.cloudOff = {passed: 0, total: scenarios.length};
 function compare(name, id, values, required = true) {
   const count = counts[name] ??= {matched: 0, total: 0};
   const equal = values.every(value => value === values[0]);
@@ -106,11 +113,30 @@ for (const fixture of scenarios) {
     }
   }
   if (runs.length !== labels.length) continue;
-  if (!paths) compare('agentSchedulingBytes', fixture.id, runs.map(r => r.scheduling));
+  if (cloudOff) {
+    if (runs[0].blocked) counts.cloudOff.passed++;
+    continue;
+  }
+  if (!paths) {
+    compare('agentSchedulingBytes', fixture.id, runs.map(r => r.scheduling), legacy || referenceOnly);
+    if (!legacy && !referenceOnly) compare('agentSchedulingLocalBytes', fixture.id,
+      runs.map((r, i) => labels[i] === candidateLabel ? r.scheduling : localScheduling358(r.scheduling)));
+  }
   if (runs[0].providerResult) compare('providerToolResult', fixture.id, runs.map(r => r.providerResult));
+  if (runs[0].hostRequest) compare('hostRequest', fixture.id, runs.map(r => r.hostRequest));
+  if (runs[0].hostCancel) compare('hostCancel', fixture.id, runs.map(r => r.hostCancel));
   if (runs[0].hostReply) compare('hostReply', fixture.id, runs.map(r => r.hostReply));
   if (runs[0].receipt) compare('sessionReceipt', fixture.id, runs.map(r => r.receipt));
   compareSdk(runs, fixture.id, compare);
+  if (fixture.race) {
+    // compareSdk stops pairing by event when order diverges. Also report
+    // every original position so a shifted tool receipt stays in the count.
+    for (const [index] of runs[0].frames.entries()) {
+      compare('raceRawFrameAtIndex', fixture.id, runs.map(r => r.frames[index].raw), false);
+      compare('raceFrameAtIndexExceptGeneratedAndHostInit', fixture.id,
+        runs.map(r => r.frames[index].contract), false);
+    }
+  }
   if (hooks || paths) for (const channel of ['command', 'sdk']) {
     for (const [i, frame] of runs[0][channel].entries()) {
       const values = runs.map(run => run[channel][i]);
@@ -119,5 +145,6 @@ for (const fixture of scenarios) {
     }
   }
 }
-console.log(JSON.stringify({native358Sha256, candidate, labels, counts, errors}, null, 2));
+console.log(JSON.stringify({native358Sha256: cloudOff ? null : native358Sha256,
+  candidate, labels, counts, errors}, null, 2));
 if (errors.length) process.exitCode = 1;

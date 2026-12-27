@@ -35,7 +35,7 @@ use lingxi_core::host::fusion::{
 use lingxi_core::host::subagent_spawn::{
     AgentSpawnAdmission, AgentSpawnStart, StructuredOutputMode, SubagentInheritance,
     SubagentListingEntry, SubagentObservation, SubagentResult, SubagentSpawnObserver,
-    SubagentSpawnRequest,
+    SubagentSpawnRequest, REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE,
 };
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use once_cell::sync::Lazy;
@@ -728,8 +728,15 @@ pub(crate) fn subagent_model_forced() -> bool {
     )
 }
 
+fn check_agent_isolation(isolation: Option<&str>) -> Result<(), ToolError> {
+    if !REMOTE_AGENT_AVAILABLE && isolation == Some("remote") {
+        return Err(ToolError::InvalidInput(REMOTE_AGENT_UNAVAILABLE.into()));
+    }
+    Ok(())
+}
+
 static AGENT_INPUT_SCHEMA: Lazy<Value> = Lazy::new(|| {
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "description": {
@@ -825,7 +832,9 @@ static AGENT_INPUT_SCHEMA: Lazy<Value> = Lazy::new(|| {
             "if": { "required": ["model_profile"] },
             "then": { "required": ["model"] }
         }]
-    })
+    });
+    lingxi_core::host::subagent_spawn::restrict_agent_isolation_schema(&mut schema);
+    schema
 });
 
 /// claude `V4o` — the Agent tool's `outputSchema`, a union of the result shapes
@@ -4981,6 +4990,9 @@ impl Tool for AgentTool {
                 return Err(ToolError::InvalidInput("Agent: invalid input shape".into()));
             }
         };
+        // Direct Tool calls may bypass schema validation. Reject before
+        // routing a named teammate, Fusion panel or background worker.
+        check_agent_isolation(parsed.isolation.as_deref())?;
         let mut prompt_source = prompt_source.take().expect("validated prompt source");
         let mut description_source = normalize_description_source(
             &description_source
@@ -5298,6 +5310,7 @@ impl Tool for AgentTool {
                     parsed.model_profile.as_deref(),
                 )
                 .await;
+            check_agent_isolation(selected.isolation.as_deref())?;
             let inherited_mode = self
                 .ctx
                 .permission_gate
@@ -5480,6 +5493,12 @@ impl Tool for AgentTool {
                             parsed.model_profile.as_deref(),
                         )
                         .await;
+                    if let Err(error) = check_agent_isolation(input.string_at("/isolation"))
+                        .and_then(|_| check_agent_isolation(selected.isolation.as_deref()))
+                    {
+                        start.failed(REMOTE_AGENT_UNAVAILABLE.into());
+                        return Err(error);
+                    }
                     named_spawn_start = Some(start);
                 }
                 Err(error) => {
@@ -5847,6 +5866,7 @@ impl Tool for AgentTool {
                 },
             )
             .await;
+        check_agent_isolation(selected.isolation.as_deref())?;
         if caller_is_in_process_teammate && selected.background {
             return Err(ToolError::InvalidInput(format!(
                 "In-process teammates cannot spawn background agents. Agent '{}' has background: true in its definition.",
@@ -6271,6 +6291,13 @@ Use /mcp to configure and authenticate the required MCP servers.",
                             parsed.model_profile.as_deref(),
                         )
                         .await;
+                }
+                if let Err(error) = check_agent_isolation(input.string_at("/isolation"))
+                    .and_then(|_| check_agent_isolation(selected.isolation.as_deref()))
+                {
+                    self.release_spawn_reservation();
+                    start.failed(REMOTE_AGENT_UNAVAILABLE.into());
+                    return Err(error);
                 }
                 let background = input
                     .get_property("background")

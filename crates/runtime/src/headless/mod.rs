@@ -835,6 +835,7 @@ async fn run_owned(
             .set_remote_ui_host(remote_ui::HeadlessRemoteUiHost::new(plane.clone()));
     }
     if let Some(gate) = gate {
+        runtime.orchestrator.enable_stdio_permission_prompts();
         gate.set_prompt_notifier(Arc::new(
             permission_prompt_notify::OrchestratorPermissionPromptNotifier::new(
                 &runtime.orchestrator,

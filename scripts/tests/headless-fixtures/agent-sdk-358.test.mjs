@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {agent358Probes, suite358} from './agent-358.mjs';
-import {agentScheduling358, childRows358, frames358} from './agent-sdk-358.mjs';
+import {agentScheduling358, checkCloudOff358, localScheduling358, childRows358, frames358} from './agent-sdk-358.mjs';
 import {hookFrames358} from './hooks-358.mjs';
+import {sessionIdFor} from './capture.mjs';
 
 const read = name => readFileSync(new URL('../fixtures/agent_sdk_358/' + name, import.meta.url));
 const lines = rows => Buffer.from(rows.map(r => JSON.stringify(r) + '\n').join(''));
@@ -123,11 +124,13 @@ test('358 preserves hook placement around the assignment and scopes context to t
 
 test('358 isolates candidates and preserves disabled-background flags on both inputs', () => {
   const suite = args => suite358(args, 'compare');
-  assert.equal(suite([]).scenarios.length, 8);
-  assert.equal(suite(['--hooks']).scenarios.length, 1);
+  assert.equal(suite([]).scenarios.length, 4);
+  assert.equal(suite(['--legacy-remote']).scenarios.length, 8);
+  assert.equal(suite(['--hooks']).scenarios[0].id, 'agent-358-foreground');
+  assert.equal(suite(['--legacy-remote', '--hooks']).scenarios[0].id, 'agent-358-remote-foreground');
   const {label, scenarios} = suite(['--no-background', '--candidate=harness-r2']);
   assert.equal(label, 'harness-r2');
-  assert.equal(scenarios.length, 2);
+  assert.equal(scenarios.length, 1);
   for (const {env, responses} of scenarios) {
     assert.equal(Object.keys(env).filter(k => k.endsWith('_DISABLE_BACKGROUND_TASKS') && env[k] === '1').length, 2);
     assert.equal(responses[0].tool.input.run_in_background, true);
@@ -135,6 +138,43 @@ test('358 isolates candidates and preserves disabled-background flags on both in
   assert.throws(() => suite(['--hooks', '--no-background']));
   assert.throws(() => suite(['--candidate=../native-a']));
   assert.throws(() => suite(['--reference-only', '--candidate=harness']));
+  assert.throws(() => suite(['--cloud-off', '--hooks']));
+  assert.throws(() => suite358(['--cloud-off'], 'native'));
+  assert.throws(() => suite(['--cloud-off', '--reference-only']));
+});
+
+test('358 preserves local scheduling bytes and rejects hidden remote execution', () => {
+  const fixtures = suite358(['--cloud-off'], 'compare').scenarios;
+  assert.equal(fixtures.length, 3);
+  const body = isolation => Buffer.from(JSON.stringify({tools: [{name: 'Agent',
+    input_schema: {properties: {isolation, run_in_background: {type: 'boolean'}}}}]}));
+  const description = 'Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo.';
+  const native = body({description: description + ' "remote" launches the agent in a remote cloud environment (always runs in background; availability is gated).',
+    type: 'string', enum: ['worktree', 'remote']});
+  const local = body({description, type: 'string', enum: ['worktree']});
+  const raw = agentScheduling358(native, fixtures[0]);
+  assert.equal(localScheduling358(raw), agentScheduling358(local, fixtures[0], true));
+  assert.throws(() => localScheduling358(raw.replace('cloud environment', 'host')));
+  assert.throws(() => agentScheduling358(native, fixtures[0], true));
+  assert.throws(() => checkCloudOff358(null, [], fixtures[0], [{}]), /child transcript/);
+  assert.throws(() => checkCloudOff358(null, [local, local, local], fixtures[0], []), /child model/);
+  for (const fixture of fixtures) {
+    // Synthetic refusals exercise the checker without launching any child.
+    const rows = parse(read('remote-role-denied.jsonl'));
+    for (const row of rows) row.session_id = sessionIdFor(fixture.id);
+    rows[1].message.content[0].input = fixture.responses[0].tool.input;
+    const block = rows[2].message.content[0];
+    block.content = 'Unsupported isolation';
+    const continuation = JSON.parse(local);
+    continuation.messages = [{role: 'user', content: [block]}];
+    const run = () => checkCloudOff358(lines(rows), [local, Buffer.from(JSON.stringify(continuation))], fixture, []);
+    run();
+    rows[0].agents.push('offline-cloud-role');
+    assert.throws(run, /hidden role/);
+    rows[0].agents.pop();
+    block.is_error = false;
+    assert.throws(run, /accepted/);
+  }
 });
 
 test('358 checks the scheduling schema even when the tool requests a disabled background launch', () => {

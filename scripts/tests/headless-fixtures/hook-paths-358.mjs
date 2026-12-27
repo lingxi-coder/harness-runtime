@@ -42,3 +42,13 @@ export const hookHost358 = ['allow', 'deny'].map(approval => ({
   permission: 'manual', prompts: 'host', approval,
   flags: ['--permission-prompt-tool', 'stdio'],
 }));
+
+// Opposing verdicts make the winner observable in the tool result.
+export const hookRace358 = ['hook', 'host'].flatMap(race => ['allow', 'deny'].map(verdict => {
+  const opposite = verdict === 'allow' ? 'deny' : 'allow';
+  const item = probe(race === 'hook' ? verdict : opposite, 'PermissionRequest');
+  if (race === 'host') item.responses[1] = {...done, delayMs: 1250};
+  return {...item, race, id: 'hook-358-race-' + race + '-' + verdict, input: 'stream-json',
+    prompts: 'host', approval: race === 'host' ? verdict : opposite,
+    flags: ['--permission-prompt-tool', 'stdio']};
+}));

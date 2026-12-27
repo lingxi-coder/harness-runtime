@@ -1686,12 +1686,7 @@ impl ConversationOrchestrator {
                 &target_model,
                 target_profile.as_deref(),
             )
-            .await
-            .map_err(|error| {
-                HandleError::ActionFailed(format!(
-                    "Failed to restore main-thread agent model: {error}"
-                ))
-            })?;
+            .await?;
         self.abort_startup_responses_websocket_prewarm();
         if let Err(err) = self.api.close_responses_websocket_session().await {
             tracing::warn!(error = %err, "failed to close responses websocket session during resume_session");
@@ -4003,32 +3998,10 @@ impl OrchestratorHandle for ConversationOrchestrator {
 
     async fn list_agents(&self) -> Vec<AgentInfo> {
         let headless = self.uses_headless_agent_catalog().await;
-        let info = |a: &agent::AgentDefinition| AgentInfo {
-            name: a.agent_type.clone(),
-            description: a.when_to_use.clone(),
-            tools_allowed: a.allowed_tools.clone(),
-            wildcard_tools: matches!(a.tools, agent::AgentToolPolicy::All { .. }),
-            source_group: agent_source_group_label(a.source).to_string(),
-        };
-        let mut out: Vec<_> = match self.lifecycle_runtime.agent_catalog.as_ref() {
-            Some(cat) => cat.read().await.iter().map(info).collect(),
-            None => Vec::new(),
-        };
-        if headless {
-            // SDK init enumerates public definitions, with custom agents
-            // taking precedence over builtins that share their name.
-            for builtin in agent::builtin_agent_definitions() {
-                if builtin.agent_type != agent::builtins::WORKFLOW_SUBAGENT_TYPE
-                    && !out.iter().any(|entry| entry.name == builtin.agent_type)
-                {
-                    out.push(info(&builtin));
-                }
-            }
-            out.sort_by(|a, b| tool_api::wire::locale_cmp(&a.name, &b.name));
-        } else {
-            out.sort_by(|a, b| a.name.cmp(&b.name));
+        match self.lifecycle_runtime.agent_catalog.as_ref() {
+            Some(cat) => agent_inventory(cat.read().await.as_slice(), headless),
+            None => agent_inventory(&[], headless),
         }
-        out
     }
 
     async fn run_doctor_checks(&self) -> DoctorReport {
@@ -4968,6 +4941,39 @@ fn hook_source_description(source: hooks::HookSource) -> String {
         S::Skill => "Skill bundle",
     }
     .to_string()
+}
+
+fn agent_inventory(catalog: &[agent::AgentDefinition], headless: bool) -> Vec<AgentInfo> {
+    use lingxi_core::host::subagent_spawn::REMOTE_AGENT_AVAILABLE;
+    let available = |a: &agent::AgentDefinition| {
+        REMOTE_AGENT_AVAILABLE || a.isolation != Some(agent::AgentIsolation::Remote)
+    };
+    let info = |a: &agent::AgentDefinition| AgentInfo {
+        name: a.agent_type.clone(),
+        description: a.when_to_use.clone(),
+        tools_allowed: a.allowed_tools.clone(),
+        wildcard_tools: matches!(a.tools, agent::AgentToolPolicy::All { .. }),
+        source_group: agent_source_group_label(a.source).to_string(),
+    };
+    let mut out: Vec<_> = catalog.iter().filter(|a| available(a)).map(info).collect();
+    if headless {
+        // An unavailable custom definition still shadows a same-named built-in.
+        // Advertising the built-in would offer a role that dispatch rejects.
+        for builtin in agent::builtin_agent_definitions() {
+            if builtin.agent_type != agent::builtins::WORKFLOW_SUBAGENT_TYPE
+                && available(&builtin)
+                && !catalog
+                    .iter()
+                    .any(|entry| entry.agent_type == builtin.agent_type)
+            {
+                out.push(info(&builtin));
+            }
+        }
+        out.sort_by(|a, b| tool_api::wire::locale_cmp(&a.name, &b.name));
+    } else {
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    out
 }
 
 /// (agents-08) claude-code `AGENT_SOURCE_GROUPS` label for an
@@ -7507,6 +7513,81 @@ mod tests {
             color: None,
             observer: None,
             offer_provider: None,
+        }
+    }
+
+    #[test]
+    fn native_358_agent_inventory_keeps_hidden_cloud_overrides_out_of_sdk_and_tui() {
+        use lingxi_core::host::subagent_spawn::REMOTE_AGENT_AVAILABLE;
+
+        let local = resume_definition_with_model(agent::AgentModel::Inherit);
+        let mut worktree = local.clone();
+        worktree.agent_type = "isolated".into();
+        worktree.isolation = Some(agent::AgentIsolation::Worktree);
+        let mut remote = local.clone();
+        remote.agent_type = "general-purpose".into();
+        remote.isolation = Some(agent::AgentIsolation::Remote);
+        let catalog = [remote, worktree, local];
+        assert!(agent_inventory(&[], true)
+            .iter()
+            .any(|a| a.name == "general-purpose"));
+        for headless in [false, true] {
+            let entries = agent_inventory(&catalog, headless);
+            assert_eq!(
+                entries.iter().any(|a| a.name == "general-purpose"),
+                REMOTE_AGENT_AVAILABLE
+            );
+            assert!(entries.iter().any(|a| a.name == "isolated"));
+            assert!(entries.iter().any(|a| a.name == "modelful"));
+        }
+        assert_eq!(catalog[0].isolation, Some(agent::AgentIsolation::Remote));
+    }
+
+    #[tokio::test]
+    async fn native_358_hot_resume_rejects_remote_snapshot_and_catalog_before_activation() {
+        use lingxi_core::host::subagent_spawn::REMOTE_AGENT_UNAVAILABLE;
+
+        let mut remote = resume_definition_with_model(agent::AgentModel::Inherit);
+        remote.isolation = Some(agent::AgentIsolation::Remote);
+        let mut local = remote.clone();
+        local.isolation = None;
+        for saved_remote in [true, false] {
+            let catalog = if saved_remote {
+                local.clone()
+            } else {
+                remote.clone()
+            };
+            let orch = ConversationOrchestrator::new(
+                crate::OrchestratorConfig::default(),
+                Arc::new(MockApiClient::new(Vec::new())),
+                Arc::new(tool_api::registry::ToolRegistry::new()),
+                noop_hook_executor(),
+                Arc::new(NoOpPermissionGate),
+                Arc::new(MockOutputStream::new()),
+                Arc::new(StaticMemoryProvider::empty()),
+                std::env::temp_dir(),
+            )
+            .with_agent_catalog(Arc::new(tokio::sync::RwLock::new(vec![catalog])));
+            let original = orch.session.lock().await.session_id;
+            let next = lingxi_core::types::SessionId::new();
+            let error = orch
+                .resume_session(
+                    next,
+                    Vec::new(),
+                    None,
+                    None,
+                    lingxi_core::host::ResumeRuntimeSnapshot {
+                        main_thread_agent_type: Some(remote.agent_type.clone()),
+                        main_thread_agent_definition: saved_remote
+                            .then(|| serde_json::to_value(&remote).unwrap()),
+                        ..crate::test_support::code_resume_runtime_snapshot(next)
+                    },
+                )
+                .await
+                .expect_err("a remote agent must never fall back to local execution");
+            assert!(error.to_string().contains(REMOTE_AGENT_UNAVAILABLE));
+            assert_eq!(orch.session.lock().await.session_id, original);
+            assert!(orch.main_thread_agent_type().await.is_none());
         }
     }
 

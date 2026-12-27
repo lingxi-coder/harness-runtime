@@ -38,7 +38,9 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use async_trait::async_trait;
 use futures::stream::StreamExt;
 use lingxi_core::host::filesystem::FileSystem;
-use lingxi_core::host::subagent_spawn::{SelectedAgentMeta, SubagentListingEntry};
+use lingxi_core::host::subagent_spawn::{
+    SelectedAgentMeta, SubagentListingEntry, REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE,
+};
 #[cfg(test)]
 use lingxi_core::host::tool_invoker::{SubagentInvocationContext, ToolInvokerError};
 use lingxi_core::host::{
@@ -3407,7 +3409,23 @@ async fn run_workflow_script_with_live_updates_recorded(
                                         ),
                                     });
                                 }
-                                None => {}
+                                None => {
+                                    // Only a listed bare fallback can accidentally
+                                    // take over for a hidden cloud-only plugin role.
+                                    if let Some(name) = namespaced
+                                        .as_deref()
+                                        .filter(|_| !REMOTE_AGENT_AVAILABLE)
+                                    {
+                                        let selected = spawner
+                                            .resolve_selection(name, None, None)
+                                            .await;
+                                        if selected.agent_type == name
+                                            && selected.isolation.as_deref() == Some("remote")
+                                        {
+                                            return wf_throw(REMOTE_AGENT_UNAVAILABLE);
+                                        }
+                                    }
+                                }
                             }
                         }
                         let inherit = SubagentInheritance {

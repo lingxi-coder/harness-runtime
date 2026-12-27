@@ -700,7 +700,10 @@ impl ConversationOrchestrator {
         snapshot: Option<serde_json::Value>,
         target_model: &str,
         target_profile: Option<&str>,
-    ) -> Result<PreparedMainThreadAgentRestore, agent::model_resolution::ModelResolutionError> {
+    ) -> Result<PreparedMainThreadAgentRestore, lingxi_core::host::HandleError> {
+        use lingxi_core::host::subagent_spawn::{REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE};
+        use lingxi_core::host::HandleError;
+
         let mut resolved = match (wanted.as_deref(), snapshot) {
             (Some(wanted), Some(value)) => serde_json::from_value::<agent::AgentDefinition>(value)
                 .ok()
@@ -727,6 +730,13 @@ impl ConversationOrchestrator {
         let mut model_override = None;
         let mut hooks_trusted = false;
         if let Some(definition) = resolved.as_ref() {
+            // A saved remote definition is still readable. Never activate it
+            // as a local session or adopt its model, tools or hooks.
+            if !REMOTE_AGENT_AVAILABLE
+                && definition.isolation == Some(agent::AgentIsolation::Remote)
+            {
+                return Err(HandleError::ActionFailed(REMOTE_AGENT_UNAVAILABLE.into()));
+            }
             // (cc 2.1.218 `mvo`) ORIGIN TRUST — the RESUME surface. The
             // resumed `agent-setting` snapshot carries the definition's
             // `frontmatter_hooks` verbatim, so without this check a
@@ -745,13 +755,22 @@ impl ConversationOrchestrator {
             model_override = if self.config.apply_resumed_agent_model {
                 match &definition.model {
                     agent::AgentModel::Alias(spec) | agent::AgentModel::Explicit(spec) => {
-                        let provider = self.model_resolution_context_provider.as_ref().ok_or_else(
-                            || agent::model_resolution::ModelResolutionError::RouteUnavailable {
-                                model: spec.clone(),
-                                profile: target_profile.map(str::to_owned),
-                                reason: "model route resolver is unavailable".into(),
-                            },
-                        )?;
+                        let model_error = |error| {
+                            HandleError::ActionFailed(format!(
+                                "Failed to restore main-thread agent model: {error}"
+                            ))
+                        };
+                        let provider = self
+                            .model_resolution_context_provider
+                            .as_ref()
+                            .ok_or_else(|| {
+                                agent::model_resolution::ModelResolutionError::RouteUnavailable {
+                                    model: spec.clone(),
+                                    profile: target_profile.map(str::to_owned),
+                                    reason: "model route resolver is unavailable".into(),
+                                }
+                            })
+                            .map_err(model_error)?;
                         // The saved model may have left the catalog. The
                         // agent's preference owns the next model selection;
                         // only its relative aliases need this profile's defaults.
@@ -768,7 +787,8 @@ impl ConversationOrchestrator {
                             None,
                             &context,
                             provider.as_ref(),
-                        )?;
+                        )
+                        .map_err(model_error)?;
                         Some(selection)
                     }
                     agent::AgentModel::Inherit => None,
@@ -863,7 +883,7 @@ impl ConversationOrchestrator {
         &self,
         wanted: Option<String>,
         snapshot: Option<serde_json::Value>,
-    ) -> Result<(), agent::model_resolution::ModelResolutionError> {
+    ) -> Result<(), lingxi_core::host::HandleError> {
         let (model, profile) = {
             let state = self.session.lock().await;
             (state.model.clone(), state.model_profile.clone())

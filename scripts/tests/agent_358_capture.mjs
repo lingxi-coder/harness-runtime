@@ -13,12 +13,13 @@ import {startProvider} from './headless-fixtures/loopback-provider.mjs';
 
 const [mode, executable, output, ...args] = process.argv.slice(2);
 assert.ok(['native', 'harness'].includes(mode) && output,
-  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--hook-paths|--hook-host|--hook-grant|--no-background] [--candidate=harness-r2]');
-const {hooks, paths, scenarios, label: candidate} = suite358(args, mode);
+  'Usage: node agent_358_capture.mjs native|harness EXECUTABLE DIRECTORY [--hooks|--hook-paths|--hook-host|--hook-grant|--hook-race|--no-background|--cloud-off] [--legacy-remote] [--candidate=harness-r2]');
+const {hooks, paths, scenarios, label: candidate, cloudOff} = suite358(args, mode);
 const root = resolve(output);
-if (mode === 'native') await mkdir(root);
+const fresh = mode === 'native' || cloudOff;
+if (fresh) await mkdir(root);
 const workspace = join(root, 'work');
-if (mode === 'native') await mkdir(workspace);
+if (fresh) await mkdir(workspace);
 try {
   execFileSync('git', ['rev-parse', '--git-dir'], {cwd: workspace, stdio: 'pipe', env: {PATH: '/usr/bin:/bin', LC_ALL: 'C'}});
   throw new Error('Choose an output directory outside any Git repository');
@@ -38,11 +39,11 @@ if (mode === 'native') {
   assert.equal(hash, pinned, 'Use the pinned 2.1.358 macOS arm64 executable');
 } else {
   assert.notEqual(hash, pinned, 'Expected an independent candidate');
-  assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), pinned);
+  if (!cloudOff) assert.equal((await readFile(join(root, 'native.sha256'), 'utf8')).trim(), pinned);
 }
 function hookFlags(dir, fixture) {
   const recorder = fileURLToPath(new URL('./headless-fixtures/hook-recorder-358.mjs', import.meta.url));
-  const command = [process.execPath, recorder, join(dir, 'hooks.jsonl'), ...fixture.path ? [fixture.path] : []]
+  const command = [process.execPath, recorder, join(dir, 'hooks.jsonl'), ...fixture.path ? [fixture.path] : [], ...fixture.race ? [fixture.race] : []]
     .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
   if (fixture.event) {
     const spec = {type: 'command', command};
@@ -65,7 +66,7 @@ try {
       const fixture = structuredClone(probe);
       const captureDir = join(root, fixture.id, label);
       const locations = {workspace, state: join(captureDir, 'state'), tmp: captureDir};
-      if (label === 'native-a') await mkdir(join(root, fixture.id));
+      if (label === 'native-a' || cloudOff) await mkdir(join(root, fixture.id));
       await mkdir(captureDir);
       await mkdir(locations.state);
       if (hooks || paths) fixture.flags.push(...hookFlags(captureDir, fixture));

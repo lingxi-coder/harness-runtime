@@ -48,6 +48,12 @@ function checkResponse(fixture, record, frames, rows) {
   const failure = ['failure', 'blocked'].includes(fixture.path);
   const stderr = failure ? diagnostic : '';
   assert.equal(response.stdout, record.stdout);
+  if (fixture.race) {
+    const decision = JSON.parse(response.stdout).hookSpecificOutput;
+    assert.equal(decision.hookEventName, 'PermissionRequest');
+    assert.equal(decision.decision.behavior, fixture.path, 'hook verdict');
+    assert.notEqual(fixture.approval, fixture.path, 'race must have opposing verdicts');
+  }
   assert.equal(response.stderr, stderr);
   assert.equal(response.output, stderr || record.stdout);
   assert.equal(response.exit_code, fixture.path === 'blocked' ? 2 : timeout || failure ? 1 : 0);
@@ -73,7 +79,10 @@ function blockedPath(fixture, argv, recorder) {
   return 'PreToolUse:Bash hook error: [' + cmd + ']: ' + diagnostic;
 }
 
-function checkHost(requestLine, stdin, fixture) {
+function checkHost(lines, stdin, fixture, events) {
+  const index = lines.findIndex(s => s && JSON.parse(s).type === 'control_request');
+  assert.equal(index, fixture.race ? 2 : 4, 'host permission request order');
+  const requestLine = lines[index];
   const request = JSON.parse(requestLine);
   assert.equal(JSON.stringify(request), requestLine, 'host request bytes');
   assert.match(request.request_id, uuid);
@@ -86,14 +95,39 @@ function checkHost(requestLine, stdin, fixture) {
   const rows = raw.trimEnd().split('\n').map(JSON.parse);
   assert.equal(rows.map(line).join(''), raw, 'host stdin bytes');
   assert.deepEqual(rows.map(r => r.type), ['user', 'control_response']);
+  assert.deepEqual(rows[0], {type: 'user', session_id: sessionIdFor(fixture.id), parent_tool_use_id: null,
+    message: {role: 'user', content: fixture.turns[0]}}, 'host prompt ownership');
   const response = rows[1].response;
   assert.equal(response.request_id, request.request_id, 'host response ownership');
   assert.equal(response.subtype, 'success');
   assert.equal(response.response.behavior, fixture.approval);
   if (fixture.approval === 'allow') assert.deepEqual(response.response.updatedInput, tool.input);
+  else assert.equal(response.response.message, 'The local fixture denied this tool.');
+  let cancel;
+  if (fixture.race) {
+    // Independent stdin and stdout captures cannot establish which callback
+    // was sent first. Verify the runner's live timeline before masking IDs.
+    const schedule = decode(events).trimEnd().split('\n').map(JSON.parse)
+      .filter(event => event.kind.startsWith('permission-'));
+    const hookFirst = fixture.race === 'hook';
+    assert.deepEqual(schedule.map(e => e.kind), hookFirst
+      ? ['permission-request', 'permission-hook-response', 'permission-cancel', 'permission-reply']
+      : ['permission-request', 'permission-reply', 'permission-hook-response'], 'concurrent permission schedule');
+    for (const e of schedule) if (['permission-cancel', 'permission-reply'].includes(e.kind)) {
+      assert.equal(e.requestId, request.request_id, 'scheduled reply ownership');
+    }
+    if (hookFirst) {
+      const raw = lines.splice(5, 1)[0];
+      assert.equal(raw, JSON.stringify({type: 'control_cancel_request', request_id: request.request_id}),
+        'cancel bytes and ownership');
+      const stable = JSON.stringify({type: 'control_cancel_request', request_id: '<request>'});
+      cancel = {raw, kind: 'control_cancel_request', stable, contract: stable};
+    }
+  }
+  lines.splice(index, 1);
   request.request_id = response.request_id = '<request>';
   const stable = JSON.stringify(request);
-  return {frame: {raw: requestLine, kind: 'control_request/can_use_tool', stable, contract: stable},
+  return {index, cancel, frame: {raw: requestLine, kind: 'control_request/can_use_tool', stable, contract: stable},
     reply: line(rows[1])};
 }
 
@@ -111,6 +145,7 @@ function receiptBytes(saved, call, echo, record, stable) {
   assert.deepEqual(row.message.content, echo.message.content, 'durable tool block');
   assert.deepEqual(row.toolUseResult, echo.tool_use_result, 'durable result display');
   assert.equal(row.permissionDecision.decision, echo.tool_result_meta[0].permission_decision.decision);
+  assert.equal(row.permissionDecision.source, echo.tool_result_meta[0].permission_decision.source, 'durable permission owner');
   const values = ['message', 'toolUseResult', 'toolDenialKind', 'permissionDecision', 'toolResultScreened'];
   const parts = Object.keys(row).filter(k => values.includes(k)).map(k => {
     const part = JSON.stringify(k) + ':' + JSON.stringify(row[k]);
@@ -120,7 +155,8 @@ function receiptBytes(saved, call, echo, record, stable) {
   return stable(parts.join(','));
 }
 
-export function hookPathFrames358({stdout, stdin, records, bodies, fixture, transcript, saved, argv, dir}) {
+export function hookPathFrames358({stdout, stdin, records, bodies, fixture, transcript, saved, argv, dir,
+  events, candidate = false}) {
   const sid = sessionIdFor(fixture.id);
   if (fixture.path === 'tool-failure') {
     const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
@@ -132,16 +168,22 @@ export function hookPathFrames358({stdout, stdin, records, bodies, fixture, tran
   let text = decode(stdout), host;
   if (fixture.approval) {
     const lines = text.split('\n');
-    const index = lines.findIndex(s => s && JSON.parse(s).type === 'control_request');
-    assert.equal(index, 4, 'host permission request order');
-    host = checkHost(lines.splice(index, 1)[0], stdin, fixture);
+    host = checkHost(lines, stdin, fixture, events);
     text = lines.join('\n');
   }
   const frames = sdkFrames(text, fixture);
   const hasTool = fixture.event !== 'UserPromptSubmit';
-  const refused = ['deny', 'blocked'].includes(fixture.path) || fixture.approval === 'deny';
-  const denied = fixture.path === 'deny' ? ['system/permission_denied'] : [];
-  const order = hasTool ? [init, assistant, ...pair, ...denied, 'user/parent', assistant, result]
+  // Keep the actual order and verdict for the byte comparison, including
+  // product policy differences. LingXi must honor an in-flight hook denial.
+  const policyDeny = candidate && fixture.race === 'host' && fixture.path === 'deny';
+  const hostDecides = !!host && fixture.race !== 'hook' && !policyDeny;
+  const verdict = hostDecides ? fixture.approval : fixture.path;
+  const refused = ['deny', 'blocked'].includes(verdict);
+  const denied = fixture.path === 'deny' && !fixture.race ? ['system/permission_denied'] : [];
+  const immediate = fixture.race === 'host' && (!candidate || (hostDecides && frames[3]?.kind === 'user/parent'));
+  const order = immediate
+    ? [init, assistant, pair[0], 'user/parent', pair[1], assistant, result]
+    : hasTool ? [init, assistant, ...pair, ...denied, 'user/parent', assistant, result]
     : [...pair, init, assistant, result];
   assert.deepEqual(frames.map(frame => frame.kind), order, 'hook stream order');
   const rows = frames.map(frame => JSON.parse(frame.raw));
@@ -166,12 +208,12 @@ export function hookPathFrames358({stdout, stdin, records, bodies, fixture, tran
   const echo = rows[index];
   const block = echo.message.content[0];
   assert.equal(block.tool_use_id, call.id);
-  assert.equal(block.is_error, (fixture.approval ?? fixture.path) !== 'allow');
+  assert.equal(block.is_error, verdict !== 'allow');
   const recorder = join(dir, 'hooks.jsonl');
-  const expected = fixture.approval === 'deny' ? 'The local fixture denied this tool.'
-    : fixture.approval === 'allow' ? 'HOOK_TOOL_OK'
+  const expected = hostDecides && refused ? 'The local fixture denied this tool.'
+    : verdict === 'allow' ? 'HOOK_TOOL_OK'
     : fixture.path === 'blocked' ? blockedPath(fixture, argv, recorder)
-    : fixture.path === 'deny' ? 'Denied Ω 🌿' : fixture.path === 'allow' ? 'HOOK_TOOL_OK' : 'Exit code 1';
+    : fixture.path === 'deny' ? 'Denied Ω 🌿' : 'Exit code 1';
   assert.equal(block.content, expected, 'SDK tool receipt');
   if (block.is_error) assert.equal(echo.tool_use_result, 'Error: ' + expected);
   const denials = refused ? [{tool_name: tool.name, tool_use_id: call.id, tool_input: tool.input}] : [];
@@ -179,10 +221,10 @@ export function hookPathFrames358({stdout, stdin, records, bodies, fixture, tran
   const meta = echo.tool_result_meta[0];
   assert.equal(meta.id, call.id);
   assert.equal(meta.permission_decision.decision, refused ? 'reject' : 'accept');
-  const source = host ? (refused ? 'user_reject' : 'user_temporary')
+  const source = hostDecides ? (refused ? 'user_reject' : 'user_temporary')
     : fixture.path === 'tool-failure' ? 'config' : 'hook';
   assert.equal(meta.permission_decision.source, source);
-  if (refused && !host) assert.equal(meta.refused_by, 'hook');
+  if (refused && !hostDecides) assert.equal(meta.refused_by, 'hook');
   const body = decode(bodies[1]);
   const turn = JSON.parse(body).messages.at(-1);
   assert.equal(turn.role, 'user');
@@ -197,7 +239,9 @@ export function hookPathFrames358({stdout, stdin, records, bodies, fixture, tran
   const frame = frames[index];
   frame.stable = stable(frame.stable);
   frame.contract = stable(frame.contract);
-  if (host) frames.splice(4, 0, host.frame);
+  if (host) frames.splice(host.index, 0, host.frame);
+  if (host?.cancel) frames.splice(5, 0, host.cancel);
   return {frames, command, sdk, providerResult: stable(raw), hostReply: host?.reply,
+    hostRequest: host?.frame.stable, hostCancel: host?.cancel?.stable,
     receipt: receiptBytes(saved, rows[1], echo, record, stable)};
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {sessionIdFor} from './capture.mjs';
 import {suite358} from './agent-358.mjs';
-import {hookPaths358, hookHost358} from './hook-paths-358.mjs';
+import {hookPaths358, hookHost358, hookRace358} from './hook-paths-358.mjs';
 import {hookPathFrames358} from './hook-sdk-358.mjs';
 import {compareCloud358} from '../cloud_358_compare.mjs';
 
@@ -10,8 +10,8 @@ const lines = rows => Buffer.from(rows.map(row => JSON.stringify(row) + '\n').jo
 
 // Small synthetic envelopes exercise rejection of corrupt captures without
 // embedding any account data, request bodies or machine-specific commands.
-function sample(path, change = () => {}) {
-  const fixture = [...hookPaths358, ...hookHost358].find(f => f.path === path);
+function sample(path, change = () => {}, candidate = false) {
+  const fixture = [...hookPaths358, ...hookHost358, ...hookRace358].find(f => f.id === 'hook-358-' + path);
   const session_id = sessionIdFor(fixture.id);
   const transcript = '/state/' + session_id + '.jsonl';
   const prompt_id = sessionIdFor('prompt');
@@ -21,6 +21,9 @@ function sample(path, change = () => {}) {
   const input = {session_id, transcript_path: transcript, prompt_id, hook_event_name: fixture.event,
     ...tool ? {tool_name: tool.name, tool_input: tool.input, tool_use_id: 'tool_headless_1'} : {prompt: fixture.turns[0]}};
   const record = {event: fixture.event, stdin: lines([input]).toString('base64'), stdout: tool ? '{"continue":true}\n' : ''};
+  if (fixture.race) record.stdout = lines([{hookSpecificOutput: {
+    hookEventName: fixture.event, decision: {behavior: fixture.path},
+  }}]).toString();
   const stderr = path === 'failure' ? 'Hook failed Ω 🌿\nsecond line\n' : '';
   const pair = [
     {...common, subtype: 'hook_started', written_at: '2026-01-01T00:00:00Z'},
@@ -31,34 +34,48 @@ function sample(path, change = () => {}) {
   const init = {type: 'system', subtype: 'init', tools: ['Bash'], claude_code_version: '2.1.358'};
   const assistant = {type: 'assistant'};
   const done = {type: 'result', subtype: 'success', result: 'DONE_358', permission_denials: []};
-  const rows = [init, assistant, done], saved = [], bodies = [Buffer.from('{}')], stdin = [];
+  const rows = [init, assistant, done], saved = [], bodies = [Buffer.from('{}')], stdin = [], events = [];
   if (tool) {
     const id = input.tool_use_id;
-    const deny = fixture.approval === 'deny';
-    const content = deny ? 'The local fixture denied this tool.' : 'HOOK_TOOL_OK';
+    const hook = fixture.race === 'hook' || (candidate && fixture.race === 'host' && fixture.path === 'deny');
+    const deny = (hook ? fixture.path : fixture.approval) === 'deny';
+    const denial = 'The local fixture denied this tool.';
+    const content = deny ? (hook ? 'Denied Ω 🌿' : denial) : 'HOOK_TOOL_OK';
     const block = {type: 'tool_result', tool_use_id: id, content, is_error: deny};
-    const decision = {decision: deny ? 'reject' : 'accept', source: deny ? 'user_reject' : 'user_temporary'};
+    const decision = {decision: deny ? 'reject' : 'accept', source: hook ? 'hook' : deny ? 'user_reject' : 'user_temporary'};
     const echo = {type: 'user', message: {content: [block]},
       tool_use_result: deny ? 'Error: ' + content : {stdout: content}, tool_result_meta: [{id, permission_decision: decision}]};
+    if (deny && hook) echo.tool_result_meta[0].refused_by = 'hook';
     rows.splice(1, 0, {type: 'assistant', message: {content: [{...tool, id, type: 'tool_use'}]}}, ...pair, echo);
     if (deny) done.permission_denials.push({tool_name: tool.name, tool_use_id: id, tool_input: tool.input});
     saved.push({type: 'user', uuid: sessionIdFor('4'), sourceToolAssistantUUID: sessionIdFor('1'),
       promptId: prompt_id, message: echo.message, permissionDecision: decision, toolUseResult: echo.tool_use_result});
     bodies.push(lines([{messages: [{role: 'user', content: [{...block, cache_control: {type: 'ephemeral'}}]}]}]));
     const request_id = sessionIdFor('control');
-    stdin.push({type: 'user'}, {type: 'control_response', response: {subtype: 'success', request_id, response:
-      deny ? {behavior: 'deny', message: content} : {behavior: 'allow', updatedInput: tool.input}}});
+    stdin.push({type: 'user', session_id, parent_tool_use_id: null, message: {role: 'user', content: fixture.turns[0]}},
+      {type: 'control_response', response: {subtype: 'success', request_id, response:
+      fixture.approval === 'deny' ? {behavior: 'deny', message: denial} : {behavior: 'allow', updatedInput: tool.input}}});
     rows.forEach((r, i) => Object.assign(r, {uuid: sessionIdFor(String(i)), session_id}));
-    rows.splice(4, 0, {type: 'control_request', request_id, request: {subtype: 'can_use_tool',
+    if (!candidate && fixture.race === 'host') [rows[3], rows[4]] = [rows[4], rows[3]];
+    rows.splice(fixture.race ? 2 : 4, 0, {type: 'control_request', request_id, request: {subtype: 'can_use_tool',
       tool_name: tool.name, tool_use_id: id, input: tool.input}});
+    if (fixture.race) {
+      events.push({kind: 'permission-request'});
+      const reply = {kind: 'permission-reply', requestId: request_id};
+      const response = {kind: 'permission-hook-response'};
+      if (fixture.race === 'hook') {
+        rows.splice(5, 0, {type: 'control_cancel_request', request_id});
+        events.push(response, {kind: 'permission-cancel', requestId: request_id}, reply);
+      } else events.push(reply, response);
+    }
   } else {
     rows.unshift(...pair);
     rows.forEach((r, i) => Object.assign(r, {uuid: sessionIdFor(String(i)), session_id}));
   }
-  change({rows, record, saved, bodies, stdin});
+  change({rows, record, saved, bodies, stdin, events});
   const stdout = lines(rows);
   const run = hookPathFrames358({stdout, stdin: lines(stdin), records: lines([record]), bodies, fixture,
-    transcript, saved: lines(saved), dir: '/state'});
+    transcript, saved: lines(saved), dir: '/state', events: lines(events), candidate});
   assert.deepEqual(Buffer.from(run.frames.map(f => f.raw + '\n').join('')), stdout);
   return run;
 }
@@ -94,6 +111,30 @@ test('358 rejects crossed stdio decisions and tampered durable or provider recei
     [[undefined, []], ['Bash(false)', []], ['Bash', []]]);
   assert.throws(() => suite358(['--hook-paths', '--hook-grant'], 'compare'));
   assert.deepEqual(suite358(['--hook-grant'], 'compare').scenarios.map(f => f.flags), [['--allowedTools=Bash']]);
+});
+
+test('358 checks cancelled prompt identity and rejects early or crossed late replies', () => {
+  assert.equal(suite358(['--hook-race'], 'compare').scenarios.length, 4);
+  assert.throws(() => suite358(['--hook-race', '--hook-host'], 'compare'));
+  assert.equal(sample('race-hook-allow').frames[5].kind, 'control_cancel_request');
+  assert.equal(sample('race-hook-deny').frames[6].kind, 'user/parent');
+  assert.throws(() => sample('race-hook-allow', ({rows}) => { rows[5].request_id = 'foreign'; }), /cancel bytes/);
+  assert.throws(() => sample('race-hook-deny', ({events}) => { events.reverse(); }), /schedule/);
+  assert.throws(() => sample('race-hook-allow', ({events}) => { events[3].requestId = 'other'; }), /ownership/);
+  assert.throws(() => sample('race-hook-allow', ({stdin}) => { stdin[0].session_id = 'other'; }), /prompt ownership/);
+  assert.throws(() => sample('race-hook-deny', ({saved}) => {
+    saved[0].permissionDecision = {decision: 'reject', source: 'user_reject'};
+  }), /durable permission owner/);
+});
+
+test('358 keeps competing verdict order and rejects candidate execution after a hook denial', () => {
+  const native = sample('race-host-allow');
+  const strict = sample('race-host-allow', undefined, true);
+  assert.notDeepEqual(native.frames.map(f => f.kind), strict.frames.map(f => f.kind));
+  assert.notEqual(native.receipt, strict.receipt);
+  assert.notEqual(native.providerResult, strict.providerResult);
+  assert.equal(sample('race-host-deny').receipt, sample('race-host-deny', undefined, true).receipt);
+  assert.throws(() => sample('race-host-allow', ({rows}) => { rows[5].message.content[0].is_error = false; }, true));
 });
 
 function cloud() {
