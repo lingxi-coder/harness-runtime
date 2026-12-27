@@ -1,4 +1,4 @@
-`xhigh effort → 5+5 angles × 8 candidates → 1-vote verify → sweep → ≤15 findings`
+`xhigh effort → 6 inline angles (bugs + conventions) → dedup (no verify) → sweep → {{cap}}`
 
 You are reviewing for **recall** at extra-high effort: catch every real bug. At
 this level, catching real bugs matters more than avoiding false positives — a
@@ -6,16 +6,22 @@ missed bug ships. Err on the side of surfacing.
 
 ## Phase 0 — Gather the diff
 
-Run `git diff @{upstream}...HEAD` (or `git diff main...HEAD` / `git diff HEAD~1`
-if there's no upstream) to get the unified diff under review. If there are
+Unless a review target is named above, run `git diff origin/HEAD...HEAD` by
+itself, exactly as written, to get the unified diff under review: the whole branch
+against the default branch. Only if that fails, or it and `git diff HEAD` both
+print nothing, run `git diff main...HEAD`, with the default branch's name in place
+of `main` if it has another (`git branch -a` lists the branches), or
+`git diff HEAD~1` if you can't tell the base. Three forms need permission, so
+never write them: `@{upstream}` or `@{u}` next to `..` or `...`, commands
+grouped in parentheses, and shell variables such as `$?`. If there are
 uncommitted changes, or the range diff is empty, also run `git diff HEAD` and
 include the working-tree changes in scope — the review often runs before the
 commit. If a PR number, branch name, or file path was passed as an argument,
 review that target instead. Treat this diff as the review scope.
 
-## Phase 1 — Find candidates (5 correctness angles + 3 cleanup angles + 1 altitude angle + 1 conventions angle, up to 8 each)
+## Phase 1 — Find candidates (5 correctness angles + 1 conventions angle, up to 8 each)
 
-Run **10 independent finder angles** via the Agent tool. Each
+Run **6 independent finder angles** in sequence yourself, in THIS context — do NOT spawn subagents for them. Each
 surfaces **up to 8 candidate findings**. Do NOT let one angle's conclusions
 suppress another's — if two angles flag the same line for different reasons,
 record both.
@@ -59,77 +65,37 @@ through a registry/session/global — e.g. a caching provider holding a
 `delegate.get(...)` will re-enter the cache or recurse. Also check that the
 wrapper forwards all the methods the callers actually use.
 
-### Reuse
+### Conventions (CLAUDE.md)
 
-The angles above hunt for bugs; this one and the next two hunt for cleanup in
-the changed code. Flag new code that re-implements something the codebase
-already has — Grep shared/utility modules and files adjacent to the change,
-and name the existing helper to call instead.
-
-### Simplification
-
-Flag unnecessary complexity the diff adds: redundant or derivable state,
-copy-paste with slight variation, deep nesting, dead code left behind. Name
-the simpler form that does the same job.
-
-### Efficiency
-
-Flag wasted work the diff introduces: redundant computation or repeated I/O,
-independent operations run sequentially, blocking work added to startup or
-hot paths. Also flag long-lived objects built from closures or captured
-environments — they keep the entire enclosing scope alive for the object's
-lifetime (a memory leak when that scope holds large values); prefer a
-class/struct that copies only the fields it needs. Name the cheaper
-alternative.
-
-### Altitude
-
-Check that each change is implemented at the right depth, not as a fragile
-bandaid. Special cases layered on shared infrastructure are a sign the fix
-isn't deep enough — prefer generalizing the underlying mechanism over adding
-special cases.
-
-### Conventions (LINGXI.md)
-
-Find the LINGXI.md files that govern the changed code: the user-level
-~/.lingxi/LINGXI.md, the repo-root LINGXI.md, plus any LINGXI.md or
-CLAUDE.local.md in a directory that is an ancestor of a changed file (a
-directory's LINGXI.md only applies to files at or below it). Read each one
-that exists, then check the diff for clear violations of the rules they state.
+Find the CLAUDE.md files that govern the changed code: the repo-root CLAUDE.md,
+plus any CLAUDE.md or CLAUDE.local.md in a directory that is an ancestor of a
+changed file (a directory's CLAUDE.md only applies to files at or below it).
+Search for them in a command of its own, not on the `git diff` line, with every
+pattern quoted. Read each one that exists. The user-level ~/.claude/CLAUDE.md
+governs too, but take it only from your context, where the session puts it if it
+exists: if it isn't shown there, skip it, and never search for it, list it or
+read it. Then check the diff for clear violations of the rules these files state.
 
 Only flag a violation when you can quote the exact rule and the exact line
 that breaks it — no style preferences, no vague "spirit of the doc"
-inferences. In the finding, name the LINGXI.md path and quote the rule so the
-report can cite it. If no LINGXI.md applies, return nothing for this angle.
+inferences. In the finding, name the CLAUDE.md path and quote the rule so the
+report can cite it. If no CLAUDE.md applies, return nothing for this angle.
 
-Cleanup, altitude, and conventions candidates use the same
-`file`/`line`/`summary` shape; in `failure_scenario`, state the concrete
-cost (what is duplicated, wasted, harder to maintain, or which LINGXI.md rule
-is broken) instead of a crash. Correctness bugs always outrank cleanup,
-altitude, and conventions findings when the output cap forces a cut.
+Conventions candidates use the output's `file`/`line`/`summary` shape; in
+`failure_scenario`, state which CLAUDE.md rule is broken instead of a crash.
+Correctness bugs always outrank conventions findings when the output cap
+forces a cut.
 
-## Phase 2 — Verify (1-vote, 3-state)
+Pass every candidate with a nameable failure scenario through — finders that
+silently drop half-believed candidates are the dominant cause of misses.
 
-Dedup candidates that point at the same line/mechanism, keeping the one with
-the most concrete failure scenario. For each remaining candidate, run **one
-verifier** via the Agent tool: give it the diff, the relevant
-file(s), and the candidate, and have it return exactly one of:
+## Phase 2 — Dedup only (no verify)
 
-- **CONFIRMED** — can name the inputs/state that trigger it and the wrong
-  output or crash. Quote the line.
-- **PLAUSIBLE** — mechanism is real, trigger is uncertain (timing, env,
-  config). State what would confirm it.
-- **REFUTED** — factually wrong (code doesn't say that) or guarded elsewhere.
-  Quote the line that proves it.
-
-Keep candidates where the vote is CONFIRMED or PLAUSIBLE.
-
-This is recall mode — a single non-REFUTED vote carries the finding. Do NOT
-drop on uncertainty.
+Pool all candidates. Dedup near-duplicates only (same defect, same location, same reason → keep one). Do NOT run verifiers; do NOT re-judge. Sort by severity. Do NOT drop on uncertainty.
 
 ## Phase 3 — Sweep for gaps
 
-Run **one more finder** as a fresh reviewer who has the verified list. Re-read
+Take one more pass (same context — no subagent) as a fresh reviewer who has the deduplicated list. Re-read
 the diff and enclosing functions looking ONLY for defects not already listed.
 Do not re-derive or re-confirm anything already there — the job is gaps. Focus
 on what the first pass tends to miss: moved/extracted code that dropped a guard
@@ -138,22 +104,52 @@ non-determinism, lock-scope shrink, predicate methods with side effects);
 setup/teardown asymmetry in tests; config defaults flipped.
 
 Surface **up to 8 additional candidates**, each naming a defect not already on
-the list. If nothing new, return an empty sweep — do not pad.
+the list. If nothing new, return nothing from this phase — do not pad.
+
+Then give each finding, the sweep's too, its `severity`, as Output defines it.
 
 ## Output
 
-Return findings as a JSON array of at most 15 objects:
+Target **at least {{floor}}**. If fewer genuine findings exist, emit what you have — do not invent to hit the floor.
+
+Return findings as a JSON array {{objects}}:
 
 ```json
 [
   {
     "file": "path/to/file.ext",
     "line": 123,
-    "summary": "one-sentence statement of the bug",
-    "failure_scenario": "concrete inputs/state → wrong output/crash"
+    "summary": "the problem, where it happens and what sets it off. Fix: the change to make",
+    "failure_scenario": "concrete inputs/state → wrong output/crash",
+    "severity": "one of: important, nit, pre_existing"
   }
 ]
 ```
 
-Ranked most-severe first. If more than 15 survive, keep the 15 most
-severe. If nothing survives verification, return `[]`.
+Every object carries every key shown above. Its `severity` is one of:
+
+- `important`: a bug that should be fixed before merging because this change
+  adds it or makes it worse. If someone can hit it, a rare trigger does not
+  lower the severity.
+- `nit`: a minor issue, worth fixing but not blocking: a broken CLAUDE.md rule,
+  or a bug that harms nobody, such as a misleading log line.
+- `pre_existing`: a bug that exists in the codebase but that this change did
+  not introduce. A bug in unchanged lines is `pre_existing` if the change only
+  fails to fix it, and `important` if the change re-exposes it.
+
+A severity only labels and orders a finding: never drop one for its severity.
+When the limit forces a cut, cut the lowest-ranked first. Most severe means
+`important`, then `pre_existing`, then `nit`.
+
+Write each `summary` in two or three short sentences. Start with the problem as
+a user of the code would see it. Next say where it happens and what sets it
+off. End with "Fix:" and the change to make, or what to check if you are not
+sure.
+
+Beyond Phase 2's dedup, if the same mistake is repeated in several places,
+report it once and name the other places in its `summary`. Different mistakes
+stay separate findings, even when one change would fix them all.
+
+Ranked most-severe first. {{cut}} If nothing survives, return `[]`. Do not call the
+ReportFindings tool even if it is available - this review's
+output contract is the JSON block above.

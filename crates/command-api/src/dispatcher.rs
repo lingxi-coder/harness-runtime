@@ -2896,6 +2896,45 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "builtin-handlers")]
+    #[tokio::test]
+    async fn code_review_dispatch_preserves_native_bytes_in_background() {
+        use sha2::{Digest, Sha256};
+        let mut reg = CommandRegistry::new();
+        crate::builtins::bundled::register_for_host(&mut reg, false, true);
+        let launched = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let captured = launched.clone();
+        let dispatcher = RegistrySlashDispatcher::new(Arc::new(RwLock::new(reg)))
+            .with_bundled_prompt_model(Arc::new(|| {
+                Box::pin(async { Ok(Some("claude-opus-5-6".into())) })
+            }))
+            .with_background_prompt_launcher(Arc::new(move |prompt| {
+                let captured = captured.clone();
+                Box::pin(async move {
+                    captured.lock().await.push(prompt);
+                    Ok("started review agent".into())
+                })
+            }));
+        let result = dispatcher
+            .dispatch(
+                "/code-review high 123 --fix".into(),
+                lingxi_core::host::CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(
+            result,
+            SlashDispatchResult::Handled {
+                display: "started review agent".into()
+            }
+        );
+        let prompts = launched.lock().await;
+        assert_eq!(prompts.len(), 1);
+        let digest = format!("{:x}", Sha256::digest(prompt_text(&prompts[0])));
+        assert!(include_str!("builtins/bundled/code_review_358.tsv")
+            .lines()
+            .any(|line| line == format!("claude-opus-5-6\thigh 123 --fix\t{digest}")));
+    }
+
     #[tokio::test]
     async fn fork_context_bundled_skill_uses_background_launcher_not_main_turn() {
         struct ReviewPrompt;

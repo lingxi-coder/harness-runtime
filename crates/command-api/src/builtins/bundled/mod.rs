@@ -48,7 +48,7 @@ pub fn register_for_host(reg: &mut CommandRegistry, cron_enabled: bool, native_d
     register_keybindings_help_skill(reg);
     register_verify_skill(reg);
     register_debug_skill(reg);
-    register_code_review_skill(reg);
+    register_code_review_skill(reg, native_defaults);
     register_commit_skill(reg);
     register_simplify_skill(reg);
     register_batch_skill(reg);
@@ -350,8 +350,9 @@ fn register_batch_skill(reg: &mut CommandRegistry) {
     });
 }
 
-/// Both review spellings share the same background runner.
-fn register_code_review_skill(reg: &mut CommandRegistry) {
+/// Local review runs in its own background transcript.
+fn register_code_review_skill(reg: &mut CommandRegistry, native_defaults: bool) {
+    let review = code_review_skill::CodeReviewPromptFn::new(native_defaults);
     let frontmatter = CommandFrontmatter {
         context: Some("fork".into()),
         background: Some(true),
@@ -361,14 +362,14 @@ fn register_code_review_skill(reg: &mut CommandRegistry) {
     reg.register_command(SlashCommand {
         name: "code-review".into(),
         aliases: vec!["review".into()],
-        description: code_review_skill::CODE_REVIEW_DESCRIPTION.into(),
+        description: review.description().into(),
         menu_description: Some("Review the current diff or a PR for bugs".into()),
         source: CommandSource::Bundled,
         native_source: Some("built-in".into()),
         native_type: Some(crate::model::NativeCommandType::Prompt),
         kind: SlashCommandKind::Bundled {
             frontmatter,
-            prompt_fn: Some(Arc::new(code_review_skill::CodeReviewPromptFn)),
+            prompt_fn: Some(Arc::new(review)),
         },
         loaded_from: Some("bundled".into()),
         user_invocable: Some(true),
@@ -1143,13 +1144,14 @@ mod tests {
         );
         assert!(cmd
             .description
-            .starts_with("Review the current diff for correctness bugs"));
+            .starts_with("Review the current diff, or a PR"));
+        // Both spellings share the same choices and background runner.
         assert!(std::ptr::eq(cmd, reg.resolve(&"review".into()).unwrap()));
         match &cmd.kind {
             SlashCommandKind::Bundled { prompt_fn, .. } => {
                 let f = prompt_fn.as_ref().expect("prompt_fn set");
-                // Default = the medium effort body; explicit level selects another.
-                assert!(f.build(&"".into()).starts_with("`medium effort"));
+                assert!(f.build(&"".into()).starts_with("`high effort"));
+                assert!(f.build(&"low".into()).starts_with("`low effort"));
                 assert!(f.build(&"high".into()).starts_with("`high effort"));
             }
             other => panic!("expected Bundled kind, got {other:?}"),

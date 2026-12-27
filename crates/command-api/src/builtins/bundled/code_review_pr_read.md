@@ -1,0 +1,3 @@
+run the `git diff` commands below as if no target had been passed, and review the checked-out branch instead. Then open your final reply with these two sentences, word for word, above the findings, and keep the json fence where the output below shows one: "Could not read GitHub pull request {{id}}: `{{command}}` was refused or failed. This review is of the checked-out branch instead, which may not be that pull request."
+
+Two cases end the review instead: the command answers that there is no such pull request, or, falling back, you find that the checked-out branch has no diff. Then reply with only one sentence that says which, and no list of findings, not even an empty one, and make no ReportFindings call.

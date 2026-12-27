@@ -65,9 +65,6 @@ G1	crates/command-api/src/builtins/bundled/checkup_skill.rs	LINGXI
 G1	crates/command-api/src/builtins/bundled/checkup_skill.rs	LingXi
 G1	crates/command-api/src/builtins/bundled/checkup_skill.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/command-api/src/builtins/bundled/checkup_skill.rs	\.lingxi
-G1	crates/command-api/src/builtins/bundled/code_review_skill.rs	CLAUDE\.md
-G1	crates/command-api/src/builtins/bundled/code_review_skill.rs	LINGXI
-G1	crates/command-api/src/builtins/bundled/code_review_skill.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/command-api/src/builtins/bundled/dataviz_skill.rs	\.claude(?![A-Za-z0-9_.\-])
 G1	crates/command-api/src/builtins/bundled/explain_usage_skill.rs	LINGXI
 G1	crates/command-api/src/builtins/bundled/explain_usage_skill.rs	\.claude(?![A-Za-z0-9_.\-])
@@ -987,15 +984,6 @@ G3	crates/command-api/src/builtins/bundled/checkup_body.md	LINGXI.local.md
 G3	crates/command-api/src/builtins/bundled/checkup_body.md	LINGXI.md
 G3	crates/command-api/src/builtins/bundled/checkup_skill.rs	.lingxi
 G3	crates/command-api/src/builtins/bundled/checkup_skill.rs	LINGXI.md
-G3	crates/command-api/src/builtins/bundled/code_review_body_high.md	.lingxi
-G3	crates/command-api/src/builtins/bundled/code_review_body_high.md	LINGXI.md
-G3	crates/command-api/src/builtins/bundled/code_review_body_max.md	.lingxi
-G3	crates/command-api/src/builtins/bundled/code_review_body_max.md	LINGXI.md
-G3	crates/command-api/src/builtins/bundled/code_review_body_medium.md	.lingxi
-G3	crates/command-api/src/builtins/bundled/code_review_body_medium.md	LINGXI.md
-G3	crates/command-api/src/builtins/bundled/code_review_body_xhigh.md	.lingxi
-G3	crates/command-api/src/builtins/bundled/code_review_body_xhigh.md	LINGXI.md
-G3	crates/command-api/src/builtins/bundled/code_review_skill.rs	LINGXI.md
 G3	crates/command-api/src/builtins/bundled/explain_usage_body.md	.lingxi
 G3	crates/command-api/src/builtins/bundled/explain_usage_body.md	LINGXI_CONFIG_DIR
 G3	crates/command-api/src/builtins/bundled/explain_usage_skill.rs	.lingxi

@@ -12,6 +12,15 @@ All probes used a temporary workspace, an isolated home and config directory, st
 | Interactive help | `crates/test-harness/src/parity/fixtures/interactive_commands_358.txt` | 80 names and labels from the Commands tab, in order. Columns are separated by a tab. The capture omits terminal styling, padding and the selection marker. |
 | Positional arguments | `docs/parity/slash-arguments-2.1.358.json` | 115 calls to a local skill with indexed placeholders. Keep empty words, shell punctuation and UTF-16 code units. |
 | Bundled prompts | `crates/command-api/tests/fixtures/bundled_358.tsv` | 27 cases across nine commands. Compare UTF-8 byte length and SHA-256 of the prompt body after the stated host substitutions. |
+| Local review | `crates/command-api/src/builtins/bundled/code_review_358.tsv` | 98 SHA-256 digests of the first UTF-8 review prompt by effective model and arguments. The interactive test also compares six consecutive turns across both aliases. |
+
+## Local Code Review
+
+The reference is the signed arm64 Claude Code 2.1.358 executable with SHA-256 `3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763`. For each TSV row, run `/code-review` or `/review` in print mode in a fresh Git repository with one uncommitted line. Use the model in column one and the arguments in column two. Hash the first review text block in the loopback Messages request, preserving its final newline and all internal whitespace. The expected digest is in column three. The SDK starts each invocation with default choices, even within one input stream.
+
+In an interactive session, both aliases remember the last explicit effort and finding limit. Preloading leaves those choices alone. The comparison accounts for the host instruction filenames and config directory, and excludes the separator newline before a separate agent reminder. PR targets and flags are prompt inputs only. The stack cases cover an explicit target and a branch with no resolvable stack.
+
+The comparison ends at the background launcher. The host fork requires a previous assistant turn and adds its own context. These tests do not exercise that fork, subsequent model passes, cloud review, or posting changes to GitHub.
 
 ## Product behavior
 

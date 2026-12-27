@@ -328,8 +328,8 @@ pub(super) fn project_agents(defs: &mut Vec<agent::AgentDefinition>) {
     }
 }
 
-/// Keep the Desktop Settings UI and the reviewer's real flags. The reference
-/// client's saved-effort, stack and findings-limit switches are not available.
+/// Keep the Desktop settings UI. The registered review command already
+/// carries the current description with the host's instruction file name.
 pub(super) fn project_desktop_skills(
     entries: &mut [crate::prompt::skill_listing::SkillListingEntry],
 ) {
@@ -364,17 +364,6 @@ pub(super) fn project_desktop_skills(
                     .replacen("\"move permission to user settings\", ", "", 1)
                     .into();
             }
-            Some("code-review") => {
-                entry.description = branding::render_namespace_template(concat!(
-                    "Review the current diff, or a PR number/branch/path target, for correctness bugs ",
-                    "and reuse/simplification/efficiency cleanups at the effort level given first, before ",
-                    "any target (low|medium|high|xhigh|max: from few high-confidence findings to many, ",
-                    "some uncertain). Pass --comment to post findings as inline PR comments, or --fix ",
-                    "to apply them to the working tree after the review. - Use the max level only when ",
-                    "the user, or instructions such as {{memory_file}} or a skill, explicitly ask for it, ",
-                    "never on your own judgment: it is the costliest level and starts many reviewer subagents."
-                )).into();
-            }
             _ => {}
         }
     }
@@ -404,6 +393,11 @@ pub(super) fn project_skills(entries: &mut Vec<crate::prompt::skill_listing::Ski
                 | "statusline"
         ) {
             return false;
+        }
+        // The review builder supplies the mode-specific description. The static
+        // catalog predates its filtering and stack guidance.
+        if name == "code-review" && entry.is_bundled_prompt {
+            return true;
         }
         if let Some(description) = DESCRIPTIONS.get(name) {
             // Native protects built-in prompt commands from budget truncation
@@ -625,14 +619,16 @@ mod tests {
             entry("code-review", "projectSettings"),
             entry("code-review", "built-in"),
         ];
+        desktop[2].is_bundled_prompt = true;
+        desktop[2].description = "registered review --max-findings --stack".into();
         project_desktop_skills(&mut desktop);
         assert!(desktop[..2]
             .iter()
             .all(|item| item.description.string_at("") == Some("custom")));
-        let review = desktop[2].description.string_at("").unwrap();
-        assert!(review.contains("PR number/branch/path target"));
-        assert!(review.contains(branding::MEMORY_FILE));
-        assert!(!review.contains("--max-findings"));
+        let registered = Some("registered review --max-findings --stack");
+        assert_eq!(desktop[2].description.string_at(""), registered);
+        project_skills(&mut desktop);
+        assert_eq!(desktop[2].description.string_at(""), registered);
         let mut entries = vec![
             entry("init", "mcp"),
             entry("statusline", "projectSettings"),

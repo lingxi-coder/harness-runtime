@@ -1,0 +1,98 @@
+claude-sonnet-4-6		e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	high #123	f0826447a1dd15f0791c32891dcd60667fdf507121f37a19496069c609183ef4
+claude-sonnet-4-6	high --comment	06d8804b2747ae982a462ba9ac265a733e851b34566228ed75ae936c7bdc36ff
+claude-sonnet-4-6	high --fix --comment	5c4488de95b446ff0ef18f997d88cbc08e4376334a83b3901fa6d0cb44bc0dac
+claude-sonnet-4-6	high --fix	d380ab757413d6dd027552545418e57b0dfe7de1fed9442e4ccab09633645a3c
+claude-sonnet-4-6	high --include-nits --include-pre-existing	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	high --max-findings 0 a	7c99c7b7c8dcbef7a712a636ed9d79c7ff591fbdab30583907444529d97275a6
+claude-sonnet-4-6	high --max-findings 1	8905804d388e90b6be79b56bfe6034e28f9cc5903b44937bdf108d93707a8e48
+claude-sonnet-4-6	high --max-findings 1000	42826647331032440ea0a4c56f80a3119a138fe6ccabc9aaaf460ecd837777e2
+claude-sonnet-4-6	high --max-findings 3	cc145e41f862a27a2ea82605ecece22ca652fe5b331a1cae978071ba082371aa
+claude-sonnet-4-6	high --max-findings 5 --max-findings 7	b3bc42a20c16b1d0508d75093b28db3ea09cd4d3f39e7c50505fe06e306459d4
+claude-sonnet-4-6	high --max-findings all	8bb43ff630664571b82101365d0de38a27f174b322e635c1a1dea0ed96472e7c
+claude-sonnet-4-6	high --max-findings nope	d4fb89fd3fc09acc433ecad8d4552cf273c68e50b19fa36f0c518eb049f14226
+claude-sonnet-4-6	high --max-findings=2 a	7f68ee82f8b46b50a730518f129735559ebd388853091c1f4c3aca2a47886f10
+claude-sonnet-4-6	high --stack a	ad8df6c5548c977d7ec174e6fb4ab98b9585d253370bbc2f12903ec78f739846
+claude-sonnet-4-6	high --stack	b64a531ce9b2a2ffde2242e160f97cfedcee3f372c23e182dcecb9240534a56b
+claude-sonnet-4-6	high 123 --comment	2a63f0558f42249c164f7bf9db045dc018b61d8c4c9d82c7675a2ada995b1029
+claude-sonnet-4-6	high 123 --fix --comment	17c804a04ef15363201a99c54512409e3a36438d3608dc76de19e5197857fce2
+claude-sonnet-4-6	high 123 --fix	f61ef1ad9d5bdda6b5a7a6b98daf6c0575c08c583675e2d3d40718f908807372
+claude-sonnet-4-6	high 123 more	9911728c0e31be71f5daecaaf29fd009cf39b9a50f97fec716fbce5f856e34fb
+claude-sonnet-4-6	high a --comment	ac852442a4081a38fb221c7fa919fe4b63c256629c081e274811ca70069bffe4
+claude-sonnet-4-6	high a --fix	03ef0e7410a6702a680a725be948aed50265b5e7e56b29ad1679341c8f3f795f
+claude-sonnet-4-6	high a	eee4954e6132eb8f6efc5b5bd6ee8f849907b2150288ea66d9fcb0a94117aebb
+claude-sonnet-4-6	high foo  bar	44f6e73f5c1923d37766c5163bf9a8519d585b77a924bde48ab9e32b904278c7
+claude-sonnet-4-6	high https://github.com/abc/xyz/pull/123	a462e936b1f3a2c24840383ceaa483c1b082174190fa6a2397d1501d75d9377c
+claude-sonnet-4-6	high pull/42	efa4ce51e416dfc255f65c04adef72b7d5c19464ded68387d6733e4868284646
+claude-sonnet-4-6	high	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	low --fix	23383980526ac7d4ea686aba3130c84d71c4f37f84ca202f3d1d8bb7b00434b9
+claude-sonnet-4-6	low --max-findings 1	21c6a354e8f7cf481e0f07dcc06f57bb6f250c6fb2b246c5ff632b5d274026c0
+claude-sonnet-4-6	low --max-findings all	1140ae42cc144e630fe1cd2f60e497d4f7103fb9110b633f4e46e678e6410066
+claude-sonnet-4-6	low a	ec044101345da88434a33946c5f4c13b84d1e1f877b4d9977bd3a86dd3edd347
+claude-sonnet-4-6	low	c704b80c9df29ee2bdba4ee83c581ce6d80a0e6a4c5e213154dd79c3c6383c22
+claude-sonnet-4-6	max --max-findings 1	e99f84b15a556de00b59f9de180f5ac03576d6ba5dd164a8165686565bd2e0a3
+claude-sonnet-4-6	max --max-findings all	9ff5f06421deff8b33851f561234f5e504add38949b6b38e43e7a2d5608c950a
+claude-sonnet-4-6	max	d797f7e8963087bb7e02fdf0dfb00b721d730978234c2db1cb7f7af522d5e1b5
+claude-sonnet-4-6	med	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	medium --max-findings default	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	medium	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	xhigh --max-findings all	8bb43ff630664571b82101365d0de38a27f174b322e635c1a1dea0ed96472e7c
+claude-sonnet-4-6	xhigh	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-opus-5-6		d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-opus-5-6	high --comment	fd7fe9a0c729f20f3e3e7d5c2a0559236b4868a3bd6f006a9cda1a0bfccac226
+claude-opus-5-6	high --fix --comment a	7c3c1350af76dc6fcd6d58b05dbd85233638283919491ec84b25915432b070bb
+claude-opus-5-6	high --fix --comment	0dd0040eb0f8135805eedc8e68e3316302790ac8750e05c713df0660282887ee
+claude-opus-5-6	high --fix --include-nits --include-pre-existing	de5a7d5f86fdefe1a9d583a3c15173043337ca73c03193c630aec4e0b9234470
+claude-opus-5-6	high --fix --include-nits	9f47ad489b270bc6ef0100f122c9f092646590a817d3181efb7c82f79cf5feb1
+claude-opus-5-6	high --fix --include-pre-existing	541194bfea41aeb231e770ee683f5b269b6a4cde3e850d3c8e19b2ce3c2ecfc9
+claude-opus-5-6	high --fix	6bf3abc46d7d794f11c7dbe8629a471d7ce07372d99a15c8e66fa5a69bec84d7
+claude-opus-5-6	high --help	9f507cb2d4b959c06d6d7c141000871297ae46566eca72859ccd770776e89070
+claude-opus-5-6	high --include-nits --include-pre-existing	acb759af6e8adb783b78e7cbb948edfa8093e58f492f2e96713de31919773592
+claude-opus-5-6	high --include-nits	d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-opus-5-6	high --include-pre-existing	d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-opus-5-6	high --max-findings 1	82270651f48b3de2bdc4634007a4748adbd189c82181f532a404a6a9480e7b1f
+claude-opus-5-6	high --max-findings all	d62ba3c3a21ed8b11961b1ba3bf015ebe06a6de7480186fddade284085088bba
+claude-opus-5-6	high --max-findings nope	6352f25493aad8bfee27fd8a862366d3b646aca24a95054c1a50367691a681a8
+claude-opus-5-6	high 123 --comment	30b61f57da2cd3932f89f7a7a0c9512f582770d36ed2c5d2502f12e1d41a1be2
+claude-opus-5-6	high 123 --fix	1db6fce4da26a882b848ebfc52f86f7aac258ae7e0427b5c2f9d65d8239ef343
+claude-opus-5-6	high 123	d3a903afe193284d6e337cb3e04671ce0a60ba7bec2d9897adeefff29e91725b
+claude-opus-5-6	high a	d1ccd5fd5af152e6959dd89ab77e85f392627175e490f63ba3034e82a63625fc
+claude-opus-5-6	high https://github.com/abc/xyz/pull/123	7a8824a193315b58dac87aebdd51262025111ef8a3bfcc34d0253cc78d4c68c6
+claude-opus-5-6	high	d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-opus-5-6	low	87148fafad14e2b09042f201a6d46346bc10b02b91f14a8bff27556d8857e0ce
+claude-opus-5-6	max	d797f7e8963087bb7e02fdf0dfb00b721d730978234c2db1cb7f7af522d5e1b5
+claude-opus-5-6	medium	d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-opus-5-6	xhigh	529eb69e982282be4e2f543f63fd262c6f2fb547263ad474afb2ceea40d76c3e
+claude-sonnet-4-6	high --post	0e859232c3994d246fb61929405064939f6920c3f913f312caff089e71ab4af7
+claude-sonnet-4-6	high --no-post	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	high --post --comment	d9bd2c34c6f0ed17a2dbe91dc7ac2ea245e9b715d30247957526525bdc58614e
+claude-sonnet-4-6	high --max-findings 4	5acc2261192d200091afcecaa2a6d69a411ca15b8cb641244816dad439b3703e
+claude-sonnet-4-6	high --max-findings 11	b2db761c7512403834c6b9d7c8ee6559840b6e143866aa1775a24260932ebf4c
+claude-opus-4-7		78414301de6f558ea06eeee0cf344f29d2eb8ead198f2793b8882d5af6c04eda
+claude-opus-5		1c32ba5b948361a565975cd88d352e3073ef697d5102ee29ad598d48a87cc42b
+claude-opus-5-5		d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-fable-5		d224545b5707ef1aef05328f93527b978aa68063ac420f1ed01215cd0d3ef178
+claude-opus-4-7	medium	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-opus-5	--max-findings all	3fa2ada3d3333e006f09bdf9330c66d5784c19ed5242be16660859fe440f5994
+claude-opus-5	high --max-findings 1 --include-nits --include-pre-existing	6390965e532760aa6c8a49f530a156799710ecd51bbbc64d104da64d34d35a40
+claude-fable-5	high 123 --comment --fix	0ad38f4e7ecd9c06fc60bb4c97031c912f7f0ab6eb1e535740e9c90ed6c4fe55
+claude-opus-5-5	high 123 --comment --fix	0ad38f4e7ecd9c06fc60bb4c97031c912f7f0ab6eb1e535740e9c90ed6c4fe55
+claude-fable-5-2	xhigh	529eb69e982282be4e2f543f63fd262c6f2fb547263ad474afb2ceea40d76c3e
+claude-opus-4-5	xhigh	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-5	xhigh	78414301de6f558ea06eeee0cf344f29d2eb8ead198f2793b8882d5af6c04eda
+claude-opus-4-6	xhigh	e4ce3a39ca13545ba04e67a7e5a8ef65d902c9b227a8b398f6168372c0e997ec
+claude-sonnet-4-6	high https://github.com/abc/xyz/pull/42/files	74e1577715a2f3cf6fbe74dfc9289223b187ece511e52fa0510241b535f52ea6
+claude-sonnet-4-6	high https://github.com/abc/xyz/pull/42?diff=split	4db67a8ee42917ba76158aa996fcf7091e7bc84a03ed7121d490b9025865f25d
+claude-sonnet-4-6	high https://github.com/abc/xyz/pull/42#discussion_r123	db021017bd8dda4f794e8ee528b7b9560dbf5277fe9c3c01600fe5fc2ffb48ca
+claude-sonnet-4-6	high abcΔ 🐉	294f7c042851c752b7ccec4de86e4f9127f554f57ba672fd487bbc536ec99228
+claude-opus-5-6	low --stack	5c4ec6245f48e2cb7c36b75d0253639eb58964d009e18595f07751e613b522e8
+claude-opus-5-6	--stack --max-findings nope --post a	91785ca0491a6eecbe3742c54a32e4bfb1d3e571f06828ff7044ca3acebaf4da
+claude-opus-5-6	--max-findings 2 --max-findings bad	6352f25493aad8bfee27fd8a862366d3b646aca24a95054c1a50367691a681a8
+claude-opus-5-6	high https://github.com/abc/xyz/pull/42 --fix --comment	e109ce7e6fc293629544263274fadf9d712ba9f0faf86316744e720ab667c7f4
+claude-opus-5-6	high --post --no-post	a3174ec0a8e1b2f078b6f5cd25403f67029469d4aa613623ac4fa6f15b8a0c00
+claude-opus-5-6	xhigh --max-findings 14 --fix	f2f4ce50a209e7e0976a71372f5035b5887e584fa5e381ddc2c3691db4644f13
+claude-opus-5	high https://github.com/abc/xyz/pull/42junk	6a18cb9ef31f1ef103543fe5cc53e7debbd677cc7d504a71df74bb1a9edbeb9c
+claude-opus-5	high http://github.com/abc/xyz/pull/42	91eb068aec78184ea173597929875dcf6bc603bf6ab8bb1358561cb557bdb5cb
+claude-sonnet-4-6	--max-findings 9007199254740992	d4fb89fd3fc09acc433ecad8d4552cf273c68e50b19fa36f0c518eb049f14226
+claude-sonnet-4-6	--max-findings 9007199254740991	dfbf145ef8f839f93a1d2cc30f762c608cf4c57415f911a67098036d95cd0f93
+claude-opus-5-6	--include-nits --include-pre-existing path	a2870db8d594a2df31e1496abd3ac1b76d58b1421bc98e2b2420dc43129f359e

@@ -1,0 +1,1 @@
+stop: post nothing, change no file, make no ReportFindings call, and reply with only this sentence, word for word, and no list of findings, not even an empty one: "Could not read GitHub pull request {{id}}: `{{command}}` was refused or failed, so nothing was reviewed."
