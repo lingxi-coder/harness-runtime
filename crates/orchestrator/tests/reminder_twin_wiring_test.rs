@@ -136,7 +136,7 @@ const TWIN_REMINDERS: &[(&str, usize)] = &[
     ("async_hook_response_mod_messages", 1),
     ("task_notification_reminder_messages_for_step", 2),
     ("memory_update_reminder_messages", 1),
-    ("relevant_memory_reminder_messages", 1),
+    ("relevant_memory_reminders_for_step", 1),
     ("skill_discovery_reminder_message", 1),
     ("silent_turn_reminder_message", 1),
     ("total_tokens_reminder_message", 1),
@@ -199,6 +199,7 @@ fn twin_reminder_list_covers_every_producer_in_shared_preparation() {
         + COLLECTOR.matches("_messages_in_turn(").count()
         + COLLECTOR.matches("_reminders_for_delivery(").count()
         + COLLECTOR.matches("_reminder_messages_for_step(").count()
+        + COLLECTOR.matches("_reminders_for_step(").count()
         + call_sites(COLLECTOR, "mcp_instructions_prompt_ingress_attachment")
         + call_sites(COLLECTOR, "prepare_inline_date_context");
     // These calls only render previously-created model-history rows; they do
