@@ -1837,6 +1837,59 @@ async fn teammate_same_tier_and_bedrock_region_follow_parent_policy() {
 }
 
 #[tokio::test]
+async fn remote_agent_unavailable_teammate_rejects_request_and_live_role_before_allocation() {
+    struct CloudRole(AtomicUsize);
+    #[async_trait]
+    impl TeammateDefinitionResolver for CloudRole {
+        async fn resolve(
+            &self,
+            id: &lingxi_core::types::AgentId,
+            name: &str,
+        ) -> Option<AgentDefinition> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let mut definition = DefaultTeammateDefinition.resolve(id, name).await?;
+            definition.isolation = Some(agent::AgentIsolation::Remote);
+            Some(definition)
+        }
+    }
+
+    let fs = Arc::new(InMemoryFs::new());
+    let output = Arc::new(TaskOutputManager::new(PathBuf::from("/spool"), fs.clone()));
+    let runtime = Arc::new(MockRuntimeSpawner::default());
+    let pool = Arc::new(StateMachinePool::new(runtime.clone(), 1));
+    let api = ScriptedApiClient::new(vec![]);
+    let roles = Arc::new(CloudRole(AtomicUsize::new(0)));
+    let handler = InProcessTeammateHandler::new(pool.clone(), output, api.clone())
+        .with_definitions(roles.clone());
+    for (isolation, lookups) in [(Some("remote"), 0), (None, 1), (Some("worktree"), 2)] {
+        let result = handler
+            .spawn(
+                TaskSpawnInput::InProcessTeammate {
+                    spawn_request: isolation.map(|mode| lingxi_core::host::SubagentSpawnRequest {
+                        isolation: Some(mode.into()),
+                        ..Default::default()
+                    }),
+                    inheritance: None,
+                    agent_id: lingxi_core::types::AgentId::new(),
+                    name: "worker".into(),
+                    team_name: "session".into(),
+                    description: "inspect".into(),
+                },
+                ctx(fs.clone(), runtime.clone()),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(TaskError::Internal(message)) if message == REMOTE_AGENT_UNAVAILABLE)
+        );
+        assert_eq!(roles.0.load(Ordering::SeqCst), lookups);
+    }
+    assert!(fs.files.lock().await.is_empty());
+    assert!(handler.entries.lock().await.is_empty());
+    assert_eq!(pool.slot_count().await, 0);
+    assert_eq!(api.call_count(), 0);
+}
+
+#[tokio::test]
 async fn named_spawn_rejects_profile_without_child_model() {
     let (_directory, fs, runtime, handler) = make_handler(ScriptedApiClient::new(vec!["unused"]));
     let result = handler

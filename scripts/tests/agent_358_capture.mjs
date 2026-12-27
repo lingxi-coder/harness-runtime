@@ -69,6 +69,7 @@ try {
       if (label === 'native-a' || cloudOff) await mkdir(join(root, fixture.id));
       await mkdir(captureDir);
       await mkdir(locations.state);
+      if (fixture.rejectAtStartup) await mkdir(join(captureDir, 'provider'));
       if (hooks || paths) fixture.flags.push(...hookFlags(captureDir, fixture));
       const providerState = provider.begin(fixture, captureDir);
       if (engine.provisionAnthropicAccount) {

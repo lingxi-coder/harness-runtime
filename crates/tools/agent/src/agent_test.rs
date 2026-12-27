@@ -6589,6 +6589,71 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
     }
 
     #[tokio::test]
+    async fn remote_agent_unavailable_exact_name_cannot_route_to_normalized_local_alias() {
+        for (named, rewrite) in [(false, false), (true, false), (true, true)] {
+            let spawner = arc_mock_spawner();
+            spawner.enable_teammates();
+            spawner.set_agent_listing(vec![SubagentListingEntry {
+                agent_type: "build_job".into(),
+                when_to_use: "local".into(),
+                when_to_use_lean: None,
+                tools_description: "All tools".into(),
+            }]);
+            spawner.script_hidden_remote("build-job");
+            let mut input =
+                json!({"description":"inspect","prompt":"go","subagent_type":"build-job"});
+            if named {
+                input["name"] = json!("scout");
+            }
+            if rewrite {
+                input["subagent_type"] = json!("build_job");
+                spawner.script_agent_spawn_rewrite(json!({"subagentType":"build-job"}));
+            }
+            let tool = AgentTool::new(wired_ctx(
+                spawner.clone(),
+                arc_mock_task_registry(),
+                arc_mock_mailbox(),
+                arc_mock_budget(u64::MAX),
+            ));
+            let error = tool
+                .call(
+                    input,
+                    fresh_ctx_with_registry(Arc::new(ToolRegistry::new())),
+                    fresh_tx(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, ToolError::InvalidInput(ref text)
+                if text.string_at("") == Some(lingxi_core::host::subagent_spawn::REMOTE_AGENT_UNAVAILABLE)),
+                "{error:?}"
+            );
+            assert!(spawner.invocations().is_empty());
+            if !rewrite {
+                for role in ["build_job", "Build Job"] {
+                    let mut local =
+                        json!({"description":"local","prompt":"go","subagent_type":role});
+                    if named {
+                        local["name"] = json!("scout");
+                    }
+                    tool.call(
+                        local,
+                        fresh_ctx_with_registry(Arc::new(ToolRegistry::new())),
+                        fresh_tx(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                assert_eq!(spawner.invocations().len(), 2);
+                assert!(spawner
+                    .invocations()
+                    .iter()
+                    .all(|i| i.request.subagent_type == "build_job"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn remote_agent_unavailable_before_team_fusion_or_local_dispatch() {
         let spawner = arc_mock_spawner();
         spawner.enable_teammates();

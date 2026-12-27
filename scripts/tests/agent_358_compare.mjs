@@ -40,7 +40,7 @@ async function messageBodies(dir, routes) {
 async function load(fixture, label) {
   const dir = join(root, fixture.id, label);
   const observation = await read(join(dir, 'observation.json'));
-  assert.equal(observation.exit.code, 0, label + ' exit');
+  assert.equal(observation.exit.code, fixture.rejectAtStartup ? 1 : 0, label + ' exit');
   assert.equal(observation.timedOut, false);
   assert.equal(observation.resultCount, fixture.expectedResultCount ?? 1);
   const provider = await read(join(dir, 'provider.json'));
@@ -53,6 +53,7 @@ async function load(fixture, label) {
   const child = [];
   for (const entry of observation.sessions) {
     if (!entry.path.includes('/subagents/')) continue;
+    assert.ok(!cloudOff, 'unexpected child transcript file');
     assert.ok(!entry.path.split('/').includes('..'));
     const bytes = await readFile(join(dir, 'sessions', entry.path));
     assert.equal(sha256(bytes), entry.sha256, 'child transcript digest');
@@ -60,7 +61,10 @@ async function load(fixture, label) {
   }
   const bodies = await messageBodies(dir, provider.routes);
   if (cloudOff) {
-    checkCloudOff358(stdout, bodies, fixture, child);
+    assert.equal(observation.permissionRequests, 0, 'unexpected permission request');
+    const stderr = await readFile(join(dir, 'stderr.bin'));
+    assert.equal(sha256(stderr), observation.channels.stderr.sha256, 'stderr digest');
+    checkCloudOff358(stdout, bodies, fixture, child, stderr);
     return {blocked: true};
   }
   if (paths) {

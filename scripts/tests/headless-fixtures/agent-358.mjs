@@ -19,18 +19,26 @@ export const agent358Probes = ['foreground', 'background', 'default-background',
   }));
 
 // Negative tests for LingXi only. Do not run these requests against Claude's
-// cloud service. A rejected request has just the parent and its continuation.
-const cloudOffProbes = ['foreground', 'background', 'definition'].map(name => {
+// cloud service. A rejected tool has just the parent and its continuation.
+// A rejected main role must stop before the very first model request.
+const cloudOffProbes = ['foreground', 'background', 'definition', 'alias', 'main'].map(name => {
   const base = structuredClone(agent358Probes.find(p => p.id === 'agent-358-foreground'));
   base.id = 'agent-358-cloud-off-' + name;
   base.responses.splice(1, 1);
   base.outcome = 'error';
   const input = base.responses[0].tool.input;
-  if (name === 'definition') {
+  if (['definition', 'alias', 'main'].includes(name)) {
     input.subagent_type = 'offline-cloud-role';
     base.flags.push('--agents', JSON.stringify({
       [input.subagent_type]: {description: 'Unavailable role', prompt: 'No execution.', isolation: 'remote'},
+      ...(name === 'alias' ? {offline_cloud_role: {description: 'Local alias', prompt: 'Local only.'}} : {}),
     }));
+    if (name === 'main') {
+      base.flags.push('--agent', input.subagent_type);
+      base.responses = [];
+      base.expectedResultCount = 0;
+      base.rejectAtStartup = true;
+    }
   } else {
     input.isolation = 'remote';
     input.run_in_background = name === 'background';

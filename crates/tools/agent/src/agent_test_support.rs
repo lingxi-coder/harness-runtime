@@ -48,6 +48,8 @@ pub struct MockSubagentSpawner {
     /// Optional scripted `SelectedAgentMeta` for `resolve_selection` (G11 — the
     /// `tengu_agent_tool_selected` event). `None` ⇒ the default minimal meta.
     selection: Mutex<Option<lingxi_core::host::subagent_spawn::SelectedAgentMeta>>,
+    /// Definitions still reachable by exact lookup when hidden from the listing.
+    hidden_remote: Mutex<Option<String>>,
     /// Recorded `(type, model, profile)` arguments passed to selection.
     selection_requests: Mutex<Vec<(String, Option<String>, Option<String>)>>,
     /// Scripted resolved model by explicit provider profile.
@@ -122,6 +124,7 @@ impl MockSubagentSpawner {
             handback: Mutex::new(None),
             required_mcp_servers: Mutex::new(Vec::new()),
             selection: Mutex::new(None),
+            hidden_remote: Mutex::new(None),
             selection_requests: Mutex::new(Vec::new()),
             profile_resolved_models: Mutex::new(HashMap::new()),
             registered_names: Mutex::new(Vec::new()),
@@ -204,6 +207,11 @@ impl MockSubagentSpawner {
     /// Script the `SelectedAgentMeta` the next `resolve_selection` returns (G11).
     pub fn script_selection(&self, meta: lingxi_core::host::subagent_spawn::SelectedAgentMeta) {
         *self.selection.lock().unwrap() = Some(meta);
+    }
+
+    /// Mark an unlisted exact spelling as a cloud-only definition.
+    pub fn script_hidden_remote(&self, name: &str) {
+        *self.hidden_remote.lock().unwrap() = Some(name.into());
     }
 
     /// Script the selected model surfaced for an explicit profile.
@@ -559,6 +567,9 @@ impl SubagentSpawner for MockSubagentSpawner {
                 ..lingxi_core::host::subagent_spawn::SelectedAgentMeta::default()
             },
         );
+        if self.hidden_remote.lock().unwrap().as_deref() == Some(subagent_type) {
+            selected.isolation = Some("remote".into());
+        }
         if let Some(resolved_model) = model_profile.and_then(|profile| {
             self.profile_resolved_models
                 .lock()

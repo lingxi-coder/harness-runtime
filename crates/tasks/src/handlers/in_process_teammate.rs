@@ -57,6 +57,7 @@ use crate::id::{generate_task_id, TaskType};
 use crate::output_manager::TaskOutputManager;
 use crate::state::TaskStatus;
 use crate::task_trait::{Task, TaskContext, TaskError, TaskHandle, TaskSpawnInput};
+use lingxi_core::host::subagent_spawn::{REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
 use agent::context::SubagentContext;
@@ -1871,6 +1872,26 @@ impl Task for InProcessTeammateHandler {
             ));
         }
 
+        // Teammates build their own local context outside PoolSubagentSpawner.
+        // Check the exact live definition before allocating a spool or slot.
+        if !REMOTE_AGENT_AVAILABLE
+            && spawn_request
+                .as_ref()
+                .is_some_and(|request| request.isolation.as_deref() == Some("remote"))
+        {
+            return Err(TaskError::Internal(REMOTE_AGENT_UNAVAILABLE.into()));
+        }
+        let mut definition = self
+            .definitions
+            .resolve(&agent_id, &name)
+            .await
+            .ok_or_else(|| {
+                TaskError::Internal(format!("no agent definition for teammate {name}"))
+            })?;
+        if !REMOTE_AGENT_AVAILABLE && definition.isolation == Some(agent::AgentIsolation::Remote) {
+            return Err(TaskError::Internal(REMOTE_AGENT_UNAVAILABLE.into()));
+        }
+
         // 2. Allocate the task id + spool file.
         let task_id = generate_task_id(TaskType::InProcessTeammate);
         let spool_path = self
@@ -1883,14 +1904,7 @@ impl Task for InProcessTeammateHandler {
             .ok_or_else(|| TaskError::Internal("spool path is not valid UTF-8".into()))?
             .to_string();
 
-        // 3. Resolve the definition and build a persistent SubagentContext.
-        let mut definition = self
-            .definitions
-            .resolve(&agent_id, &name)
-            .await
-            .ok_or_else(|| {
-                TaskError::Internal(format!("no agent definition for teammate {name}"))
-            })?;
+        // 3. Build a persistent SubagentContext from the checked definition.
         if let Some(request) = &spawn_request {
             if let Some(model) = &request.model {
                 definition.model = AgentModel::Explicit(model.clone());

@@ -45,8 +45,17 @@ export function localScheduling358(raw) {
   return JSON.stringify(fields).slice(1, -1);
 }
 
-export function checkCloudOff358(stdout, bodies, fixture, child) {
+export function checkCloudOff358(stdout, bodies, fixture, child, stderr) {
   assert.equal(child.length, 0, 'unexpected child transcript');
+  if (fixture.rejectAtStartup) {
+    assert.equal(bodies.length, 0, 'main role reached the model');
+    assert.equal(stdout.length, 0, 'main role started an SDK session');
+    const error = 'lingxi-cli: orchestrator construction failed: Cloud Agent execution is unavailable in LingXi. ' +
+      'Omit isolation for a local agent or use "worktree".\n';
+    assert.ok(stderr.equals(Buffer.from(error)) || stderr.subarray(-error.length - 1).equals(Buffer.from('\n' + error)),
+      'missing exact cloud role startup refusal');
+    return;
+  }
   assert.equal(bodies.length, 2, 'unexpected child model request');
   for (const body of bodies) agentScheduling358(body, fixture, true);
   const rows = sdkFrames(new TextDecoder('utf-8', {fatal: true}).decode(stdout), fixture)
@@ -56,6 +65,7 @@ export function checkCloudOff358(stdout, bodies, fixture, child) {
   const first = rows.find(r => r.subtype === 'init');
   assert.equal(first.session_id, sessionIdFor(fixture.id));
   assert.ok(Array.isArray(first.agents) && !first.agents.includes('offline-cloud-role'), 'hidden role exposed');
+  if (fixture.id.endsWith('-alias')) assert.ok(first.agents.includes('offline_cloud_role'), 'missing local alias');
   const calls = rows.filter(r => r.type === 'assistant').flatMap(r => r.message.content)
     .filter(b => b.type === 'tool_use');
   assert.equal(calls.length, 1);
@@ -67,7 +77,10 @@ export function checkCloudOff358(stdout, bodies, fixture, child) {
   assert.equal(results[0].tool_use_id, calls[0].id);
   assert.equal(results[0].is_error, true, 'cloud request was accepted');
   assert.match(JSON.stringify(results[0].content), /isolation|cloud agent|offline-cloud-role/i);
-  const receipt = JSON.parse(bodies[1]).messages.at(-1).content.find(b => b.type === 'tool_result');
+  const resultsForModel = JSON.parse(bodies[1]).messages.at(-1).content.filter(b => b.type === 'tool_result');
+  assert.equal(resultsForModel.length, 1, 'expected one model refusal');
+  const [receipt] = resultsForModel;
+  assert.ok(bodies[1].includes(JSON.stringify(receipt)), 'noncanonical refusal bytes');
   assert.equal(receipt.tool_use_id, calls[0].id);
   assert.equal(receipt.is_error, true);
   assert.deepEqual(receipt.content, results[0].content, 'provider must receive the rejection');

@@ -105,6 +105,7 @@ function checkHost(lines, stdin, fixture, events) {
   else assert.equal(response.response.message, 'The local fixture denied this tool.');
   let cancel;
   if (fixture.race) {
+    assert.equal(response.response.toolUseID, request.request.tool_use_id, 'reply tool ownership');
     // Independent stdin and stdout captures cannot establish which callback
     // was sent first. Verify the runner's live timeline before masking IDs.
     const schedule = decode(events).trimEnd().split('\n').map(JSON.parse)

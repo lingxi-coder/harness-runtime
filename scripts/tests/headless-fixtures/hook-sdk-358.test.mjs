@@ -60,6 +60,7 @@ function sample(path, change = () => {}, candidate = false) {
     rows.splice(fixture.race ? 2 : 4, 0, {type: 'control_request', request_id, request: {subtype: 'can_use_tool',
       tool_name: tool.name, tool_use_id: id, input: tool.input}});
     if (fixture.race) {
+      stdin[1].response.response.toolUseID = id;
       events.push({kind: 'permission-request'});
       const reply = {kind: 'permission-reply', requestId: request_id};
       const response = {kind: 'permission-hook-response'};
@@ -120,6 +121,9 @@ test('358 checks cancelled prompt identity and rejects early or crossed late rep
   assert.equal(sample('race-hook-deny').frames[6].kind, 'user/parent');
   assert.throws(() => sample('race-hook-allow', ({rows}) => { rows[5].request_id = 'foreign'; }), /cancel bytes/);
   assert.throws(() => sample('race-hook-deny', ({events}) => { events.reverse(); }), /schedule/);
+  assert.throws(() => sample('race-hook-deny', ({stdin}) => {
+    stdin[1].response.response.toolUseID = 'foreign';
+  }), /reply tool ownership/);
   assert.throws(() => sample('race-hook-allow', ({events}) => { events[3].requestId = 'other'; }), /ownership/);
   assert.throws(() => sample('race-hook-allow', ({stdin}) => { stdin[0].session_id = 'other'; }), /prompt ownership/);
   assert.throws(() => sample('race-hook-deny', ({saved}) => {

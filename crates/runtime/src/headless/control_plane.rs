@@ -787,9 +787,8 @@ impl StdioControlPlane {
 /// Sits BEHIND `PolicyPermissionGate` (the outer local pre-check), substituted
 /// via `cfg.injected_permission_gate`. Mirrors `StructuredIO.createCanUseTool`,
 /// but the local allow/deny pre-gate already ran in the outer policy gate, so
-/// only an `ask` reaches here. Deferred (per spec §3.5): the local
-/// PermissionRequest-hook race, the `updatedInput` rewrite, and the sandbox-ask
-/// piggyback.
+/// only an `ask` reaches here. The SDK hook can overlap the prompt, but must
+/// finish before the transport maps a reply or applies permission updates.
 pub struct StdioControlPermissionGate {
     plane: Arc<StdioControlPlane>,
     persistence_enabled: std::sync::atomic::AtomicBool,
@@ -815,15 +814,64 @@ impl Drop for PendingPermissionGuard {
         if let (Some(id), Ok(runtime)) = (self.1.take(), tokio::runtime::Handle::try_current()) {
             let plane = self.0.clone();
             runtime.spawn(async move {
-                plane
-                    .cancel_request(&Utf16JsonProjection::from(id.as_str()))
-                    .await;
+                // The host may already have answered during a slow hook.
+                // Only a pending prompt still needs a cancellation frame.
+                plane.withdraw_permission(&id).await;
             });
         }
     }
 }
 
 impl StdioControlPermissionGate {
+    const ABORTED: &'static str = "Tool permission request failed: AbortError";
+    const CLOSED: &'static str =
+        "Tool permission request failed: Tool permission stream closed before response received";
+
+    /// Wait for both decisions without applying a buffered approval. The
+    /// notification timer measures only the time the host prompt is open.
+    async fn wait_for_permission(
+        &self,
+        request_id: &str,
+        turn: &CancellationToken,
+        rx: oneshot::Receiver<Result<Utf16JsonProjection, String>>,
+        notify: PermissionPromptNotifyGuard,
+        hook_owns: impl std::future::Future<Output = bool>,
+    ) -> Result<Utf16JsonProjection, String> {
+        let hook = async {
+            tokio::pin!(hook_owns);
+            // Without an overlapping hook the vote is immediately ready.
+            // A normal answer followed by EOF must still be delivered. If
+            // the vote was pending, EOF invalidates any buffered approval.
+            let owned = match futures::poll!(&mut hook_owns) {
+                std::task::Poll::Ready(owned) => owned,
+                std::task::Poll::Pending => tokio::select! {
+                    biased;
+                    () = self.plane.broker.closed.cancelled() => return Err(Self::CLOSED.to_owned()),
+                    owned = hook_owns => owned,
+                },
+            };
+            if owned {
+                return Err("Permission request superseded by hook".to_owned());
+            }
+            Ok(())
+        };
+        let host = async {
+            let reply = rx.await;
+            notify.cancel();
+            reply
+                .map_err(|_| Self::CLOSED.to_owned())?
+                .map_err(|error| format!("Tool permission request failed: {error}"))
+        };
+        tokio::select! {
+            biased;
+            () = turn.cancelled() => {
+                self.plane.withdraw_permission(request_id).await;
+                Err(Self::ABORTED.to_owned())
+            }
+            result = async { tokio::try_join!(biased; hook, host) } => result.map(|(_, reply)| reply),
+        }
+    }
+
     /// Build the decider over the shared control plane.
     #[must_use]
     pub fn new(plane: Arc<StdioControlPlane>) -> Self {
@@ -991,10 +1039,10 @@ impl StdioControlPermissionGate {
         }
         // SH-02 — `A=Cou(KNe(t.name))` (oracle @ 307031502): arm the 6 s timer
         // AROUND the round trip. Every exit from here — response, host error,
-        // turn abort, dropped channel — drops `_notify_guard`, which is
+        // turn abort, dropped channel — drops `notify_guard`, which is
         // upstream's `finally { A() }` / `clearTimeout`. A prompt answered
         // inside 6 s therefore fires no `Notification` hook at all.
-        let _notify_guard =
+        let notify_guard =
             PermissionPromptNotifyGuard::arm(self.prompt_notifier.get(), &display_name);
         fields.push(("input".to_owned(), input.clone()));
         if name == "Bash" {
@@ -1047,59 +1095,26 @@ impl StdioControlPermissionGate {
         });
         let request = Utf16JsonProjection::object(fields)
             .expect("permission request has unique source members");
+        // Keep the original turn's identity across a slow PermissionRequest
+        // hook, even if an interrupt has already cleared the active slot.
+        let turn = self.plane.active_turn_token().await.unwrap_or_default();
         let (request_id, rx) = self.plane.send_request(request, Some(tool_use_id)).await;
         let mut guard = PendingPermissionGuard(self.plane.clone(), Some(request_id.clone()));
-        // Leave the raw reply in the one-shot until the hook can no longer
-        // veto it. In particular map_payload can interrupt the turn, and an
-        // allow may persist rules, so neither belongs on a losing prompt.
-        let mut aborted = false;
-        let superseded = orchestrator::turn_loop::stdio_hook_owns_prompt(async {
-            let turn = self.plane.active_turn_token().await;
+        let hook_owns = orchestrator::turn_loop::stdio_hook_owns_prompt(async {
             let withdrawn = self.plane.withdraw_permission(&request_id).await;
-            // Even an interrupted turn must retire its pending prompt. It
-            // cannot grant the hook ownership of an approval, though.
-            aborted = turn.is_some_and(|token| token.is_cancelled())
-                || (withdrawn && self.plane.broker.closed.is_cancelled());
-            withdrawn && !aborted
-        })
-        .await;
-        if superseded || aborted {
-            guard.1 = None;
-            // Fail closed through the policy wrapper. The owning dispatcher
-            // discards this transport outcome and applies the hook verdict.
+            withdrawn && !turn.is_cancelled() && !self.plane.broker.closed.is_cancelled()
+        });
+        let result = self
+            .wait_for_permission(&request_id, &turn, rx, notify_guard, hook_owns)
+            .await;
+        guard.1 = None;
+        if turn.is_cancelled() {
             return PermissionOutcome::Deny {
-                reason: if aborted {
-                    "Tool permission request failed: AbortError".into()
-                } else {
-                    "Permission request superseded by hook".into()
-                },
+                reason: Self::ABORTED.into(),
             };
         }
-
-        // There is NO timeout on the can_use_tool request (§3.1): block until a
-        // control_response arrives, the channel drops, or the turn is aborted.
-        // On a turn abort (interrupt / Ctrl-C), emit `control_cancel_request` so
-        // the host drops its prompt, and deny (§1.4 / §3.1 AbortError → deny).
-        let result = match self.plane.active_turn_token().await {
-            Some(token) => {
-                tokio::select! {
-                    r = rx => r,
-                    () = token.cancelled() => {
-                        self.plane.cancel_request(&Utf16JsonProjection::from(request_id.as_str())).await;
-                        guard.1 = None;
-                        // claude-code rejects a turn-aborted request with
-                        // `new AbortError()`, so `String(error)` → "AbortError".
-                        return PermissionOutcome::Deny {
-                            reason: "Tool permission request failed: AbortError".into(),
-                        };
-                    }
-                }
-            }
-            None => rx.await,
-        };
-        guard.1 = None;
         match result {
-            Ok(Ok(payload)) => {
+            Ok(payload) => {
                 if plan_transition {
                     // Validate before the generic one-shot conversion and
                     // before any file-backed permission updates can run.
@@ -1168,15 +1183,8 @@ impl StdioControlPermissionGate {
                 }
                 outcome
             }
-            Ok(Err(err)) => PermissionOutcome::Deny {
-                reason: format!("Tool permission request failed: {err}").into(),
-            },
-            Err(_) => PermissionOutcome::Deny {
-                // The oneshot dropped without a value (the plane was torn down):
-                // the same closed-stream condition the binary rejects with
-                // Error("Tool permission stream closed before response received").
-                reason: "Tool permission request failed: Tool permission stream closed before response received"
-                    .into(),
+            Err(reason) => PermissionOutcome::Deny {
+                reason: reason.into(),
             },
         }
     }
@@ -1992,6 +2000,121 @@ mod tests {
         let cancel: Value = serde_json::from_str(&outbound_line(cancel)).unwrap();
         assert_eq!(cancel["type"], "control_cancel_request");
         assert_eq!(cancel["request_id"], prompt["request_id"]);
+    }
+
+    #[tokio::test]
+    async fn native_358_permission_request_drop_after_reply_does_not_cancel_again() {
+        let (plane, mut lines) = plane_with_channel();
+        let gate = StdioControlPermissionGate::new(plane.clone());
+        let input = source(json!({}));
+        let mut wait = Box::pin(gate.check("Bash", &input));
+        assert!(futures::poll!(&mut wait).is_pending());
+        let line = outbound_line(lines.try_recv().unwrap());
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let id = request["request_id"].as_str().unwrap();
+        plane
+            .resolve_response(&success_response(
+                id,
+                json!({
+                    "behavior":"deny", "message":"declined"
+                }),
+            ))
+            .await;
+        // Drop the waiter before it consumes the reply. Waiting for the
+        // final sender to close also waits for the asynchronous drop guard.
+        drop(wait);
+        drop(gate);
+        drop(plane);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), lines.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn native_358_permission_request_buffered_approval_stops_at_interrupt_or_eof() {
+        for eof in [false, true] {
+            let (plane, mut lines) = plane_with_channel();
+            let gate = StdioControlPermissionGate::new(plane.clone());
+            let turn = CancellationToken::new();
+            let (id, rx) = plane
+                .send_request(
+                    source(json!({"subtype":"can_use_tool","tool_use_id":"a"})),
+                    Some("a".into()),
+                )
+                .await;
+            let _ = lines.try_recv().unwrap();
+            let (vote, voting) = oneshot::channel();
+            let wait = gate.wait_for_permission(
+                &id,
+                &turn,
+                rx,
+                PermissionPromptNotifyGuard::arm(None, "Bash"),
+                async { voting.await.unwrap() },
+            );
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            plane.resolve_response(&success_response(&id, json!({
+                "behavior":"allow","updatedInput":{"command":"printf ok"},
+                "updatedPermissions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]
+            }))).await;
+            assert!(
+                futures::poll!(&mut wait).is_pending(),
+                "host reply bypassed the hook"
+            );
+            let expected = if eof {
+                plane.close_input("closed").await;
+                StdioControlPermissionGate::CLOSED
+            } else {
+                turn.cancel();
+                StdioControlPermissionGate::ABORTED
+            };
+            // Both the cancellation and hook continuation are ready on the
+            // same poll. The buffered approval must never reach map_payload.
+            vote.send(false).unwrap();
+            assert_eq!(wait.await.unwrap_err(), expected);
+            assert!(lines.try_recv().is_err(), "cancelled a resolved prompt");
+        }
+    }
+
+    #[tokio::test]
+    async fn native_358_permission_request_keeps_original_turn_and_plain_reply_before_eof() {
+        for interrupt in [false, true] {
+            let (plane, mut lines) = plane_with_channel();
+            let gate = StdioControlPermissionGate::new(plane.clone());
+            let turn = CancellationToken::new();
+            plane.set_active_turn(turn.clone()).await;
+            let input = source(json!({}));
+            let wait = gate.check("Bash", &input);
+            tokio::pin!(wait);
+            assert!(futures::poll!(&mut wait).is_pending());
+            let line = outbound_line(lines.try_recv().unwrap());
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let id = request["request_id"].as_str().unwrap();
+            plane
+                .resolve_response(&success_response(
+                    id,
+                    json!({
+                        "behavior":"allow","updatedInput":{}
+                    }),
+                ))
+                .await;
+            let expected = if interrupt {
+                turn.cancel();
+                plane.set_active_turn(CancellationToken::new()).await;
+                PermissionDecision::Deny {
+                    reason: StdioControlPermissionGate::ABORTED.into(),
+                }
+            } else {
+                // The non-overlapping path keeps a completed response.
+                plane.close_input("closed").await;
+                PermissionDecision::Allow
+            };
+            assert_eq!(wait.await, expected);
+            assert!(lines.try_recv().is_err(), "cancelled a resolved prompt");
+        }
     }
 
     #[tokio::test]

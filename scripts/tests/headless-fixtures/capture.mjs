@@ -208,6 +208,8 @@ export async function captureProcess({engine, fixture, captureDir, locations, pr
       if (row.type === 'control_request' && row.request?.subtype === 'can_use_tool') {
         event('permission-request', {tool: row.request.tool_name});
         const response = fixture.approval === 'allow' ? {behavior: 'allow', updatedInput: row.request.input} : {behavior: 'deny', message: 'The local fixture denied this tool.'};
+        // A late answer without toolUseID cannot exercise orphan recovery.
+        if (fixture.race) response.toolUseID = row.request.tool_use_id;
         const reply = () => {
           send(jsonLine({type: 'control_response', response: {subtype: 'success', request_id: row.request_id, response}}));
           if (fixture.race) event('permission-reply', {requestId: row.request_id});
