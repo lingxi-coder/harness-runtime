@@ -94,6 +94,12 @@ pub trait HeadlessHostServices: Send + Sync {
         false
     }
 
+    /// Whether this invocation requested SDK rule labels for bare Bash.
+    /// Presentation only. Hosts opt in after parsing their launch arguments.
+    fn use_sdk_bash_rule_label(&self) -> bool {
+        false
+    }
+
     /// Optional explicit CLI title, independent of the auto-assigned peer name.
     fn agent_session_title(&self) -> Option<&str> {
         None

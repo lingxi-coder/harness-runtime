@@ -30,6 +30,28 @@ separate `--json` event format keep their existing contracts.
   outbound admission. Session/model cost and per-account charges retain their
   original owners.
 
+## Opting in to Claude Code SDK output
+
+By default, `permission_decision.reason_type` reports how LingXi approved a
+command. For SDK clients that expect the Claude Code label, launch the CLI
+with `--sdk-output-compatibility=claude-code` or set
+`LINGXI_SDK_OUTPUT_COMPATIBILITY=claude-code` for that invocation. Pass
+`--sdk-output-compatibility=lingxi` to override the environment and return to
+the default. The CLI resolves this preference at startup.
+
+This option applies to `--print --verbose --output-format stream-json`. If the caller
+supplies a bare `Bash` entry in `--allowedTools`, an independently approved
+read-only Bash call with the configuration reason `subcommandResults` emits
+`rule` in `tool_result_meta`. An explicit whole-tool denial disables the
+projection. Patterns such as `Bash(git *)`, `--tools Bash`, nested names,
+unclassified or potentially mutating calls, and rejected calls keep their
+original labels. If a hook, permission handler or Mod replaces the input,
+the original classification cannot trigger the projection. No rules are added
+to the permission gate.
+
+Use the saved session's `permissionDecision` for auditing. It retains the
+actual approval reason even when a client requests compatibility labels.
+
 ## Reproduction
 
 Build the CLI against the runtime under test. Use the comparison build profile
@@ -60,21 +82,45 @@ fixtures do not exercise live provider accounts or packaged apps.
 
 ## Permission and SDK marker probes
 
-The original `max-turns` case and both client-marker cases request a blanket
+With default output, the original `max-turns` case and both client-marker cases request a blanket
 `--allowedTools=Bash`. The LingXi CLI deliberately does not forward this as
 a grant. For the fixture's read-only `printf`, both hosts return an accepted
 decision. Claude Code cites `rule` and LingXi cites `subcommandResults`.
 The strict checker reports that byte difference. No authorization or audit
 fact is rewritten by the comparison.
 
-The following supplemental cases run the same commands with no blanket grant,
-including the successful tool continuation and the turn-limit error.
+For the full 23-case stdout check, add
+`"LINGXI_SDK_OUTPUT_COMPATIBILITY": "claude-code"` to the harness configuration's
+`env` object before running the 18 cases above. Then run the five lifecycle
+cases below in a separate directory with the same host configuration. The
+recorder does not inherit the invoking shell's environment. The native
+controls and the candidate receive identical argument lists.
 
 ```sh
-cases=max-turns-read-only,probe-client-markers-max-turns-read-only,probe-client-markers-success-read-only
+cases=max-turns-read-only,probe-client-markers-max-turns-read-only,probe-client-markers-success-read-only,probe-client-markers-max-turns,probe-client-markers-success
 node scripts/tests/headless_native_differential.mjs --lifecycle-probes \
   --baseline docs/parity/headless-native-baseline-2.1.358.json \
   --execute "$CLAUDE_BIN" --harness-config "$HOST_CONFIG" \
   --only "$cases" --output "$MARKER_CAPTURES"
 python3 -B scripts/tests/output_format_358.py "$MARKER_CAPTURES" --only "$cases"
 ```
+
+To check the audit trail independently, capture the same cases with the same
+binary and the opt-in variable unset. The default primary capture only needs
+`max-turns,permission-deny-none,print-json-verbose-tools`. Keep all five
+lifecycle probes. For a separate denial control, capture `permission-deny-none`
+in each mode with `"--allowedTools=Bash"` added to the host configuration's
+`flags` array. This exercises the denial path with the display preference
+active. Keep these two additional captures outside the 23-case comparison.
+Run the audit check against all six unmodified capture directories.
+
+```sh
+python3 -B scripts/tests/check_sdk_output_audit.py \
+  --default "$DEFAULT_CAPTURES" "$DEFAULT_MARKER_CAPTURES" "$DEFAULT_DENIAL" \
+  --opt-in "$CAPTURES" "$MARKER_CAPTURES" "$OPT_IN_DENIAL"
+```
+
+The audit check validates the three explicit requests, three controls without
+a grant, and three denied writes. All denied writes must leave the workspace
+marker absent. The strict stdout checker runs separately and reads the
+original captured bytes.

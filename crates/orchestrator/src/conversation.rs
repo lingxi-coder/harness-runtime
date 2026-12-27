@@ -1789,6 +1789,7 @@ pub(crate) struct PendingToolFrame {
     pub(crate) model_text: lingxi_core::types::utf16_json::Utf16JsonProjection,
     pub(crate) result: lingxi_core::types::utf16_json::Utf16JsonProjection,
     pub(crate) denial_kind: Option<String>,
+    pub(crate) unmodified_read_only_bash: bool,
     pub(crate) permission_decision: Option<lingxi_core::types::utf16_json::Utf16JsonProjection>,
 }
 

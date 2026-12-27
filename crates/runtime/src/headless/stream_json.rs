@@ -1230,6 +1230,8 @@ pub struct StreamJsonStream {
     structured_output: Mutex<Option<Utf16JsonProjection>>,
     result_metadata: Mutex<StreamJsonResultMetadata>,
     native_agent_sdk: AtomicBool,
+    /// Presentation only. The permission gate and transcript never consult this preference.
+    pub(super) use_sdk_bash_rule_label: bool,
     pub(super) permission_prompts_none: AtomicBool,
     native_agent_events: StdMutex<agent_events::AgentEvents>,
     sdk_sandbox: AtomicBool,
@@ -1337,6 +1339,7 @@ impl StreamJsonStream {
             structured_output: Mutex::new(None),
             result_metadata: Mutex::new(StreamJsonResultMetadata::default()),
             native_agent_sdk: AtomicBool::new(false),
+            use_sdk_bash_rule_label: false,
             permission_prompts_none: AtomicBool::new(false),
             native_agent_events: StdMutex::new(agent_events::AgentEvents::default()),
             sdk_sandbox: AtomicBool::new(false),
@@ -4839,11 +4842,24 @@ impl OutputStream for StreamJsonStream {
                         _ => {}
                     }
                 }
-                let decision = if self.native_agent_sdk() {
+                let mut decision = if self.native_agent_sdk() {
                     mcp_resources::project_decision(tool, decision)
                 } else {
                     decision.clone()
                 };
+                // Only change the SDK copy of an independently approved read.
+                // The stored permission fact and its source remain untouched.
+                if self.use_sdk_bash_rule_label
+                    && tool == "Bash"
+                    && metadata.unmodified_read_only_bash
+                    && denial_kind.is_none()
+                    && metadata.native_agent_grant.is_none()
+                    && accepted
+                    && decision.string_at("/source") == Some("config")
+                    && decision.string_at("/reason_type") == Some("subcommandResults")
+                {
+                    decision.replace_pointer_projection("/reason_type", "rule".into())?;
+                }
                 entry.set_field("permission_decision", decision)?;
                 frame.set_field("tool_result_meta", Utf16JsonProjection::array(vec![entry])?)
             })();

@@ -5699,6 +5699,9 @@ pub struct ToolResultFrameMetadata {
     pub native_agent_grant: Option<crate::types::utf16_json::Utf16JsonProjection>,
     /// Original accepted error string, separate from the host's structured data.
     pub native_error: Option<crate::types::utf16_json::Utf16JsonProjection>,
+    /// A schema-admitted, read-only Bash command reached dispatch without
+    /// an input rewrite. Presentation only, never an authorization signal.
+    pub unmodified_read_only_bash: bool,
     pub permission_decision: Option<crate::types::utf16_json::Utf16JsonProjection>,
 }
 

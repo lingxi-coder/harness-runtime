@@ -612,9 +612,13 @@ async fn run_owned(
                 options.max_budget_usd,
             ),
         )),
-        OutputFormat::StreamJson => Some(Arc::new(stream_json::StreamJsonStream::new_placeholder(
-            io.stdout.clone(),
-        ))),
+        OutputFormat::StreamJson => {
+            let mut stream = stream_json::StreamJsonStream::new_placeholder(io.stdout.clone());
+            stream.use_sdk_bash_rule_label = options.explicit_print
+                && services.native_agent_sdk()
+                && services.use_sdk_bash_rule_label();
+            Some(Arc::new(stream))
+        }
         OutputFormat::Json => Some(Arc::new(if options.verbose {
             stream_json::StreamJsonStream::new_verbose_json_mode_placeholder(io.stdout.clone())
         } else {

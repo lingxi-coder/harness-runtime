@@ -522,3 +522,68 @@ async fn prepared_result_keeps_exact_denials_when_session_history_advances() {
     );
     assert!(!raw.contains("later"));
 }
+
+#[tokio::test]
+async fn sdk_bash_rule_label_only_projects_an_accepted_read_only_config_decision() {
+    use lingxi_core::host::orchestrator::ToolResultFrameMetadata;
+    let accepted = json!({"decision":"accept","source":"config","reason_type":"subcommandResults"});
+    let rejected = json!({"decision":"reject","source":"config","reason_type":"subcommandResults"});
+    let explicit = json!({"decision":"accept","source":"user","reason_type":"subcommandResults"});
+    let mode = json!({"decision":"accept","source":"config","reason_type":"mode"});
+    let rule = json!({"decision":"accept","source":"config","reason_type":"rule"});
+    for (enabled, tool, unchanged_read, denial, original, expected) in [
+        (true, "Bash", true, None, &accepted, &rule),
+        (false, "Bash", true, None, &accepted, &accepted),
+        (true, "Bash", false, None, &accepted, &accepted),
+        (
+            true,
+            "Bash",
+            true,
+            Some("permission-rule"),
+            &rejected,
+            &rejected,
+        ),
+        (true, "Bash", true, Some("cancelled"), &accepted, &accepted),
+        (true, "Bash", true, None, &rejected, &rejected),
+        (true, "Bash", true, None, &explicit, &explicit),
+        (true, "Bash", true, None, &mode, &mode),
+        (true, "Read", true, None, &accepted, &accepted),
+        (true, "SendMessage", false, None, &accepted, &accepted),
+    ] {
+        let (mut stream, bytes) = stream();
+        stream.use_sdk_bash_rule_label = enabled;
+        let id = ToolUseId::from("tool_1");
+        let metadata = ToolResultFrameMetadata {
+            unmodified_read_only_bash: unchanged_read,
+            permission_decision: Some(project_json_value(original)),
+            ..Default::default()
+        };
+        stream
+            .emit_tool_result_with_metadata(
+                &id,
+                tool,
+                &"ok".into(),
+                &project_json_value(&json!({"stdout":"ok"})),
+                None,
+                denial,
+                &metadata,
+            )
+            .await;
+        stream.finish().await.unwrap();
+        let raw = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        let row: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            &row["tool_result_meta"][0]["permission_decision"], expected,
+            "{tool} {raw}"
+        );
+        assert_eq!(
+            metadata
+                .permission_decision
+                .as_ref()
+                .unwrap()
+                .to_json_string()
+                .unwrap(),
+            original.to_string()
+        );
+    }
+}

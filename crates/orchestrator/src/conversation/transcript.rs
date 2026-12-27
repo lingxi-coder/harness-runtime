@@ -286,6 +286,7 @@ impl ModResultStage {
                     result: raw,
                     denial_kind: None,
                     permission_decision: None,
+                    unmodified_read_only_bash: false,
                     permission_rule_source: None,
                 }),
             };
@@ -309,6 +310,7 @@ impl ModResultStage {
                     result: frame.result,
                     denial_kind: frame.denial_kind,
                     permission_decision: frame.permission_decision,
+                    unmodified_read_only_bash: frame.unmodified_read_only_bash,
                     permission_rule_source: None,
                 }),
         }
@@ -1921,8 +1923,16 @@ impl ConversationOrchestrator {
         result: &Source,
         denial_kind: Option<&str>,
     ) {
-        self.emit_tool_result_frame_with_metadata(id, tool, model_text, result, denial_kind, None)
-            .await;
+        self.emit_tool_result_frame_with_metadata(
+            id,
+            tool,
+            model_text,
+            result,
+            denial_kind,
+            None,
+            false,
+        )
+        .await;
     }
 
     pub(crate) async fn emit_tool_result_frame_with_metadata(
@@ -1933,6 +1943,7 @@ impl ConversationOrchestrator {
         result: &Source,
         denial_kind: Option<&str>,
         permission_decision: Option<&Source>,
+        unmodified_read_only_bash: bool,
     ) {
         if let Some(stage) = active_mod_result_stage() {
             let mut stage = stage.lock().await;
@@ -1943,6 +1954,7 @@ impl ConversationOrchestrator {
                     result: result.clone(),
                     denial_kind: denial_kind.map(str::to_string),
                     permission_decision: permission_decision.cloned(),
+                    unmodified_read_only_bash,
                 });
                 return;
             }
@@ -1956,6 +1968,7 @@ impl ConversationOrchestrator {
                     result: result.clone(),
                     denial_kind: denial_kind.map(str::to_string),
                     permission_decision: permission_decision.cloned(),
+                    unmodified_read_only_bash,
                 },
             );
             return;
@@ -1977,6 +1990,7 @@ impl ConversationOrchestrator {
                 denial_kind,
                 &lingxi_core::host::orchestrator::ToolResultFrameMetadata {
                     permission_decision: permission_decision.cloned(),
+                    unmodified_read_only_bash,
                     ..Default::default()
                 },
             )
@@ -2120,13 +2134,24 @@ impl ConversationOrchestrator {
         let substituted = pending
             .as_ref()
             .is_some_and(|p| !p.model_text.semantically_eq(content));
-        let (tool, pending_result, pending_denial_kind, pending_permission_decision) = match pending
-        {
+        let (
+            tool,
+            pending_result,
+            pending_denial_kind,
+            pending_permission_decision,
+            unmodified_read_only_bash,
+        ) = match pending {
             // A substitution replaced the model-facing text, so the buffered
             // payload describes an outcome that was DISCARDED. claude-code's
             // synthetic carries a synthetic `toolUseResult` too, so the real
             // one must not reach the SDK.
-            Some(p) => (p.tool, Some(p.result), p.denial_kind, p.permission_decision),
+            Some(p) => (
+                p.tool,
+                Some(p.result),
+                p.denial_kind,
+                p.permission_decision,
+                p.unmodified_read_only_bash,
+            ),
             // Actor-backed dispatches carry their frame only when Tn accepts
             // the completed row; it was deliberately not emitted from W1.
             None => match publication {
@@ -2135,10 +2160,11 @@ impl ConversationOrchestrator {
                     Some(frame.result),
                     frame.denial_kind,
                     frame.permission_decision,
+                    frame.unmodified_read_only_bash,
                 ),
                 // Never dispatched: synthesize the payload the dispatch would
                 // have carried, matching every other error result.
-                None => (tool.to_string(), None, None, None),
+                None => (tool.to_string(), None, None, None, false),
             },
         };
         // Agent SDK errors expose the validated raw diagnostic, which may
@@ -2219,6 +2245,7 @@ impl ConversationOrchestrator {
                     timestamp: row_identity.map(|(_, timestamp)| timestamp),
                     native_agent_grant,
                     native_error: sdk_error,
+                    unmodified_read_only_bash: !substituted && unmodified_read_only_bash,
                     permission_decision: if substituted {
                         None
                     } else {

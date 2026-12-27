@@ -1469,6 +1469,8 @@ pub(crate) struct ToolResultFramePublication {
     pub(crate) result: Utf16JsonProjection,
     pub(crate) denial_kind: Option<String>,
     pub(crate) permission_decision: Option<Utf16JsonProjection>,
+    /// Tied to this accepted result, including when a provider reuses an ID.
+    pub(crate) unmodified_read_only_bash: bool,
     /// The transcript carries ruleSource, while the SDK frame omits it.
     pub(crate) permission_rule_source: Option<String>,
 }
@@ -1533,6 +1535,7 @@ impl ToolResultPublication {
                 denial_kind: None,
                 permission_decision: None,
                 permission_rule_source: None,
+                unmodified_read_only_bash: false,
             }),
         }
     }
@@ -1613,6 +1616,7 @@ impl ToolResultPublication {
                 &frame.result,
                 frame.denial_kind.as_deref(),
                 frame.permission_decision.as_ref(),
+                frame.unmodified_read_only_bash,
             )
             .await;
         }
@@ -1656,6 +1660,7 @@ impl DeferredToolDispatch {
                         &frame.result,
                         frame.denial_kind.as_deref(),
                         frame.permission_decision.as_ref(),
+                        frame.unmodified_read_only_bash,
                     ))
                     .await
                 {
@@ -4781,6 +4786,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
             return dispatch_tool_uses_tracked_deferred_core(
                 orch,
                 tool_uses,
+                None,
                 cancel,
                 assistant_message_id,
                 dispatch_facts.clone(),
@@ -4832,6 +4838,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     dispatch_tool_uses_tracked_deferred_core(
                         orch,
                         &single,
+                        None,
                         cancel.clone(),
                         assistant_message_id,
                         per_tool_facts.clone(),
@@ -4958,6 +4965,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                                             dispatch_tool_uses_tracked_deferred_core(
                                                 orch,
                                                 &single,
+                                                Some(input),
                                                 cancel,
                                                 assistant_message_id,
                                                 dispatch_facts,
@@ -5107,6 +5115,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     let dispatched = dispatch_tool_uses_tracked_deferred_core(
                         orch,
                         &single,
+                        None,
                         cancel.clone(),
                         assistant_message_id,
                         per_tool_facts.clone(),
@@ -5396,6 +5405,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     dispatch_tool_uses_tracked_deferred_core(
                         orch,
                         &single,
+                        None,
                         cancel.clone(),
                         assistant_message_id,
                         per_tool_facts.clone(),
@@ -5432,6 +5442,7 @@ pub(crate) fn dispatch_tool_uses_tracked_deferred_with_facts<'a>(
                     denial_kind: None,
                     permission_decision: None,
                     permission_rule_source: None,
+                    unmodified_read_only_bash: false,
                 }),
             };
             publish_or_defer_tool_result(
@@ -5826,9 +5837,21 @@ fn diagnostic_tool_kind(name: &str) -> &'static str {
     }
 }
 
+fn unmodified_bash_input(
+    original_mod_input: Option<&Utf16JsonProjection>,
+    forwarded_input: &Utf16JsonProjection,
+    admitted_input: &Utf16JsonProjection,
+    effective_input: &Utf16JsonProjection,
+) -> bool {
+    // Unwrapping the Mod event can change arena indices or property order.
+    original_mod_input.is_none_or(|original| original.semantically_eq(forwarded_input))
+        && admitted_input == effective_input
+}
+
 async fn dispatch_tool_uses_tracked_deferred_core(
     orch: &ConversationOrchestrator,
     tool_uses: &[(ToolUseId, String, Utf16JsonProjection, Option<String>)],
+    original_mod_input: Option<&Utf16JsonProjection>,
     // PHASE-2 + DEFERRED-3: per-tool `CancellationToken` (a child of the streaming
     // executor's `tool_abort`) threaded into each tool's
     // `ToolUseContext::cancel`. It fires when the turn is discarded (streaming
@@ -5855,6 +5878,7 @@ async fn dispatch_tool_uses_tracked_deferred_core(
         dispatch_tool_uses_tracked_deferred_core_impl(
             orch,
             tool_uses,
+            original_mod_input,
             cancel,
             assistant_message_id,
             dispatch_facts,
@@ -5886,6 +5910,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_with_tool(
         dispatch_tool_uses_tracked_deferred_core_impl(
             orch,
             tool_uses,
+            None,
             cancel,
             assistant_message_id,
             None,
@@ -5904,6 +5929,7 @@ async fn dispatch_tool_uses_tracked_deferred_core_with_tool(
 async fn dispatch_tool_uses_tracked_deferred_core_impl(
     orch: &ConversationOrchestrator,
     tool_uses: &[(ToolUseId, String, Utf16JsonProjection, Option<String>)],
+    original_mod_input: Option<&Utf16JsonProjection>,
     // PHASE-2 + DEFERRED-3: per-tool `CancellationToken` (a child of the streaming
     // executor's `tool_abort`) threaded into each tool's `ToolUseContext::cancel`.
     // It fires when the turn is discarded (streaming fallback) OR — because
@@ -6109,6 +6135,9 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
             Ok(local) => (local, Ok(())),
             Err(error) => (None, Err(error)),
         };
+        // Compare raw arguments on both sides of a Mod's next(event). Bash
+        // schema normalization below may erase a difference between them.
+        let forwarded_input = input;
         let input = resource_input.as_ref().unwrap_or(input);
         let coerced_input = tool_handle.coerce_input(input);
         let input = coerced_input
@@ -6193,17 +6222,21 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         // Observe exactly the schema-admitted input, even when the tool later
         // returns an error. Invalid inputs and unavailable tools have no effect
         // classification. The output sink counts only accepted result rows.
-        if !suppress_virtual_output && orch.output.wants_native_cli_tool_diagnostics() {
-            use lingxi_core::host::orchestrator::ToolCallEffect;
-            let effect = if tool_handle.name() == "SendMessage" {
-                ToolCallEffect::Sent
-            } else if tool_handle.is_read_only(input) {
-                ToolCallEffect::ReadOnly
+        let read_only_bash =
+            if !suppress_virtual_output && orch.output.wants_native_cli_tool_diagnostics() {
+                use lingxi_core::host::orchestrator::ToolCallEffect;
+                let effect = if tool_handle.name() == "SendMessage" {
+                    ToolCallEffect::Sent
+                } else if tool_handle.is_read_only(input) {
+                    ToolCallEffect::ReadOnly
+                } else {
+                    ToolCallEffect::MayChange
+                };
+                orch.output.note_tool_call_effect(tool_use_id, effect);
+                tool_handle.name() == "Bash" && effect == ToolCallEffect::ReadOnly
             } else {
-                ToolCallEffect::MayChange
+                false
             };
-            orch.output.note_tool_call_effect(tool_use_id, effect);
-        }
 
         // Build the per-call physical context from the frozen request history,
         // then overlay call identity/siblings/cancellation on the actor's fixed
@@ -8639,6 +8672,15 @@ async fn dispatch_tool_uses_tracked_deferred_core_impl(
         publication.denial_kind = denial_kind.clone();
         if let Some(frame) = publication.frame.as_mut() {
             frame.denial_kind = denial_kind;
+            // A PreToolUse hook, permission handler or Mod can replace the
+            // original command. Never carry its read-only label to a rewrite.
+            frame.unmodified_read_only_bash = read_only_bash
+                && unmodified_bash_input(
+                    original_mod_input,
+                    forwarded_input,
+                    input,
+                    &effective_input,
+                );
             frame.permission_decision = permission_decision;
             frame.permission_rule_source = permission_rule_source;
         }
@@ -9775,6 +9817,42 @@ mod native_tool_check_metadata_tests {
     use tool_api::tool_trait::{
         DescriptionOptions, PromptOptions, Tool, ToolCallResult, ToolError, ToolStaticContext,
     };
+
+    #[test]
+    fn sdk_bash_label_rejects_mod_and_post_admission_rewrites() {
+        let original = source_from_value(&json!({"command":"printf original","timeout":"30"}));
+        let admitted = source_from_value(&json!({"command":"printf original","timeout":30}));
+        let replacement = source_from_value(&json!({"command":"printf replacement"}));
+        let forwarded =
+            Utf16JsonProjection::parse(r#"{"timeout":"30","command":"printf original"}"#).unwrap();
+        // Schema normalization alone preserves eligibility. An explicit Mod
+        // change must not be hidden even if it normalizes to the same value.
+        assert!(unmodified_bash_input(None, &original, &admitted, &admitted));
+        assert!(unmodified_bash_input(
+            Some(&original),
+            &forwarded,
+            &admitted,
+            &admitted
+        ));
+        assert!(!unmodified_bash_input(
+            Some(&original),
+            &admitted,
+            &admitted,
+            &admitted
+        ));
+        assert!(!unmodified_bash_input(
+            Some(&original),
+            &replacement,
+            &replacement,
+            &replacement
+        ));
+        assert!(!unmodified_bash_input(
+            Some(&original),
+            &original,
+            &admitted,
+            &replacement
+        ));
+    }
 
     #[test]
     fn mod_tool_check_event_emits_trusted_agent_and_ask_ceiling_only() {
