@@ -1157,11 +1157,10 @@ fn is_ecmascript_whitespace(ch: char) -> bool {
     )
 }
 
-/// Consume the byte chunks read from Native's `log stream` stdout. The Native
-/// data handler parses each stdout chunk independently, so the command marker
-/// must not be retained across reads: a later deny record without a `CMD64_`
-/// line has no recovered command. `Buffer.toString()` uses replacement
-/// characters for malformed UTF-8; `from_utf8_lossy` keeps that behavior.
+/// Consume compact log records without carrying a command across reads.
+/// A single pipe read can contain several events. Each ends with the unique
+/// session suffix selected by the monitor predicate. Parse each separately
+/// so a startup probe cannot hide a subsequent file denial or lend it a tag.
 #[cfg(any(target_os = "macos", test))]
 fn consume_macos_log_stream<R, F>(
     mut reader: R,
@@ -1183,10 +1182,12 @@ where
         };
 
         let chunk = String::from_utf8_lossy(&buffer[..bytes_read]);
-        if let Some(violation) =
-            parse_violation_chunk_with_utf16(&chunk, ignore_violations, ignore_violations_utf16)
-        {
-            callback(violation);
+        for record in chunk.split_inclusive(session_suffix()) {
+            if let Some(violation) =
+                parse_violation_chunk_with_utf16(record, ignore_violations, ignore_violations_utf16)
+            {
+                callback(violation);
+            }
         }
     }
 }
@@ -1252,9 +1253,8 @@ where
         return Err(std::io::Error::other("log stream: no stdout"));
     };
 
-    // Native's callback selects the first Sandbox-deny and first CMD64 line
-    // from one stdout data chunk. Keep that scope: a rolling line window can
-    // associate a stale command with a later unrelated violation.
+    // Keep the first-deny / first-marker convention within each record.
+    // Different records may be coalesced by the stdout pipe.
     let handle = match std::thread::Builder::new()
         .name("sandbox-log-stream".to_string())
         .spawn(move || {
@@ -1801,6 +1801,44 @@ mod profile_text_tests {
             }
             Ok(count)
         }
+    }
+
+    #[test]
+    fn log_stream_delivers_each_tagged_denial_in_one_read() {
+        let probe = generate_log_tag("probe");
+        let read = generate_log_tag("cat restricted/item");
+        let chunk = format!(
+            "Sandbox: cat(11) deny(1) sysctl-read kern.iossupportversion\n{probe}\n\
+             Sandbox: cat(12) deny(1) file-read-data /work/restricted/item\n{read}\n"
+        );
+        let mut seen = Vec::new();
+        consume_macos_log_stream(chunk.as_bytes(), None, None, |event| seen.push(event)).unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].command.as_deref(), Some("probe"));
+        assert_eq!(seen[1].command.as_deref(), Some("cat restricted/item"));
+        assert_eq!(
+            seen[1].line,
+            "cat(12) deny(1) file-read-data /work/restricted/item"
+        );
+    }
+
+    #[test]
+    fn log_stream_applies_ignores_per_record_and_never_lends_a_tag() {
+        let tag = generate_log_tag("cat hidden");
+        let chunk = format!(
+            "Sandbox: cat(11) deny(1) file-read-data /hidden\n{tag}\n\
+             Sandbox: cat(12) deny(1) file-read-data /other\n"
+        );
+        let ignore =
+            std::collections::HashMap::from([("cat hidden".to_string(), vec!["/hidden".into()])]);
+        let mut seen = Vec::new();
+        consume_macos_log_stream(chunk.as_bytes(), Some(&ignore), None, |event| {
+            seen.push(event)
+        })
+        .unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].line, "cat(12) deny(1) file-read-data /other");
+        assert_eq!(seen[0].encoded_command, None);
     }
 
     #[test]
