@@ -137,7 +137,11 @@ async fn restricted_session_returns_a_normal_result_without_counts() {
 #[tokio::test]
 async fn replay_claude_code_358() {
     let workspace = tempfile::tempdir().unwrap();
-    let root = workspace.path();
+    // Match the oracle's <temp>/work layout. With TMPDIR=/tmp a project
+    // directly under /tmp makes the external /tmp/xy.ts a one-level sibling.
+    let project = workspace.path().join("work");
+    std::fs::create_dir(&project).unwrap();
+    let root = project.as_path();
     assert!(std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(root)
