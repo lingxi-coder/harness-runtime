@@ -34,6 +34,20 @@ export async function verifyCapture(root, report, fixture, label, files) {
       throw new Error('Exit differs from receipt: ' + key);
     }
   }
+  // A denied workspace write is recorded as an absent file. Matching
+  // deletions or injected files on both sides must not look like parity.
+  const workspace = new Set();
+  for (const name of fixture.workspaceFiles ?? []) {
+    const entry = receipt.workspaceFiles?.[name];
+    const file = 'workspace/' + name + '.bin';
+    if (entry === null) continue;
+    if (entry?.artifact !== file) throw new Error('Missing workspace receipt: ' + key + '/' + file);
+    check(file, entry);
+    workspace.add(file);
+  }
+  for (const name of files.keys()) {
+    if (name.startsWith('workspace/') && !workspace.has(name)) throw new Error('Unexpected workspace write: ' + name);
+  }
   // Check the recorded wire captures too, including channels removed on both sides.
   const phase = label === 'harness' ? 'nativeHarness' : 'nativeNative';
   const original = report[phase].find(row => row.fixture === fixture.id);
