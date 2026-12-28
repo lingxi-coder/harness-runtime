@@ -65,10 +65,9 @@ pub use native_settings::{
 /// The bump is deliberately LAST. It is what this session tells servers and child
 /// processes it is, so raising it before the behaviour matched would overstate
 /// the port — and the port has been burned by the opposite error too (it once
-/// advertised 2.1.217 while implementing 2.1.220), which is why every outward
-/// identifier derives from this one constant — including the LSP `clientInfo`,
-/// which kept its own copy until this bump and would have been the next thing to
-/// drift (oracle: `clientInfo:{name:"Claude Code",version:{…}.VERSION}`).
+/// advertised 2.1.217 while implementing 2.1.220), which is why WebFetch and the shell
+/// derive their identifiers from this constant. The LSP handshake now has a
+/// separate 2.1.358 wire capture and advertises its own verified version.
 ///
 /// ## 2.1.270 sweep, 2026-09-14 — HELD at 2.1.267, deliberately
 ///

@@ -1,17 +1,7 @@
-//! Every outward-facing identifier that carries the claude-code version.
-//!
-//! Deliberately NOT named after a version. These pins are about the derivation —
-//! one constant, three stamps, no independent copies — and a version in the file
-//! name goes stale on the next bump, which is how
-//! `parity_claude_2_1_220.rs` ended up asserting 2.1.267 content under a 2.1.220
-//! name. The version-named suites next door are different: each pins what a
-//! specific release said, and their names are accurate.
-//!
-//! Oracle templates (2.1.267 chunks, `Ma()` and `RMn()`), both reading the same
-//! build metadata object whose `VERSION` field is the release number:
-//!   User-Agent  `claude-code/${…VERSION}`
-//!   AI_AGENT    `claude-code_${…VERSION.replace(/\./g,"-")}_${e}`
-//!   LSP client  `clientInfo:{name:"Claude Code",version:{…}.VERSION}`
+//! The shell and WebFetch share the host baseline. The LSP handshake
+//! follows its own captured protocol revision (see client_request_response_test).
+//! Verify the version advertised to a real JSON-RPC peer so comments or
+//! a second, unused constant cannot satisfy this check.
 
 /// The advertised version is a deliberate act, not a default — claude-code tells
 /// servers and child processes what it is, so it may only be raised once the
@@ -43,27 +33,34 @@ fn the_web_fetch_user_agent_follows_the_oracle_template() {
     );
 }
 
-/// The point of the single constant: no stamp may carry a literal of its own.
-/// The LSP `clientInfo` did until 2026-09-10, and a bump that forgot it would
-/// have told language servers a different version than it told web servers.
-#[test]
-fn no_version_facing_identifier_keeps_its_own_copy() {
-    let version = lingxi_core::host::CLAUDE_CODE_VERSION;
-    let dashed = version.replace('.', "-");
-    assert!(format!("claude-code_{dashed}_agent").contains(&dashed));
-    assert!(
-        format!("Claude-User (claude-code/{version}; +https://support.anthropic.com/)")
-            .contains(version)
-    );
+#[tokio::test]
+async fn lsp_advertises_the_version_verified_for_its_handshake() {
+    use jsonrpc::{Connection, InboundHandler, Request, Response};
+    use serde_json::{json, Value};
+    use std::sync::{Arc, OnceLock};
 
-    let sources = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("engine root")
-        .to_path_buf();
-    let lsp_client =
-        std::fs::read_to_string(sources.join("lsp/src/client.rs")).expect("read lsp client");
-    assert!(
-        lsp_client.contains("lingxi_core::host::CLAUDE_CODE_VERSION"),
-        "the LSP clientInfo version must derive from the shared constant, not a literal"
-    );
+    #[derive(Default)]
+    struct Peer(OnceLock<Value>);
+
+    #[async_trait::async_trait]
+    impl InboundHandler for Peer {
+        async fn handle(&self, request: Request) -> Response {
+            let params = request.params.unwrap().into_json();
+            self.0.set(serde_json::from_str(&params).unwrap()).unwrap();
+            Response::success(request.id, &json!({"capabilities": {}}))
+        }
+    }
+
+    let (client_io, server_io) = tokio::io::duplex(65536);
+    let (reader, writer) = tokio::io::split(server_io);
+    let server = Connection::new_lsp(reader, writer);
+    let peer = Arc::new(Peer::default());
+    server.register_handler("initialize", peer.clone()).await;
+    let (reader, writer) = tokio::io::split(client_io);
+    let client = lsp::LspClient::new("probe".into(), Connection::new_lsp(reader, writer));
+    client
+        .initialize("file:///tmp/workspace", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(peer.0.get().unwrap()["clientInfo"]["version"], "2.1.358");
 }
