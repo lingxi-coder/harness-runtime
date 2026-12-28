@@ -574,6 +574,7 @@ pub enum QueryUserInterruptionKind {
 struct QueryUserEventMetrics {
     yielded_users: u64,
     interruption: Option<QueryUserInterruptionKind>,
+    interruption_id: Option<MessageId>,
     cancelled_during_tool_dispatch: bool,
 }
 
@@ -741,10 +742,11 @@ impl TurnExecutionMetricsState {
         }
     }
 
-    fn note_query_user_interruption(&mut self, kind: QueryUserInterruptionKind) {
+    fn note_query_user_interruption(&mut self, kind: QueryUserInterruptionKind, id: MessageId) {
         if let Some(events) = self.active_query_user_events.as_mut() {
             events.yielded_users = events.yielded_users.saturating_add(1);
             events.interruption = Some(kind);
+            events.interruption_id = Some(id);
         }
     }
 
@@ -789,6 +791,30 @@ impl ConversationOrchestrator {
         Some((metrics.yielded_users, metrics.interruption))
     }
 
+    /// Original SDK interruption identity and fixed marker, independent of
+    /// transcript compaction. Never infer an event from user-supplied text.
+    pub fn completed_interruption_row(&self) -> Option<(MessageId, &'static str, i64)> {
+        let metrics = self
+            .prompt_runtime
+            .turn_execution_metrics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .completed_query_user_events?;
+        let id = metrics.interruption_id?;
+        let text = match metrics.interruption? {
+            QueryUserInterruptionKind::Streaming => INTERRUPT_MESSAGE,
+            QueryUserInterruptionKind::Tools => INTERRUPT_MESSAGE_FOR_TOOL_USE,
+        };
+        let timestamp = self
+            .prompt_runtime
+            .silent_turn_message_timestamps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .copied()?;
+        Some((id, text, timestamp))
+    }
+
     /// Clear only the completed query-row snapshot. Callers must hold the
     /// turn gate so an active query's metrics can never be displaced.
     pub(super) fn clear_completed_query_user_events(&self) {
@@ -816,12 +842,16 @@ impl ConversationOrchestrator {
             .note_query_user_event();
     }
 
-    pub(crate) fn note_query_user_interruption(&self, kind: QueryUserInterruptionKind) {
+    pub(crate) fn note_query_user_interruption(
+        &self,
+        kind: QueryUserInterruptionKind,
+        id: MessageId,
+    ) {
         self.prompt_runtime
             .turn_execution_metrics
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .note_query_user_interruption(kind);
+            .note_query_user_interruption(kind, id);
     }
 
     pub(crate) fn note_query_tool_dispatch_cancelled(&self) {
@@ -3014,7 +3044,8 @@ mod turn_timing_tests {
         state.note_query_user_event(); // meta user row
         state.note_query_user_event(); // tool result row
         state.note_query_tool_dispatch_cancelled();
-        state.note_query_user_interruption(QueryUserInterruptionKind::Tools);
+        let id = MessageId::new();
+        state.note_query_user_interruption(QueryUserInterruptionKind::Tools, id);
         state.complete_turn();
 
         assert_eq!(
@@ -3022,6 +3053,7 @@ mod turn_timing_tests {
             Some(QueryUserEventMetrics {
                 yielded_users: 3,
                 interruption: Some(QueryUserInterruptionKind::Tools),
+                interruption_id: Some(id),
                 cancelled_during_tool_dispatch: true,
             })
         );
@@ -3151,7 +3183,12 @@ mod api_error_metrics_tests {
             ];
         }
         orch.note_query_user_event();
-        orch.note_query_user_interruption(QueryUserInterruptionKind::Streaming);
+        orch.prompt_runtime
+            .silent_turn_message_timestamps
+            .lock()
+            .unwrap()
+            .insert(old_interrupt_id, 1234);
+        orch.note_query_user_interruption(QueryUserInterruptionKind::Streaming, old_interrupt_id);
 
         let rebuilt_prompt_id = MessageId::new();
         let rebuilt_event_id = MessageId::new();
@@ -3171,6 +3208,10 @@ mod api_error_metrics_tests {
         assert_ne!(old_interrupt_id, rebuilt_interrupt_id);
 
         orch.complete_turn_metrics(None);
+        assert_eq!(
+            orch.completed_interruption_row(),
+            Some((old_interrupt_id, INTERRUPT_MESSAGE, 1234))
+        );
         assert_eq!(
             orch.completed_query_user_events(),
             Some((2, Some(QueryUserInterruptionKind::Streaming)))

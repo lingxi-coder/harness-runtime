@@ -1891,6 +1891,31 @@ impl StreamJsonStream {
         self.emit_init().await;
     }
 
+    pub(super) async fn emit_sdk_interruption(
+        &self,
+        id: lingxi_core::types::MessageId,
+        text: &str,
+        timestamp: i64,
+    ) {
+        if self.suppress_frames || self.output_mode != StreamJsonOutputMode::Ndjson {
+            return;
+        }
+        let Ok(at) = jiff::Timestamp::from_millisecond(timestamp) else {
+            return;
+        };
+        let session_id = self.session_id.lock().await.clone();
+        let _ = self.with_result_publication(|| {
+            self.enqueue(&json!({
+                "type": "user",
+                "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+                "parent_tool_use_id": null,
+                "session_id": session_id,
+                "uuid": id.as_uuid().to_string(),
+                "timestamp": format!("{at:.3}"),
+            }))
+        });
+    }
+
     pub(super) fn emit_ui_invalidation(&self, session_id: &str, written_at: jiff::Timestamp) {
         if self.output_mode == StreamJsonOutputMode::Ndjson {
             self.enqueue(&json!({
@@ -7516,6 +7541,39 @@ mod tests {
         assert_eq!(frame["message"], "transcript persistence failed");
         assert_eq!(frame["is_error"], true);
         assert_eq!(frame["session_id"], "sess-notice");
+    }
+
+    #[tokio::test]
+    async fn sdk_interruption_reuses_the_transcript_identity_and_skips_result_only_output() {
+        let id = lingxi_core::types::MessageId::new();
+        for suppressed in [false, true] {
+            let params = make_params("session");
+            let output = Output::new(tokio::io::sink());
+            let stream = if suppressed {
+                StreamJsonStream::new_json_mode(params, output)
+            } else {
+                StreamJsonStream::new(params, output)
+            };
+            let mut rx = stream.drain_rx.lock().await.take().unwrap();
+            stream
+                .emit_sdk_interruption(id, "[Request interrupted by user]", 1234)
+                .await;
+            if !suppressed {
+                let OutboundMsg::Line(line) = rx.try_recv().unwrap() else {
+                    panic!("missing interruption")
+                };
+                let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(
+                    frame,
+                    serde_json::json!({
+                        "type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},
+                        "parent_tool_use_id":null,"session_id":"session","uuid":id.as_uuid().to_string(),
+                        "timestamp":"1970-01-01T00:00:01.234Z"
+                    })
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

@@ -849,7 +849,7 @@ impl ConversationOrchestrator {
             self.session.lock().await.history.push(row.clone());
         }
         self.persist_message_to_jsonl(&row).await;
-        self.note_query_user_interruption(kind);
+        self.note_query_user_interruption(kind, row.id());
     }
 
     /// Drain accepted cross-session inbox lines into history as meta user-role

@@ -534,6 +534,13 @@ impl NativeQueryResultPublisher<'_> {
     ) {
         let cancelled_query = cancelled_print_query_result(self.runtime, result);
         let failed = cancelled_query.is_some();
+        if failed && self.runtime.policy_helper_refusal.current().is_none() {
+            if let Some((id, text, timestamp)) =
+                self.runtime.orchestrator.completed_interruption_row()
+            {
+                self.stream.emit_sdk_interruption(id, text, timestamp).await;
+            }
+        }
         self.publish_with_cancelled_query(result, queued, cancelled_query, yielded_query_users)
             .await;
         // SDK control interruption reports a failed result. The separate
