@@ -170,3 +170,22 @@ The audit check validates the three explicit requests, three controls without
 a grant, and three denied writes. All denied writes must leave the workspace
 marker absent. The strict stdout checker runs separately and reads the
 original captured bytes.
+
+## Replaying a full protocol capture
+
+For the 28 standard fixtures omit both `--only` and the research switches.
+The replay below reads the saved schedule and both native controls. If the
+original run included the CLI, it checks its files and receipts too. Replay
+never launches a host or overwrites the original report.
+
+```sh
+node scripts/tests/headless_native_differential.mjs \
+  --baseline docs/parity/headless-native-baseline-2.1.358.json \
+  --compare-existing "$CAPTURES" > replay.json
+```
+
+The CLI comparison exits nonzero for an incomplete matrix, unstable native
+controls, invalid receipts or any unresolved difference. Inspect
+`nativeNative` and `nativeHarness` separately. A repeated native difference
+does not waive a candidate difference. The focused output and provider
+checks have their own verdicts and cannot override this one.

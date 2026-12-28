@@ -11,6 +11,8 @@ import {captureProcess, provisionAnthropicFixtureAccount, sha256, snapshotWorksp
 import {compareBuffers, createComparisonContext} from './headless-byte-compare.mjs';
 import {compareMetadataWrapped, compareHttpWrapped, resolvePidSocketRules, mapForkSessionFiles, compareForkSessionHeaders} from './headless-fixtures/normalization-adapter.mjs';
 
+import {hasCandidate, verifyCapture} from './headless-fixtures/replay.mjs';
+
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 let baseline;
 const options = {only: undefined, timeoutMs: 15000, providerDelayMs: 0, startupSettleMs: 0};
@@ -37,6 +39,20 @@ const ids = options.only?.split(',');
 const existingReport = options.existing ? JSON.parse(await readFile(path.join(path.resolve(options.existing), 'report.json'))) : undefined;
 if (existingReport && existingReport.baseline.binary.sha256 !== baseline.binary.sha256) throw new Error('Existing report baseline does not match pinned native');
 if (existingReport && (options.native || options.harnessConfig || options.output)) throw new Error('--compare-existing only reads existing captures; cannot launch engines or overwrite output');
+const replayCandidate = existingReport && hasCandidate(existingReport);
+if (existingReport) {
+  const context = existingReport.protocolContext;
+  if (context.nativeRepetitions !== 2 || !existingReport.nativeNativeCompletedBeforeHarness) {
+    throw new Error('Replay requires two completed native controls');
+  }
+  for (const [key, recorded] of Object.entries({
+    lifecycleProbes: context.lifecycleResearch, schemaProbes: context.schemaResearch,
+    textStdin: context.textStdin, startupSettleMs: context.startupSettleMs, providerDelayMs: context.providerDelayMs,
+  })) {
+    if (options[key] && options[key] !== recorded) throw new Error('Replay context mismatch: ' + key);
+    options[key] = recorded;
+  }
+}
 if (options.schemaProbes && options.lifecycleProbes) throw new Error('Select one research matrix');
 if (options.nativeOnce && (!options.lifecycleProbes || options.harnessConfig || options.existing)) throw new Error('--native-once is single-native lifecycle research only');
 const activeFixtures = options.lifecycleProbes ? lifecycleProbes : options.schemaProbes ? schemaProbes : fixtures;
@@ -139,6 +155,10 @@ function formatFor(fixture, artifact, leftBytes, rightBytes) {
 async function compare(fixture, leftLabel, rightLabel, phase) {
   let left = await artifacts(path.join(root, fixture.id, leftLabel));
   let right = await artifacts(path.join(root, fixture.id, rightLabel));
+  if (existingReport) {
+    await verifyCapture(root, existingReport, fixture, leftLabel, left);
+    await verifyCapture(root, existingReport, fixture, rightLabel, right);
+  }
   const context = createComparisonContext();
   const entries = [];
   const fixtureRules = rules[phase]?.[fixture.id] ?? {};
@@ -214,8 +234,8 @@ try {
   }
   report.nativeNativeCompletedBeforeHarness = !options.nativeOnce;
   if (!options.existing) await writeFile(path.join(root, 'native-native-report.json'), JSON.stringify({baseline, comparisons: report.nativeNative}, null, 2) + '\n');
-  if (harness) for (const fixture of selected) {
-    await run(fixture, harness, 'harness');
+  if (harness || replayCandidate) for (const fixture of selected) {
+    if (harness) await run(fixture, harness, 'harness');
     const comparison = await compare(fixture, 'native-a', 'harness', 'nativeHarness');
     comparison.nativeStable = report.nativeNative.find(item => item.fixture === fixture.id).equal;
     comparison.parityEstablished = comparison.equal && comparison.nativeStable && report.captures[`${fixture.id}/native-a`].validation && report.captures[`${fixture.id}/native-b`].validation && report.captures[`${fixture.id}/harness`].validation;
@@ -228,14 +248,18 @@ try {
     if (runtimeRoot) await rm(runtimeRoot, {recursive: true, force: true});
   }
 }
+const candidate = Boolean(harness || replayCandidate);
+const fullMatrix = !options.schemaProbes && !options.lifecycleProbes && selected.length === fixtures.length;
 report.verdict = {
   nativeCapturesComplete: Object.entries(report.captures).filter(([key]) => key.includes('/native-')).every(([, receipt]) => receipt.validation),
   nativeStable: report.nativeNative.length === selected.length && report.nativeNative.every(comparison => comparison.equal),
-  harnessInvoked: Boolean(harness) || Boolean(existingReport?.verdict.harnessInvoked),
-  fullMatrixSelected: !options.schemaProbes && selected.length === fixtures.length,
-  parityEstablished: !options.schemaProbes && Boolean(harness) && selected.length === fixtures.length && report.nativeHarness.length === selected.length && report.nativeHarness.every(comparison => comparison.parityEstablished),
+  harnessInvoked: candidate,
+  fullMatrixSelected: fullMatrix,
+  parityEstablished: fullMatrix && candidate && report.nativeHarness.length === selected.length && report.nativeHarness.every(comparison => comparison.parityEstablished),
 };
 if (!options.existing) await writeFile(path.join(root, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 if (options.existing) console.log(JSON.stringify(report, null, 2));
 else console.log(JSON.stringify({root, report: path.join(root, 'report.json'), verdict: report.verdict}, null, 2));
-process.exitCode = options.existing ? report.verdict.nativeStable ? 0 : 1 : harness ? report.verdict.parityEstablished ? 0 : 1 : report.verdict.nativeCapturesComplete ? 0 : 1;
+const passed = candidate ? report.verdict.parityEstablished
+  : report.verdict.nativeCapturesComplete && (!options.existing || report.verdict.nativeStable);
+process.exitCode = passed ? 0 : 1;
