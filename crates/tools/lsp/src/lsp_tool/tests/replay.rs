@@ -137,7 +137,11 @@ async fn restricted_session_returns_a_normal_result_without_counts() {
 #[tokio::test]
 async fn replay_claude_code_358() {
     let workspace = tempfile::tempdir().unwrap();
-    let root = workspace.path();
+    // The captured /tmp/xy.ts is external. With TMPDIR=/tmp a direct
+    // child would shorten it to ../xy.ts under the one-parent display rule.
+    let project = workspace.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let root = project.as_path();
     assert!(std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(root)
