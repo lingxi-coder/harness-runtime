@@ -419,6 +419,9 @@ pub struct DesktopConfig {
     /// unavailable. Production CLI/TUI/Desktop keep the owner-only plaintext
     /// sidecar; packaged bridge-server can switch to memory-only fallback.
     pub credential_storage_policy: CredentialStoragePolicy,
+    /// Explicit, invocation-local Desktop account selection for the macOS print CLI.
+    #[cfg(target_os = "macos")]
+    pub desktop_account: Option<uuid::Uuid>,
     /// Sensitive plugin `userConfig` values injected by the packaged Desktop
     /// parent. They are installed into the process-local credential cache
     /// before plugin discovery and are never included in debug output.
@@ -1329,6 +1332,8 @@ impl Default for DesktopConfig {
             // Production reads the real keychain; only isolated hosts opt out.
             isolated_credential_storage: false,
             credential_storage_policy: CredentialStoragePolicy::NativePreferred,
+            #[cfg(target_os = "macos")]
+            desktop_account: None,
             injected_plugin_secrets: std::collections::BTreeMap::new(),
             // (M13) Default: no managed OAuth forcing, no FD-inherited key —
             // hosts that resolve either fill them in.

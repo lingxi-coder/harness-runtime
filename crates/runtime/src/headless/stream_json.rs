@@ -4419,7 +4419,12 @@ impl OutputStream for StreamJsonStream {
                     }
                     value
                 }
-                ContentBlock::ProviderContent { value, .. } => value.clone(),
+                // Only the matched native message owns a raw provider block.
+                // Other protocols publish the accepted transcript block with
+                // its replay protocol and exact payload via serde below.
+                ContentBlock::ProviderContent { value, .. } if native_event_json.is_some() => {
+                    value.clone()
+                }
                 ContentBlock::Thinking {
                     thinking,
                     signature,
@@ -10445,6 +10450,70 @@ mod verbose_json_tests {
         assert_eq!(frames[0]["timestamp"], "2026-01-01T00:00:00.000Z");
         assert_eq!(frames[0]["message"]["model"], "other-model");
         assert_eq!(frames[0]["message"]["content"][0]["text"], "answer");
+    }
+
+    #[tokio::test]
+    async fn accepted_provider_blocks_keep_transcript_shape_unless_in_a_native_envelope() {
+        use lingxi_core::types::{ContentBlock, MessageId};
+        let native = r#"{"type":"message_start","message":{"id":"msg","type":"message","role":"assistant","model":"model","content":[]}}"#;
+        for (source, protocol, payload) in [
+            (
+                None,
+                "open_ai_responses",
+                r#"{"type":"responses_message_phase","phase":"final_answer"}"#,
+            ),
+            (
+                None,
+                "open_ai_responses",
+                r#"{"type":"reasoning","summary":[],"encrypted_content":"opaque\ud800"}"#,
+            ),
+            (
+                Some(native),
+                "anthropic_messages",
+                r#"{"type":"text","text":"answer","provider_metadata":{"extra":"\udfff"}}"#,
+            ),
+        ] {
+            let bytes = Arc::new(StdMutex::new(Vec::new()));
+            let stream = StreamJsonStream::new(
+                super::tests::make_params("provider-content"),
+                Output::new(CapturedWriter(bytes.clone())),
+            );
+            let block = ContentBlock::ProviderContent {
+                protocol: protocol.into(),
+                value: Utf16JsonProjection::parse(payload).unwrap(),
+            };
+            let id = MessageId::new();
+            stream
+                .emit_message_start_with_native("msg", "model", source)
+                .await;
+            stream.emit_assistant_block_start(0).await;
+            stream
+                .emit_accepted_assistant_row(
+                    &id,
+                    "2026-01-01T00:00:00.000Z",
+                    None,
+                    "msg",
+                    "model",
+                    source,
+                    std::slice::from_ref(&block),
+                )
+                .await;
+            stream.emit_message_boundary(Some("end_turn"), None).await;
+            stream.finish().await.unwrap();
+            let raw = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+            let frame = Utf16JsonProjection::parse(raw.trim_end()).unwrap();
+            assert_eq!(
+                frame.string_at("/uuid"),
+                Some(id.as_uuid().to_string().as_str())
+            );
+            let content = frame.subprojection("/message/content/0").unwrap();
+            let expected = if source.is_some() {
+                payload.to_owned()
+            } else {
+                serde_json::to_string(&block).unwrap()
+            };
+            assert_eq!(content.to_json_string().unwrap(), expected);
+        }
     }
 
     #[tokio::test]

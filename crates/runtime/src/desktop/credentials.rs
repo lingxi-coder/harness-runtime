@@ -309,9 +309,24 @@ pub async fn build_shared_credential_stack_with_policy(
     })
 }
 
+#[cfg(target_os = "macos")]
+mod desktop_account;
+
 pub(super) async fn build_shared_credential_stack_for_config(
     cfg: &DesktopConfig,
 ) -> Result<SharedCredentialStack, BuildError> {
+    #[cfg(target_os = "macos")]
+    if let Some(id) = cfg.desktop_account {
+        desktop_account::check_invocation(cfg)?;
+        let mut stack = build_shared_credential_stack_with_policy(
+            &cfg.lingxi_home,
+            cfg.isolated_credential_storage,
+            cfg.credential_storage_policy,
+        )
+        .await?;
+        desktop_account::attach(cfg, id, &mut stack).await?;
+        return Ok(stack);
+    }
     if cfg.team_invocation.is_some() {
         let http = Arc::new(PosixHttp::new());
         let clock = Arc::new(PosixClock::new());
@@ -563,11 +578,16 @@ pub(super) async fn resolve_llm_stack_with_credentials(
         ));
     }
     let account_metadata = account_snapshot.accounts.clone();
+    #[cfg(target_os = "macos")]
+    let full_directory = cfg.desktop_account.is_none();
+    #[cfg(not(target_os = "macos"))]
+    let full_directory = true;
     let account_pool = Some(
-        crate::account_pool_store::assemble_pool(
+        crate::account_pool_store::assemble_session_pool(
             &mut assembled,
             account_snapshot,
             account_home.clone(),
+            full_directory,
         )
         .map_err(BuildError::ApiBase)?,
     );
