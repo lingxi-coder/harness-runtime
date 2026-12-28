@@ -95,7 +95,7 @@ pub fn flat_error_358(name: &str, mut issues: Vec<Utf16JsonProjection>) -> Nativ
         }
     };
     let display = format_issues_inner(name, &issues, false, Some(&raw));
-    NativeSchemaError { raw, display }
+    NativeSchemaError { display, raw }
 }
 
 fn compact_issues(issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {

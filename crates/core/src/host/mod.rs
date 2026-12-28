@@ -103,6 +103,10 @@ pub use native_settings::{
 /// version or passing local output hashes alone do not establish parity.
 pub const CLAUDE_CODE_VERSION: &str = "2.1.267";
 
+/// Version captured by the LSP initialization replay. Web and agent identifiers
+/// remain on the independently verified general baseline above.
+pub const CLAUDE_CODE_LSP_VERSION: &str = "2.1.358";
+
 pub mod agent_name_registry;
 pub mod agent_processes;
 pub mod agent_statistics;

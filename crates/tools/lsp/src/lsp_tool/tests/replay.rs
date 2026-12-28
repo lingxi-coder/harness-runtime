@@ -206,7 +206,10 @@ async fn replay_claude_code_358() {
             .collect();
         let output = &case["output"];
         let expected_text = case.get("content").unwrap_or(&output["result"]);
-        if observed != expected || data != output.to_string() || expected_text != &content {
+        if observed != expected
+            || data != serde_json::to_string(output).unwrap()
+            || expected_text != &content
+        {
             failures.push(format!("{}: expected {expected:?}, {output}, {expected_text}\nreceived {observed:?}, {data}, {content:?}",case["id"]));
         }
     }

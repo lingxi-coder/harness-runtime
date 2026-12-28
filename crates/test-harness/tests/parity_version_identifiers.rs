@@ -1,7 +1,7 @@
 //! Every outward-facing identifier that carries the claude-code version.
 //!
 //! Deliberately NOT named after a version. These pins are about the derivation —
-//! one constant, three stamps, no independent copies — and a version in the file
+//! centralized version stamps with a separately verified LSP handshake — and a version in the file
 //! name goes stale on the next bump, which is how
 //! `parity_claude_2_1_220.rs` ended up asserting 2.1.267 content under a 2.1.220
 //! name. The version-named suites next door are different: each pins what a
@@ -43,9 +43,8 @@ fn the_web_fetch_user_agent_follows_the_oracle_template() {
     );
 }
 
-/// The point of the single constant: no stamp may carry a literal of its own.
-/// The LSP `clientInfo` did until 2026-09-10, and a bump that forgot it would
-/// have told language servers a different version than it told web servers.
+/// The LSP handshake follows its captured wire fixture. Keep its version in
+/// the shared host policy alongside the general web and agent baseline.
 #[test]
 fn no_version_facing_identifier_keeps_its_own_copy() {
     let version = lingxi_core::host::CLAUDE_CODE_VERSION;
@@ -60,10 +59,11 @@ fn no_version_facing_identifier_keeps_its_own_copy() {
         .parent()
         .expect("engine root")
         .to_path_buf();
+    assert_eq!(lingxi_core::host::CLAUDE_CODE_LSP_VERSION, "2.1.358");
     let lsp_client =
         std::fs::read_to_string(sources.join("lsp/src/client.rs")).expect("read lsp client");
     assert!(
-        lsp_client.contains("lingxi_core::host::CLAUDE_CODE_VERSION"),
+        lsp_client.contains(r#""version": lingxi_core::host::CLAUDE_CODE_LSP_VERSION"#),
         "the LSP clientInfo version must derive from the shared constant, not a literal"
     );
 }
