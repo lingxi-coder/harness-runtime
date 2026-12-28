@@ -300,13 +300,34 @@ pub fn process_line(
     }
 
     let mut projection = Utf16JsonProjection::parse(line).map_err(|_| {
-        let detail = serde_json::from_str::<Value>(line)
-            .err()
-            .map(|e| (e.line(), e.column()))
-            .unwrap_or((1, 1));
+        // JavaScript counts UTF-16 units. Never echo an arbitrary malformed
+        // frame or an untrusted type string into the host diagnostic stream.
+        let kind = line
+            .trim_start()
+            .strip_prefix('{')
+            .and_then(|s| s.trim_start().strip_prefix(r#""type""#))
+            .and_then(|s| s.trim_start().strip_prefix(':'))
+            .and_then(|s| s.trim_start().strip_prefix('"'))
+            .and_then(|s| s.split_once('"'))
+            .map(|(name, _)| name)
+            .filter(|name| {
+                matches!(
+                    *name,
+                    "user"
+                        | "assistant"
+                        | "system"
+                        | "control_request"
+                        | "control_response"
+                        | "control_cancel_request"
+                        | "keep_alive"
+                        | "update_environment_variables"
+                        | "bash_command"
+                )
+            })
+            .unwrap_or("unknown");
         diagnostics(&format!(
-            "Error parsing streaming input line: invalid JSON at line {} column {}",
-            detail.0, detail.1
+            "Error parsing streaming input line (type={kind}, {} chars): SyntaxError",
+            line.encode_utf16().count()
         ));
         InputError::MalformedJson
     })?;
@@ -1370,6 +1391,30 @@ mod tests {
     }
 
     // ── malformed JSON ───────────────────────────────────────────────────────
+
+    #[test]
+    fn syntax_error_counts_utf16_without_echoing_untrusted_values() {
+        for (input, kind, units) in [
+            ("{malformed-json}", "unknown", 16),
+            ("  {🥰}  ", "unknown", 8),
+            (r#"{"type":"user","q":"#, "user", 19),
+            (r#"{"type":"control_request","#, "control_request", 26),
+            (r#"{"type":"arbitrarySECRET","#, "unknown", 26),
+        ] {
+            let mut messages = Vec::new();
+            let err = super::process_line(input, &mut fresh_seen(), &mut |s| {
+                messages.push(s.to_owned())
+            })
+            .unwrap_err();
+            assert_eq!(err, InputError::MalformedJson);
+            assert_eq!(
+                messages,
+                [format!(
+                    "Error parsing streaming input line (type={kind}, {units} chars): SyntaxError"
+                )]
+            );
+        }
+    }
 
     #[test]
     fn malformed_json_is_fatal() {
