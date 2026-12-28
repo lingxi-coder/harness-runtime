@@ -57,6 +57,50 @@ pub fn desktop_builtin_skill_prompt(
     })
 }
 
+/// Expand the shared product guide with the effective tools for this invocation.
+/// A missing snapshot follows the ordinary static guide path.
+#[must_use]
+pub fn lingxi_api_prompt_with_tools(
+    args: &Utf16JsonProjection,
+    names: &[Utf16JsonProjection],
+) -> Utf16JsonProjection {
+    let body = desktop_builtin_skill_content("lingxi-api").expect("registered product guide");
+    lingxi_api::render_with_tools(body, args, Some(names))
+}
+
+// Send only known families to the model. Tool names can include untrusted MCP
+// identifiers. A family in the catalog does not imply an active grant or an OS.
+fn device_tool_hint(names: &[Utf16JsonProjection]) -> String {
+    let mut android = false;
+    let mut desktop = false;
+    let mut browser = false;
+    for name in names.iter().filter_map(|name| name.string_at("")) {
+        android |= name == "android_use";
+        desktop |= name.starts_with("mcp__computer-use__");
+        browser |= name == "browser" || name.starts_with("mcp__claude-in-chrome__");
+    }
+    let mut families = Vec::new();
+    if android {
+        families.push("Android (android_use)");
+    }
+    if desktop {
+        families.push("desktop (computer-use MCP)");
+    }
+    if browser {
+        families.push("browser");
+    }
+    let visible = if families.is_empty() {
+        "none".to_owned()
+    } else {
+        families.join(", ")
+    };
+    format!(
+        "\n\nControl tool families in this session's catalog: {visible}. \
+         Check the actual action and authorization before use. Missing tools do not identify \
+         the OS, build or client. Answer cross-platform questions for the requested target."
+    )
+}
+
 /// Append a non-blank slash argument as text. Blank arguments keep the body.
 fn with_user_request(body: Utf16JsonProjection, args: &Utf16JsonProjection) -> Utf16JsonProjection {
     let request = args.string_units("").unwrap_or_default();

@@ -1,6 +1,6 @@
 ---
 name: lingxi-api
-description: Help with LingXi (灵犀) Teams, Friends, Bot replies, Datasets, Local Apps, Remote Control, MCP, CLI and SDKs. For a new personal Bot use create-bot.
+description: Help with LingXi (灵犀) Teams, Friends, Bot replies, Datasets, Local Apps, Computer Use (应用控制), Remote Control, MCP, CLI and SDKs. For a new personal Bot use create-bot.
 ---
 
 # LingXi API guide
@@ -33,7 +33,7 @@ only for a missing detail. File-based copies can use the relative links.
 | [sessions](references/sessions.md) | Chat/Code, resume, handoff, instructions, memory and workspaces |
 | [automation](references/automation.md) | Goals, Scheduled, Bot schedules, Cron, Workflow and wakeups |
 | [agents](references/agents.md) | Subagents, agent view, `/fork`, `/subtask` and Fusion |
-| [devices](references/devices.md) | Computer use, browser, Android and native device tools |
+| [devices](references/devices.md) | Computer Use (应用控制), browser and native tools on Android Direct/Play, iOS, Desktop, Web and CLI |
 | [media](references/media.md) | Capture, transcription, speech and live assistance |
 | [mobile-linux](references/mobile-linux.md) | Mobile shell, Git, guest paths and rootfs |
 | [integrations](references/integrations.md) | Rust SDKs, Bridge, FFI and protocol boundaries |

@@ -51,8 +51,10 @@ impl ModelCallPreparer for VisionModelCallPreparer {
             &lingxi_llm_client::providers::anthropic::system_prompt::SystemPromptInput,
         >,
         cancel: Option<&tokio_util::sync::CancellationToken>,
-        draft: PreparedModelCall,
+        mut draft: PreparedModelCall,
     ) -> Result<PreparedModelCall, OrchestratorError> {
+        // Do not delegate or reject a previous screen that has already been used.
+        llm_runtime::project_android_observations(&mut draft.history_snapshot);
         let route = orch
             .api
             .resolve_media_route(&draft.model, draft.model_profile.as_deref())
@@ -313,10 +315,9 @@ impl ModelCallPreparer for VisionModelCallPreparer {
         orch.persist_message_to_jsonl(&message).await;
         let refreshed_history = {
             let session = orch.session.lock().await;
-            session.history.clone()
+            session.model_context_history()
         };
-        let rewritten = prepare_for_main(&refreshed_history, route.main.capabilities.documents)?
-            .rewritten_messages;
+        let rewritten = rewrite_for_main(refreshed_history, route.main.capabilities.documents)?;
         Ok(finish_prepared_call(
             draft,
             false,
@@ -371,10 +372,19 @@ struct VisionHistoryRewriter {
 impl OutgoingHistoryRewriter for VisionHistoryRewriter {
     async fn rewrite(
         &self,
-        _orch: &ConversationOrchestrator,
-        raw_history: Vec<ConversationMessage>,
+        orch: &ConversationOrchestrator,
+        mut raw_history: Vec<ConversationMessage>,
     ) -> Result<Vec<ConversationMessage>, OrchestratorError> {
-        Ok(prepare_for_main(&raw_history, self.documents_supported)?.rewritten_messages)
+        // The retry wrapper filters again on return. Excluded rows must not
+        // close the current Android observation before we prepare the media.
+        {
+            let session = orch.session.lock().await;
+            let excluded = &session.model_context_excluded_messages;
+            if !excluded.is_empty() {
+                raw_history.retain(|message| !excluded.contains(&message.id()));
+            }
+        }
+        rewrite_for_main(raw_history, self.documents_supported)
     }
 }
 
@@ -410,13 +420,30 @@ async fn maybe_append_analysis(
 
     let mut session = orch.session.lock().await;
     ensure_not_cancelled(cancel)?;
-    let Some(question_index) = last_real_user_index(&session.history) else {
+    let visible = |message: &ConversationMessage| {
+        !session
+            .model_context_excluded_messages
+            .contains(&message.id())
+    };
+    let Some(question_index) = session
+        .history
+        .iter()
+        .rposition(|message| visible(message) && real_user_content(message).is_some())
+    else {
         return Ok(None);
     };
     if session.history[question_index].id().to_string() != expected_question_key {
         return Ok(None);
     }
-    let prepared_question = prepare_for_delegate(&session.history[question_index..])?;
+    // Compare the same request view used to build the delegate packet. The
+    // live transcript also contains older Android screens from this question.
+    let mut current_question: Vec<_> = session.history[question_index..]
+        .iter()
+        .filter(|message| visible(message))
+        .cloned()
+        .collect();
+    llm_runtime::project_android_observations(&mut current_question);
+    let prepared_question = prepare_for_delegate(&current_question)?;
     let current_fingerprints = prepared_question
         .media
         .iter()
@@ -452,6 +479,15 @@ fn prepare_for_main(
     documents_supported: bool,
 ) -> Result<PreparedDelegation, OrchestratorError> {
     prepare_media_for_nonvision(messages, documents_supported).map_err(as_media_error)
+}
+
+// A refresh after delegation and a later retry both start from raw history.
+fn rewrite_for_main(
+    mut history: Vec<ConversationMessage>,
+    documents_supported: bool,
+) -> Result<Vec<ConversationMessage>, OrchestratorError> {
+    llm_runtime::project_android_observations(&mut history);
+    Ok(prepare_for_main(&history, documents_supported)?.rewritten_messages)
 }
 
 fn prepare_for_delegate(
@@ -919,6 +955,138 @@ mod tests {
             prior_text_context(&later, 2),
             vec![(MessageRole::User, "Read the serial number".into())]
         );
+    }
+
+    #[tokio::test]
+    async fn sequential_android_screens_delegate_only_the_new_image_and_survive_retry() {
+        use lingxi_core::types::{utf16_json::Utf16JsonProjection, ToolUseId};
+
+        let screenshot = |id: &str, data: &str| {
+            let call = ConversationMessage::Assistant {
+                id: MessageId::new(),
+                content: vec![ContentBlock::ToolUse {
+                    id: ToolUseId::from(id),
+                    provider_id: Some(format!("call_{id}")),
+                    name: "android_use".into(),
+                    input: Utf16JsonProjection::parse(r#"{"action":"screenshot"}"#).unwrap(),
+                }],
+                stop_reason: None,
+                resumable: None,
+                per_turn_effort: None,
+            };
+            let mut result = ConversationMessage::user(MessageId::new(), String::new());
+            let ConversationMessage::User { content, .. } = &mut result else {
+                unreachable!()
+            };
+            let image = serde_json::json!([{
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": data}
+            }]);
+            *content = vec![ContentBlock::ToolResult {
+                tool_use_id: ToolUseId::from(id),
+                provider_tool_use_id: Some(format!("call_{id}")),
+                content: "screen".into(),
+                content_blocks: Some(Utf16JsonProjection::from_serde_value(&image).unwrap()),
+                is_error: Some(false),
+            }];
+            [call, result]
+        };
+        let question = ConversationMessage::user(MessageId::new(), "Compare screens".into());
+        let question_key = question.id().to_string();
+        let script = |rows: &[ConversationMessage]| VisionDelegationResult {
+            analysis: MediaAnalysis {
+                question_key: question_key.clone(),
+                media_fingerprints: sidequery::collect_media_fingerprints(rows).unwrap(),
+                model: "vision".into(),
+                prompt_version: PROMPT_VERSION,
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+                task_findings: vec![],
+                media: vec![],
+                cross_media_findings: vec![],
+                truncated: false,
+            },
+            usage: cost::Usage::default(),
+            elapsed: std::time::Duration::ZERO,
+            retry_count: 0,
+            api_calls: 1,
+        };
+        let first = screenshot("a", "YQ==");
+        let second = screenshot("b", "Yg==");
+        let api = Arc::new(VisionAwareMockApiClient::new(
+            vec![],
+            media_route(),
+            script(&first),
+        ));
+        let orch = ConversationOrchestrator::new(
+            crate::OrchestratorConfig::default(),
+            api.clone(),
+            Arc::new(ToolRegistry::new()),
+            noop_hook_executor(),
+            Arc::new(NoOpPermissionGate),
+            Arc::new(MockOutputStream::new()),
+            Arc::new(StaticMemoryProvider::empty()),
+            std::env::temp_dir(),
+        );
+        orch.session.lock().await.history.push(question);
+        for (index, rows) in [first, second].into_iter().enumerate() {
+            if index == 1 {
+                *api.result.lock().unwrap() = Some(script(&rows));
+            }
+            let expected = sidequery::collect_media_fingerprints(&rows).unwrap();
+            let history_snapshot = {
+                let mut session = orch.session.lock().await;
+                session.history.extend(rows);
+                if index == 1 {
+                    let excluded = ConversationMessage::user(
+                        MessageId::new(),
+                        "transcript-only completion".into(),
+                    );
+                    session
+                        .model_context_excluded_messages
+                        .insert(excluded.id());
+                    session.history.push(excluded);
+                }
+                session.model_context_history()
+            };
+            let prepared = VisionModelCallPreparer::new()
+                .prepare(
+                    &orch,
+                    ModelCallPath::Streaming,
+                    None,
+                    None,
+                    PreparedModelCall {
+                        history_snapshot,
+                        model: "text-only".into(),
+                        model_profile: Some("test".into()),
+                        outgoing_history_rewriter: None,
+                    },
+                )
+                .await
+                .unwrap();
+            let packets = api.captured_packets();
+            assert_eq!(packets.len(), index + 1);
+            assert_eq!(packets[index].question_key, question_key);
+            assert_eq!(
+                sidequery::collect_media_fingerprints(&packets[index].media_messages).unwrap(),
+                expected
+            );
+            let raw = orch.session.lock().await.history.clone();
+            assert_eq!(
+                sidequery::collect_media_fingerprints(&raw).unwrap().len(),
+                index + 1
+            );
+            let retry = prepared
+                .outgoing_history_rewriter
+                .unwrap()
+                .rewrite(&orch, raw)
+                .await
+                .unwrap();
+            assert_eq!(retry, prepared.history_snapshot);
+            let rendered = serde_json::to_string(&retry).unwrap();
+            assert_eq!(rendered.matches("see media analysis").count(), 1);
+            assert!(!rendered.contains("\"type\":\"image\""));
+            assert!(!rendered.contains("transcript-only completion"));
+        }
     }
 
     #[tokio::test]

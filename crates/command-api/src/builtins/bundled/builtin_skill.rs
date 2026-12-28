@@ -1,6 +1,6 @@
 //! Prompt adapter for a Skill API desktop builtin.
 
-use crate::model::BundledPromptFn;
+use crate::model::{BundledPromptContext, BundledPromptFn};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
 /// A slash registration that shares its prompt body and metadata with the
@@ -29,6 +29,17 @@ impl BundledPromptFn for DesktopBuiltinSkillPromptFn {
         )
     }
 
+    fn try_build_at(
+        &self,
+        args: &Utf16JsonProjection,
+        context: BundledPromptContext<'_>,
+    ) -> std::io::Result<Utf16JsonProjection> {
+        if let ("lingxi-api", Some(names)) = (self.name, context.available_tool_names) {
+            return Ok(skill::builtin::lingxi_api_prompt_with_tools(args, names));
+        }
+        Ok(self.build(args))
+    }
+
     fn build(&self, args: &Utf16JsonProjection) -> Utf16JsonProjection {
         skill::desktop_builtin_skill_prompt(self.name, args)
             .expect("slash builtin is registered in the desktop SkillRegistry")
@@ -38,6 +49,53 @@ impl BundledPromptFn for DesktopBuiltinSkillPromptFn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_guide_uses_only_the_callers_effective_control_tools() {
+        let prompt = DesktopBuiltinSkillPromptFn::new("lingxi-api");
+        let cwd = std::path::Path::new(".");
+        let expand = |args: &str, names: Option<&[Utf16JsonProjection]>| {
+            prompt
+                .try_build_at(
+                    &args.into(),
+                    BundledPromptContext {
+                        project_root: cwd,
+                        cwd,
+                        is_preload: false,
+                        main_loop_model: None,
+                        available_tool_names: names,
+                        workflow_authoring_base_allowed: false,
+                    },
+                )
+                .unwrap()
+        };
+        let args = "devices";
+        assert_eq!(expand(args, None), prompt.build(&args.into()));
+        for (pool, expected) in [
+            (vec![], "none"),
+            (vec!["android_use"], "Android (android_use)"),
+            (
+                vec!["mcp__computer-use__screenshot"],
+                "desktop (computer-use MCP)",
+            ),
+            (vec!["mcp__claude-in-chrome__tabs_context_mcp"], "browser"),
+            (
+                vec!["browser", "android_use"],
+                "Android (android_use), browser",
+            ),
+            (
+                vec!["mcp__third-party__android_use", "untrusted-name"],
+                "none",
+            ),
+        ] {
+            let names: Vec<_> = pool.into_iter().map(Utf16JsonProjection::from).collect();
+            let result = expand(args, Some(&names));
+            let text = result.string_at("").unwrap();
+            assert!(text.contains(&format!("session's catalog: {expected}.")));
+            assert!(!text.contains("untrusted-name"));
+            assert_eq!(expand("teams", Some(&names)), prompt.build(&"teams".into()));
+        }
+    }
 
     #[test]
     fn slash_bodies_share_the_registered_skill_source() {
