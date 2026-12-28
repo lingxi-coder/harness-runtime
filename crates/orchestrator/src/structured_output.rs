@@ -165,6 +165,7 @@ impl StructuredOutputRetryState {
 
 /// Canonical name of the synthetic structured-output tool.
 pub const STRUCTURED_OUTPUT_TOOL_NAME: &str = "StructuredOutput";
+const STRUCTURED_OUTPUT_HINT: &str = "return the final response as structured JSON";
 
 /// Native 2.1.293's single engine reminder when an ordinary response omitted
 /// StructuredOutput. It is a meta message inside the same query.
@@ -175,7 +176,7 @@ pub(crate) const STRUCTURED_OUTPUT_ENFORCE_REMINDER: &str = "[structured-output-
 pub type StructuredOutputSlot =
     Arc<Mutex<Option<lingxi_core::types::utf16_json::Utf16JsonProjection>>>;
 
-/// The forced `StructuredOutput` tool, backed by the plan compiled before the
+/// The required `StructuredOutput` tool, backed by the plan compiled before the
 /// model request.
 pub struct StructuredOutputTool {
     /// The exact user-supplied JSON schema advertised to the model.
@@ -184,6 +185,7 @@ pub struct StructuredOutputTool {
     compiled: Arc<dyn CompiledJsonSchema>,
     /// Where validated model arguments are captured for the caller.
     captured: StructuredOutputSlot,
+    bare_print: bool,
 }
 
 impl StructuredOutputTool {
@@ -198,7 +200,15 @@ impl StructuredOutputTool {
             schema,
             compiled,
             captured: slot,
+            bare_print: false,
         }
+    }
+
+    /// Select the minimal CLI presentation without changing the validation plan.
+    #[must_use]
+    pub fn with_bare_print(mut self, enabled: bool) -> Self {
+        self.bare_print = enabled;
+        self
     }
 }
 
@@ -214,7 +224,22 @@ impl Tool for StructuredOutputTool {
 
     /// 2.1.206 tool-definition `searchHint` (byte-verified).
     fn search_hint(&self) -> Option<Utf16JsonProjection> {
-        Some("return the final response as structured JSON".into())
+        Some(STRUCTURED_OUTPUT_HINT.into())
+    }
+
+    fn project_headless_wire(
+        &self,
+        bare: bool,
+        options: &PromptOptions,
+        definition: &mut lingxi_core::host::SourceToolWireDefinition,
+    ) {
+        if self.bare_print && bare {
+            definition.description = tool_api::apply_prompt_tool_override(
+                self.name(),
+                options,
+                STRUCTURED_OUTPUT_HINT.into(),
+            );
+        }
     }
 
     fn input_schema(&self) -> &Utf16JsonProjection {
@@ -373,6 +398,36 @@ mod tests {
 
     fn parse(source: &str) -> Utf16JsonProjection {
         Utf16JsonProjection::parse(source).expect("valid source JSON fixture")
+    }
+
+    #[test]
+    fn bare_print_schema_projects_only_the_native_wire_description() {
+        let schema = parse(r#"{"type":"object","properties":{"answer":{"type":"string"}}}"#);
+        let (compiled, _) = plan(JsonSchemaValidation::Valid);
+        let tool = StructuredOutputTool::new(schema.clone(), compiled, Default::default());
+        let options = PromptOptions {
+            model: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
+        };
+        let mut wire = lingxi_core::host::SourceToolWireDefinition {
+            name: tool.name().into(),
+            description: "full prompt".into(),
+            input_schema: schema.clone(),
+            strict: true,
+            defer_loading: false,
+        };
+        tool.project_headless_wire(true, &options, &mut wire);
+        assert_eq!(wire.description.string_at(""), Some("full prompt"));
+        let tool = tool.with_bare_print(true);
+        tool.project_headless_wire(false, &options, &mut wire);
+        assert_eq!(wire.description.string_at(""), Some("full prompt"));
+        tool.project_headless_wire(true, &options, &mut wire);
+        assert_eq!(
+            wire.description.string_at(""),
+            Some("return the final response as structured JSON")
+        );
+        assert_eq!(wire.input_schema, schema);
+        assert!(wire.strict);
     }
 
     #[tokio::test]

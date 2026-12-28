@@ -658,6 +658,40 @@ fn mcp_server_from_command_name(
     Some((server, source))
 }
 
+// Only an explicit CLI print invocation selects this request shape. A default
+// desktop configuration can also infer HeadlessCli from its permission gate.
+fn bare_print_schema(cfg: &DesktopConfig, native_route: bool) -> bool {
+    native_route
+        && cfg.composition == Some(super::DesktopSessionComposition::HeadlessCli)
+        && cfg.deny_unresolved_ask
+        && cfg.customization_gates.bare
+        && cfg.app_invocation.is_none()
+        && cfg.team_invocation.is_none()
+}
+
+#[test]
+fn bare_print_schema_requires_an_explicit_headless_print_invocation() {
+    use super::DesktopSessionComposition::{HeadlessCli, InteractiveCli, Transport};
+    let mut cfg = DesktopConfig {
+        json_schema: Some(Utf16JsonProjection::parse(r#"{"type":"object"}"#).unwrap()),
+        deny_unresolved_ask: true,
+        ..Default::default()
+    };
+    cfg.customization_gates.bare = true;
+    for composition in [None, Some(InteractiveCli), Some(Transport)] {
+        cfg.composition = composition;
+        assert!(!bare_print_schema(&cfg, true));
+    }
+    cfg.composition = Some(HeadlessCli);
+    assert!(bare_print_schema(&cfg, true));
+    assert!(!bare_print_schema(&cfg, false));
+    cfg.deny_unresolved_ask = false;
+    assert!(!bare_print_schema(&cfg, true));
+    cfg.deny_unresolved_ask = true;
+    cfg.customization_gates.bare = false;
+    assert!(!bare_print_schema(&cfg, true));
+}
+
 /// Derive the REPL query identity from the effective raw `outputStyle` value.
 /// Native 2.1.295's `V2e` checks that value against its built-in style object;
 /// unrecognized values, including strings that cannot be represented as Rust
@@ -1976,12 +2010,17 @@ pub async fn build_with_credential_stack(
         Some(refresher) => service_built.with_aws_auth(refresher),
         None => service_built,
     };
-    // `--json-schema` structured output: FORCE the `StructuredOutput` tool so the
-    // model returns its final result through it (1:1 with claude-code). Untouched
-    // for every normal turn (`json_schema` is `None`).
-    // App tasks may use approved business tools before submitting their final
-    // structured result. The shared turn-loop still enforces valid capture.
+    // Native 2.1.358 --bare --print advertises StructuredOutput without
+    // tool_choice, including on schema retries. The turn loop owns validation
+    // and enforcement. App and team tasks may also call other approved tools.
+    let bare_schema = cfg.json_schema.is_some()
+        && bare_print_schema(
+            &cfg,
+            service_built
+                .uses_headless_system_prompt(&default_model_id, default_model_profile.as_deref()),
+        );
     let service_built = if cfg.json_schema.is_some()
+        && !bare_schema
         && (cfg.app_invocation.is_none() && cfg.team_invocation.is_none())
     {
         service_built.with_forced_tool_choice(llm_runtime::ToolChoice::Tool {
@@ -6263,7 +6302,7 @@ pub async fn build_with_credential_stack(
         tools_inner.register_mcp_tools(conn_id, mcp_tools);
     }
     // Structured output (`--json-schema`): compile the exact source schema
-    // before registering the forced tool or completing host construction. An
+    // before registering the required tool or completing host construction. An
     // invalid schema or unavailable validator is surfaced as a build error, so
     // no provider request can run without the selected Native Draft-07 plan.
     // The tool receives this same source projection and the compiled plan; it
@@ -6284,7 +6323,8 @@ pub async fn build_with_credential_stack(
                     schema.clone(),
                     compiled,
                     slot.clone(),
-                ),
+                )
+                .with_bare_print(bare_schema),
             ));
             Some(slot)
         } else {

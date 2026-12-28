@@ -795,11 +795,8 @@ async fn run_oneshot_inner(argv: &Argv, runtime: &Runtime, sink: &dyn OutputSink
         return exit_codes::RUNTIME_ERROR;
     }
 
-    // Structured-output branch (`--json-schema`): `crate::desktop::build` wires
-    // the StructuredOutput tool and requests forced tool choice. Providers that
-    // reject that request still receive an explicit prompt requirement here. We
-    // validate the captured result against the schema and retry. Only active when
-    // `build()` surfaced a capture slot (`--json-schema` + `--print`).
+    // The turn loop enforces StructuredOutput and retries invalid schema
+    // submissions even when the provider can choose another tool first.
     if let Some(slot) = runtime.structured_output_slot.clone() {
         if argv.json_schema.is_some() {
             let code = run_structured_output(
