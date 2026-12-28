@@ -97,6 +97,7 @@ fn announcement_body(
     row: &ConversationMessage,
     attachment: &Source,
     desktop: bool,
+    native_submit: bool,
 ) -> Option<Vec<u16>> {
     let ConversationMessage::User {
         is_meta: true,
@@ -122,6 +123,8 @@ fn announcement_body(
         "total_tokens_reminder" => {}
         "auto_mode" | "side_catalog" if desktop => {}
         "hook_success" if attachment.string_at("/hookEvent") == Some("SessionStart") => {}
+        "hook_additional_context"
+            if native_submit && ConversationOrchestrator::is_native_submit_context(attachment) => {}
         _ => return None,
     }
     let units = crate::streaming_loop::visible_text_projection(block)?.string_units("")?;
@@ -148,7 +151,7 @@ fn headless_announcement_requires_a_typed_meta_row_and_preserves_code_units() {
     let unknown = Source::parse(r#"{"type":"other"}"#).unwrap();
     let text = "<system-reminder>\nexample\n</system-reminder>";
     let user = ConversationMessage::user(MessageId::new(), text.into());
-    assert!(announcement_body(&user, &date, true).is_none());
+    assert!(announcement_body(&user, &date, true, false).is_none());
     let mut units = "<system-reminder>\n".encode_utf16().collect::<Vec<_>>();
     units.push(0xd800);
     units.extend("\n</system-reminder>".encode_utf16());
@@ -157,8 +160,40 @@ fn headless_announcement_requires_a_typed_meta_row_and_preserves_code_units() {
         String::from_utf16_lossy(&units),
         units,
     );
-    assert!(announcement_body(&meta, &unknown, true).is_none());
-    assert_eq!(announcement_body(&meta, &date, false), Some(vec![0xd800]));
+    assert!(announcement_body(&meta, &unknown, true, false).is_none());
+    assert_eq!(
+        announcement_body(&meta, &date, false, false),
+        Some(vec![0xd800])
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn native_submit_announcement_requires_typed_hook_and_meta_message() {
+    let source = hooks::additional_context_attachment(
+        "UserPromptSubmit",
+        "hook-id",
+        "UserPromptSubmit",
+        &["original".into()],
+    );
+    let plugin = hooks::additional_context_attachment(
+        "prompt.submit",
+        "hook-id",
+        "UserPromptSubmit",
+        &["original".into()],
+    );
+    let body = "UserPromptSubmit hook additional context: Hook Ω 🌿\nsecond line";
+    let text = format!("<system-reminder>\n{body}\n</system-reminder>");
+    let user = ConversationMessage::user(MessageId::new(), text.clone());
+    let meta = ConversationMessage::user_meta(MessageId::new(), text);
+    assert!(announcement_body(&user, &source, false, true).is_none());
+    assert!(announcement_body(&meta, &plugin, false, true).is_none());
+    assert!(announcement_body(&meta, &source, false, false).is_none());
+    assert!(announcement_body(&meta, &source, true, false).is_none());
+    assert_eq!(
+        announcement_body(&meta, &source, false, true),
+        Some(body.encode_utf16().collect())
+    );
 }
 
 /// Reuse main-thread templates without importing the parent's tool inventory.
@@ -464,6 +499,7 @@ impl ConversationOrchestrator {
         if !grouped && !desktop && !self.use_headless_tools_for(model, profile) {
             return;
         }
+        let native_submit = grouped && !desktop && self.output.wants_native_stream_frames();
         let tagged = desktop && policy.target.canonical_model == "claude-sonnet-5";
         let end = messages
             .iter()
@@ -501,7 +537,7 @@ impl ConversationOrchestrator {
                 else {
                     continue;
                 };
-                if let Some(body) = announcement_body(row, source, false) {
+                if let Some(body) = announcement_body(row, source, false, false) {
                     *row = announcement_row(row.id(), body);
                 }
             }
@@ -518,7 +554,7 @@ impl ConversationOrchestrator {
                     .map(|(_, payload)| payload)
             });
             let Some(mut body) =
-                source.and_then(|payload| announcement_body(row, payload, desktop))
+                source.and_then(|payload| announcement_body(row, payload, desktop, native_submit))
             else {
                 continue;
             };
@@ -560,7 +596,8 @@ impl ConversationOrchestrator {
                 Some("skill_listing") => 4,
                 Some("auto_mode") => 5,
                 Some("total_tokens_reminder") => 6,
-                Some("date") => 7,
+                Some("hook_additional_context") => 7,
+                Some("date") => 8,
                 _ => 0,
             };
             first.get_or_insert(id);

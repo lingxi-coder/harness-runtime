@@ -1310,8 +1310,12 @@ async fn run_stream_json_print_inner(
         return exit_codes::SUCCESS;
     }
 
-    // ① system/init frame (single print has just built its live catalog)
-    stream.emit_init().await;
+    // The print SDK publishes UserPromptSubmit before init. Goal kickoff
+    // owns its own admission callback and local commands publish directly.
+    let init_on_admission = argv.include_hook_events && goal_command.is_none();
+    if !init_on_admission {
+        stream.emit_init().await;
+    }
     runtime.activate_deferred_startup().await;
 
     // ③ Run the turn — streaming callbacks (emit_text / emit_tool_call /
@@ -1348,35 +1352,26 @@ async fn run_stream_json_print_inner(
             }
             Err(error) => Err(error),
         }
-    } else if argv.no_stream {
-        let prompt_source = Utf16JsonProjection::from(prompt.as_str());
-        if argv.prompt_images.is_empty() {
-            orchestrator::native_user_message_source::with_sdk_source(
-                orchestrator::mod_prompt_origin::with_origin(
-                    json!({"kind":"sdk"}),
+    } else {
+        let turn = async {
+            if argv.no_stream {
+                let prompt_source = Utf16JsonProjection::from(prompt.as_str());
+                if argv.prompt_images.is_empty() {
                     runtime
                         .orchestrator
-                        .run_turn_with_cancel(prompt_source, runtime.turn_cancel()),
-                ),
-            )
-            .await
-        } else {
-            orchestrator::native_user_message_source::with_sdk_source(
-                orchestrator::mod_prompt_origin::with_origin(
-                    json!({"kind":"sdk"}),
-                    runtime.orchestrator.run_turn_with_cancel_image_sources(
-                        prompt_source,
-                        argv.prompt_images.clone(),
-                        runtime.turn_cancel(),
-                    ),
-                ),
-            )
-            .await
-        }
-    } else {
-        orchestrator::native_user_message_source::with_sdk_source(
-            orchestrator::mod_prompt_origin::with_origin(
-                json!({"kind":"sdk"}),
+                        .run_turn_with_cancel(prompt_source, runtime.turn_cancel())
+                        .await
+                } else {
+                    runtime
+                        .orchestrator
+                        .run_turn_with_cancel_image_sources(
+                            prompt_source,
+                            argv.prompt_images.clone(),
+                            runtime.turn_cancel(),
+                        )
+                        .await
+                }
+            } else {
                 runtime
                     .orchestrator
                     .run_turn_streaming_with_cancel_image_sources_and_message_id(
@@ -1384,10 +1379,30 @@ async fn run_stream_json_print_inner(
                         argv.prompt_images.clone(),
                         runtime.turn_cancel(),
                         turn_message_id,
-                    ),
-            ),
-        )
-        .await
+                    )
+                    .await
+            }
+        };
+        let turn = orchestrator::native_user_message_source::with_sdk_source(
+            orchestrator::mod_prompt_origin::with_origin(json!({"kind":"sdk"}), turn),
+        );
+        if init_on_admission {
+            let once = Arc::new(tokio::sync::OnceCell::new());
+            let admitted = {
+                let stream = stream.clone();
+                let once = once.clone();
+                async move {
+                    once.get_or_init(|| stream.emit_init()).await;
+                }
+            };
+            let result =
+                orchestrator::mod_prompt_origin::with_prompt_admitted(admitted, turn).await;
+            // Blocked or cancelled prompts can return without admission.
+            once.get_or_init(|| stream.emit_init()).await;
+            result
+        } else {
+            turn.await
+        }
     };
     let betas = argv.betas.clone().unwrap_or_default();
     let prompt_suggestions = runtime.prompt_suggestions.clone();

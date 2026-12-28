@@ -12,7 +12,7 @@ function constant(name) {
 const directory = constant('DOT_DIR');
 export const nativeAgentDirectory = constant('NATIVE_AGENT_DIRECTORY');
 const upstream = nativeAgentDirectory.split('/')[0];
-const product = constant('PRODUCT_NAME');
+export const product = constant('PRODUCT_NAME');
 const sdkRole = constant('NATIVE_AGENT_SDK_IDENTITY');
 const instructions = constant('MEMORY_FILE');
 export const nativeInstructions = constant('NATIVE_INSTRUCTION_FILE');

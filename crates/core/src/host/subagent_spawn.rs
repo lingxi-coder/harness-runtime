@@ -20,6 +20,27 @@ use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
+/// LingXi has no cloud Agent transport. Keep persisted remote definitions
+/// readable, but never silently execute their assignments on this machine.
+pub const REMOTE_AGENT_AVAILABLE: bool = false;
+pub use branding::REMOTE_AGENT_UNAVAILABLE;
+
+/// Apply the same capability to both live and pinned provider schemas.
+/// Do not touch other host-specific properties or change their order.
+pub fn restrict_agent_isolation_schema(schema: &mut Value) {
+    if REMOTE_AGENT_AVAILABLE {
+        return;
+    }
+    if let Some(field) = schema.pointer_mut("/properties/isolation") {
+        if let Some(choices) = field.get_mut("enum").and_then(Value::as_array_mut) {
+            choices.retain(|choice| choice != "remote");
+        }
+        field["description"] = Value::from(
+            "Isolation mode. \"worktree\" creates a temporary git worktree so the agent works on an isolated copy of the repo.",
+        );
+    }
+}
+
 /// Current persisted observer schema version.
 pub const OBSERVER_SCHEMA_VERSION: u32 = 1;
 /// Internal query-source identity for independent observer sidecars.
@@ -322,9 +343,8 @@ pub struct SubagentSpawnRequest {
     pub mode: Option<String>,
     /// Isolation mode (`"worktree"` | `"remote"`, TS `isolation`). `worktree`
     /// is realized by the Agent/workflow spawn entrypoints before dispatch so
-    /// both sync and async children run in the resolved cwd. `remote` is carried
-    /// through for callers that understand it; local runners currently treat it
-    /// as non-worktree execution.
+    /// both sync and async children run in the resolved cwd. `remote` survives
+    /// deserialization and must be rejected before local execution.
     #[serde(default)]
     pub isolation: Option<String>,
     /// Absolute path to run the agent in (TS `cwd`). Carried through; the
@@ -1319,6 +1339,12 @@ pub trait SubagentStopHookFirer: Send + Sync {
     fn retire(&self);
     /// Whether this binding still belongs to a live session epoch.
     fn is_current(&self) -> bool;
+    /// Capture the current prompt identity for a child starting under this
+    /// session epoch. Hosts without a transcript can omit it.
+    async fn prompt_id_for_start(&self) -> Option<String> {
+        None
+    }
+
     /// Fire session/plugin stop hooks for this allocated child. The executor
     /// consumes its already-published route and transcript snapshot.
     async fn fire(&self, agent_id: AgentId, agent_type: &str, status: SubagentStopStatus);

@@ -149,6 +149,7 @@ impl ConversationOrchestrator {
             perms,
             output,
             session: Arc::new(Mutex::new(session)),
+            stdio_permission_prompts: std::sync::OnceLock::new(),
             session_end_fired: Mutex::new(HashSet::new()),
             mod_turn: std::sync::Mutex::new(None),
             mod_session_event_sender: std::sync::Mutex::new(None),

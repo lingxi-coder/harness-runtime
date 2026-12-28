@@ -1676,7 +1676,7 @@ impl StreamJsonStream {
         self.enqueue_line(line, is_stream_event);
     }
 
-    fn enqueue_compact_event(&self, mut frame: Value) {
+    fn enqueue_timed_event(&self, mut frame: Value) {
         if self.output_mode == StreamJsonOutputMode::Ndjson {
             frame["written_at"] = json!(format!("{:.3}", jiff::Timestamp::now()));
         }
@@ -2325,27 +2325,7 @@ impl StreamJsonStream {
             return;
         }
 
-        let mut data = result.clone();
-        for key in ["subagentHooksFired", "subagentStopHooksOwned"] {
-            data.remove_field(key).expect("Agent result object");
-        }
-        // Use the SDK's existing empty usage defaults for missing counters.
-        // Copy every actual non-null field without narrowing source values.
-        if let Ok(mut source) = data.subprojection("/usage") {
-            if source.object_entries().is_some() {
-                for key in ["server_tool_use", "service_tier", "cache_creation"] {
-                    if source
-                        .get_property(key)
-                        .is_some_and(|value| value.is_null())
-                    {
-                        source.remove_field(key).expect("Agent usage object");
-                    }
-                }
-                let mut usage = project_json_value(&Self::build_query_usage_block(&[]));
-                usage.merge_object_projection(&source).expect("SDK usage");
-                data.set_field("usage", usage).expect("Agent usage");
-            }
-        }
+        let data = hooks::agent_result::completed(result);
         frame
             .replace_pointer_projection("/tool_use_result", data)
             .expect("SDK result metadata");
@@ -2696,7 +2676,7 @@ impl StreamJsonStream {
         model_text: &Utf16JsonProjection,
         result: &Utf16JsonProjection,
     ) -> Utf16JsonProjection {
-        self.build_tool_result_frame_with_denial(tool_use_id, model_text, result, None, None)
+        self.build_tool_result_frame_with_denial(tool_use_id, model_text, result, None, None, None)
             .await
     }
 
@@ -2720,6 +2700,7 @@ impl StreamJsonStream {
         result: &Utf16JsonProjection,
         denial_kind: Option<&str>,
         user_feedback: Option<&str>,
+        tool: Option<&str>,
     ) -> Utf16JsonProjection {
         let is_error = result.get_property("error").is_some()
             || tool_api::tool_result_media::shell_result_is_error(result);
@@ -2729,7 +2710,13 @@ impl StreamJsonStream {
         let content_value = model_text
             .string_at("")
             .expect("tool-result model text is a root string");
-        let content_block = if denial_kind.is_some() {
+        // A failed shell process ran. Its error has the same wire ordering
+        // as a denial but must not receive non_execution_kind.
+        let shell_failure = tool == Some("Bash")
+            && self.native_agent_sdk()
+            && is_error
+            && tool_api::tool_result_media::failed_exit_code(result).is_some();
+        let content_block = if denial_kind.is_some() || shell_failure {
             json!({"type":"tool_result", "content":content_value, "is_error":is_error, "tool_use_id":tool_use_id})
         } else {
             json!({"tool_use_id":tool_use_id, "type":"tool_result", "content":content_value, "is_error":is_error})
@@ -2753,19 +2740,20 @@ impl StreamJsonStream {
                 .expect("frame is a JSON object")
                 .insert("tool_result_meta".to_string(), Value::Array(meta));
         }
-        let wire_result = if denial_kind.is_some() && result.get_property("error").is_some() {
-            let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
-            units.extend(
-                result
-                    .string_units("/error")
-                    .or_else(|| model_text.string_units(""))
-                    .expect("tool-result text is a string"),
-            );
-            Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
-                .expect("permission error is a root string")
-        } else {
-            result.clone()
-        };
+        let wire_result =
+            if shell_failure || (denial_kind.is_some() && result.get_property("error").is_some()) {
+                let mut units = "Error: ".encode_utf16().collect::<Vec<_>>();
+                units.extend(
+                    result
+                        .string_units("/error")
+                        .or_else(|| model_text.string_units(""))
+                        .expect("tool-result text is a string"),
+                );
+                Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
+                    .expect("permission error is a root string")
+            } else {
+                result.clone()
+            };
         let mut projection = project_json_value(&frame);
         projection
             .replace_pointer_projection("/tool_use_result", wire_result)
@@ -4241,7 +4229,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue_compact_event(Self::build_compact_status_frame(
+        self.enqueue_timed_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             None,
@@ -4260,7 +4248,7 @@ impl OutputStream for StreamJsonStream {
             self.emit_init().await;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue_compact_event(Self::build_compact_boundary_frame(
+        self.enqueue_timed_event(Self::build_compact_boundary_frame(
             &session_id,
             boundary_uuid,
             metadata,
@@ -4272,7 +4260,7 @@ impl OutputStream for StreamJsonStream {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
-        self.enqueue_compact_event(Self::build_compact_status_frame(
+        self.enqueue_timed_event(Self::build_compact_status_frame(
             &session_id,
             &uuid::Uuid::new_v4().to_string(),
             Some(error),
@@ -4702,6 +4690,7 @@ impl OutputStream for StreamJsonStream {
                 result,
                 Some(denial_kind),
                 None,
+                None,
             )
             .await;
         self.enqueue_tool_result_frame(frame, model_text, result, _projection, None);
@@ -4734,7 +4723,14 @@ impl OutputStream for StreamJsonStream {
         }
         let denial_kind = denial_kind.filter(|_| grant.is_none());
         let mut frame = self
-            .build_tool_result_frame_with_denial(id.as_str(), model_text, result, denial_kind, None)
+            .build_tool_result_frame_with_denial(
+                id.as_str(),
+                model_text,
+                result,
+                denial_kind,
+                None,
+                Some(tool),
+            )
             .await;
         if let Some(id) = metadata.row_id {
             if frame
@@ -4797,6 +4793,11 @@ impl OutputStream for StreamJsonStream {
                     let reason = decision.string_at("/reason_type");
                     let message = model_text.string_at("").unwrap_or_default();
                     match (denial_kind, reason) {
+                        (Some("permission-rule"), Some("hook"))
+                            if decision.string_at("/source") == Some("hook") =>
+                        {
+                            entry.set_field("refused_by", "hook".into())?;
+                        }
                         (Some("permission-rule"), Some("rule" | "subcommandResults")) => {
                             if matches!(tool, "Read" | "Write" | "Edit") && reason == Some("rule") {
                                 entry.remove_field("non_execution_kind")?;
@@ -5278,12 +5279,7 @@ impl OutputStream for StreamJsonStream {
     /// SessionStart and Setup hooks ALWAYS emit (gate `pGn`); all others
     /// only emit when `include_hook_events` is true.
     async fn emit_hook_started(&self, hook_id: &str, hook_name: &str, hook_event: &str) {
-        if self.suppress_frames {
-            return;
-        }
-        // Gate pGn: SessionStart + Setup always stream; others need the flag.
-        let always_stream = matches!(hook_event, "SessionStart" | "Setup");
-        if !always_stream && !self.include_hook_events.load(Ordering::Relaxed) {
+        if !self.hook_events_streamed(hook_event) {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
@@ -5297,18 +5293,14 @@ impl OutputStream for StreamJsonStream {
             "uuid": uuid,
             "session_id": session_id
         });
-        self.enqueue(&frame);
+        self.enqueue_timed_event(frame);
     }
 
-    /// SH-07 — `Q9i(hookEvent)`: SessionStart/Setup always stream; everything
-    /// else needs `--include-hook-events`. json-mode streams nothing.
-    ///
-    /// This is the same gate `emit_hook_started` / `emit_hook_response` /
-    /// `emit_hook_progress_frame` apply to their own frames, exposed as a query
-    /// so the hook executor can skip arming the progress poll entirely — which
-    /// is exactly what upstream's `if(!Q9i(e.hookEvent))return()=>{}` head does.
+    /// Use the same gate for all three frame types and progress polling.
+    /// In 2.1.358 the SessionEnd command runs at shutdown, after the final
+    /// SDK result. Keep its execution and deadline independent of stdout.
     fn hook_events_streamed(&self, hook_event: &str) -> bool {
-        if self.suppress_frames {
+        if self.suppress_frames || hook_event == "SessionEnd" {
             return false;
         }
         matches!(hook_event, "SessionStart" | "Setup")
@@ -5324,7 +5316,7 @@ impl OutputStream for StreamJsonStream {
     /// as for `hook_started` / `hook_response`.
     ///
     /// Same gate (`Q9i`) as its two siblings: SessionStart/Setup always stream,
-    /// every other event needs `--include-hook-events`.
+    /// other in-session events need `--include-hook-events`.
     async fn emit_hook_progress_frame(
         &self,
         hook_id: &str,
@@ -5334,12 +5326,7 @@ impl OutputStream for StreamJsonStream {
         stderr: &str,
         output: &str,
     ) {
-        if self.suppress_frames {
-            return;
-        }
-        // Gate pGn: SessionStart + Setup always stream; others need the flag.
-        let always_stream = matches!(hook_event, "SessionStart" | "Setup");
-        if !always_stream && !self.include_hook_events.load(Ordering::Relaxed) {
+        if !self.hook_events_streamed(hook_event) {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
@@ -5354,7 +5341,7 @@ impl OutputStream for StreamJsonStream {
             &uuid,
             &session_id,
         );
-        self.enqueue(&frame);
+        self.enqueue_timed_event(frame);
     }
 
     /// Emit a `system/hook_response` NDJSON frame for `--include-hook-events`.
@@ -5372,12 +5359,7 @@ impl OutputStream for StreamJsonStream {
         exit_code: Option<i32>,
         outcome: &str,
     ) {
-        if self.suppress_frames {
-            return;
-        }
-        // Gate pGn: SessionStart + Setup always stream; others need the flag.
-        let always_stream = matches!(hook_event, "SessionStart" | "Setup");
-        if !always_stream && !self.include_hook_events.load(Ordering::Relaxed) {
+        if !self.hook_events_streamed(hook_event) {
             return;
         }
         let session_id = self.session_id.lock().await.clone();
@@ -5396,7 +5378,7 @@ impl OutputStream for StreamJsonStream {
             "uuid": uuid,
             "session_id": session_id
         });
-        self.enqueue(&frame);
+        self.enqueue_timed_event(frame);
     }
 }
 
@@ -7364,6 +7346,7 @@ mod tests {
                     &project_json_value(&err),
                     Some("permission-rule"),
                     None,
+                    Some("Bash"),
                 )
                 .await,
         );
@@ -7444,6 +7427,40 @@ mod tests {
         let frame: Value = serde_json::from_str(&lines[0]).expect("valid heartbeat json");
         assert_eq!(frame["elapsed_ms"], 3_000);
         assert!(rx.try_recv().is_err(), "only one wake-up may be queued");
+    }
+
+    // Synthetic host events exercise the generic remote task transport. This
+    // is separate from the captured CLI's unauthenticated local fallback.
+    #[tokio::test]
+    async fn remote_agent_events_keep_host_bytes_and_do_not_wake_a_local_agent() {
+        let stream = StreamJsonStream::new(
+            make_params("remote-session"),
+            Output::new(tokio::io::sink()),
+        );
+        stream.configure_agent_sdk(true, false, false);
+        let mut rx = stream.drain_rx.lock().await.take().unwrap();
+        for input in [
+            r#"{"type":"system","subtype":"task_started","task_id":"r12345678","task_type":"remote_agent","description":"远程 🌿","is_backgrounded":true}"#,
+            r#"{"type":"system","subtype":"task_updated","task_id":"r12345678","patch":{"status":"completed","end_time":45}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"r12345678","status":"completed","summary":"第一行\nsecond line","usage":{"total_tokens":18,"tool_uses":0,"duration_ms":21}}"#,
+        ] {
+            stream
+                .emit_task_lifecycle(&Utf16JsonProjection::parse(input).unwrap())
+                .await;
+            let OutboundMsg::Line(line) = rx.try_recv().unwrap() else {
+                panic!("expected an SDK line");
+            };
+            let frame = Utf16JsonProjection::parse(&line).unwrap();
+            let id = uuid::Uuid::parse_str(frame.string_at("/uuid").unwrap()).unwrap();
+            let expected = format!(
+                "{},\"session_id\":\"remote-session\",\"uuid\":\"{id}\"}}\n",
+                input.strip_suffix('}').unwrap()
+            );
+            assert_eq!(line, expected);
+            assert!(rx.try_recv().is_err(), "unexpected local task snapshot");
+        }
+        stream.begin_agent_query(true);
+        assert!(stream.agent_origin().is_none());
     }
 
     #[tokio::test]
@@ -8935,9 +8952,10 @@ mod tests {
         assert!(stream.hook_events_streamed("Setup"));
         assert!(!stream.hook_events_streamed("PreToolUse"));
         assert!(!stream.hook_events_streamed("PostToolUse"));
-        // Flag ON: everything.
+        // Flag ON: all in-session events, excluding shutdown.
         stream.set_flags(false, true);
         assert!(stream.hook_events_streamed("PostToolUse"));
+        assert!(!stream.hook_events_streamed("SessionEnd"));
         // json-mode streams nothing, flag or not.
         let json_mode = StreamJsonStream::new_json_mode(
             make_params("sess-q9i-json"),

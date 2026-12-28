@@ -693,6 +693,16 @@ async fn run_owned(
         config.desktop.injected_permission_gate =
             Some(Arc::new(control_plane::PrintPermissionGate(output)));
     }
+    // SessionStart commands can emit frames while build_prepared mounts
+    // the session, before the catalog is ready for set_init_params. Share
+    // the same fresh or restored identity with the control plane and hooks.
+    if let (OutputFormat::StreamJson, Some(stream)) = (options.output_format, &stream) {
+        let session_id = config
+            .desktop
+            .session_id_override
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+        *stream.session_id_handle().lock().await = session_id.clone();
+    }
     let mut prepared_stdio = if let (Some(stream), Some(plane)) = (&stream, &plane) {
         // SDK initialize and resource controls can arrive while CLI servers
         // are connecting. The input loop joins discovery before model use.
@@ -823,6 +833,7 @@ async fn run_owned(
             .set_remote_ui_host(remote_ui::HeadlessRemoteUiHost::new(plane.clone()));
     }
     if let Some(gate) = gate {
+        runtime.orchestrator.enable_stdio_permission_prompts();
         gate.set_prompt_notifier(Arc::new(
             permission_prompt_notify::OrchestratorPermissionPromptNotifier::new(
                 &runtime.orchestrator,

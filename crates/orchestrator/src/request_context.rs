@@ -219,8 +219,8 @@ struct PromptIngressBatch {
     /// Qe's current history tail is buffered until the NAr rows are committed.
     /// This preserves both JSONL and live session append order.
     buffered_prompt_history_appends: std::collections::VecDeque<BufferedPromptHistoryAppend>,
-    /// Exact model-visible identities allocated by buffered prompt.submit
-    /// appends. UPE row identities are maintained by PromptRuntime. Retained
+    /// Exact model-visible identities of buffered UserPromptSubmit and Mod
+    /// prompt.submit appends. UPE identities live in PromptRuntime. Retained
     /// after flush for the same query's request projection.
     buffered_prompt_submit_row_ids: Vec<MessageId>,
     transcript_fallback_attempted: bool,
@@ -803,6 +803,11 @@ pub(crate) fn buffer_native_prompt_expansion_rows(
                         )));
                     }
                 }
+                // The request snapshot predates this flush. Include the submit
+                // attachment once, after the staged ingress and expansion rows.
+                if ConversationOrchestrator::is_native_submit_context(row) {
+                    batch.buffered_prompt_submit_row_ids.push(row_id);
+                }
                 batch
                     .buffered_prompt_history_appends
                     .push_back(BufferedPromptHistoryAppend::NativePromptExpansion {
@@ -861,7 +866,7 @@ pub(crate) fn buffer_mod_prompt_context_after_upe(
         .unwrap_or(None)
 }
 
-/// Exact buffered prompt.submit rows after the NAr/UPE commit completes. UPE
+/// Exact buffered submit rows after the NAr/UPE commit completes. UPE
 /// identities come from the current-query runtime set; this scope-local set
 /// excludes historical attachments and staged NAr rows.
 pub(crate) fn finalized_buffered_prompt_submit_row_ids() -> std::collections::HashSet<MessageId> {

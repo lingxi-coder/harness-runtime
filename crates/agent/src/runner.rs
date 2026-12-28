@@ -3240,7 +3240,27 @@ async fn build_preload_messages(
     // Fusion run's hook activity is exactly the chokepoint's one pair.
     if let Some(hooks) = &ctx.hook_executor {
         if crate::tool_hooks::agent_fires_hooks(ctx) {
+            let prompt_id = match &ctx.subagent_stop_firer {
+                Some(owner) => owner.prompt_id_for_start().await,
+                None => None,
+            };
             let hook_ctx = hooks::registry::HookContext {
+                prompt_id,
+                native_assignment_id: ctx
+                    .prompt_messages
+                    .first()
+                    .filter(|_| {
+                        ctx.resumed_history.is_none()
+                            && ctx.agent_spawn_token.is_some()
+                            && !ctx.agent_definition.is_fork()
+                            && ctx
+                                .task_registry
+                                .as_ref()
+                                .is_some_and(|registry| registry.wants_native_agent_rows())
+                    })
+                    .map(|prompt| prompt.id()),
+                transcript_path: crate::tool_hooks::session_transcript_path(&ctx.transcript_subdir)
+                    .unwrap_or_default(),
                 model_selection: Some(hooks::registry::HookModelSelection {
                     model: resolve_model(ctx),
                     model_profile: ctx.model_profile.clone(),

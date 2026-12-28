@@ -35,7 +35,7 @@ use lingxi_core::host::fusion::{
 use lingxi_core::host::subagent_spawn::{
     AgentSpawnAdmission, AgentSpawnStart, StructuredOutputMode, SubagentInheritance,
     SubagentListingEntry, SubagentObservation, SubagentResult, SubagentSpawnObserver,
-    SubagentSpawnRequest,
+    SubagentSpawnRequest, REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE,
 };
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use once_cell::sync::Lazy;
@@ -728,8 +728,33 @@ pub(crate) fn subagent_model_forced() -> bool {
     )
 }
 
+fn check_agent_isolation(isolation: Option<&str>) -> Result<(), ToolError> {
+    if !REMOTE_AGENT_AVAILABLE && isolation == Some("remote") {
+        return Err(ToolError::InvalidInput(REMOTE_AGENT_UNAVAILABLE.into()));
+    }
+    Ok(())
+}
+
+// Unavailable definitions are absent from the offer list. Before using a
+// normalized alias, make sure the exact spelling isn't reserved by a cloud
+// definition. An unknown name can resolve to the default agent, so check
+// the returned identity as well as its isolation.
+async fn check_agent_alias(
+    spawner: &dyn lingxi_core::host::subagent_spawn::SubagentSpawner,
+    requested: &str,
+    resolved: &str,
+) -> Result<(), ToolError> {
+    if !REMOTE_AGENT_AVAILABLE && requested != resolved {
+        let exact = spawner.resolve_selection(requested, None, None).await;
+        if exact.agent_type == requested {
+            check_agent_isolation(exact.isolation.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
 static AGENT_INPUT_SCHEMA: Lazy<Value> = Lazy::new(|| {
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "description": {
@@ -825,7 +850,9 @@ static AGENT_INPUT_SCHEMA: Lazy<Value> = Lazy::new(|| {
             "if": { "required": ["model_profile"] },
             "then": { "required": ["model"] }
         }]
-    })
+    });
+    lingxi_core::host::subagent_spawn::restrict_agent_isolation_schema(&mut schema);
+    schema
 });
 
 /// claude `V4o` — the Agent tool's `outputSchema`, a union of the result shapes
@@ -4957,6 +4984,9 @@ impl Tool for AgentTool {
                 return Err(ToolError::InvalidInput("Agent: invalid input shape".into()));
             }
         };
+        // Direct Tool calls may bypass schema validation. Reject before
+        // routing a named teammate, Fusion panel or background worker.
+        check_agent_isolation(parsed.isolation.as_deref())?;
         let mut prompt_source = prompt_source.take().expect("validated prompt source");
         let mut description_source = normalize_description_source(
             &description_source
@@ -5231,6 +5261,9 @@ impl Tool for AgentTool {
                 .map(|agent| agent.agent_type.as_str())
                 .or(requested)
                 .unwrap_or(GENERAL_PURPOSE_AGENT_TYPE);
+            if let Some(requested) = requested {
+                check_agent_alias(spawner.as_ref(), requested, kind).await?;
+            }
             if let Some(gate) = &self.ctx.permission_gate {
                 if let Some(source) = gate.agent_type_deny(kind).await {
                     return Err(ToolError::InvalidInput(format!(
@@ -5274,6 +5307,7 @@ impl Tool for AgentTool {
                     parsed.model_profile.as_deref(),
                 )
                 .await;
+            check_agent_isolation(selected.isolation.as_deref())?;
             let inherited_mode = self
                 .ctx
                 .permission_gate
@@ -5393,6 +5427,12 @@ impl Tool for AgentTool {
                             ).into()));
                         };
                         kind = next_agent.agent_type.as_str();
+                        if let Err(error) =
+                            check_agent_alias(spawner.as_ref(), next_type, kind).await
+                        {
+                            start.failed(REMOTE_AGENT_UNAVAILABLE.into());
+                            return Err(error);
+                        }
                         if let Some(gate) = &self.ctx.permission_gate {
                             if let Some(source) = gate.agent_type_deny(kind).await {
                                 start.failed(format!(
@@ -5456,6 +5496,12 @@ impl Tool for AgentTool {
                             parsed.model_profile.as_deref(),
                         )
                         .await;
+                    if let Err(error) = check_agent_isolation(input.string_at("/isolation"))
+                        .and_then(|_| check_agent_isolation(selected.isolation.as_deref()))
+                    {
+                        start.failed(REMOTE_AGENT_UNAVAILABLE.into());
+                        return Err(error);
+                    }
                     named_spawn_start = Some(start);
                 }
                 Err(error) => {
@@ -5765,6 +5811,7 @@ impl Tool for AgentTool {
                             ).into()));
                         }
                         if matches.len() == 1 && !is_denied(&matches[0]) {
+                            check_agent_alias(spawner.as_ref(), explicit, &matches[0]).await?;
                             matches.into_iter().next().unwrap()
                         } else if matches.len() == 1
                             && !type_denied.iter().any(|d| d == &matches[0])
@@ -5823,6 +5870,7 @@ impl Tool for AgentTool {
                 },
             )
             .await;
+        check_agent_isolation(selected.isolation.as_deref())?;
         if caller_is_in_process_teammate && selected.background {
             return Err(ToolError::InvalidInput(format!(
                 "In-process teammates cannot spawn background agents. Agent '{}' has background: true in its definition.",
@@ -6247,6 +6295,13 @@ Use /mcp to configure and authenticate the required MCP servers.",
                             parsed.model_profile.as_deref(),
                         )
                         .await;
+                }
+                if let Err(error) = check_agent_isolation(input.string_at("/isolation"))
+                    .and_then(|_| check_agent_isolation(selected.isolation.as_deref()))
+                {
+                    self.release_spawn_reservation();
+                    start.failed(REMOTE_AGENT_UNAVAILABLE.into());
+                    return Err(error);
                 }
                 let background = input
                     .get_property("background")

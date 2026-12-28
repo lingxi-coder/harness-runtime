@@ -17,6 +17,28 @@ cargo test --locked -p session --test session_rows_348_test
 cargo test --locked -p tool-task -p tool-agent -p orchestrator --lib 358
 ~~~
 
+## Offline checks
+
+Run the fixture checks from the repository root with Python only.
+
+~~~sh
+python3 -B -m unittest discover -s scripts/tests -p 'test_lifecycle_358.py'
+~~~
+
+The checks link each parent call to its result using the tool ID, assistant
+UUID, parent UUID and prompt ID. They also link the child, completion and
+resumed notification to the same launch. The foreground result comes from a
+separate session and is checked independently using UTF-16 section lengths.
+The tests change IDs, notification provenance, field order, escapes and
+newlines in memory to verify that mismatches are detected. The raw request
+reader test uses a synthetic container around recorded content. Only a new
+live capture can check the original HTTP body and CLI process together.
+
+The loopback responder advances on parent tool results so token-count
+requests and retries cannot skip a call. Capture validation remains active
+when Python runs with optimization enabled. The fixed token reminder is
+specific to this scripted 2.1.358 probe and does not configure provider limits.
+
 ## Comparisons
 
 - lifecycle_358.jsonl contains the parent and child user and assistant rows

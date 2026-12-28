@@ -277,10 +277,9 @@ pub(crate) struct TranscriptStore {
     pub(crate) tool_use_results: Mutex<
         std::collections::HashMap<String, lingxi_core::types::utf16_json::Utf16JsonProjection>,
     >,
-    /// Accepted tool permission provenance awaiting its one result row.
-    pub(crate) session_permissions: Mutex<
-        std::collections::HashMap<String, lingxi_core::types::utf16_json::Utf16JsonProjection>,
-    >,
+    /// Accepted tool permission provenance and failure status awaiting one result row.
+    pub(crate) session_permissions:
+        Mutex<std::collections::HashMap<String, super::transcript_impl::SessionToolResult>>,
     /// `tool_use_id` → claude's message-level `mcpMeta`, a TOP-LEVEL sibling of
     /// `toolUseResult` (never nested inside it). On the main chain
     /// `Uks(agentId, meta)` (2.1.220 BIN off **232969604**) returns the MCP

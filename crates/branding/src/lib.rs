@@ -366,6 +366,10 @@ pub const PRODUCT_NAME_ZH: &str = "灵犀";
 /// not claim a relationship with Anthropic's Claude Agent SDK.
 pub const NATIVE_AGENT_SDK_IDENTITY: &str = "You are a LingXi agent, built on LingXi's Agent SDK.";
 
+/// Shared diagnostic for unsupported Agent isolation at dispatch boundaries.
+pub const REMOTE_AGENT_UNAVAILABLE: &str =
+    "Cloud Agent execution is unavailable in LingXi. Omit isolation for a local agent or use \"worktree\".";
+
 /// Reference names used only inside the native headless Agent template.
 /// These do not select host paths or change discovery of product files.
 pub const NATIVE_AGENT_DIRECTORY: &str = ".claude/agents";
@@ -553,6 +557,7 @@ pub const NAMESPACE_VALUES: &[&str] = &[
     PRODUCT_NAME,
     PRODUCT_NAME_ZH,
     NATIVE_AGENT_SDK_IDENTITY,
+    REMOTE_AGENT_UNAVAILABLE,
     NATIVE_AGENT_DIRECTORY,
     NATIVE_INSTRUCTION_FILE,
     NATIVE_AGENT_HOST,

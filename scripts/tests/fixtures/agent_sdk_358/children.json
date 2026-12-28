@@ -1,0 +1,44 @@
+{
+  "foreground": [
+    {
+      "type": "user",
+      "uuid": "987303c5-d7b9-45ee-99d5-e8dc541c4223",
+      "agentId": "ae7c2c844a544531f",
+      "sessionId": "3e8de779-2ce3-489d-8f52-db5d58c5634b"
+    },
+    {
+      "type": "assistant",
+      "uuid": "3c01a918-c4ba-406a-ac82-3aea1ee2015c",
+      "agentId": "ae7c2c844a544531f",
+      "sessionId": "3e8de779-2ce3-489d-8f52-db5d58c5634b"
+    }
+  ],
+  "background": [
+    {
+      "type": "user",
+      "uuid": "adb026b5-5c65-42bd-855e-eaf2caad89ba",
+      "agentId": "a6d0b38151183fb91",
+      "sessionId": "586227b0-e40c-4247-8a92-0048ec36768d"
+    },
+    {
+      "type": "assistant",
+      "uuid": "a1dcc3c0-dd6c-4edc-897f-eb63e961290a",
+      "agentId": "a6d0b38151183fb91",
+      "sessionId": "586227b0-e40c-4247-8a92-0048ec36768d"
+    }
+  ],
+  "hooks": [
+    {
+      "type": "user",
+      "uuid": "6ec3f652-b84b-47d3-9013-1afbc8774295",
+      "agentId": "a69673b2eeb222d58",
+      "sessionId": "3e8de779-2ce3-489d-8f52-db5d58c5634b"
+    },
+    {
+      "type": "assistant",
+      "uuid": "86cc215e-57e1-4b62-91a0-de46100e8d25",
+      "agentId": "a69673b2eeb222d58",
+      "sessionId": "3e8de779-2ce3-489d-8f52-db5d58c5634b"
+    }
+  ]
+}

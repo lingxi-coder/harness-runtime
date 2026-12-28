@@ -333,7 +333,7 @@ impl ToolHookRunner for SubagentToolHooks {
 
 /// Path of the session transcript that owns an agent's transcript folder:
 /// `<session>.jsonl` beside the folder `<session>/subagents/…`.
-fn session_transcript_path(transcript_subdir: &Path) -> Option<PathBuf> {
+pub(crate) fn session_transcript_path(transcript_subdir: &Path) -> Option<PathBuf> {
     let subagents = transcript_subdir
         .ancestors()
         .find(|path| path.file_name().is_some_and(|name| name == "subagents"))?;

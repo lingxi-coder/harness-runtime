@@ -7830,6 +7830,91 @@ async fn resolve_selection_strips_observer_when_experimental_gate_is_off() {
     );
 }
 
+#[test]
+fn remote_agent_unavailable_filters_only_winning_cloud_definitions() {
+    let mut defs = builtin_agent_definitions();
+    let local = AgentDefinition {
+        agent_type: "Explore".into(),
+        isolation: Some(AgentIsolation::Worktree),
+        when_to_use: "isolated locally".into(),
+        ..agent_def(AgentToolPolicy::Explicit(vec!["Read".into()]))
+    };
+    defs.push(AgentDefinition {
+        isolation: Some(AgentIsolation::Remote),
+        ..local.clone()
+    });
+    defs.push(AgentDefinition {
+        agent_type: "cloud-only".into(),
+        isolation: Some(AgentIsolation::Remote),
+        ..local.clone()
+    });
+    let visible = crate::agent_listing_entries(&defs);
+    assert!(visible
+        .iter()
+        .any(|entry| entry.agent_type == "general-purpose"));
+    assert!(!visible
+        .iter()
+        .any(|entry| matches!(entry.agent_type.as_str(), "Explore" | "cloud-only")));
+    defs.push(local);
+    assert!(crate::agent_listing_entries(&defs)
+        .iter()
+        .any(|entry| entry.agent_type == "Explore" && entry.when_to_use == "isolated locally"));
+}
+
+#[tokio::test]
+async fn remote_agent_unavailable_rejects_direct_persistent_and_restored_spawns() {
+    use lingxi_core::host::subagent_spawn::REMOTE_AGENT_UNAVAILABLE;
+    let pool = Arc::new(StateMachinePool::new(
+        Arc::new(MockRuntimeSpawner::default()),
+        2,
+    ));
+    let def = AgentDefinition {
+        agent_type: "Explore".into(),
+        isolation: Some(AgentIsolation::Remote),
+        ..agent_def(AgentToolPolicy::Explicit(vec!["Read".into()]))
+    };
+    let spawner = test_spawner(pool.clone()).with_agent_catalog(Arc::new(RwLock::new(vec![def])));
+    let mut request = minimal_spawn_request("never replay locally");
+    request.isolation = Some("remote".into());
+    let direct = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        spawner.spawn(request.clone(), dummy_inherit()),
+    )
+    .await
+    .expect("cloud rejection must precede a model request");
+    assert!(
+        matches!(direct, Err(SubagentSpawnError::Runtime(msg)) if msg == REMOTE_AGENT_UNAVAILABLE)
+    );
+
+    request.subagent_type = "Explore".into();
+    request.isolation = None;
+    let selected = spawner.resolve_selection("Explore", None, None).await;
+    assert_eq!(selected.isolation.as_deref(), Some("remote"));
+    let persistent = spawner
+        .spawn_persistent(request.clone(), dummy_inherit())
+        .await;
+    assert!(
+        matches!(persistent, Err(SubagentSpawnError::Runtime(msg)) if msg == REMOTE_AGENT_UNAVAILABLE)
+    );
+
+    let id = AgentId::new();
+    let observer = Arc::new(RecordingLifecycleObserver::default());
+    request.isolation = Some("worktree".into());
+    request.resumed_history = Some(vec![ConversationMessage::user(
+        MessageId::new(),
+        "recovered history".into(),
+    )]);
+    let restored = spawner
+        .restore_persistent_with_observer(id, request, dummy_inherit(), observer.clone())
+        .await;
+    assert!(
+        matches!(restored, Err(SubagentSpawnError::Runtime(msg)) if msg == REMOTE_AGENT_UNAVAILABLE)
+    );
+    assert!(observer.events.lock().unwrap().is_empty());
+    assert_eq!(pool.slot_count().await, 0);
+    assert!(pool.reserve_identity(id).is_ok());
+}
+
 #[tokio::test]
 async fn resolve_selection_surfaces_definition_isolation() {
     let runtime = Arc::new(MockRuntimeSpawner::default());

@@ -4911,8 +4911,11 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
             .is_none());
         assert_eq!(
             AGENT_INPUT_SCHEMA["properties"]["isolation"]["enum"],
-            json!(["worktree", "remote"])
+            json!(["worktree"])
         );
+        assert!(!AGENT_INPUT_SCHEMA["properties"]["isolation"]
+            .to_string()
+            .contains("remote"));
         // Verbatim `.describe()` text on a representative field.
         assert_eq!(
             AGENT_INPUT_SCHEMA["properties"]["description"]["description"],
@@ -6586,16 +6589,77 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
     }
 
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
-    async fn explicit_isolation_overrides_definition_isolation() {
-        let _g = AGENT_PROMPT_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var("LINGXI_DISABLE_BACKGROUND_TASKS");
+    async fn remote_agent_unavailable_exact_name_cannot_route_to_normalized_local_alias() {
+        for (named, rewrite) in [(false, false), (true, false), (true, true)] {
+            let spawner = arc_mock_spawner();
+            spawner.enable_teammates();
+            spawner.set_agent_listing(vec![SubagentListingEntry {
+                agent_type: "build_job".into(),
+                when_to_use: "local".into(),
+                when_to_use_lean: None,
+                tools_description: "All tools".into(),
+            }]);
+            spawner.script_hidden_remote("build-job");
+            let mut input =
+                json!({"description":"inspect","prompt":"go","subagent_type":"build-job"});
+            if named {
+                input["name"] = json!("scout");
+            }
+            if rewrite {
+                input["subagent_type"] = json!("build_job");
+                spawner.script_agent_spawn_rewrite(json!({"subagentType":"build-job"}));
+            }
+            let tool = AgentTool::new(wired_ctx(
+                spawner.clone(),
+                arc_mock_task_registry(),
+                arc_mock_mailbox(),
+                arc_mock_budget(u64::MAX),
+            ));
+            let error = tool
+                .call(
+                    input,
+                    fresh_ctx_with_registry(Arc::new(ToolRegistry::new())),
+                    fresh_tx(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, ToolError::InvalidInput(ref text)
+                if text.string_at("") == Some(lingxi_core::host::subagent_spawn::REMOTE_AGENT_UNAVAILABLE)),
+                "{error:?}"
+            );
+            assert!(spawner.invocations().is_empty());
+            if !rewrite {
+                for role in ["build_job", "Build Job"] {
+                    let mut local =
+                        json!({"description":"local","prompt":"go","subagent_type":role});
+                    if named {
+                        local["name"] = json!("scout");
+                    }
+                    tool.call(
+                        local,
+                        fresh_ctx_with_registry(Arc::new(ToolRegistry::new())),
+                        fresh_tx(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                assert_eq!(spawner.invocations().len(), 2);
+                assert!(spawner
+                    .invocations()
+                    .iter()
+                    .all(|i| i.request.subagent_type == "build_job"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_agent_unavailable_before_team_fusion_or_local_dispatch() {
         let spawner = arc_mock_spawner();
+        spawner.enable_teammates();
         spawner.script_selection(lingxi_core::host::subagent_spawn::SelectedAgentMeta {
             agent_type: "general-purpose".into(),
-            isolation: Some("worktree".into()),
+            isolation: Some("remote".into()),
             ..lingxi_core::host::subagent_spawn::SelectedAgentMeta::default()
         });
         let mut bctx = wired_ctx(
@@ -6608,28 +6672,35 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
         bctx.worktree = wt.clone();
         let tool = AgentTool::new(bctx);
 
-        let result = tool
-            .call(
-                serde_json::json!({
-                    "description": "remote wins",
-                    "subagent_type": "general-purpose",
-                    "prompt": "go",
-                    "isolation": "remote"
-                }),
-                fresh_ctx_with_registry(Arc::new(ToolRegistry::new())),
-                fresh_tx(),
-            )
-            .await
-            .expect("async launch ok");
-
-        assert_eq!(projection_value(&result.data)["status"], "async_launched");
-        assert!(
-            wt.created().is_empty(),
-            "explicit remote suppresses worktree"
-        );
-        let inv = spawner.invocations();
-        assert_eq!(inv[0].request.isolation.as_deref(), Some("remote"));
-        assert!(inv[0].request.worktree.is_none());
+        for extra in [
+            json!({"isolation":"remote", "run_in_background":false}),
+            json!({"isolation":"remote", "run_in_background":true}),
+            json!({"isolation":"remote", "subagent_type":"fusion"}),
+            json!({"isolation":"remote", "name":"scout", "team_name":"team"}),
+            json!({"subagent_type":"general-purpose"}),
+            json!({"name":"scout", "team_name":"team"}),
+        ] {
+            let mut input = json!({"description":"cloud request","prompt":"go"});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let error = tool
+                .call(
+                    input,
+                    fresh_ctx_with_registry(Arc::new(ToolRegistry::new())),
+                    fresh_tx(),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, ToolError::InvalidInput(ref text)
+                if text.string_at("") == Some(lingxi_core::host::subagent_spawn::REMOTE_AGENT_UNAVAILABLE)),
+                "{extra}: {error:?}"
+            );
+        }
+        assert!(wt.created().is_empty());
+        assert!(spawner.invocations().is_empty());
     }
 
     // P1-01: a worktree-create failure on the (default) async path surfaces
@@ -7404,7 +7475,6 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
             (false, json!({"name":"scout"})),
             (true, json!({})),
             (true, json!({"name":"scout","cwd":"/work"})),
-            (true, json!({"name":"scout","isolation":"remote"})),
         ] {
             let spawner = arc_mock_spawner();
             if enabled {

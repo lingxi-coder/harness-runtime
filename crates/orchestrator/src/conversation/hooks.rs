@@ -1344,15 +1344,25 @@ impl ConversationOrchestrator {
         )
     }
 
-    /// Render Native 2.1.295's UserPromptExpansion additional-context row.
-    /// Its renderer applies the same system-reminder escaping used for hook
-    /// success before wrapping the text as a model-facing meta message.
+    /// Mod prompt.submit rows share this event, but keep their own name,
+    /// renderer and provenance.
+    pub(crate) fn is_native_submit_context(
+        attachment: &lingxi_core::types::utf16_json::Utf16JsonProjection,
+    ) -> bool {
+        attachment.string_at("/type") == Some("hook_additional_context")
+            && attachment.string_at("/hookEvent") == Some("UserPromptSubmit")
+            && attachment.string_at("/hookName") == Some("UserPromptSubmit")
+    }
+
+    /// Apply the same system-reminder escaping as hook success to native
+    /// prompt expansion and submission attachments, both live and on resume.
     pub(crate) fn native_hook_additional_context_message_for_api(
         message_id: MessageId,
         attachment: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) -> Option<ConversationMessage> {
         if attachment.string_at("/type")? != "hook_additional_context"
-            || attachment.string_at("/hookEvent")? != "UserPromptExpansion"
+            || (attachment.string_at("/hookEvent")? != "UserPromptExpansion"
+                && !Self::is_native_submit_context(attachment))
         {
             return None;
         }
@@ -1380,7 +1390,7 @@ impl ConversationOrchestrator {
         )
     }
 
-    /// Queue Native UserPromptExpansion history rows after the command body.
+    /// Queue Native prompt expansion and submission rows after the command body.
     /// When the current NAr batch is staged, its finalizer appends these rows
     /// afterward; outside that request scope they append immediately. The raw
     /// attachment projection remains the durable record for each visible row.
@@ -1514,6 +1524,15 @@ impl ConversationOrchestrator {
                     rendered.to_conversation_message(message_id, true)
                 });
             let event = row.string_at("/hookEvent").unwrap_or("UserPromptExpansion");
+            if Self::is_native_submit_context(row) {
+                // Retain the typed source under the rendered message ID, as
+                // cold resume does. Text alone cannot authorize a system row.
+                self.transcript
+                    .model_reminder_attachments
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(message_id, row.clone());
+            }
             self.register_mod_persisted_attachment(
                 &message,
                 "hook_additional_context",
@@ -2076,8 +2095,9 @@ impl ConversationOrchestrator {
     /// ABORT the turn before any API call. Strict no-op (returns `false`) when
     /// no matching hook is registered, so existing flows are unaffected.
     ///
-    /// Two `hookSpecificOutput` fields are applied here (P2-04), matching the
-    /// binary's prompt-hook switch:
+    /// The prompt-hook switch handles three cases:
+    /// - On accepted native stream prompts, `additionalContext` follows the
+    ///   ingress attachments in both history and the model request.
     /// - `sessionTitle` renames the session via the same custom-title write
     ///   path as `/rename` (claude `kje(title,"hook")`), applied for any
     ///   outcome (not only on block).
@@ -2176,6 +2196,18 @@ impl ConversationOrchestrator {
             self.output.emit_text(&warning.into_projection()).await;
         }
         if !blocked {
+            if self.output.wants_native_stream_frames() && !agg.additional_contexts.is_empty() {
+                // The request finalizer admits this row alongside the prompt.
+                // Recording a second user message would mint a new prompt_id.
+                let attachment = hooks::additional_context_attachment(
+                    "UserPromptSubmit",
+                    &format!("hook-{}", lingxi_core::types::HookId::new().as_uuid()),
+                    "UserPromptSubmit",
+                    &agg.additional_contexts,
+                );
+                self.append_native_prompt_expansion_history_rows(&[attachment])
+                    .await;
+            }
             crate::mod_prompt_origin::notify_prompt_admitted().await;
         }
         blocked

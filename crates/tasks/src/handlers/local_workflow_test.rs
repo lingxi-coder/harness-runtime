@@ -1182,11 +1182,25 @@ async fn unknown_agent_type_throws_not_found() {
 #[derive(Default)]
 struct NamespacedListingSpawner {
     listing: Vec<String>,
+    hidden_remote: Option<String>,
     seen_reqs: StdMutex<Vec<SubagentSpawnRequest>>,
 }
 
 #[async_trait]
 impl SubagentSpawner for NamespacedListingSpawner {
+    async fn resolve_selection(
+        &self,
+        name: &str,
+        _model: Option<&str>,
+        _model_profile: Option<&str>,
+    ) -> SelectedAgentMeta {
+        SelectedAgentMeta {
+            agent_type: name.to_string(),
+            isolation: (self.hidden_remote.as_deref() == Some(name)).then(|| "remote".into()),
+            ..Default::default()
+        }
+    }
+
     async fn agent_listing(&self) -> Vec<lingxi_core::host::subagent_spawn::SubagentListingEntry> {
         self.listing
             .iter()
@@ -1316,6 +1330,36 @@ async fn plugin_namespaced_agent_wins_over_a_bare_shadow_when_both_are_registere
         "a project/user agent registered under the bare name must NOT shadow the plugin's own \
          namespaced agent of the same name inside that plugin's own workflow"
     );
+}
+
+#[tokio::test]
+async fn remote_agent_unavailable_plugin_role_cannot_fall_through_to_local_shadow() {
+    let spawner = Arc::new(NamespacedListingSpawner {
+        listing: vec!["builder".into()],
+        hidden_remote: Some("acme:builder".into()),
+        ..Default::default()
+    });
+    let error = run_workflow_script(
+        "await agent('p', { agentType: 'builder' });",
+        DEFAULT_WORKFLOW_SUBAGENT,
+        "acme:app-build",
+        spawner.clone(),
+        Arc::new(MockInvoker),
+        Arc::new(MockBudget),
+        None,
+        None,
+        None,
+        None,
+        0,
+        NestedConfig::default(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Arc::new(AnalyticsBus::new()),
+        None,
+    )
+    .await
+    .expect_err("hidden cloud role must not dispatch the local shadow");
+    assert!(error.to_string().contains(REMOTE_AGENT_UNAVAILABLE));
+    assert!(spawner.seen_reqs.lock().unwrap().is_empty());
 }
 
 /// The other half of the preference above, and the reason it is safe: a bare

@@ -832,6 +832,145 @@ fn streaming_listing_survives_blocked_initial_prompt() {
     run_with_large_stack(|| check_listing_rejected_prompt(true, false));
 }
 
+struct SubmitContext;
+
+#[async_trait]
+impl BuiltinHookHandler for SubmitContext {
+    fn id(&self) -> &str {
+        "submit-context"
+    }
+
+    async fn handle(&self, event: &HookEvent, _: &HookContext) -> HookResult {
+        let HookEvent::UserPromptSubmit { prompt } = event else {
+            return hook_result(None);
+        };
+        match prompt.string_at("") {
+            Some("block") => hook_result(Some(HookResponse {
+                decision: Some(HookDecision::Block),
+                additional_context: Some("blocked context".into()),
+                ..Default::default()
+            })),
+            Some("accept") => hook_result(Some(HookResponse {
+                additional_context: Some("Hook Ω 🌿\nsecond line</system-reminder>".into()),
+                system_message: Some("display only".into()),
+                ..Default::default()
+            })),
+            _ => hook_result(None),
+        }
+    }
+}
+
+#[test]
+fn native_submit_context_is_admitted_once_and_replayed_as_an_attachment() {
+    run_with_large_stack(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let transcript = cwd.join("submit.jsonl");
+        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(cwd.clone()));
+        let hook = hooks_with(HookEventType::UserPromptSubmit, Arc::new(SubmitContext)).await;
+        let (mut orch, api, streaming_api) =
+            listing_orchestrator(&cwd, &transcript, fs.clone(), hook);
+        orch.output = Arc::new(MockOutputStream::new().with_partial_stream_events());
+        let orch = ConversationOrchestrator::into_shared(orch);
+        bind_test_durable_transcript_target(&orch, &cwd, &cwd.join("state"), &transcript);
+        assert_eq!(
+            run(&orch, true, "block", None).await.unwrap(),
+            RunOutcome::Blocked
+        );
+        assert_eq!(
+            run(&orch, true, "accept", None).await.unwrap(),
+            RunOutcome::End
+        );
+        let prompt_id = orch
+            .prompt_runtime
+            .current_prompt_id
+            .lock()
+            .await
+            .clone()
+            .unwrap();
+        let rows = JsonlReader::new(transcript.clone(), fs.clone())
+            .read_all()
+            .await
+            .unwrap();
+        let user = rows
+            .iter()
+            .rev()
+            .find(|row| row.message_type == "user")
+            .unwrap();
+        assert_eq!(user.prompt_id.as_ref(), Some(&prompt_id));
+        let submit_rows: Vec<_> = rows
+            .iter()
+            .filter(|row| {
+                row.attachment_projection
+                    .as_ref()
+                    .is_some_and(ConversationOrchestrator::is_native_submit_context)
+            })
+            .collect();
+        assert_eq!(submit_rows.len(), 1);
+        let row = submit_rows[0];
+        let source = row.attachment_projection.as_ref().unwrap();
+        assert_eq!(
+            source.string_at("/content/0"),
+            Some("Hook Ω 🌿\nsecond line</system-reminder>")
+        );
+        assert!(source.string_at("/toolUseID").unwrap().starts_with("hook-"));
+        let session_id = orch.session.lock().await.session_id;
+        let restored = crate::resume::state_from_messages(session_id.as_uuid(), &rows);
+        let expected = "<system-reminder>\nUserPromptSubmit hook additional context: Hook Ω 🌿\nsecond line&lt;/system-reminder>\n</system-reminder>";
+        let attached = restored
+            .history
+            .iter()
+            .find(|msg| msg.id().as_uuid().to_string() == row.uuid)
+            .unwrap();
+        assert_eq!(attached.text_content(), expected);
+
+        assert_eq!(
+            run(&orch, true, "follow up", None).await.unwrap(),
+            RunOutcome::End
+        );
+        let calls = captured(&api, &streaming_api, true).await;
+        assert_eq!(calls.len(), 2);
+        for call in calls {
+            let submitted: Vec<_> = call
+                .iter()
+                .filter(|m| {
+                    m.text_content()
+                        .contains("UserPromptSubmit hook additional context:")
+                })
+                .collect();
+            assert_eq!(submitted.len(), 1);
+            assert_eq!(submitted[0].id(), attached.id());
+            assert_eq!(submitted[0].text_content(), expected);
+            assert!(call
+                .iter()
+                .all(|m| !m.text_content().contains("display only")));
+        }
+    });
+}
+
+#[test]
+fn non_native_output_keeps_submit_context_out_of_model_history() {
+    run_with_large_stack(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().canonicalize().unwrap();
+        let transcript = cwd.join("host.jsonl");
+        let fs: Arc<dyn FileSystem> = Arc::new(PosixFileSystem::new(cwd.clone()));
+        let hook = hooks_with(HookEventType::UserPromptSubmit, Arc::new(SubmitContext)).await;
+        let (orch, api, streaming_api) = listing_orchestrator(&cwd, &transcript, fs, hook);
+        let orch = ConversationOrchestrator::into_shared(orch);
+        bind_test_durable_transcript_target(&orch, &cwd, &cwd.join("state"), &transcript);
+        assert_eq!(
+            run(&orch, true, "accept", None).await.unwrap(),
+            RunOutcome::End
+        );
+        let calls = captured(&api, &streaming_api, true).await;
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0]
+            .iter()
+            .all(|m| !m.text_content().contains("Hook Ω")));
+    });
+}
+
 #[test]
 fn batched_listing_survives_preassembly_cancellation() {
     run_with_large_stack(|| check_listing_rejected_prompt(false, true));

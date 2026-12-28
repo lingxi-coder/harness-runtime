@@ -62,6 +62,9 @@ pub struct HookContext {
     /// Captured terminal-owner epoch. An old callback or dispatch must not
     /// consume a newer restored run's snapshot under the same child id.
     pub subagent_stop_epoch: Option<lingxi_core::types::MessageId>,
+    /// Identity of a fresh SDK child assignment. A visible SubagentStart
+    /// command can announce it while the command is running. Never serialized.
+    pub native_assignment_id: Option<lingxi_core::types::MessageId>,
     /// Owning agent's spawn depth; absent for a root/session hook.
     pub agent_depth: Option<u32>,
     /// Optional lease for visible side effects produced by this hook dispatch.

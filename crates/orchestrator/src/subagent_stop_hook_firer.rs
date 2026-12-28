@@ -53,6 +53,15 @@ impl SubagentStopHookFirer for SessionSubagentStopFirer {
         self.fence.is_current() && self.owner.strong_count() > 0
     }
 
+    async fn prompt_id_for_start(&self) -> Option<String> {
+        let owner = self.owner.upgrade()?;
+        if !self.fence.is_current() || owner.session.lock().await.session_id != self.session_id {
+            return None;
+        }
+        let id = owner.prompt_runtime.current_prompt_id.lock().await.clone();
+        id.filter(|_| self.fence.is_current())
+    }
+
     async fn fire(&self, agent_id: AgentId, agent_type: &str, status: SubagentStopStatus) {
         let Some(owner) = self.owner.upgrade().filter(|_| self.fence.is_current()) else {
             return;
@@ -61,6 +70,12 @@ impl SubagentStopHookFirer for SessionSubagentStopFirer {
             return;
         }
         let mut ctx = owner.expansion_hook_context().await;
+        if let Some(route) = &ctx.model_selection {
+            ctx.stop_context_window_tokens = owner
+                .api
+                .context_window_tokens(&route.model, route.model_profile.as_deref());
+            ctx.effort = owner.model_hook_effort(&route.model, route.model_profile.as_deref());
+        }
         ctx.session_id = self.session_id;
         ctx.agent_id = Some(agent_id);
         ctx.agent_type = Some(agent_type.to_owned());

@@ -64,6 +64,119 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::RwLock;
 
+#[path = "command_input.rs"]
+mod command_input;
+
+fn native_command_event(observer: &dyn OutputStream, hook: &HookDefinition) -> bool {
+    observer.wants_native_stream_frames() && matches!(hook.executor, HookExecutor::Command { .. })
+}
+
+fn stream_hook_id(observer: &dyn OutputStream, hook: &HookDefinition) -> String {
+    if native_command_event(observer, hook) {
+        hook.id.as_uuid().to_string()
+    } else {
+        hook.id.to_string()
+    }
+}
+
+/// CLI command events identify the trigger. Other observers retain the
+/// configured display name.
+fn stream_hook_name(
+    observer: &dyn OutputStream,
+    hook: &HookDefinition,
+    event: &HookEvent,
+) -> String {
+    if native_command_event(observer, hook) {
+        match event {
+            HookEvent::SubagentStart { agent_type, .. } => format!("SubagentStart:{agent_type}"),
+            HookEvent::PermissionRequest { tool_name, .. } => {
+                format!("PermissionRequest:{tool_name}")
+            }
+            _ => attachment::hook_name_for_event(event),
+        }
+    } else {
+        hook.name.clone()
+    }
+}
+
+struct HookResponseFrame<'a> {
+    output: &'a str,
+    stdout: &'a str,
+    stderr: &'a str,
+    exit_code: Option<i32>,
+    outcome: &'static str,
+}
+
+// Only the native command SDK presents a deadline as cancellation. Keep
+// the internal timeout diagnostic for policy, telemetry and attachments.
+fn hook_response_frame<'a>(
+    native_command: bool,
+    result: &'a HookResult,
+    output: &'a str,
+) -> HookResponseFrame<'a> {
+    if native_command && result.outcome == HookOutcome::Timeout {
+        return HookResponseFrame {
+            output: "",
+            stdout: "",
+            stderr: "",
+            exit_code: Some(1),
+            outcome: "cancelled",
+        };
+    }
+    let stderr_only = native_command
+        && result.outcome == HookOutcome::Error
+        && result.exit_code.is_some_and(|code| code != 0)
+        && output.is_empty();
+    HookResponseFrame {
+        output: if stderr_only {
+            &result.stderr.display
+        } else {
+            output
+        },
+        stdout: &result.stdout.display,
+        stderr: &result.stderr.display,
+        exit_code: result.exit_code,
+        outcome: match result.outcome {
+            HookOutcome::Success => "success",
+            HookOutcome::Error | HookOutcome::Cancelled => "error",
+            HookOutcome::Timeout => "timeout",
+        },
+    }
+}
+
+#[test]
+fn native_358_command_response_keeps_internal_failure_and_timeout_facts() {
+    let diagnostic = "Hook failed Ω 🌿\nsecond line\n";
+    for code in [1, 2] {
+        let result = HookResult {
+            stdout: ExactHookText::default(),
+            stderr: diagnostic.into(),
+            outcome: HookOutcome::Error,
+            exit_code: Some(code),
+            response: None,
+        };
+        let native = hook_response_frame(true, &result, "");
+        assert_eq!(native.output, diagnostic);
+        assert_eq!(native.stderr, diagnostic);
+        assert_eq!(native.exit_code, Some(code));
+        assert_eq!(native.outcome, "error");
+        assert_eq!(hook_response_frame(false, &result, "").output, "");
+    }
+    let result = HookResult {
+        stdout: ExactHookText::default(),
+        stderr: "internal command timed out".into(),
+        outcome: HookOutcome::Timeout,
+        exit_code: None,
+        response: None,
+    };
+    let native = hook_response_frame(true, &result, "");
+    assert_eq!((native.stdout, native.stderr, native.output), ("", "", ""));
+    assert_eq!((native.exit_code, native.outcome), (Some(1), "cancelled"));
+    let other = hook_response_frame(false, &result, "");
+    assert_eq!((other.exit_code, other.outcome), (None, "timeout"));
+    assert_eq!(other.stderr, "internal command timed out");
+}
+
 /// Default HTTP hook timeout (10 minutes — matches
 /// `claude-code/src/utils/hooks/execHttpHook.ts:12` `DEFAULT_HTTP_HOOK_TIMEOUT_MS`).
 pub const HOOK_HTTP_TIMEOUT_MS: u64 = 600_000;
@@ -594,6 +707,49 @@ impl HookExecutorImpl {
         self
     }
 
+    async fn publish_response(
+        observer: &dyn OutputStream,
+        hook: &HookDefinition,
+        hook_event: &str,
+        event: &HookEvent,
+        ctx: &HookContext,
+        result: &HookResult,
+    ) {
+        let response_text = result
+            .response
+            .as_ref()
+            .and_then(|r| r.system_message.as_ref());
+        let combined_output = if response_text.is_none_or(ExactHookText::is_empty) {
+            result.stdout.clone()
+        } else if result.stdout.is_empty() {
+            response_text.expect("non-empty response text").clone()
+        } else {
+            let mut combined_output = result.stdout.clone();
+            combined_output.push_text("\n");
+            combined_output.push(response_text.expect("response text exists"));
+            combined_output
+        };
+        let frame = hook_response_frame(
+            native_command_event(observer, hook),
+            result,
+            &combined_output.display,
+        );
+        let _ = publish_hook_side_effect(
+            ctx.publication_guard.as_deref(),
+            observer.emit_hook_response(
+                &stream_hook_id(observer, hook),
+                &stream_hook_name(observer, hook, event),
+                hook_event,
+                frame.output,
+                frame.stdout,
+                frame.stderr,
+                frame.exit_code,
+                frame.outcome,
+            ),
+        )
+        .await;
+    }
+
     async fn begin_hook_progress(
         &self,
         hook: &HookDefinition,
@@ -1087,7 +1243,11 @@ impl HookExecutorImpl {
                 if let Some(observer) = &self.hook_observer {
                     let _ = publish_hook_side_effect(
                         ctx.publication_guard.as_deref(),
-                        observer.emit_hook_started(&hook.id.to_string(), &hook.name, &hook_event),
+                        observer.emit_hook_started(
+                            &stream_hook_id(observer.as_ref(), hook),
+                            &stream_hook_name(observer.as_ref(), hook, &event),
+                            &hook_event,
+                        ),
                     )
                     .await;
                 }
@@ -1124,8 +1284,8 @@ impl HookExecutorImpl {
                         let _ = publish_hook_side_effect(
                             ctx.publication_guard.as_deref(),
                             observer.emit_hook_response(
-                                &hook.id.to_string(),
-                                &hook.name,
+                                &stream_hook_id(observer.as_ref(), hook),
+                                &stream_hook_name(observer.as_ref(), hook, &event),
                                 &hook_event,
                                 "",
                                 &timed_out.stdout.display,
@@ -1176,40 +1336,14 @@ impl HookExecutorImpl {
                     );
                     break;
                 };
-                // Emit hook_response AFTER dispatch (for --include-hook-events).
                 if let Some(observer) = &self.hook_observer {
-                    let outcome_str = match result.outcome {
-                        HookOutcome::Success => "success",
-                        HookOutcome::Error => "error",
-                        HookOutcome::Cancelled => "error",
-                        HookOutcome::Timeout => "timeout",
-                    };
-                    let response_text = result
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.system_message.as_ref());
-                    let combined_output = if response_text.is_none_or(ExactHookText::is_empty) {
-                        result.stdout.clone()
-                    } else if result.stdout.is_empty() {
-                        response_text.expect("non-empty response text").clone()
-                    } else {
-                        let mut combined_output = result.stdout.clone();
-                        combined_output.push_text("\n");
-                        combined_output.push(response_text.expect("response text exists"));
-                        combined_output
-                    };
-                    let _ = publish_hook_side_effect(
-                        ctx.publication_guard.as_deref(),
-                        observer.emit_hook_response(
-                            &hook.id.to_string(),
-                            &hook.name,
-                            &hook_event,
-                            &combined_output.display,
-                            &result.stdout.display,
-                            &result.stderr.display,
-                            result.exit_code,
-                            outcome_str,
-                        ),
+                    Self::publish_response(
+                        observer.as_ref(),
+                        hook,
+                        &hook_event,
+                        &event,
+                        &ctx,
+                        &result,
                     )
                     .await;
                 }
@@ -1427,11 +1561,40 @@ impl HookExecutorImpl {
                     .await;
                 // Emit hook_started BEFORE dispatch (for --include-hook-events).
                 if let Some(observer) = &self.hook_observer {
-                    let _ = publish_hook_side_effect(
+                    let started = publish_hook_side_effect(
                         ctx.publication_guard.as_deref(),
-                        observer.emit_hook_started(&hook.id.to_string(), &hook.name, &hook_event),
+                        observer.emit_hook_started(
+                            &stream_hook_id(observer.as_ref(), hook),
+                            &stream_hook_name(observer.as_ref(), hook, &event),
+                            &hook_event,
+                        ),
                     )
                     .await;
+                    if let (Some(id), HookEvent::SubagentStart { agent_id, .. }) =
+                        (ctx.native_assignment_id, &event)
+                    {
+                        if started
+                            && observer.wants_native_agent_sdk()
+                            && observer.hook_events_streamed(&hook_event)
+                            && native_command_event(observer.as_ref(), hook)
+                        {
+                            // Share the command's output stream rather than racing a
+                            // separate task relay against the hook response. The
+                            // durable publication remains the fallback without hooks.
+                            let row = lingxi_core::types::utf16_json::Utf16JsonProjection::plain(
+                                serde_json::json!({
+                                    "type":"agent_sdk_row","role":"user",
+                                    "agent_id":agent_id.as_uuid().to_string(),
+                                    "uuid":id.as_uuid().to_string()
+                                }),
+                            );
+                            let _ = publish_hook_side_effect(
+                                ctx.publication_guard.as_deref(),
+                                observer.emit_task_lifecycle(&row),
+                            )
+                            .await;
+                        }
+                    }
                 }
                 // Synchronous path — unchanged from M5-06.
                 let run_started = std::time::Instant::now();
@@ -1453,41 +1616,14 @@ impl HookExecutorImpl {
                 // hook runs are bounded by the runner timeout — u128 ms fits u64
                 #[allow(clippy::cast_possible_truncation)]
                 let run_ms = run_started.elapsed().as_millis() as u64;
-                // Emit hook_response AFTER dispatch (for --include-hook-events).
                 if let Some(observer) = &self.hook_observer {
-                    let outcome_str = match result.outcome {
-                        HookOutcome::Success => "success",
-                        HookOutcome::Error => "error",
-                        HookOutcome::Cancelled => "error",
-                        HookOutcome::Timeout => "timeout",
-                    };
-                    // `output` = combined response text (stdout + any systemMessage).
-                    let response_text = result
-                        .response
-                        .as_ref()
-                        .and_then(|r| r.system_message.as_ref());
-                    let combined_output = if response_text.is_none_or(ExactHookText::is_empty) {
-                        result.stdout.clone()
-                    } else if result.stdout.is_empty() {
-                        response_text.expect("non-empty response text").clone()
-                    } else {
-                        let mut combined_output = result.stdout.clone();
-                        combined_output.push_text("\n");
-                        combined_output.push(response_text.expect("response text exists"));
-                        combined_output
-                    };
-                    let _ = publish_hook_side_effect(
-                        ctx.publication_guard.as_deref(),
-                        observer.emit_hook_response(
-                            &hook.id.to_string(),
-                            &hook.name,
-                            &hook_event,
-                            &combined_output.display,
-                            &result.stdout.display,
-                            &result.stderr.display,
-                            result.exit_code,
-                            outcome_str,
-                        ),
+                    Self::publish_response(
+                        observer.as_ref(),
+                        hook,
+                        &hook_event,
+                        &event,
+                        &ctx,
+                        &result,
                     )
                     .await;
                 }
@@ -1914,6 +2050,12 @@ impl HookExecutorImpl {
                 ctx.publication_guard.as_deref(),
             ) {
                 Some((model_selection, transcript, metadata)) => {
+                    // The stop firer may only have the parent's budget. The
+                    // child snapshot owns its model and provider profile.
+                    if ctx.model_selection.as_ref() != Some(&model_selection) {
+                        ctx.stop_context_window_tokens = None;
+                        ctx.effort = None;
+                    }
                     ctx.model_selection = Some(model_selection);
                     ctx.prompt_transcript = Some(Arc::new(transcript));
                     ctx.last_assistant_message = metadata.last_assistant_message;
@@ -1963,11 +2105,33 @@ impl HookExecutorImpl {
                         ctx.publication_guard.as_deref(),
                     )
                     .await;
+                // The terminal callback owns session-level SubagentStop.
+                // The agent-scoped callback must not emit this pair again.
+                let observer = self.hook_observer.as_deref().filter(|observer| {
+                    observer.wants_native_stream_frames()
+                        && matches!(event, HookEvent::SubagentStop { .. })
+                        && matches!(hook.executor, HookExecutor::Command { .. })
+                });
+                if let Some(observer) = observer {
+                    let _ = publish_hook_side_effect(
+                        ctx.publication_guard.as_deref(),
+                        observer.emit_hook_started(
+                            &stream_hook_id(observer, hook),
+                            &stream_hook_name(observer, hook, &event),
+                            &hook_event,
+                        ),
+                    )
+                    .await;
+                }
                 let run_started = std::time::Instant::now();
                 let result = self
                     .dispatcher()
                     .dispatch(hook, &event, &ctx, progress_id.as_deref())
                     .await;
+                if let Some(observer) = observer {
+                    Self::publish_response(observer, hook, &hook_event, &event, &ctx, &result)
+                        .await;
+                }
                 if !is_runtime_async_backgrounded(&result) {
                     self.finish_hook_progress(
                         progress_id.as_deref(),
@@ -2379,30 +2543,32 @@ impl Dispatcher {
     async fn begin_hook_progress_frames(
         &self,
         hook: &HookDefinition,
-        hook_event: &str,
+        event: &HookEvent,
         publication_guard: Option<Arc<dyn HookPublicationGuard>>,
     ) -> Option<HookProgressFrames> {
+        let hook_event = format!("{:?}", event.event_type());
         let observer = self.hook_observer.as_ref()?.clone();
         // `if(!Q9i(e.hookEvent))return()=>{}` — no poll, no live pipe reads, when
         // the sink is not streaming hook frames for this event. Every
         // non-stream-json host answers `false` by default, so the desktop/TUI
         // path pays nothing.
-        if !observer.hook_events_streamed(hook_event) {
+        if !observer.hook_events_streamed(&hook_event) {
             return None;
         }
         let buf = Arc::new(std::sync::Mutex::new(HookLiveOutput::default()));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let poll_buf = buf.clone();
         let poll_stop = stop.clone();
-        let hook_id = hook.id.to_string();
-        let hook_name = hook.name.clone();
-        let event = hook_event.to_string();
+        let hook_id = stream_hook_id(observer.as_ref(), hook);
+        let hook_name = stream_hook_name(observer.as_ref(), hook, event);
+        let event = hook_event;
+        let native_command = native_command_event(observer.as_ref(), hook);
         let poll_publication_guard = publication_guard.clone();
         let sleeper = self.runtime.clone();
         let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> =
             Box::pin(async move {
                 // `let t=""` — the last emitted aggregate.
-                let mut last: Option<String> = None;
+                let mut last = native_command.then(String::new);
                 loop {
                     sleeper
                         .sleep(Duration::from_millis(HOOK_PROGRESS_INTERVAL_MS))
@@ -2662,7 +2828,19 @@ impl Dispatcher {
                         response: None,
                     };
                 };
-                let Some((expected_event, body)) = build_envelope_body(event, ctx) else {
+                let native_command = self
+                    .hook_observer
+                    .as_ref()
+                    .is_some_and(|observer| observer.wants_native_stream_frames());
+                let Some((expected_event, body)) =
+                    build_envelope_body(event, ctx).and_then(|(name, body)| {
+                        if native_command {
+                            command_input::project(event, ctx, body).map(|wire| (name, wire))
+                        } else {
+                            Some((name, body))
+                        }
+                    })
+                else {
                     return HookResult {
                         outcome: HookOutcome::Error,
                         stdout: ExactHookText::default(),
@@ -2877,11 +3055,7 @@ impl Dispatcher {
                 // its `stdout`/`stderr` `data` listeners, and hand the runner a
                 // live observer so the accumulator actually fills.
                 let progress_frames = self
-                    .begin_hook_progress_frames(
-                        hook,
-                        &format!("{:?}", event.event_type()),
-                        ctx.publication_guard.clone(),
-                    )
+                    .begin_hook_progress_frames(hook, event, ctx.publication_guard.clone())
                     .await;
                 let live_observer: Option<Arc<dyn lingxi_core::host::HookOutputObserver>> =
                     progress_frames.as_ref().map(|frames| {

@@ -42,7 +42,15 @@ fn editable_description(source: &Source) -> Option<&str> {
 }
 
 static TOOLS: LazyLock<HashMap<String, Presentation>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("tools.json")).expect("valid built-in tool metadata")
+    let mut metadata: HashMap<String, Presentation> =
+        serde_json::from_str(include_str!("tools.json")).expect("valid built-in tool metadata");
+    if let Some(schema) = metadata
+        .get_mut("Agent")
+        .and_then(|item| item.input_schema.as_mut())
+    {
+        lingxi_core::host::subagent_spawn::restrict_agent_isolation_schema(schema);
+    }
+    metadata
 });
 
 pub(super) fn project_builtin(definition: &mut SourceToolWireDefinition, lean: bool) {
@@ -424,6 +432,20 @@ mod tests {
             ),
             strict: false,
             defer_loading: false,
+        }
+    }
+
+    #[test]
+    fn remote_agent_unavailable_in_native_defaults() {
+        for lean in [false, true] {
+            let mut def = live_definition("Agent", "".into());
+            project_builtin(&mut def, lean);
+            let isolation = def
+                .input_schema
+                .subprojection("/properties/isolation")
+                .unwrap();
+            assert_eq!(isolation.string_at("/enum/0"), Some("worktree"));
+            assert!(!isolation.to_json_string().unwrap().contains("remote"));
         }
     }
 

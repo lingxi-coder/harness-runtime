@@ -2086,6 +2086,8 @@ pub struct ConversationOrchestrator {
     /// Exact enforced tool and shared budget handles inherited by Agent hooks.
     pub(crate) hook_agent_inheritance: Option<lingxi_core::host::SubagentInheritance>,
     pub(crate) perms: Arc<dyn PermissionGate>,
+    /// Set only by the stdio host after installing its two-phase prompt gate.
+    pub(crate) stdio_permission_prompts: std::sync::OnceLock<()>,
     pub(crate) output: Arc<dyn OutputStream>,
     pub(crate) session: Arc<Mutex<SessionState>>,
     /// Both the REPL and the shared host shutdown barrier can end a session.
@@ -2369,6 +2371,12 @@ pub struct ConversationOrchestrator {
 }
 
 impl ConversationOrchestrator {
+    /// Allow this session's stdio gate to send a prompt while PermissionRequest runs.
+    /// Other transports retain hook-first admission.
+    pub fn enable_stdio_permission_prompts(&self) {
+        let _ = self.stdio_permission_prompts.set(());
+    }
+
     fn session_global_config_path(&self) -> Option<std::path::PathBuf> {
         let home = self.config_home.as_ref()?;
         if migrations::global_config::lingxi_config_home().as_ref() == Some(home) {

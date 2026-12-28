@@ -6,12 +6,12 @@ use super::{
 use crate::builtins::WORKFLOW_SUBAGENT_TYPE;
 use crate::context::SubagentContext;
 use crate::definition::{
-    AgentDefinition, AgentModel, AgentPermissionMode, AgentSource, AgentToolPolicy,
+    AgentDefinition, AgentIsolation, AgentModel, AgentPermissionMode, AgentSource, AgentToolPolicy,
 };
 use crate::display::{AgentColor, AgentDisplay};
 use lingxi_core::host::subagent_spawn::{
     AgentOfferCandidate, SubagentInheritance, SubagentListingEntry, SubagentSpawnError,
-    SubagentSpawnRequest,
+    SubagentSpawnRequest, REMOTE_AGENT_AVAILABLE, REMOTE_AGENT_UNAVAILABLE,
 };
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use lingxi_core::types::{AgentId, ContentBlock, ConversationMessage, MessageId};
@@ -221,6 +221,9 @@ pub fn agent_listing_candidates(defs: &[AgentDefinition]) -> Vec<AgentOfferCandi
     }
     let mut entries: Vec<AgentOfferCandidate> = by_type
         .into_values()
+        // Apply availability after precedence. A cloud-only override must
+        // not expose a lower-priority local role under the same name.
+        .filter(|def| REMOTE_AGENT_AVAILABLE || def.isolation != Some(AgentIsolation::Remote))
         .map(|def| {
             let source = crate::handle::agent_source_to_claude_str(def.source);
             let provider = match def.source {
@@ -1241,6 +1244,11 @@ impl PoolSubagentSpawner {
         ),
         SubagentSpawnError,
     > {
+        // Direct host calls and restored workers bypass the Agent tool schema.
+        // An explicit cloud request must never start a local worker.
+        if !REMOTE_AGENT_AVAILABLE && request.isolation.as_deref() == Some("remote") {
+            return Err(SubagentSpawnError::Runtime(REMOTE_AGENT_UNAVAILABLE.into()));
+        }
         // `agent.spawn` runs FIRST: everything below derives from `request`, so
         // a rewrite here is re-derived by definition resolution, the bypass
         // clamps and tool policy without any of them knowing a hook ran.
@@ -1273,8 +1281,26 @@ impl PoolSubagentSpawner {
             self.apply_agent_spawn_hook(request, origin_session_id, safety_observer)
                 .await?
         };
+        if !REMOTE_AGENT_AVAILABLE
+            && rewritten
+                .as_ref()
+                .is_some_and(|new| new.subagent_type != request.subagent_type)
+            && self
+                .lookup_definition(&request.subagent_type)
+                .await
+                .isolation
+                == Some(AgentIsolation::Remote)
+        {
+            return Err(SubagentSpawnError::Runtime(REMOTE_AGENT_UNAVAILABLE.into()));
+        }
         let request = rewritten.as_ref().unwrap_or(request);
         validate_child_model_profile(request).map_err(SubagentSpawnError::Runtime)?;
+        // Resolve the effective type once after any hook rewrite, before
+        // routing, allocating a runner, or opening per-agent connections.
+        let mut def = self.lookup_definition(&request.subagent_type).await;
+        if !REMOTE_AGENT_AVAILABLE && def.isolation == Some(AgentIsolation::Remote) {
+            return Err(SubagentSpawnError::Runtime(REMOTE_AGENT_UNAVAILABLE.into()));
+        }
 
         // The parent / main-loop model this spawn resolves against: the request's
         // `parent_model_override` (the LIVE session model at top level / the
@@ -1310,7 +1336,6 @@ impl PoolSubagentSpawner {
                 "live session model/provider selection is unavailable".to_string(),
             ));
         }
-        let mut def = self.lookup_definition(&request.subagent_type).await;
         // Select the caller's preference before resolving the definition's
         // default: a profile without that default can still run an explicit
         // provider-local model supplied by the caller.

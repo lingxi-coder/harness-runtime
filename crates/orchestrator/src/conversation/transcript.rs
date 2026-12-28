@@ -8,7 +8,7 @@ use llm_runtime::services::sdk::protocol::JsonPayload;
 
 #[path = "session_rows.rs"]
 mod session_rows;
-pub(super) use session_rows::SdkPosition;
+pub(super) use session_rows::{SdkPosition, SessionToolResult};
 
 fn erase_tool_dispatch_fence(
     fence: crate::autonomous_tool_scheduler::ToolDispatchPublicationFence,
@@ -288,6 +288,7 @@ impl ModResultStage {
                     permission_decision: None,
                     unmodified_read_only_bash: false,
                     permission_rule_source: None,
+                    permission_hook_event: None,
                 }),
             };
         }
@@ -312,6 +313,7 @@ impl ModResultStage {
                     permission_decision: frame.permission_decision,
                     unmodified_read_only_bash: frame.unmodified_read_only_bash,
                     permission_rule_source: None,
+                    permission_hook_event: None,
                 }),
         }
     }
@@ -5459,7 +5461,11 @@ impl ConversationOrchestrator {
                 .expect("extra metadata is an object");
         }
         if jmsg.message_type == "user" && self.uses_native_session_rows().await {
-            self.stamp_sdk_user(&mut jmsg, committed_at);
+            let result = match Self::sole_tool_result_id(msg) {
+                Some(id) => self.transcript.session_permissions.lock().await.remove(&id),
+                None => None,
+            };
+            self.stamp_sdk_user(&mut jmsg, committed_at, result);
             if self.config.interactive_session
                 && jmsg.extra.string_at("/promptSource") == Some("typed")
             {
@@ -5467,16 +5473,6 @@ impl ConversationOrchestrator {
                     jmsg.message
                         .set_field("content", content)
                         .expect("typed user text");
-                }
-            }
-            if let Some(id) = Self::sole_tool_result_id(msg) {
-                if let Some(fields) = self.transcript.session_permissions.lock().await.remove(&id) {
-                    if fields.string_at("/permissionDecision/reasonCode").is_some() {
-                        jmsg.extra.remove_field("toolDenialKind").expect("metadata");
-                    }
-                    jmsg.extra
-                        .merge_object_projection(&fields)
-                        .expect("tool result metadata");
                 }
             }
         }
