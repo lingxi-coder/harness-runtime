@@ -4,8 +4,10 @@ import tempfile
 import unittest
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import patch
 
 import output_format_358 as check
+import output_format_358_suite as suite
 
 SESSION = '00000000-0000-4000-8000-000000000001'
 ROW = (b'{"session_id":"' + SESSION.encode() +
@@ -115,6 +117,94 @@ class CaptureReceipts(unittest.TestCase):
         (self.root / 'example/native-b/receipt.json').write_text(json.dumps(receipt))
         with self.assertRaisesRegex(ValueError, 'invalid capture'):
             self.verify()
+
+    def test_suite_distinguishes_reference_instability_from_cli_failure(self):
+        self.report['protocolContext'].update(lifecycleResearch=True, schemaResearch=False, startupSettleMs=1500)
+        self.report['verdict'] = {'nativeCapturesComplete': True, 'harnessInvoked': True,
+                                  'nativeStable': False, 'parityEstablished': False}
+        with patch.dict(suite.GROUPS, markers=(('example',), 1500)):
+            self.verify()
+            group = suite.check_group(self.root, 'markers', 1)
+            self.assertEqual(group['errors'], {})
+            self.assertFalse(group['rawVerdict']['parityEstablished'])
+            with self.assertRaisesRegex(ValueError, 'unexpected recorder exit'):
+                suite.check_group(self.root, 'markers', -9)
+            for label in ('harness', 'native-b'):
+                folder = self.root / 'example' / label
+                data = CONTROL + ROW.replace(b'"result":"\\ud800"', b'"result":"changed"')
+                receipt = self.report['captures']['example/' + label]
+                obs = receipt['observations'][0]
+                obs['channels']['stdout'] = {'bytes': len(data), 'sha256': sha256(data).hexdigest()}
+                (folder / 'processes/0/stdout.bin').write_bytes(data)
+                (folder / 'processes/0/observation.json').write_text(json.dumps(obs))
+                (folder / 'receipt.json').write_text(json.dumps(receipt))
+                (self.root / 'report.json').write_text(json.dumps(self.report))
+                error = suite.check_group(self.root, 'markers')['errors']['example']
+                self.assertIn(label, error)
+                self.assertEqual('Native controls disagree' in error, label == 'native-b')
+
+    def test_provider_rejects_schema_and_receipt_drift(self):
+        def write(label, description='hint', forced=False):
+            target = self.root / 'example' / label / 'provider'
+            target.mkdir(exist_ok=True)
+            role = suite.ROLES['print'][int(label == 'harness')]
+            device = {'native-a': 'a', 'native-b': 'b', 'harness': 'c'}[label] * 64
+            request = {'system': [{}, {'text': role}], 'tools': [{'description': description}],
+                       'metadata': {'user_id': json.dumps({'device_id': device})}}
+            if forced:
+                request['tool_choice'] = {'type': 'tool', 'name': 'StructuredOutput'}
+            body = suite.encoded(request)
+            headers = f'POST / HTTP/1.1\r\nContent-Length: {len(body)}\r\n\r\n'.encode()
+            for suffix, value in [('', headers + body), ('-body', body), ('-headers', headers)]:
+                (target / f'000.request{suffix}.bin').write_bytes(value)
+            self.report['captures']['example/' + label]['provider'] = {
+                'requestCount': 1, 'messageCount': 1, 'unexpected': [], 'socketErrors': []}
+            return target
+
+        write('native-a')
+        write('native-b')
+        candidate = write('harness')
+        self.assertEqual(suite.verify_provider(self.root, self.report, 'example'), 1)
+        for changes in [{'forced': True}, {'description': 'changed'}]:
+            write('harness', **changes)
+            with self.assertRaisesRegex(ValueError, 'request 0 body differs'):
+                suite.verify_provider(self.root, self.report, 'example')
+        (candidate / '000.request.bin').write_bytes(b'inconsistent')
+        with self.assertRaisesRegex(ValueError, 'HTTP capture differs'):
+            suite.verify_provider(self.root, self.report, 'example')
+
+    def test_suite_delays_only_the_five_lifecycle_probes(self):
+        with patch.object(suite.subprocess, 'run') as run:
+            suite.capture(self.root, 'shared', '/native', '/config')
+            suite.capture(self.root, 'markers', '/native', '/config')
+        shared, markers = (call.args[0] for call in run.call_args_list)
+        self.assertNotIn('--startup-settle-ms', shared)
+        self.assertNotIn('--lifecycle-probes', shared)
+        self.assertEqual(shared[shared.index('--only') + 1].split(','), list(check.DEFAULT))
+        self.assertIn('--lifecycle-probes', markers)
+        self.assertEqual(markers[markers.index('--startup-settle-ms') + 1], '1500')
+        self.assertEqual(len(set(markers[markers.index('--only') + 1].split(','))), 5)
+
+    def test_suite_rejects_missing_candidate_or_immediate_submission(self):
+        self.report['protocolContext'].update(lifecycleResearch=True, schemaResearch=False, startupSettleMs=0)
+        self.report['verdict'] = {'nativeCapturesComplete': True, 'harnessInvoked': True,
+                                  'nativeStable': False, 'parityEstablished': False}
+        self.report['captures'].pop('example/harness')
+        (self.root / 'report.json').write_text(json.dumps(self.report))
+        with patch.dict(suite.GROUPS, markers=(('example',), 1500)):
+            errors = suite.check_group(self.root, 'markers')['errors']
+        self.assertEqual(set(errors), {'schedule', 'example'})
+        self.assertIn('example/harness', errors['example'])
+
+    def test_suite_rejects_mixed_builds_and_propagates_group_failures(self):
+        shared = {'nativeSha256': 'a', 'cliSha256': 'b', 'configSha256': 'c', 'errors': {}, 'requestErrors': {}}
+        markers = dict(shared, errors={'example': 'unexpected order'})
+        with patch.object(suite, 'check_group', side_effect=[shared, markers]):
+            self.assertFalse(suite.check_pair('shared', 'markers')['stdoutPassed'])
+        for key in ('nativeSha256', 'cliSha256', 'configSha256'):
+            with patch.object(suite, 'check_group', side_effect=[shared, {**shared, key: 'other'}]):
+                with self.assertRaisesRegex(ValueError, key):
+                    suite.check_pair('shared', 'markers')
 
 
 if __name__ == '__main__':

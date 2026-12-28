@@ -64,6 +64,52 @@ Use a fresh capture directory, an isolated working directory and the pinned
 macOS arm64 reference. The recorder supplies a loopback provider and dummy
 credentials. It runs both native controls before the candidate.
 
+### Record 23 stdout cases and 30 provider requests
+
+Set `LINGXI_SDK_OUTPUT_COMPATIBILITY` to `claude-code` in the host configuration's
+`env` object. Use a new output directory. The following command runs the
+ordinary 18 cases and the five lifecycle probes sequentially.
+
+```sh
+python3 -B scripts/tests/output_format_358_suite.py --execute "$CLAUDE_BIN" \
+  --harness-config "$HOST_CONFIG" --output "$RUN"
+```
+
+The command writes `shared/`, `markers/` and `stdout-suite.json`. The summary
+retains the recorder exit and raw verdict for each group. The recorder
+returns 1 for these partial matrices, even when the focused stdout check
+passes. A recorder crash, missing evidence, unexpected schedule, changed
+binary or configuration across groups, or a failed stdout or provider
+comparison fails the suite. The two raw reports retain the original
+HTTP, session file and stderr differences.
+
+The provider check reconstructs the expected request from the first native
+control. It validates the generated device ID, uses the declared SDK host
+role for the CLI and checks the corresponding HTTP content length. Every
+other header and body byte must match, including caller messages, tool
+definitions, schema and retries. For `--bare --print --json-schema`, the CLI
+advertises the short StructuredOutput description without forcing
+`tool_choice`. The query loop still validates the schema and enforces
+the retry limit.
+
+Recheck saved captures without launching either executable or writing files.
+
+```sh
+python3 -B scripts/tests/output_format_358_suite.py --check "$RUN/shared" "$RUN/markers"
+```
+
+The ordinary group keeps the default immediate submission. The lifecycle
+group waits 1500 ms before the first stdin turn for both native controls
+and the candidate. With immediate input, the pinned native process can
+emit `system/ui_invalidate` (`ui.render`) and `command_lifecycle` (`queued`)
+in either order before `started`. A native-b frame mismatch is reported as
+a disagreement between controls and still fails the case. The checker never
+sorts or drops frames. To exercise startup under immediate input, omit
+`--startup-settle-ms` from the separate marker recording below and retain
+that run as a stress capture.
+
+### Record the ordinary group separately
+
 ```sh
 cases=print-text,stdin-text,print-json,print-json-verbose,print-stream-json,partial-stream,unicode-json,sdk-initialize,sdk-replay,sdk-multi-turn,sdk-resume,schema-success,schema-retry-exhausted,max-turns,budget-limit,permission-deny-none,print-json-verbose-tools,no-persistence
 node scripts/tests/headless_native_differential.mjs \
@@ -98,7 +144,7 @@ controls and the candidate receive identical argument lists.
 
 ```sh
 cases=max-turns-read-only,probe-client-markers-max-turns-read-only,probe-client-markers-success-read-only,probe-client-markers-max-turns,probe-client-markers-success
-node scripts/tests/headless_native_differential.mjs --lifecycle-probes \
+node scripts/tests/headless_native_differential.mjs --lifecycle-probes --startup-settle-ms 1500 \
   --baseline docs/parity/headless-native-baseline-2.1.358.json \
   --execute "$CLAUDE_BIN" --harness-config "$HOST_CONFIG" \
   --only "$cases" --output "$MARKER_CAPTURES"
