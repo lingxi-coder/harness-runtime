@@ -1006,6 +1006,29 @@ pub(super) fn sandbox_from_projections<'a>(
     settings.settings_dir = Some(settings_dir.to_path_buf());
     // 2.1.347 reports false/default unless a source opted into Bash auto-allow.
     let mut config = sandbox::policy_convert::convert_settings_to_runtime_config(&settings, ctx);
+    // No per-path approval callback is installed. Keep ask paths closed
+    // and remember which restrictions can be explained as pending approval.
+    // Explicit read denials take precedence over an overlapping ask.
+    let ask = "/sandbox/filesystem/ask";
+    let explicit = config.filesystem.deny_read.len();
+    let mut seen = std::collections::HashSet::new();
+    for index in 0..merged.array_len(ask).unwrap_or(0) {
+        let Some(path) = merged.string_at(&format!("{ask}/{index}")) else {
+            continue;
+        };
+        let resolved = sandbox::policy_convert::resolve_sandbox_filesystem_path(path, settings_dir);
+        let denied = &config.filesystem.deny_read[..explicit];
+        if !seen.insert(resolved.clone()) || denied.contains(&resolved) {
+            continue;
+        }
+        if !denied
+            .iter()
+            .any(|deny| std::path::Path::new(&resolved).starts_with(deny))
+        {
+            config.pending_read_paths.push(resolved.clone());
+        }
+        config.filesystem.deny_read.push(resolved);
+    }
     config.network.allow_managed_domains_only |= ctx.managed_allowed_domains.is_some();
     Ok(config)
 }
@@ -1388,6 +1411,31 @@ mod sandbox_utf16_execution_tests {
                     .chain([0xd800])
                     .collect::<Vec<_>>(),
             ])
+        );
+    }
+
+    #[test]
+    fn sandbox_358_ask_paths_join_read_restrictions_before_execution() {
+        let cfg = sandbox_runtime_config_from_settings_tiers(
+            &[
+                r#"{"sandbox":{"enabled":true,"filesystem":{"denyRead":["/private/denied"]}}}"#,
+                r#"{"sandbox":{"filesystem":{"ask":["private/../review","/absolute","/private/denied"]}}}"#,
+            ],
+            std::path::Path::new("/work"),
+            &Default::default(),
+        );
+        assert!(cfg.enabled);
+        assert_eq!(
+            cfg.filesystem.deny_read,
+            ["/private/denied", "/work/review", "/absolute"]
+        );
+        assert!(cfg.filesystem.allow_read.is_empty());
+        assert_eq!(cfg.pending_read_paths, ["/work/review", "/absolute"]);
+        assert_eq!(
+            super::super::sandbox_runner::to_runtime_config(&cfg)
+                .filesystem
+                .deny_read,
+            cfg.filesystem.deny_read
         );
     }
 

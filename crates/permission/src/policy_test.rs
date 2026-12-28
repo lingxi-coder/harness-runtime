@@ -987,6 +987,27 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_358_stderr_discard_does_not_override_policy() {
+        let input = bash("cat protected 2>/dev/null");
+        let policy = |raw| policy_with_roots(raw, PermissionMode::Default);
+        let decision = policy("{}").authorize("Bash", &input);
+        assert!(
+            matches!(decision, PermissionResult::Allow { .. }),
+            "{decision:?}"
+        );
+        let deny = policy(r#"{"permissions":{"deny":["Bash(cat:*)"]}}"#);
+        assert!(matches!(
+            deny.authorize("Bash", &input),
+            PermissionResult::Deny { .. }
+        ));
+        let ask = policy(r#"{"permissions":{"ask":["Bash(cat:*)"]}}"#);
+        assert!(matches!(
+            ask.authorize("Bash", &input),
+            PermissionResult::Ask { .. }
+        ));
+    }
+
+    #[test]
     fn bash_deny_rule_matches_only_that_command() {
         // 3a-bash CLOSES the old tool-wide deferral: `Bash(rm:*)` denies `rm`
         // commands but NOT unrelated ones.

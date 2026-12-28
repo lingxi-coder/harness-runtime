@@ -208,7 +208,8 @@ fn paths_config(facts: &NativeSandboxHostFacts) -> Vec<String> {
         .map(|sockets| truncate(dedupe(array_items(sockets, ""))));
     let mut network_fields = Vec::new();
     if let Some(denied_hosts) = denied_hosts {
-        network_fields.push(("deniedHosts", array(denied_hosts)));
+        // 2.1.358 shortens the prompt key, without changing the host facts.
+        network_fields.push(("denied", array(denied_hosts)));
     }
     if let Some(unix_sockets) = unix_sockets {
         network_fields.push(("allowUnixSockets", array(unix_sockets)));
@@ -905,15 +906,16 @@ mod tests {
         assert_eq!(goldens.len(), cases.len());
         for (name, facts) in cases {
             // Keep checking every unchanged byte of the older branch matrix.
-            // The two updated opening lines and the added process-visibility
-            // bullet are checked against the signed 2.1.347 CLI below.
+            // The opening, process-visibility bullet and network keys
+            // are checked against the signed 2.1.358 CLI below.
             let expected = goldens[name]
                 .replacen(
                     "## LingXi Code command sandbox",
                     "## Bash command sandbox",
                     1,
                 )
-                .replacen("By default, LingXi Code", "By default, Bash", 1);
+                .replacen("By default, LingXi Code", "By default, Bash", 1)
+                .replacen(r#"Network: {"deniedHosts":"#, r#"Network: {"denied":"#, 1);
             let rendered = render_active_sandbox_instructions(&facts);
             let unchanged = rendered
                 .lines()
@@ -924,7 +926,7 @@ mod tests {
         }
     }
 
-    fn replay_347(row: &serde_json::Value, live: bool) {
+    fn replay_358(row: &serde_json::Value, live: bool) {
         use sha2::{Digest, Sha256};
         let name = row["name"].as_str().unwrap();
         let settings = &row["settings"];
@@ -982,8 +984,13 @@ mod tests {
                 }
             }
         }
-        let mut network = serde_json::json!({"allowedHosts":[]});
-        if let Some(denied) = settings["network"].get("deniedDomains") {
+        let mut network = serde_json::json!({
+            "allowedHosts": settings["network"].get("allowedDomains").cloned().unwrap_or_else(|| serde_json::json!([]))
+        });
+        if let Some(denied) = settings["network"]
+            .get("deniedDomains")
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
             network["deniedHosts"] = denied.clone();
         }
         let source = |value: &serde_json::Value| Source::parse(&value.to_string()).unwrap();
@@ -1040,9 +1047,9 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_347_resume_reemits_only_changed_state_and_the_native_disabled_message() {
+    fn sandbox_358_resume_reemits_only_changed_state_and_the_native_disabled_message() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../scripts/tests/fixtures/sandbox_347.json"
+            "../../../../scripts/tests/fixtures/sandbox_358.json"
         ))
         .unwrap();
         assert_eq!(
@@ -1067,27 +1074,27 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_347_signed_cli_reminder_digests() {
+    fn sandbox_358_signed_cli_reminder_digests() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../scripts/tests/fixtures/sandbox_347.json"
+            "../../../../scripts/tests/fixtures/sandbox_358.json"
         ))
         .unwrap();
         let rows = fixture["reminders"].as_array().unwrap();
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 20);
         for row in rows {
-            replay_347(row, false);
+            replay_358(row, false);
         }
     }
 
     #[test]
-    #[ignore = "requires fresh macOS captures from scripts/tests/sandbox_347_oracle.mjs"]
-    fn sandbox_347_live_reminder_digests() {
-        let file = std::env::var_os("SANDBOX_347_CAPTURE").expect("path to live.json");
+    #[ignore = "requires fresh macOS captures from scripts/tests/sandbox_358_oracle.mjs"]
+    fn sandbox_358_live_reminder_digests() {
+        let file = std::env::var_os("SANDBOX_358_CAPTURE").expect("path to live.json");
         let rows: Vec<serde_json::Value> =
             serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 20);
         for row in rows {
-            replay_347(&row, true);
+            replay_358(&row, true);
         }
     }
 

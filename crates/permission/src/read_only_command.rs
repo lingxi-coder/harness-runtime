@@ -268,7 +268,7 @@ fn contains_active_metachar(command: &str) -> bool {
 ///
 /// This is the conservative inference [`crate::policy`] consults for the
 /// read-only auto-allow layer (TS `bashToolHasPermission` step 7). It never
-/// returns `true` for a command bearing a redirection / substitution / a
+/// returns `true` for a command bearing a file write / substitution / a
 /// non-allowlisted base word (see the module docs' safe-direction note).
 #[must_use]
 pub fn command_is_read_only(command: &str) -> bool {
@@ -284,6 +284,18 @@ pub fn command_is_read_only(command: &str) -> bool {
     if command.encode_utf16().count() > 10_000 {
         return false;
     }
+    // 2.1.358 accepts a trailing stderr discard on a read-only command.
+    // Match before split_command trims Unicode whitespace: a non-shell
+    // blank attached to the device name would name a different file.
+    let command = command
+        .trim_end_matches([' ', '\t'])
+        .strip_suffix("2>/dev/null")
+        .filter(|prefix| prefix.ends_with([' ', '\t']))
+        .map(|prefix| prefix.trim_end_matches([' ', '\t']))
+        .filter(|prefix| {
+            !prefix.ends_with(char::is_whitespace) && !contains_active_metachar(prefix)
+        })
+        .unwrap_or(command);
     let subs = crate::shell_command::split_command(command);
     if subs.is_empty() {
         return false;
@@ -1843,6 +1855,28 @@ mod tests {
         assert!(!command_is_read_only("echo `whoami`"));
         // `$VAR` expansion can smuggle a flag → refused.
         assert!(!command_is_read_only("cat $FILE"));
+    }
+
+    #[test]
+    fn sandbox_358_stderr_discard_preserves_read_only_checks() {
+        for command in ["cat protected 2>/dev/null", "cat 'a b'\t2>/dev/null  "] {
+            assert!(command_is_read_only(command), "{command}");
+        }
+        for command in [
+            "cat protected 2>out",
+            "cat protected 2>/dev/null.bak",
+            "cat protected 2>/dev/null\u{a0}",
+            "cat protected >out 2>/dev/null",
+            "cat protected 2>>/dev/null",
+            "cat protected 2>$target",
+            "cat $(touch file) 2>/dev/null",
+            "cat protected && touch file 2>/dev/null",
+            "rm protected 2>/dev/null",
+            "cat protected2>/dev/null",
+            "cat protected \\2>/dev/null",
+        ] {
+            assert!(!command_is_read_only(command), "{command}");
+        }
     }
 
     #[test]

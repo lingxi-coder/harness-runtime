@@ -10,19 +10,21 @@ pub struct CommandDomain {
     port: Option<u16>,
 }
 
-/// The two refinements reported by the native schema.
+/// The refinements reported by the native schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainError {
     /// Malformed domain, address or port.
     Invalid,
     /// The declared spelling would dial a different canonical host.
     NonCanonical,
+    /// An unspecified address or an alternate spelling of an IPv4 destination.
+    AddressAlias,
 }
 
 impl CommandDomain {
     /// Validate the declaration without resolving or connecting to the host.
     pub fn parse(entry: &str) -> Result<Self, DomainError> {
-        use DomainError::{Invalid, NonCanonical};
+        use DomainError::{AddressAlias, Invalid, NonCanonical};
         let (host, port) = if entry.ends_with(']') {
             (entry, None)
         } else if let Some((host, port)) = entry.rsplit_once(':') {
@@ -35,10 +37,20 @@ impl CommandDomain {
             (entry, None)
         };
         if let Some(ip) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            ip.parse::<std::net::Ipv6Addr>().map_err(|_| Invalid)?;
+            let addr = ip.parse::<std::net::Ipv6Addr>().map_err(|_| Invalid)?;
             let canonical = canonicalize_host(ip).ok_or(Invalid)?;
             if !ip.eq_ignore_ascii_case(&canonical) {
                 return Err(Invalid);
+            }
+            // A command grant is for one destination. Require a direct
+            // spelling for mapped IPv4 and the two reserved NAT64 prefixes.
+            let segments = addr.segments();
+            if addr.is_unspecified()
+                || addr.to_ipv4_mapped().is_some()
+                || segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+                || segments[..3] == [0x64, 0xff9b, 1]
+            {
+                return Err(AddressAlias);
             }
             return Ok(Self {
                 host: canonical,
@@ -56,6 +68,20 @@ impl CommandDomain {
             || (base != host && base.contains(".."))
         {
             return Err(Invalid);
+        }
+        // Numeric final labels are interpreted as IPv4 by the URL parser.
+        // Only an already canonical dotted quad is a valid declaration.
+        let last = base.rsplit('.').next().unwrap_or_default();
+        if last.bytes().all(|b| b.is_ascii_digit())
+            || last
+                .strip_prefix("0x")
+                .or_else(|| last.strip_prefix("0X"))
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            let addr = base.parse::<std::net::Ipv4Addr>().map_err(|_| Invalid)?;
+            if addr.octets()[0] == 0 {
+                return Err(AddressAlias);
+            }
         }
         if !is_valid_host(base)
             || canonicalize_host(base).is_none_or(|h| !h.eq_ignore_ascii_case(base))
@@ -97,6 +123,47 @@ impl CommandDomain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declarations_reject_ambiguous_addresses_before_review() {
+        for entry in [
+            "0.0.0.0",
+            "0.1.2.3:80",
+            "*.0.0.0.0",
+            "[::]",
+            "[::ffff:c000:201]:443",
+            "[64:ff9b::c000:201]",
+            "[64:ff9b:1::1]",
+        ] {
+            assert_eq!(
+                CommandDomain::parse(entry),
+                Err(DomainError::AddressAlias),
+                "{entry}"
+            );
+        }
+        for entry in [
+            "127.1",
+            "192.0.2.000",
+            "example.1",
+            "*.a.0xfeed",
+            "[::ffff:192.0.2.1]",
+        ] {
+            assert_eq!(
+                CommandDomain::parse(entry),
+                Err(DomainError::Invalid),
+                "{entry}"
+            );
+        }
+        for entry in [
+            "127.0.0.1",
+            "[::1]",
+            "[64:ff9b:0:1::1]",
+            "docs.1a",
+            "test.0xffg",
+        ] {
+            assert!(CommandDomain::parse(entry).is_ok(), "{entry}");
+        }
+    }
 
     #[test]
     fn declarations_match_only_the_requested_destination() {

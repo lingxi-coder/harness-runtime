@@ -3859,7 +3859,7 @@ fn collect_unresolved_fields(projection: &Utf16JsonProjection) -> Vec<String> {
             ),
             (
                 "filesystem",
-                &["allowRead", "denyRead", "allowWrite", "denyWrite"][..],
+                &["allowRead", "denyRead", "ask", "allowWrite", "denyWrite"][..],
             ),
         ] {
             if let Ok(child) = sandbox.subprojection(&format!("/{object}")) {

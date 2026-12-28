@@ -514,7 +514,7 @@ pub(crate) fn resolve_sandbox_filesystem_path_with(
 /// `homedir()`; on the posix sandbox target that is `$HOME`. Falls back to an
 /// empty string when unset (matching `path_utils.rs`'s `unwrap_or_default`).
 #[must_use]
-fn resolve_sandbox_filesystem_path(pattern: &str, settings_dir: &Path) -> String {
+pub fn resolve_sandbox_filesystem_path(pattern: &str, settings_dir: &Path) -> String {
     let home_dir = std::env::var("HOME").unwrap_or_default();
     resolve_sandbox_filesystem_path_with(pattern, settings_dir, &home_dir)
 }

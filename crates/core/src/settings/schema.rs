@@ -575,6 +575,7 @@ fn normalize_sandbox_path_strings(
         "/filesystem/allowWrite",
         "/filesystem/denyWrite",
         "/filesystem/denyRead",
+        "/filesystem/ask",
         "/filesystem/allowRead",
         "/network/allowUnixSockets",
     ] {
@@ -3531,7 +3532,7 @@ mod tests {
     #[test]
     fn sandbox_lone_surrogate_keeps_typed_sibling_settings() {
         let parsed: SettingsJson = serde_json::from_str(
-            r#"{"model":"sibling-model","permissions":{"allow":["Read"]},"sandbox":{"enabled":true,"filesystem":{"allowWrite":["/tmp/\ud800"],"denyRead":["/private/\udfff"]}}}"#,
+            r#"{"model":"sibling-model","permissions":{"allow":["Read"]},"sandbox":{"enabled":true,"filesystem":{"allowWrite":["/tmp/\ud800"],"denyRead":["/private/\udfff"],"ask":["/ask/\ud800"]}}}"#,
         )
         .expect("sandbox string units must not reject the settings tier");
 
@@ -3547,6 +3548,10 @@ mod tests {
             Some("Read")
         );
         let sandbox = parsed.sandbox.expect("sandbox object");
+        assert_eq!(
+            sandbox["filesystem"]["ask"][0].as_str(),
+            Some("/ask/\u{fffd}")
+        );
         assert_eq!(sandbox.get("enabled"), Some(&Value::Bool(true)));
         assert_eq!(
             sandbox

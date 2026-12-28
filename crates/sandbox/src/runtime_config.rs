@@ -259,6 +259,10 @@ pub struct SandboxRuntimeConfig {
     /// Filesystem allow/deny configuration.
     #[serde(default)]
     pub filesystem: FilesystemRestrictionConfig,
+    /// Already denied paths awaiting an explicit user grant. This subset is
+    /// for explaining failed reads, never for granting access to the sandbox.
+    #[serde(skip)]
+    pub pending_read_paths: Vec<String>,
     /// Map of violation-category → patterns whose sandbox violations are
     /// silently ignored (mostly noisy filesystem reads from build tools).
     #[serde(default)]
@@ -322,6 +326,7 @@ impl Default for SandboxRuntimeConfig {
             network: NetworkRestrictionConfig::default(),
             credential_deny_env: Vec::new(),
             filesystem: FilesystemRestrictionConfig::default(),
+            pending_read_paths: Vec::new(),
             ignore_violations: HashMap::new(),
             ignore_violations_source: None,
             enable_weaker_nested_sandbox: false,

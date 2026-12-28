@@ -1,4 +1,4 @@
-//! Claude Code 2.1.347 Bash network declarations. The public schema, local
+//! Claude Code 2.1.358 Bash network declarations. The public schema, local
 //! validation and permission review are deliberately separate steps.
 use super::{BashTool, ToolError, ToolUseContext, INPUT_SCHEMA, INPUT_SCHEMA_NO_BACKGROUND};
 use lingxi_core::host::handback::ReportReview;
@@ -134,6 +134,7 @@ fn declarations(input: &Source, collect: bool) -> Result<Vec<CommandDomain>, Vec
             Err(error) => {
                 let message = match error {
                     DomainError::Invalid => INVALID_ENTRY.to_owned(),
+                    DomainError::AddressAlias => format!("\"{value}\": this address names loopback or an IPv4 host under another spelling (an IPv4-mapped or NAT64 IPv6 literal, or the unspecified address); allow the dotted-quad IPv4 address or the real host instead."),
                     DomainError::NonCanonical => format!("\"{value}\": this entry does not spell the host the sandbox would dial (its canonical form differs); use that form, as the sandbox reports it."),
                 };
                 issues.push(Source::plain(
@@ -165,9 +166,7 @@ pub(super) fn validate(base: &Source, input: &Source) -> Option<Result<Source, N
             native_schema::normalize_flat_input(input).unwrap_or_else(|| input.clone())
         ));
     }
-    let raw = native_schema::format_raw_issues(&issues);
-    let display = native_schema::format_bash_domain_issues(&issues);
-    Some(Err(NativeSchemaError { raw, display }))
+    Some(Err(native_schema::bash_domain_error(&issues)))
 }
 
 impl BashTool {
@@ -280,9 +279,10 @@ mod tests {
         let error = validate(&INPUT_SCHEMA, &input).unwrap().unwrap_err();
         let display = error.display.string_at("").unwrap();
         assert!(
-            display.contains("(100 more issues not listed)"),
+            display.contains("(100 more parameters not listed)"),
             "{display}"
         );
+        assert!(display.ends_with("Too big: expected array to have <=100 items"));
         assert!(display.contains("allowed_domains[19]"));
         assert!(!display.contains("allowed_domains[20]"));
         assert!(error.raw.string_at("").unwrap().contains("119"));

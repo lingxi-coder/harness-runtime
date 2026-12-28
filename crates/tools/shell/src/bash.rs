@@ -111,6 +111,7 @@
 //! `bypassPermissions` — and that arm needs `tengu_thrifty_sonic`, which
 //! defaults false upstream too, so it is unreachable in a stock install.
 
+mod sandbox_diagnostics;
 mod sandbox_network;
 
 use crate::shared::strip_ansi_count;
@@ -3110,7 +3111,7 @@ impl Tool for BashTool {
                 self.search_hint().expect("Bash has a search hint"),
             );
         }
-        // Native sandbox snapshots already carry the ordered 2.1.347
+        // Native sandbox snapshots already carry the ordered 2.1.358
         // wire schema, including the route-specific timeout description.
         if !self.supports_domain_schema() || !tool_api::prompt_uses_native(options) {
             definition.input_schema = headless_bash_schema(bare, &definition.input_schema);
@@ -4415,7 +4416,7 @@ impl Tool for BashTool {
         if command_runner.is_some() {
             sandbox_runner.cleanup_after_command().await;
         }
-        let sandbox_violation_lines = if command_runner.is_some() {
+        let mut sandbox_violation_lines = if command_runner.is_some() {
             sandbox_runner.command_violations(&spawn_cmd).await.lines
         } else {
             Vec::new()
@@ -4574,9 +4575,21 @@ impl Tool for BashTool {
 
                 let (stdout_clean, ansi_dropped_out) = strip_ansi_count(&out.stdout);
                 let (stderr_clean, ansi_dropped_err) = strip_ansi_count(&out.stderr);
-                let stderr_clean = with_cwd_reset_warning(stderr_clean, cwd_reset.as_deref());
+                let plain_stderr = with_cwd_reset_warning(stderr_clean, cwd_reset.as_deref());
+                let native_seatbelt = native_budget
+                    && in_sandbox
+                    && self.ctx.platform == sandbox::runtime_config::Platform::Mac;
+                if native_seatbelt && !self.ctx.sandbox_runtime.pending_read_paths.is_empty() {
+                    sandbox_diagnostics::collect_read_events(
+                        sandbox_runner.as_ref(),
+                        &spawn_cmd,
+                        &plain_stderr,
+                        &mut sandbox_violation_lines,
+                    )
+                    .await;
+                }
                 let stderr_clean =
-                    append_sandbox_violations(&stderr_clean, &sandbox_violation_lines);
+                    append_sandbox_violations(&plain_stderr, &sandbox_violation_lines);
                 // Model-facing stdout normalization (claude-code): strip leading
                 // whitespace-only lines + trimEnd, then drop outer empty lines.
                 let normalized = crate::shared::strip_empty_lines(
@@ -4778,9 +4791,21 @@ impl Tool for BashTool {
                     }
                     None => trailing_notes,
                 };
+                let display_stderr;
+                let stderr_for_model = if native_seatbelt && !sandbox_violation_lines.is_empty() {
+                    display_stderr = sandbox_diagnostics::render(
+                        &plain_stderr,
+                        &sandbox_violation_lines,
+                        &self.ctx.sandbox_runtime,
+                        interp.is_error,
+                    );
+                    &display_stderr
+                } else {
+                    &stderr_clean
+                };
                 let model_content = bash_model_content(
                     &stdout_final,
-                    &stderr_clean,
+                    stderr_for_model,
                     false,
                     if trailing_notes.is_empty() {
                         None
@@ -8760,15 +8785,31 @@ mod tests {
         }
     }
 
-    fn sandbox_347_fixture() -> serde_json::Value {
+    #[tokio::test]
+    async fn sandbox_358_collects_a_delayed_read_record_for_the_same_command() {
+        let runner = RecordingSandboxRunner::default();
+        let delayed = "cat(12) deny(1) file-read-data /work/restricted/item";
+        let mut lines = vec!["cat(12) deny(1) sysctl-read kern.iossupportversion".into()];
+        *runner.violations.lock().unwrap() = vec![delayed.to_owned()];
+        sandbox_diagnostics::collect_read_events(
+            &runner,
+            "cat restricted/item",
+            "cat: restricted/item: Operation not permitted\n",
+            &mut lines,
+        )
+        .await;
+        assert_eq!(lines, [delayed]);
+    }
+
+    fn sandbox_358_fixture() -> serde_json::Value {
         serde_json::from_str(include_str!(
-            "../../../../scripts/tests/fixtures/sandbox_347.json"
+            "../../../../scripts/tests/fixtures/sandbox_358.json"
         ))
         .unwrap()
     }
 
     #[tokio::test]
-    async fn sandbox_347_wire_and_prompt_follow_live_state_and_request_profile() {
+    async fn sandbox_358_wire_and_prompt_follow_live_state_and_request_profile() {
         use sha2::{Digest, Sha256};
         use std::sync::atomic::{AtomicBool, Ordering};
         let mut ctx = sandboxing_on_ctx();
@@ -8790,7 +8831,7 @@ mod tests {
         assert!(disabled.at_pointer("/properties/allowed_domains").is_none());
         assert_eq!(
             format!("{:x}", Sha256::digest(disabled.to_json_string().unwrap())),
-            sandbox_347_fixture()["disabledSchemaSha256"]
+            sandbox_358_fixture()["disabledSchemaSha256"]
                 .as_str()
                 .unwrap()
         );
@@ -8804,7 +8845,7 @@ mod tests {
             .unwrap()
             .contains("## Command sandbox"));
         assert!(tool.input_schema_snapshot_for_prompt(&generic).is_none());
-        let expected = sandbox_347_fixture();
+        let expected = sandbox_358_fixture();
         let wire = tool.input_schema_snapshot_for_prompt(&native).unwrap();
         assert_eq!(
             wire.to_json_string().unwrap(),
@@ -8857,9 +8898,9 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_347_native_parameter_validation_matches_captured_bytes() {
+    fn sandbox_358_native_parameter_validation_matches_captured_bytes() {
         use sha2::{Digest, Sha256};
-        for row in sandbox_347_fixture()["validation"].as_array().unwrap() {
+        for row in sandbox_358_fixture()["validation"].as_array().unwrap() {
             let mut ctx = sandboxing_on_ctx();
             ctx.sandbox_runner = Arc::new(RecordingSandboxRunner::default());
             ctx.sandbox_runtime.enabled = row["enabled"].as_bool().unwrap();

@@ -49,13 +49,19 @@ pub struct NativeSchemaError {
 }
 
 pub fn format_issues(name: &str, issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
-    format_issues_inner(name, issues, false, None)
+    format_issues_inner(name, issues, IssueStyle::Default)
 }
 
-/// Preserve the raw refinement array when there are only custom errors.
-/// For mixed diagnostics the Bash schema appends those errors after type errors.
+/// In 2.1.358, Bash keeps short refinement-only errors as pretty JSON.
+/// Parameter errors and longer arrays use a grouped diagnostic instead.
+pub fn bash_domain_error(issues: &[Utf16JsonProjection]) -> NativeSchemaError {
+    let raw = format_raw_issues(issues);
+    let display = format_issues_inner("Bash", issues, IssueStyle::BashDomains(&raw));
+    NativeSchemaError { display, raw }
+}
+
 pub fn format_bash_domain_issues(issues: &[Utf16JsonProjection]) -> Utf16JsonProjection {
-    format_issues_inner("Bash", issues, true, None)
+    bash_domain_error(issues).display
 }
 
 /// 2.1.358 strict flat tools preserve the structured fallback for enum and
@@ -94,7 +100,7 @@ pub fn flat_error_358(name: &str, mut issues: Vec<Utf16JsonProjection>) -> Nativ
             full
         }
     };
-    let display = format_issues_inner(name, &issues, false, Some(&raw));
+    let display = format_issues_inner(name, &issues, IssueStyle::StrictFlat(&raw));
     NativeSchemaError { display, raw }
 }
 
@@ -204,39 +210,54 @@ fn parameter_label(key: &[u16]) -> String {
     format!("{head}… [+{omitted} {noun}] …{tail}")
 }
 
+enum IssueStyle<'a> {
+    Default,
+    BashDomains(&'a Utf16JsonProjection),
+    StrictFlat(&'a Utf16JsonProjection),
+}
+
 fn format_issues_inner(
     name: &str,
     issues: &[Utf16JsonProjection],
-    domains: bool,
-    flat_raw: Option<&Utf16JsonProjection>,
+    style: IssueStyle<'_>,
 ) -> Utf16JsonProjection {
+    let domains = matches!(style, IssueStyle::BashDomains(_));
+    const LIMIT: usize = 20;
     let mut custom = Vec::<Vec<u16>>::new();
     let mut missing = Vec::<Vec<u16>>::new();
     let mut unexpected = Vec::<Vec<u16>>::new();
     let mut types = Vec::<Vec<u16>>::new();
     // Limit the presentation work per priority bucket. Raw diagnostics
     // still retain every issue, including the unprinted tail.
-    let mut skipped = 0;
+    let mut skipped_parameters = 0;
+    let mut skipped_issues = 0;
     for issue in issues {
         let code = issue.string_at("/code");
-        let refinement = (domains && code == Some("custom"))
-            || (flat_raw.is_some()
-                && matches!(code, Some("too_big" | "too_small" | "invalid_value")));
+        let refinement = match style {
+            IssueStyle::Default => false,
+            IssueStyle::BashDomains(_) => matches!(code, Some("custom" | "too_big")),
+            IssueStyle::StrictFlat(_) => {
+                matches!(code, Some("too_big" | "too_small" | "invalid_value"))
+            }
+        };
         if domains {
             let full = match code {
-                Some("custom") => custom.len() >= 20,
+                _ if refinement && custom.len() >= LIMIT => {
+                    skipped_issues += 1;
+                    continue;
+                }
                 Some("invalid_type")
                     if issue
                         .string_at("/message")
                         .is_some_and(|m| m.contains("received undefined")) =>
                 {
-                    missing.len() >= 20
+                    missing.len() > LIMIT
                 }
-                Some("invalid_type") => types.len() >= 20,
+                Some("invalid_type") => types.len() > LIMIT,
                 _ => false,
             };
             if full {
-                skipped += 1;
+                skipped_parameters += 1;
                 continue;
             }
         }
@@ -283,10 +304,8 @@ fn format_issues_inner(
             Some("unrecognized_keys") => {
                 if let Some(keys) = issue.at_pointer("/keys").and_then(JsonValueView::array_len) {
                     for index in 0..keys {
-                        if (domains && unexpected.len() >= 20)
-                            || (flat_raw.is_some() && unexpected.len() > 20)
-                        {
-                            skipped += keys - index;
+                        if !matches!(style, IssueStyle::Default) && unexpected.len() > LIMIT {
+                            skipped_parameters += keys - index;
                             break;
                         }
                         if let Some(key) = issue.string_units(&format!("/keys/{index}")) {
@@ -303,34 +322,53 @@ fn format_issues_inner(
             _ => {}
         }
     }
-    if let Some(raw) = flat_raw {
+    if let IssueStyle::StrictFlat(raw) = style {
         // Reserve slots for required and mistyped fields. A 21st parameter
         // fits in the space otherwise occupied by the count of omitted keys.
-        let total = missing.len() + types.len() + unexpected.len() + skipped;
+        let total = missing.len() + types.len() + unexpected.len() + skipped_parameters;
         if total == 0 {
             return raw.clone();
         }
-        if total > 21 {
-            unexpected.truncate(20_usize.saturating_sub(missing.len() + types.len()));
+        if total > LIMIT + 1 {
+            unexpected.truncate(LIMIT.saturating_sub(missing.len() + types.len()));
             types.push(
-                format!("({} more parameters not listed)", total - 20)
+                format!("({} more parameters not listed)", total - LIMIT)
                     .encode_utf16()
                     .collect(),
             );
         }
     }
     let mut messages: Vec<_> = missing.into_iter().chain(unexpected).chain(types).collect();
-    if !messages.is_empty() || issues.len() > 10 {
+    if let IssueStyle::BashDomains(raw) = style {
+        if messages.is_empty() && raw.at_pointer("").unwrap().code_units().unwrap().len() <= 4000 {
+            return raw.clone();
+        }
+        // One extra parameter fits in the space of its own summary line.
+        // Refinements have an independent limit, even in a mixed error.
+        let total = messages.len() + skipped_parameters;
+        if total > LIMIT + 1 {
+            messages.truncate(LIMIT);
+            messages.push(
+                format!("({} more parameters not listed)", total - LIMIT)
+                    .encode_utf16()
+                    .collect(),
+            );
+        }
         messages.extend(custom);
-    }
-    if domains && messages.len() + skipped > 20 {
-        let more = messages.len() + skipped - 20;
-        messages.truncate(20);
-        messages.push(
-            format!("({more} more issues not listed)")
-                .encode_utf16()
-                .collect(),
-        );
+        if skipped_issues > 0 {
+            let noun = if skipped_issues == 1 {
+                "issue"
+            } else {
+                "issues"
+            };
+            messages.push(
+                format!("({skipped_issues} more {noun} not listed)")
+                    .encode_utf16()
+                    .collect(),
+            );
+        }
+    } else if !messages.is_empty() || issues.len() > 10 {
+        messages.extend(custom);
     }
     if messages.is_empty() {
         let array = Utf16JsonProjection::array(issues.to_vec())

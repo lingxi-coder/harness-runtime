@@ -2758,7 +2758,7 @@ fn filter_parent_sandbox(
     }
 
     let mut filesystem = empty_object();
-    for key in ["denyRead", "denyWrite"] {
+    for key in ["denyRead", "denyWrite", "ask"] {
         if let Some(value) = value_at_path(&sandbox, &["filesystem", key]) {
             let _ = filesystem.set_field(key, value);
         }

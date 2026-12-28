@@ -661,6 +661,7 @@ static SANDBOX_FILESYSTEM_FIELDS: &[ObjectFieldRule] = &[
     optional_field("allowWrite", ValueRule::StringArray),
     optional_field("denyWrite", ValueRule::StringArray),
     optional_field("denyRead", ValueRule::StringArray),
+    optional_field("ask", ValueRule::StringArray),
     optional_field("allowRead", ValueRule::StringArray),
     optional_field("allowManagedReadPathsOnly", ValueRule::Boolean),
     optional_field("disabled", ValueRule::Boolean),
@@ -3388,7 +3389,7 @@ mod tests {
     #[test]
     fn sandbox_qjn_nested_schemas_validate_and_strip_only_nested_unknown_keys() {
         let result = validate(&parse(
-            r#"{"sandbox":{"enabled":true,"network":{"allowedDomains":["api.example.test"],"allowMachLookup":["com.apple.*"],"httpProxyPort":8080,"nestedUnknown":true},"filesystem":{"allowWrite":["/tmp"],"disabled":false,"nestedUnknown":1},"credentials":{"files":[{"path":"/tmp/token","mode":"deny","unknown":true}],"envVars":[{"name":"API_TOKEN","mode":"deny"}],"allowPlaintextInject":false,"awsPairs":[{"accessKeyIdVar":"AWS_ACCESS_KEY_ID","secretAccessKeyVar":"AWS_SECRET_ACCESS_KEY"}],"sigv4":{"streaming":"deny","unknown":true},"nestedUnknown":true},"ignoreViolations":{"Bash":["/tmp/cache"]},"excludedCommands":["git status"],"ripgrep":{"command":"rg","args":["--hidden"],"unknown":true},"bwrapPath":"relative/path","futureSandboxOption":{"kept":true}}}"#,
+            r#"{"sandbox":{"enabled":true,"network":{"allowedDomains":["api.example.test"],"allowMachLookup":["com.apple.*"],"httpProxyPort":8080,"nestedUnknown":true},"filesystem":{"allowWrite":["/tmp"],"ask":["/pending"],"disabled":false,"nestedUnknown":1},"credentials":{"files":[{"path":"/tmp/token","mode":"deny","unknown":true}],"envVars":[{"name":"API_TOKEN","mode":"deny"}],"allowPlaintextInject":false,"awsPairs":[{"accessKeyIdVar":"AWS_ACCESS_KEY_ID","secretAccessKeyVar":"AWS_SECRET_ACCESS_KEY"}],"sigv4":{"streaming":"deny","unknown":true},"nestedUnknown":true},"ignoreViolations":{"Bash":["/tmp/cache"]},"excludedCommands":["git status"],"ripgrep":{"command":"rg","args":["--hidden"],"unknown":true},"bwrapPath":"relative/path","futureSandboxOption":{"kept":true}}}"#,
         ));
         assert_eq!(result.status, NativeStrictSettingsStatus::Valid);
         assert!(result.issues.is_empty());
@@ -3398,6 +3399,10 @@ mod tests {
                 .projection
                 .string_at("/sandbox/network/allowedDomains/0"),
             Some("api.example.test")
+        );
+        assert_eq!(
+            result.projection.string_at("/sandbox/filesystem/ask/0"),
+            Some("/pending")
         );
         assert!(result
             .projection
