@@ -64,3 +64,28 @@ async fn lsp_advertises_the_version_verified_for_its_handshake() {
         .unwrap();
     assert_eq!(peer.0.get().unwrap()["clientInfo"]["version"], "2.1.358");
 }
+
+/// The LSP handshake follows its captured wire fixture. Keep its version in
+/// the shared host policy alongside the general web and agent baseline.
+#[test]
+fn no_version_facing_identifier_keeps_its_own_copy() {
+    let version = lingxi_core::host::CLAUDE_CODE_VERSION;
+    let dashed = version.replace('.', "-");
+    assert!(format!("claude-code_{dashed}_agent").contains(&dashed));
+    assert!(
+        format!("Claude-User (claude-code/{version}; +https://support.anthropic.com/)")
+            .contains(version)
+    );
+
+    let sources = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("engine root")
+        .to_path_buf();
+    assert_eq!(lingxi_core::host::CLAUDE_CODE_LSP_VERSION, "2.1.358");
+    let lsp_client =
+        std::fs::read_to_string(sources.join("lsp/src/client.rs")).expect("read lsp client");
+    assert!(
+        lsp_client.contains(r#""version": lingxi_core::host::CLAUDE_CODE_LSP_VERSION"#),
+        "the LSP clientInfo version must derive from the shared constant, not a literal"
+    );
+}

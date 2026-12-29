@@ -29,13 +29,21 @@ struct Refinement {
 static WORKFLOWS: LazyLock<Vec<Workflow>> = LazyLock::new(|| {
     let mut workflows: Vec<Workflow> =
         serde_json::from_str(include_str!("lingxi-api/workflows.json")).expect("bundled workflows");
-    for query in workflows
-        .iter_mut()
-        .flat_map(|workflow| &mut workflow.queries)
-    {
-        *query = query
-            .replace("{{product_name}}", branding::PRODUCT_NAME)
-            .replace("{{product_name_zh}}", branding::PRODUCT_NAME_ZH);
+    for workflow in &mut workflows {
+        for query in &mut workflow.queries {
+            *query = query
+                .replace("{{product_name}}", branding::PRODUCT_NAME)
+                .replace("{{product_name_zh}}", branding::PRODUCT_NAME_ZH);
+        }
+        // Contexts and qualifiers are only used as search keys.
+        for context in &mut workflow.contexts {
+            *context = workflow_key(context);
+        }
+        for refinement in &mut workflow.refinements {
+            for qualifier in &mut refinement.qualifiers {
+                *qualifier = workflow_key(qualifier);
+            }
+        }
     }
     workflows
 });
@@ -74,7 +82,7 @@ static WORKFLOW_PHRASES: LazyLock<Vec<(String, &Workflow)>> = LazyLock::new(|| {
     phrases
 });
 
-fn workflow_for_question(units: &[u16]) -> Option<&'static Workflow> {
+fn question_key(units: &[u16]) -> Option<String> {
     let question = String::from_utf16(units).ok()?;
     let first_word = question.split_whitespace().next()?;
     if first_word.starts_with(['/', '\\', '.'])
@@ -83,26 +91,63 @@ fn workflow_for_question(units: &[u16]) -> Option<&'static Workflow> {
     {
         return None;
     }
-    let query = workflow_key(&question);
+    Some(workflow_key(&question))
+}
+
+fn alias_keys(aliases: &[&str]) -> Vec<String> {
+    aliases.iter().map(|alias| workflow_key(alias)).collect()
+}
+
+// Device setup has an offline reference but no corresponding handbook section.
+// Keep its aliases out of the shared website index.
+static DEVICE_ALIASES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    alias_keys(&[
+        "computer use",
+        "computeruse",
+        "android_use",
+        "ios_use",
+        "应用控制",
+        "应用操作服务",
+        "电脑控制",
+        "手机操控",
+        "屏幕操控",
+        "控制手机应用",
+    ])
+});
+
+static PLATFORM_ALIASES: LazyLock<Vec<(&str, Vec<String>)>> = LazyLock::new(|| {
+    vec![
+        (
+            "Android",
+            alias_keys(&["android", "安卓", "google play", "应用操作服务"]),
+        ),
+        ("iOS", alias_keys(&["ios", "iphone", "ipad"])),
+        (
+            "Desktop",
+            alias_keys(&["desktop", "mac", "macos", "桌面", "电脑端"]),
+        ),
+        ("Web", alias_keys(&["web", "网页端", "网页版"])),
+        ("CLI", alias_keys(&["cli", "命令行", "终端版"])),
+    ]
+});
+
+fn contains_alias(key: &str, aliases: &[String]) -> bool {
+    aliases.iter().any(|alias| key.contains(alias))
+}
+
+fn workflow_for_key(query: &str) -> Option<&'static Workflow> {
     let direct = WORKFLOW_PHRASES
         .iter()
         .find(|(phrase, _)| query.contains(phrase))
         .map(|(_, workflow)| *workflow);
     // A bare product name only provides context for a more specific action.
     let workflow = direct.or_else(|| {
-        WORKFLOWS.iter().find(|workflow| {
-            workflow
-                .contexts
-                .iter()
-                .any(|context| query.contains(&workflow_key(context)))
-        })
+        WORKFLOWS
+            .iter()
+            .find(|workflow| contains_alias(query, &workflow.contexts))
     })?;
     for refinement in &workflow.refinements {
-        if refinement
-            .qualifiers
-            .iter()
-            .any(|q| query.contains(&workflow_key(q)))
-        {
+        if contains_alias(query, &refinement.qualifiers) {
             return WORKFLOWS
                 .iter()
                 .find(|item| item.page == workflow.page && item.section == refinement.section);
@@ -133,6 +178,34 @@ impl Topic {
         }
         text
     }
+}
+
+// A named platform narrows the guide, never the caller's permissions. Retain
+// the shared remote-host guidance even for a single explicitly named client.
+// Broad questions and the isolated guide agent get the full comparison.
+fn device_sections(markdown: String, key: &str) -> String {
+    let requested: Vec<_> = PLATFORM_ALIASES
+        .iter()
+        .filter_map(|(heading, aliases)| contains_alias(key, aliases).then_some(*heading))
+        .collect();
+    if requested.is_empty() {
+        return markdown;
+    }
+    let mut sections = markdown.split("\n## ");
+    let mut result = sections.next().unwrap_or_default().to_owned();
+    for section in sections {
+        let heading = section.lines().next().unwrap_or_default();
+        if requested.contains(&heading)
+            || (heading == "Other mobile tools"
+                && requested
+                    .iter()
+                    .any(|name| matches!(*name, "Android" | "iOS")))
+        {
+            result.push_str("\n## ");
+            result.push_str(section);
+        }
+    }
+    result
 }
 
 macro_rules! topic {
@@ -189,6 +262,14 @@ pub(super) fn guide_context() -> Utf16JsonProjection {
 }
 
 pub(super) fn render(body: Utf16JsonProjection, args: &Utf16JsonProjection) -> Utf16JsonProjection {
+    render_with_tools(body, args, None)
+}
+
+pub(super) fn render_with_tools(
+    body: Utf16JsonProjection,
+    args: &Utf16JsonProjection,
+    tool_names: Option<&[Utf16JsonProjection]>,
+) -> Utf16JsonProjection {
     let args = args.string_units("").unwrap_or_default();
     if args.is_empty() || args.iter().all(|unit| whitespace(*unit)) {
         return body;
@@ -210,7 +291,14 @@ pub(super) fn render(body: Utf16JsonProjection, args: &Utf16JsonProjection) -> U
         "local-apps" => "local-app",
         other => other,
     };
-    let natural = workflow_for_question(args);
+    let key = question_key(args).unwrap_or_default();
+    let devices = contains_alias(&key, &DEVICE_ALIASES);
+    let (natural, inferred) = if devices {
+        (None, Some("devices"))
+    } else {
+        let workflow = workflow_for_key(&key);
+        (workflow, workflow.map(|item| item.topic.as_str()))
+    };
     // A canonical topic is explicit. A leading alias can be the first word
     // of a question, e.g. "bot dm" or "Bot 自主回复".
     let selected = TOPICS
@@ -222,22 +310,28 @@ pub(super) fn render(body: Utf16JsonProjection, args: &Utf16JsonProjection) -> U
                     selector.as_str(),
                     "remote-control" | "local-apps" | "dataset" | "数据集" | "好友" | "频道"
                 )
-                || natural.is_none()
+                || inferred.is_none()
                 || args[end..].iter().all(|unit| whitespace(*unit))
         });
     let workflow =
         natural.filter(|workflow| selected.is_none_or(|topic| topic.id == workflow.topic));
     let topic = selected.or_else(|| {
-        let workflow = workflow?;
-        TOPICS.iter().find(|topic| topic.id == workflow.topic)
+        let id = inferred?;
+        TOPICS.iter().find(|topic| topic.id == id)
     });
     let mut units = body.string_units("").expect("bundled guide body is text");
     let request = if let Some(topic) = topic {
+        let mut content = topic.rendered();
+        if topic.id == "devices" {
+            content = device_sections(content, &key);
+            if let Some(names) = tool_names {
+                content.push_str(&super::device_tool_hint(names));
+            }
+        }
         units.extend(
             format!(
-                "\n\n---\n\n## Bundled resource: `{}`\n\n{}",
-                topic.path,
-                topic.rendered()
+                "\n\n---\n\n## Bundled resource: `{}`\n\n{content}",
+                topic.path
             )
             .encode_utf16(),
         );
@@ -273,6 +367,117 @@ mod tests {
 
     fn body() -> Utf16JsonProjection {
         super::super::desktop_builtin_skill_content("lingxi-api").unwrap()
+    }
+
+    #[test]
+    fn computer_use_questions_route_offline_for_the_requested_platform() {
+        let mut registry = crate::SkillRegistry::new();
+        crate::register_desktop(&mut registry);
+        for (question, heading, fact) in [
+            (
+                "现在安卓有 computer use 吗？",
+                "Android",
+                "list_granted_apps",
+            ),
+            (
+                "Google Play 版有没有应用控制？",
+                "Android",
+                "omit local Computer Use",
+            ),
+            ("How do I enable android_use?", "Android", "open_app"),
+            ("iPhone 支持 ios_use 吗？", "iOS", "no local cross-app"),
+            (
+                "桌面端怎么启用电脑控制？",
+                "Desktop",
+                "mcp__computer-use__request_access",
+            ),
+            ("Does Computer Use work in Web Chat?", "Web", "`/remote`"),
+            ("CLI supports computer-use?", "CLI", "headless"),
+        ] {
+            assert!(
+                registry
+                    .discover(question)
+                    .iter()
+                    .any(|entry| entry.name == "lingxi-api"),
+                "{question}"
+            );
+            let prompt = render(body(), &question.into());
+            let text = prompt.string_at("").unwrap();
+            assert!(text.contains("## Bundled resource: `references/devices.md`"));
+            assert_eq!(text.matches("## Bundled resource:").count(), 1);
+            assert!(!text.contains("Handbook section:"));
+            assert!(text.contains(fact), "{question}");
+            for platform in ["Android", "iOS", "Desktop", "Web", "CLI"] {
+                assert_eq!(
+                    text.contains(&format!("\n## {platform}\n")),
+                    platform == heading,
+                    "{question}"
+                );
+            }
+            assert!(text.ends_with(question));
+        }
+    }
+
+    #[test]
+    fn cached_aliases_preserve_word_boundaries_and_normalized_workflow_matches() {
+        for (question, platform) in [
+            ("Enable ANDROID_USE", "Android"),
+            ("应 用 操 作 服 务", "Android"),
+            ("Computer-Use on MACOS", "Desktop"),
+            ("computeruse on iPad", "iOS"),
+        ] {
+            let prompt = render(body(), &question.into());
+            let text = prompt.string_at("").unwrap();
+            assert!(text.contains(&format!("\n## {platform}\n")), "{question}");
+            assert_eq!(text.matches("## Bundled resource:").count(), 1);
+            assert!(text.ends_with(question));
+        }
+        let key = workflow_key("COMPUTER users on the WEBsite");
+        assert!(!contains_alias(&key, &DEVICE_ALIASES));
+        assert!(!PLATFORM_ALIASES
+            .iter()
+            .any(|(_, aliases)| contains_alias(&key, aliases)));
+        let query = workflow_key("Can I send a LOCAL-APP only to one PERSON?");
+        let workflow = workflow_for_key(&query).unwrap();
+        assert_eq!(workflow.section, "source-zip");
+    }
+
+    #[test]
+    fn device_guide_separates_requested_clients_from_available_tools() {
+        let args = "iOS 和 Web 端能用 Computer Use 吗？";
+        let prompt = render_with_tools(body(), &args.into(), Some(&["android_use".into()]));
+        let text = prompt.string_at("").unwrap();
+        assert!(text.contains("## iOS\n") && text.contains("## Web\n"));
+        assert!(!text.contains("## Android\n"));
+        assert!(text.contains("approvals on that computer"));
+        assert!(text.contains("session's catalog: Android (android_use)."));
+        assert!(text.ends_with(args));
+        let generic = render(body(), &"Computer Use 怎么开？".into());
+        let text = generic.string_at("").unwrap();
+        assert!(!text.contains("session's catalog:"));
+        for heading in ["Android", "iOS", "Desktop", "Web", "CLI"] {
+            assert!(text.contains(&format!("\n## {heading}\n")));
+        }
+    }
+
+    #[test]
+    fn device_inference_respects_explicit_topics_and_ignores_paths() {
+        for request in [
+            "../computer-use/SKILL.md",
+            "https://example.org/android_use",
+            "what is a computer user",
+            "teams Computer Use",
+            "远程控制如何配对",
+        ] {
+            let prompt = render(body(), &request.into());
+            assert!(
+                !prompt
+                    .string_at("")
+                    .unwrap()
+                    .contains("## Bundled resource: `references/devices.md`"),
+                "{request}"
+            );
+        }
     }
 
     #[test]
@@ -516,8 +721,8 @@ mod tests {
             format!("How do I create a {} bot?", branding::PRODUCT_NAME),
             format!("如何创建{} Bot？", branding::PRODUCT_NAME_ZH),
         ] {
-            let workflow = workflow_for_question(&question.encode_utf16().collect::<Vec<_>>())
-                .expect("branded bot creation question");
+            let workflow =
+                workflow_for_key(&workflow_key(&question)).expect("branded bot creation question");
             assert_eq!(
                 (workflow.topic.as_str(), workflow.section.as_str()),
                 ("bots", "create")

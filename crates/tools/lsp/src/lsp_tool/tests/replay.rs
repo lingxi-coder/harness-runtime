@@ -137,9 +137,9 @@ async fn restricted_session_returns_a_normal_result_without_counts() {
 #[tokio::test]
 async fn replay_claude_code_358() {
     let workspace = tempfile::tempdir().unwrap();
-    // Match the oracle's <temp>/work layout. With TMPDIR=/tmp a project
-    // directly under /tmp makes the external /tmp/xy.ts a one-level sibling.
-    let project = workspace.path().join("work");
+    // The captured /tmp/xy.ts is external. With TMPDIR=/tmp a direct
+    // child would shorten it to ../xy.ts under the one-parent display rule.
+    let project = workspace.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let root = project.as_path();
     assert!(std::process::Command::new("git")
@@ -210,7 +210,10 @@ async fn replay_claude_code_358() {
             .collect();
         let output = &case["output"];
         let expected_text = case.get("content").unwrap_or(&output["result"]);
-        if observed != expected || data != output.to_string() || expected_text != &content {
+        if observed != expected
+            || data != serde_json::to_string(output).unwrap()
+            || expected_text != &content
+        {
             failures.push(format!("{}: expected {expected:?}, {output}, {expected_text}\nreceived {observed:?}, {data}, {content:?}",case["id"]));
         }
     }

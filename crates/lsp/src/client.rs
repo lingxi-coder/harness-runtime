@@ -25,8 +25,6 @@ use tracing::{debug, warn};
 const CONTENT_MODIFIED: i64 = -32801;
 const CONTENT_MODIFIED_RETRIES: u32 = 3;
 const CONTENT_MODIFIED_BASE_DELAY_MS: u64 = 500;
-/// Scoped to the LSP handshake. Other tools have independent parity baselines.
-const LSP_CLIENT_VERSION: &str = "2.1.358";
 
 /// Typed client over a JSON-RPC connection to one LSP server.
 pub struct LspClient {
@@ -138,7 +136,7 @@ impl LspClient {
             "processId": std::process::id(),
             "clientInfo": {
                 "name": branding::PRODUCT_NAME,
-                "version": LSP_CLIENT_VERSION,
+                "version": lingxi_core::host::CLAUDE_CODE_LSP_VERSION,
             },
             "initializationOptions": {},
             "workspaceFolders": [{

@@ -659,6 +659,8 @@ impl ApiService {
         }
 
         let mut msgs = msgs;
+        // Also covers auxiliary requests and history rebuilt for retries.
+        crate::project_android_observations(&mut msgs);
         let family = self.protocol_for_model(model, profile)?;
         if family == crate::ProtocolFamily::AnthropicMessages && !typed_attachment_ids.is_empty() {
             crate::convert::project_memory_notices(&mut msgs, typed_attachment_ids, || {

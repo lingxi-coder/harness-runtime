@@ -33,6 +33,8 @@ pub use lingxi_llm_client::protocol::{PromptText, SystemPromptInput};
 pub use test_support::{
     FrameStream, RawStreamFrame, ResponsesWebSocketTransportSession, StreamingResponse,
 };
+mod android_observations;
+pub use android_observations::project_android_observations;
 mod anthropic_extra_body;
 mod attempt_pricing;
 pub use anthropic_extra_body::CapturedAnthropicExtraBody;
