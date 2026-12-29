@@ -35,10 +35,8 @@ fn agent_schema_uses_current_published_fields() {
         schema.string_at("/properties/isolation/enum/0"),
         Some("worktree")
     );
-    assert_eq!(
-        schema.string_at("/properties/isolation/enum/1"),
-        Some("remote")
-    );
+    // The local runtime must not advertise unavailable remote isolation.
+    assert_eq!(schema.array_len("/properties/isolation/enum"), Some(1));
 
     // The current model-facing projection excludes old team/mode fields and
     // the internal cwd override.
