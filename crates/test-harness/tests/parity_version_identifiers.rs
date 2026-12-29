@@ -47,7 +47,7 @@ async fn lsp_advertises_the_version_verified_for_its_handshake() {
         async fn handle(&self, request: Request) -> Response {
             let params = request.params.unwrap().into_json();
             self.0.set(serde_json::from_str(&params).unwrap()).unwrap();
-            Response::success(request.id, &json!({"capabilities": {}}))
+            Response::success(request.id, json!({"capabilities": {}}))
         }
     }
 
