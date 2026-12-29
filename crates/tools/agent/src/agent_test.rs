@@ -8182,6 +8182,25 @@ If more agents are genuinely needed, ask the user to raise LINGXI_MAX_SUBAGENTS_
             project_agent_effort_schema(&mut schema, fork, fixed_effort);
             let source = generated_builtin_schema(&schema);
             let projected = headless_schema(&source);
+            // Local builds advertise worktrees only. Check the actual projection
+            // before restoring the cloud-only choice for the 2.1.347 byte fixture.
+            let isolation = projected.subprojection("/properties/isolation").unwrap();
+            assert_eq!(isolation.string_at("/type"), Some("string"));
+            assert_eq!(isolation.array_len("/enum"), Some(1));
+            assert_eq!(isolation.string_at("/enum/0"), Some("worktree"));
+            assert_eq!(
+                isolation.string_at("/description"),
+                Some(
+                    r#"Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo."#
+                )
+            );
+
+            let field = &mut schema["properties"]["isolation"];
+            field["enum"] = json!(["worktree", "remote"]);
+            field["description"] = json!(
+                r#"Isolation mode. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo. "remote" launches the agent in a remote cloud environment (always runs in background; availability is gated)."#
+            );
+            let projected = headless_schema(&generated_builtin_schema(&schema));
             let json = projected.to_json_string().unwrap();
             assert_eq!(format!("{:x}", Sha256::digest(json.as_bytes())), expected);
             assert!(source.at_pointer("/properties/name").is_some());
