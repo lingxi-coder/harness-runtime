@@ -69,6 +69,34 @@ async fn load_rollout_items_reads_plain_rollout() -> anyhow::Result<()> {
 }
 
 #[test]
+fn cancelled_compressed_read_resumes_without_losing_a_line() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()?;
+    runtime.block_on(async {
+        let home = TempDir::new()?;
+        let path = home.path().join("history.jsonl");
+        fs::write(&path, "first\nsecond\n")?;
+        compress_now(&path)?;
+        let mut reader = open_rollout_line_reader(&path).await?;
+        // Hold the only blocking worker until the first read has lost a select.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || wait.recv());
+        tokio::select! {
+            biased;
+            result = reader.next_line() => panic!("unexpected completed read: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(())?;
+        blocker.await??;
+        assert_eq!(reader.next_line().await?.as_deref(), Some("first"));
+        assert_eq!(reader.next_line().await?.as_deref(), Some("second"));
+        assert_eq!(reader.next_line().await?, None);
+        Ok(())
+    })
+}
+
+#[test]
 fn rollout_file_from_path_normalizes_compressed_file_names() -> anyhow::Result<()> {
     let home = TempDir::new()?;
     let uuid = Uuid::from_u128(7);

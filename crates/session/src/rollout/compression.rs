@@ -211,23 +211,33 @@ pub struct RolloutLineReader {
 
 enum RolloutLineReaderInner {
     Plain(tokio::io::Lines<tokio::io::BufReader<tokio::fs::File>>),
-    Blocking(Option<BlockingLineReader>),
+    Blocking {
+        reader: Option<BlockingLineReader>,
+        pending: Option<tokio::task::JoinHandle<(io::Result<Option<String>>, BlockingLineReader)>>,
+    },
 }
 
 impl RolloutLineReader {
-    /// Reads the next JSONL record from the rollout.
+    /// Reads the next JSONL record from the rollout. Cancelling this future
+    /// leaves the same record available on the next call.
     pub async fn next_line(&mut self) -> io::Result<Option<String>> {
         match &mut self.inner {
             RolloutLineReaderInner::Plain(lines) => lines.next_line().await,
-            RolloutLineReaderInner::Blocking(slot) => {
-                let Some(mut reader) = slot.take() else {
-                    return Err(io::Error::other("compressed rollout reader is busy"));
-                };
-                let (line, reader) =
-                    tokio::task::spawn_blocking(move || (reader.next().transpose(), reader))
-                        .await
-                        .map_err(io::Error::other)?;
-                *slot = Some(reader);
+            RolloutLineReaderInner::Blocking { reader, pending } => {
+                // The task owns the decoder while a read is in progress. Keep
+                // its handle here across a dropped select/timeout branch.
+                if let Some(mut lines) = reader.take() {
+                    *pending = Some(tokio::task::spawn_blocking(move || {
+                        (lines.next().transpose(), lines)
+                    }));
+                }
+                let result = pending
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("compressed rollout reader failed"))?
+                    .await;
+                *pending = None;
+                let (line, lines) = result.map_err(io::Error::other)?;
+                *reader = Some(lines);
                 line
             }
         }
@@ -879,7 +889,10 @@ mod reader {
             .await
             .map_err(io::Error::other)??;
             return Ok(RolloutLineReader {
-                inner: RolloutLineReaderInner::Blocking(Some(reader)),
+                inner: RolloutLineReaderInner::Blocking {
+                    reader: Some(reader),
+                    pending: None,
+                },
             });
         }
         let file = tokio::fs::File::open(path).await?;

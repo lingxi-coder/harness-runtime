@@ -78,6 +78,9 @@ impl RolloutConfigView for RolloutConfig {
 #[derive(Clone)]
 pub struct RolloutRecorder {
     tx: Sender<RolloutCmd>,
+    // Unlike flush/persist, AddItems reports success as soon as it is queued.
+    // It must never be queued behind a shutdown that can stop the receiver.
+    admission: Arc<tokio::sync::Mutex<()>>,
     writer_task: Arc<RolloutWriterTask>,
     rollout_path: PathBuf,
 }
@@ -157,6 +160,8 @@ enum RolloutCmd {
     },
     Shutdown {
         ack: oneshot::Sender<std::io::Result<()>>,
+        // The command owns admission even when the waiter drops its future.
+        admission: tokio::sync::OwnedMutexGuard<()>,
     },
 }
 
@@ -298,6 +303,7 @@ impl RolloutRecorder {
 
         Ok(Self {
             tx,
+            admission: Arc::new(tokio::sync::Mutex::new(())),
             writer_task,
             rollout_path,
         })
@@ -313,6 +319,7 @@ impl RolloutRecorder {
         if items.is_empty() {
             return Ok(());
         }
+        let _admission = self.admission.lock().await;
         self.tx
             .send(RolloutCmd::AddItems(items.to_vec()))
             .await
@@ -447,7 +454,11 @@ impl RolloutRecorder {
     /// writer stays alive so callers can retry flush/shutdown.
     pub async fn shutdown(&self) -> std::io::Result<()> {
         let (tx_done, rx_done) = oneshot::channel();
-        match self.tx.send(RolloutCmd::Shutdown { ack: tx_done }).await {
+        let command = RolloutCmd::Shutdown {
+            ack: tx_done,
+            admission: self.admission.clone().lock_owned().await,
+        };
+        match self.tx.send(command).await {
             Ok(_) => rx_done.await.map_err(|e| {
                 self.writer_task.terminal_failure().unwrap_or_else(|| {
                     IoError::other(format!("failed waiting for rollout shutdown: {e}"))
@@ -765,15 +776,20 @@ async fn rollout_writer(
             RolloutCmd::Flush { ack } => {
                 let _ = ack.send(state.flush().await);
             }
-            RolloutCmd::Shutdown { ack } => match state.shutdown().await {
-                Ok(()) => {
-                    let _ = ack.send(Ok(()));
+            RolloutCmd::Shutdown { ack, admission } => {
+                let result = state.shutdown().await;
+                let finished = result.is_ok();
+                if finished {
+                    rx.close();
+                }
+                // On failure leave the channel open for retries. On success
+                // every producer awakened here observes a closed channel.
+                drop(admission);
+                let _ = ack.send(result);
+                if finished {
                     break;
                 }
-                Err(err) => {
-                    let _ = ack.send(Err(err));
-                }
-            },
+            }
         }
     }
 

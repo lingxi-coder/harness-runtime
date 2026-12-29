@@ -37,7 +37,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -222,13 +222,28 @@ impl PromptHistoryStore {
                 }
                 Err(err) => {
                     tracing::warn!("Failed to write prompt history: {err}");
+                    return false;
                 }
             }
         }
         let write_result = fs::OpenOptions::new()
+            .read(true)
             .append(true)
             .open(&self.path)
-            .and_then(|mut file| file.write_all(buf.as_bytes()));
+            .and_then(|mut file| {
+                // A crash may have left a partial row, or a complete last row
+                // without LF. Preserve those bytes and start this batch on its
+                // own line while we still hold the cross-process lock.
+                if file.metadata()?.len() != 0 {
+                    file.seek(SeekFrom::End(-1))?;
+                    let mut last = [0u8; 1];
+                    file.read_exact(&mut last)?;
+                    if last[0] != b'\n' {
+                        file.write_all(b"\n")?;
+                    }
+                }
+                file.write_all(buf.as_bytes())
+            });
         drop(lock);
         match write_result {
             Ok(()) => {
@@ -260,41 +275,11 @@ impl PromptHistoryStore {
     /// skipped; a missing file yields the queue only.
     #[must_use]
     pub fn read_merged(&self) -> Vec<PromptHistoryEntry> {
-        // `t = new Set(e.map(…))` — seeded from the QUEUE snapshot and never
-        // added to afterwards, so a disk row is only ever tested against the
-        // queue; two identical on-disk rows are both yielded.
-        let mut queued: HashSet<String> = HashSet::new();
         let mut out = Vec::new();
-        {
-            let pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for entry in pending.queue.iter().rev() {
-                queued.insert(entry.dedupe_key());
-                out.push(entry.clone());
-            }
-        }
-        let Ok(contents) = fs::read_to_string(&self.path) else {
-            return out; // ENOENT ⇒ the queue alone (`$t(i)==="ENOENT"`).
-        };
-        // Newest rows are appended last — iterate the lines in reverse (CC's
-        // `HUn` backward line reader).
-        for line in contents.lines().rev() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<PromptHistoryEntry>(line) {
-                Ok(entry) => {
-                    if !queued.contains(&entry.dedupe_key()) {
-                        out.push(entry);
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!("Failed to parse history line: {err}");
-                }
-            }
-        }
+        self.visit_merged_newest(|entry| {
+            out.push(entry.clone());
+            true
+        });
         out
     }
 
@@ -385,26 +370,14 @@ fn visit_jsonl_lines_newest_first(
     path: &Path,
     mut visit: impl FnMut(&str) -> bool,
 ) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-
     const WINDOW: usize = 65_536;
     let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
     if len == 0 {
         return Ok(());
     }
-    if len <= WINDOW as u64 {
-        let mut source = String::new();
-        file.read_to_string(&mut source)?;
-        for line in source.lines().rev() {
-            if !visit(line) {
-                return Ok(());
-            }
-        }
-        return Ok(());
-    }
     let mut end = len;
-    let mut buffer = vec![0u8; WINDOW];
+    let mut buffer = vec![0u8; len.min(WINDOW as u64) as usize];
     let mut reversed_suffix = Vec::new();
     let mut at_eof = true;
     while end > 0 {
@@ -433,8 +406,12 @@ fn visit_jsonl_lines_newest_first(
             } else {
                 bytes.strip_suffix(b"\r").unwrap_or(bytes)
             };
-            if !(at_eof && line.is_empty()) && !visit(&String::from_utf8_lossy(line)) {
-                return Ok(());
+            if !(at_eof && line.is_empty()) {
+                match std::str::from_utf8(line) {
+                    Ok(line) if !visit(line) => return Ok(()),
+                    Ok(_) => {}
+                    Err(err) => tracing::warn!("Failed to parse history line: {err}"),
+                }
             }
             at_eof = false;
             reversed_suffix.clear();
@@ -891,6 +868,42 @@ mod tests {
         fs::write(&path, raw).unwrap();
         let fresh = store_in(dir.path(), "s-2");
         assert_eq!(fresh.recall_displays(), vec!["good"]);
+    }
+
+    #[test]
+    fn torn_utf8_row_does_not_hide_history_or_swallow_the_next_prompt() {
+        for padding in [0, 70_000] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_in(dir.path(), "s-1");
+            store.enqueue("older");
+            assert!(store.flush());
+            let mut raw = fs::read(&store.path).unwrap();
+            raw.extend_from_slice(b"{\"display\":\"");
+            raw.extend(std::iter::repeat_n(b'x', padding));
+            raw.extend_from_slice(&[0xe7, 0x95]);
+            fs::write(&store.path, raw).unwrap();
+
+            assert_eq!(store.recall_displays(), ["older"]);
+            assert_eq!(store.read_merged().len(), 1);
+            store.enqueue("newer");
+            assert!(store.flush());
+            assert_eq!(store.recall_displays(), ["newer", "older"]);
+            assert_eq!(store.read_merged().len(), 2);
+            assert_eq!(store.project_prompt_count(), 2);
+        }
+    }
+
+    #[test]
+    fn append_preserves_valid_last_prompt_without_a_final_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(dir.path(), "s-1");
+        store.enqueue("older");
+        assert!(store.flush());
+        let raw = fs::read_to_string(&store.path).unwrap();
+        fs::write(&store.path, raw.trim_end()).unwrap();
+        store.enqueue("newer");
+        assert!(store.flush());
+        assert_eq!(store.recall_displays(), ["newer", "older"]);
     }
 
     #[test]

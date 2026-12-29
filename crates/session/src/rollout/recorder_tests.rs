@@ -383,6 +383,65 @@ async fn recorder_materializes_on_flush_with_pending_items() -> std::io::Result<
     Ok(())
 }
 
+async fn test_recorder(home: &Path) -> std::io::Result<RolloutRecorder> {
+    RolloutRecorder::new(
+        &test_config(home),
+        RolloutRecorderParams::new(
+            ThreadId::new(),
+            None,
+            None,
+            SessionSource::Exec,
+            "test".into(),
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_shutdown_waiter_cannot_leave_a_late_write_accepted() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let recorder = test_recorder(home.path()).await?;
+    let producer = recorder.clone();
+    let first = RolloutItem::EventMsg(serde_json::json!({"message": "accepted"}));
+    recorder.record_canonical_items(&[first]).await?;
+
+    // On this single-thread runtime the shutdown command is now queued, but
+    // the writer has not run yet. Drop the caller waiting for the ack.
+    tokio::select! {
+        biased;
+        result = recorder.shutdown() => panic!("unexpected completed shutdown: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let late = RolloutItem::EventMsg(serde_json::json!({"message": "too late"}));
+    producer
+        .record_canonical_items(&[late])
+        .await
+        .expect_err("an item behind shutdown cannot be reported as accepted and then discarded");
+    let text = fs::read_to_string(recorder.rollout_path())?;
+    assert!(text.contains("accepted"));
+    assert!(!text.contains("too late"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_shutdown_reopens_admission_and_preserves_the_queue() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let recorder = test_recorder(home.path()).await?;
+    let blocker = home.path().join("sessions");
+    File::create(&blocker)?;
+    let first = RolloutItem::EventMsg(serde_json::json!({"message": "first item"}));
+    recorder.record_canonical_items(&[first]).await?;
+    recorder.shutdown().await.expect_err("directory is blocked");
+    fs::remove_file(blocker)?;
+    let next = RolloutItem::EventMsg(serde_json::json!({"message": "next item"}));
+    recorder.record_canonical_items(&[next]).await?;
+    recorder.shutdown().await?;
+    let text = fs::read_to_string(recorder.rollout_path())?;
+    assert_eq!(text.matches("first item").count(), 1);
+    assert_eq!(text.matches("next item").count(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn persist_reports_filesystem_error_and_retries_buffered_items() -> std::io::Result<()> {
     let home = TempDir::new().expect("temp dir");
