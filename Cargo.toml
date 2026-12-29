@@ -181,13 +181,13 @@ opentelemetry-otlp = { version = "=0.31.1", default-features = false, features =
 opentelemetry-prometheus = "=0.31.0"
 prometheus = "=0.14.0"
 tonic = { version = "=0.14.2", default-features = false, features = ["transport", "tls-ring", "codegen"] }
-lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "1f61bec550ffaca5960c353bc29243384d1433f9", default-features = false }
+lingxi-llm-client = { git = "https://github.com/lingxi-coder/llm-client.git", rev = "1286aa749974ab0174f2617d887ac249e376d44e", default-features = false }
 # All mobile Linux crates share one published SDK commit.
-mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "455b198a945b67bbfff0f9dbdceb1b629fdeb3e5" }
-mobile-linux-core = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "455b198a945b67bbfff0f9dbdceb1b629fdeb3e5" }
-mobile-linux-android = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "455b198a945b67bbfff0f9dbdceb1b629fdeb3e5" }
-mobile-linux-ios = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "455b198a945b67bbfff0f9dbdceb1b629fdeb3e5" }
-platform-pty = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "455b198a945b67bbfff0f9dbdceb1b629fdeb3e5" }
+mobile-linux-api = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "1a98fb73f27e38fd3f8f8af039182a4c463b6e81" }
+mobile-linux-core = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "1a98fb73f27e38fd3f8f8af039182a4c463b6e81" }
+mobile-linux-android = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "1a98fb73f27e38fd3f8f8af039182a4c463b6e81" }
+mobile-linux-ios = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "1a98fb73f27e38fd3f8f8af039182a4c463b6e81" }
+platform-pty = { git = "https://github.com/lingxi-coder/mobile-linux-runtime.git", rev = "1a98fb73f27e38fd3f8f8af039182a4c463b6e81" }
 
 # Single source of truth for the product namespace (paths, filenames, env
 # prefix, brand name). Path is workspace-root-relative so every member uses
