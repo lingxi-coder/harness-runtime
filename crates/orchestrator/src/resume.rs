@@ -215,6 +215,36 @@ mod mod_session_turn_resume_tests {
     }
 
     #[test]
+    fn replay_rejects_retired_mode_instructions_but_preserves_user_text_and_other_reminders() {
+        let session = Uuid::new_v4();
+        let row = |is_meta: bool, body: &str| -> JsonlMessage {
+            serde_json::from_value(serde_json::json!({
+                "type": "user", "uuid": Uuid::new_v4(), "sessionId": session,
+                "parentUuid": null, "isMeta": is_meta,
+                "message": {"role":"user", "content": [{"type":"text",
+                    "text":format!("<system-reminder>\n{body}\n</system-reminder>")}]}
+            }))
+            .unwrap()
+        };
+        let mut rows = [
+            "Ultracode is on. Use a retired tool.",
+            "Ultracode is still on. Continue.",
+            "Ultracode is off. Stop.",
+            "The user explicitly requested ultracode. Start.",
+        ]
+        .map(|body| row(true, body))
+        .to_vec();
+        rows.push(row(false, "Ultracode is on. Use a retired tool."));
+        rows.push(row(true, "An unrelated reminder."));
+        let state = state_from_messages(session, &rows);
+        assert_eq!(state.history.len(), rows.len());
+        let model = state.model_context_history();
+        assert_eq!(model.len(), 2);
+        assert_eq!(model[0].id().as_uuid().to_string(), rows[4].uuid);
+        assert_eq!(model[1].id().as_uuid().to_string(), rows[5].uuid);
+    }
+
+    #[test]
     fn cold_resume_keeps_excluded_attachment_in_history_but_not_model_context() {
         let session_id = Uuid::new_v4();
         let excluded_id = Uuid::new_v4();
@@ -1446,6 +1476,28 @@ pub(crate) fn is_session_task_turn(row: &JsonlMessage) -> bool {
         && !row.extra.contains_property("isCompactSummary")
 }
 
+// A retired mode's generated directives must never regain authority on replay.
+// Only unowned, single-block meta reminders can be mode directives.
+fn retired_mode_directive(content: &[ContentBlock]) -> bool {
+    let [ContentBlock::Text {
+        text,
+        citations: None,
+    }] = content
+    else {
+        return false;
+    };
+    let Some(body) = text
+        .strip_prefix("<system-reminder>\n")
+        .and_then(|text| text.strip_suffix("\n</system-reminder>"))
+    else {
+        return false;
+    };
+    body.starts_with("Ultracode is on. ")
+        || body.starts_with("Ultracode is still on. ")
+        || body.starts_with("Ultracode is off. ")
+        || body.starts_with("The user explicitly requested ultracode. ")
+}
+
 /// Decode history with the same grouping and text projection for canonical and display rows.
 fn replay_message_rows<'a>(
     session_id: Uuid,
@@ -1543,7 +1595,13 @@ fn replay_message_rows<'a>(
                     .at_pointer("/isModelContextExcluded")
                     .and_then(JsonValueView::as_bool)
                     .unwrap_or(false);
-                if is_model_context_excluded {
+                if is_model_context_excluded
+                    || (is_meta
+                        && !is_compact_summary
+                        && m.origin_projection.is_none()
+                        && m.turn_origin_projection.is_none()
+                        && retired_mode_directive(&content_blocks))
+                {
                     state
                         .model_context_excluded_messages
                         .insert(MessageId::from_uuid(msg_uuid));

@@ -526,6 +526,36 @@ async fn cli_plugin_dir_loads_each_child_of_a_folder_of_plugins() {
     );
 }
 
+#[tokio::test]
+async fn cli_plugin_dir_does_not_expand_a_mixed_tree_on_load_or_rescan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("mixed");
+    write_named_fixture_plugin(&root, "example", "sample");
+    fs::create_dir(root.join("tasks")).unwrap();
+    fs::write(root.join("tasks/build.js"), "export default 1").unwrap();
+
+    let paths = std::slice::from_ref(&root);
+    assert!(plugin::discover_cli_plugin_dirs(paths).await.is_empty());
+    assert!(plugin::discovery::discover_cli_plugin_dirs_no_mcp(paths)
+        .await
+        .is_empty());
+    assert_eq!(
+        plugin::cli_plugin_dir_collection_children(&root).await,
+        None
+    );
+
+    let explicit = plugin::discover_cli_plugin_dirs(&[root.join("example")]).await;
+    assert_eq!(explicit.len(), 1);
+    assert_eq!(explicit[0].1.name, "sample");
+
+    write_named_fixture_plugin(&root, "tasks", "build");
+    let children = plugin::cli_plugin_dir_collection_children(&root)
+        .await
+        .expect("all populated children now declare a plugin");
+    assert_eq!(children, ["example", "tasks"]);
+    assert_eq!(plugin::discover_cli_plugin_dirs(paths).await.len(), 2);
+}
+
 /// A directory that is itself a plugin (has `.lingxi-plugin/plugin.json`) is
 /// NOT expanded as a collection, even when it also has component subdirs.
 #[tokio::test]

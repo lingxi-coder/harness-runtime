@@ -1979,10 +1979,11 @@ pub async fn discover_cli_plugin_dirs_no_mcp(
     discover_session_plugin_dirs(&[], paths, None).await
 }
 
-/// Oracle `KMe` (2.1.265): a `--plugin-dir` path is either one plugin or a
-/// folder of plugins. Zip paths are never classified here (`X1s` skips them).
+/// Classify an explicit `--plugin-dir` without expanding ambiguous trees.
+/// Zip paths are never classified here.
 enum CliPluginDirKind {
     Plugin,
+    Ambiguous,
     Collection {
         children: Vec<String>,
         skipped: Vec<String>,
@@ -2047,8 +2048,15 @@ async fn classify_cli_plugin_dir(path: &Path) -> CliPluginDirKind {
         Err(_) => return CliPluginDirKind::Plugin,
     };
     let mut entries = Vec::new();
-    while let Ok(Some(entry)) = reader.next_entry().await {
-        let file_type = entry.file_type().await.ok();
+    loop {
+        let entry = match reader.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(_) => return CliPluginDirKind::Ambiguous,
+        };
+        let Ok(file_type) = entry.file_type().await else {
+            return CliPluginDirKind::Ambiguous;
+        };
         entries.push((entry.file_name(), file_type));
     }
 
@@ -2081,29 +2089,36 @@ async fn classify_cli_plugin_dir(path: &Path) -> CliPluginDirKind {
         return CliPluginDirKind::Plugin;
     }
 
-    let mut candidates: Vec<String> = entries
-        .iter()
-        .filter(|(name, file_type)| {
-            let Some(n) = name.to_str() else {
-                return false;
-            };
-            if n.starts_with('.') {
-                return false;
-            }
-            file_type
-                .as_ref()
-                .is_some_and(|kind| kind.is_dir() || kind.is_symlink())
-        })
-        .filter_map(|(name, _)| name.to_str().map(str::to_string))
-        .collect();
+    let mut candidates = Vec::new();
+    for (name, kind) in entries {
+        // The loader rejects symlink-spelled roots. Do not scan their targets.
+        if !kind.is_dir() {
+            continue;
+        }
+        let Ok(name) = name.into_string() else {
+            return CliPluginDirKind::Ambiguous;
+        };
+        if !name.starts_with('.') {
+            candidates.push(name);
+        }
+    }
     candidates.sort();
 
     let mut children = Vec::new();
     let mut skipped = Vec::new();
     for name in candidates {
-        if child_has_readable_manifest(&path.join(&name)).await {
+        let child = path.join(&name);
+        if child_has_readable_manifest(&child).await {
             children.push(name);
         } else {
+            // A nonempty directory without a manifest may be content of
+            // the root plugin. Never implicitly enable its sibling plugins.
+            let Ok(mut reader) = tokio::fs::read_dir(child).await else {
+                return CliPluginDirKind::Ambiguous;
+            };
+            if !matches!(reader.next_entry().await, Ok(None)) {
+                return CliPluginDirKind::Ambiguous;
+            }
             skipped.push(name);
         }
     }
@@ -2111,13 +2126,12 @@ async fn classify_cli_plugin_dir(path: &Path) -> CliPluginDirKind {
 }
 
 /// Child directory names of a `--plugin-dir` folder-of-plugins, in sorted
-/// order. `None` when `path` is a single plugin (or unreadable), matching
-/// oracle `wAr`/`KMe` so a watcher can re-scan without reloading a plugin
-/// root as a collection.
+/// order. Single plugins and ambiguous or unreadable trees return `None`
+/// so a watcher uses the same decision as initial discovery.
 pub async fn cli_plugin_dir_collection_children(path: &Path) -> Option<Vec<String>> {
     match classify_cli_plugin_dir(path).await {
         CliPluginDirKind::Collection { children, .. } => Some(children),
-        CliPluginDirKind::Plugin => None,
+        CliPluginDirKind::Plugin | CliPluginDirKind::Ambiguous => None,
     }
 }
 
@@ -2195,6 +2209,13 @@ pub async fn discover_session_plugin_dirs(
         } else {
             match classify_cli_plugin_dir(&path).await {
                 CliPluginDirKind::Plugin => vec![path.clone()],
+                CliPluginDirKind::Ambiguous => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "skipping ambiguous plugin directory, specify each plugin root explicitly"
+                    );
+                    continue;
+                }
                 CliPluginDirKind::Collection { children, skipped } => {
                     let loading = if children.is_empty() {
                         "none".to_string()

@@ -130,6 +130,25 @@ fn refuses_absorbed_queued_content() {
     );
 }
 
+#[test]
+fn an_unknown_attachment_cannot_be_discarded_as_turn_furniture() {
+    let messages = vec![
+        user_prompt(KEEP, "first"),
+        user_prompt(TURN, "second"),
+        entry(
+            "attachment",
+            OTHER,
+            json!({"attachment": {"type": "unrecognized_event"}}),
+        ),
+        assistant("dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
+    ];
+    let err = apply_truncating_resume(messages, Some(KEEP), Some(TURN))
+        .expect_err("only explicitly supported attachments can be discarded");
+    assert!(err.starts_with(DROP_GUARD_REFUSED_PREFIX), "{err}");
+    assert!(err.contains("non-furniture attachment"), "{err}");
+    assert!(err.contains("unrecognized_event"), "{err}");
+}
+
 /// A compaction summary in the range is refused; a furniture attachment is not.
 #[test]
 fn refuses_a_compaction_summary_but_allows_furniture() {
