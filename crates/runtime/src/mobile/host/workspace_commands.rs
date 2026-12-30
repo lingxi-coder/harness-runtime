@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use client::protocol::events::ClientEvent;
-use client::protocol::listings::{SessionRowDto, WorkspaceStateDto};
+use client::protocol::listings::{SessionRowDto, SkillDto, WorkspaceStateDto};
 use lingxi_core::host::OrchestratorHandle;
 
 use super::{ClientError, MobileEngineHandle};
@@ -138,7 +138,7 @@ impl MobileEngineHandle {
         })
     }
 
-    fn workspace_state_snapshot(&self) -> WorkspaceStateDto {
+    pub(super) fn workspace_state_snapshot(&self) -> WorkspaceStateDto {
         let path = self.inner.session_writer.active_path();
         let transcript_path = self
             .logical_path_for_host(&path)
@@ -169,11 +169,7 @@ impl MobileEngineHandle {
     }
 
     fn check_workspace_owner(&self, expected_session_id: &str) -> Result<(), ClientError> {
-        if expected_session_id
-            .strip_prefix("sess:")
-            .unwrap_or(expected_session_id)
-            != self.active_session_id()
-        {
+        if expected_session_id != self.active_session_id() {
             return Err(ClientError::Rejected {
                 message:
                     "the session changed while choosing a directory; reopen the directory picker"
@@ -182,7 +178,36 @@ impl MobileEngineHandle {
         }
         Ok(())
     }
-    fn logical_path_for_host(&self, host: &Path) -> Option<String> {
+    /// The orchestrator's discovery root is its boot directory. The composer
+    /// follows the current session after /cd and must send paths the guest can read.
+    pub(super) fn workspace_skill_listing(&self) -> Vec<SkillDto> {
+        let Ok(config) = self.current_mobile_config() else {
+            return Vec::new();
+        };
+        let managed = lingxi_core::host::live_sessions::managed_settings_dir();
+        skill::load_file_skill_sections_with_roots(
+            &config.cwd,
+            &config.lingxi_home,
+            Some(&managed),
+            &[],
+        )
+        .into_iter()
+        .flat_map(|section| section.rows)
+        .filter_map(|row| {
+            let source_dir = if self.inner.mobile_linux.is_some() {
+                self.logical_path_for_host(&row.source_dir)?
+            } else {
+                row.source_dir.to_string_lossy().into_owned()
+            };
+            Some(SkillDto {
+                name: row.name,
+                source_dir,
+            })
+        })
+        .collect()
+    }
+
+    pub(super) fn logical_path_for_host(&self, host: &Path) -> Option<String> {
         let runtime = self.inner.mobile_linux.as_ref()?;
         let mut mounts = runtime.current_mounts();
         for mount in &mut mounts {
@@ -289,6 +314,12 @@ impl MobileEngineHandle {
             .map_err(|error| ClientError::Rejected {
                 message: error.to_string(),
             })?;
+        let owner = self.inner.orchestrator.current_session_id().await;
+        self.inner.session_accounts.restore(
+            &self.lingxi_home,
+            owner.as_uuid(),
+            &self.inner.session_cwd.project_root(),
+        );
         // The transcript/cwd transaction is committed. Publish that identity
         // even if reloading an optional project service subsequently fails.
         self.emit_workspace_state().await;
@@ -845,6 +876,14 @@ mod tests {
                 .list_all()
                 .iter()
                 .any(|command| command.name == "current-project".into()));
+            let logical_skill = format!(
+                "{}/b/.lingxi/skills/current-project",
+                directories.projects_guest_path
+            );
+            assert!(handle
+                .workspace_skill_listing()
+                .iter()
+                .any(|row| row.name == "current-project" && row.source_dir == logical_skill));
             handle
                 .submit(client::protocol::commands::ClientCommand::SkillAdmin {
                     command: client::protocol::commands::SkillAdminCommandDto {
@@ -1004,6 +1043,7 @@ mod tests {
                     "local task".into(),
                     true,
                     cron_automation(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1069,6 +1109,7 @@ mod tests {
                     "original".into(),
                     true,
                     cron_automation(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -1089,7 +1130,13 @@ mod tests {
             }
             linux.configure_mounts(mounts).await.unwrap();
             assert!(store
-                .create_configured("0 9 * * *".into(), "new".into(), true, cron_automation())
+                .create_configured(
+                    "0 9 * * *".into(),
+                    "new".into(),
+                    true,
+                    cron_automation(),
+                    None
+                )
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1100,7 +1147,8 @@ mod tests {
                     "0 9 * * *".into(),
                     "changed".into(),
                     true,
-                    cron_automation()
+                    cron_automation(),
+                    None,
                 )
                 .await
                 .unwrap_err()
@@ -1119,8 +1167,9 @@ mod tests {
             assert!(admission_error.contains("read-only"), "{admission_error}");
             let owner_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let result = handle
-                .run_cron_task_now(
+                .run_cron_task_now_at(
                     task.id.clone(),
+                    1,
                     super::super::MobileCronAdmission::new(Box::new(UnexpectedCronOwner(
                         owner_calls.clone(),
                     ))),
@@ -1163,7 +1212,7 @@ mod tests {
         .unwrap();
         handle.runtime().block_on(async {
             let store = handle.cron_store().await.unwrap();
-            assert!(store.create_configured("0 9 * * *".into(), "missing".into(), true, String::new()).await.is_err());
+            assert!(store.create_configured("0 9 * * *".into(), "missing".into(), true, String::new(), None).await.is_err());
             let path = Path::new(&directories.projects).join("a").join(branding::DOT_DIR).join("scheduled_tasks.json");
             assert!(!path.exists());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1175,8 +1224,15 @@ mod tests {
             std::fs::write(&path, cron::serialize_tasks(&tasks)).unwrap();
             let before = std::fs::read(&path).unwrap();
             let active = handle.workspace_state_snapshot();
+            assert!(store.list().await.is_empty());
+            assert!(store.list_strict().await.unwrap().is_empty());
+            assert!(store.update_configured(
+                "generic01".into(), "0 9 * * *".into(), "cannot convert".into(),
+                true, cron_automation(), None,
+            ).await.is_err());
+            assert!(store.update_automation("generic01".into(), cron_automation()).await.is_err());
+            assert!(!store.delete("generic01".into()).await);
             for result in [
-                handle.run_cron_task_now("generic01".into(), super::super::automation::allow_cron_owner()).await,
                 handle.run_cron_task_now_at("generic01".into(), 1, super::super::automation::allow_cron_owner()).await,
                 handle.run_cron_task_if_due("generic01".into(), 1, super::super::automation::allow_cron_owner()).await,
             ] {
@@ -1217,7 +1273,13 @@ mod tests {
             ] {
                 std::fs::write(&path, &body).unwrap();
                 assert!(store
-                    .create_configured("0 9 * * *".into(), "new".into(), true, cron_automation())
+                    .create_configured(
+                        "0 9 * * *".into(),
+                        "new".into(),
+                        true,
+                        cron_automation(),
+                        None
+                    )
                     .await
                     .is_err());
                 assert!(store
@@ -1226,7 +1288,8 @@ mod tests {
                         "0 9 * * *".into(),
                         "changed".into(),
                         true,
-                        cron_automation()
+                        cron_automation(),
+                        None,
                     )
                     .await
                     .is_err());
@@ -1467,18 +1530,18 @@ mod tests {
             let before = handle.workspace_state().await;
             let store = handle.cron_store().await.unwrap();
             let task = store.create_configured(
-                "0 9 * * *".into(), "busy task".into(), true, cron_automation(),
+                "0 9 * * *".into(), "busy task".into(), true, cron_automation(), None,
             ).await.unwrap();
             let lease = handle.loop_transition.lock().await;
             let busy = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
-                handle.run_cron_task_now(task.id, super::super::automation::allow_cron_owner()),
+                handle.run_cron_task_now_at(task.id, 1, super::super::automation::allow_cron_owner()),
             ).await.unwrap().expect("busy must remain retryable");
             assert!(busy.retryable);
             assert!(matches!(busy.status, super::super::CronFireStatusDto::Failed { ref message } if message.starts_with("busy:")));
             let absent = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
-                handle.run_cron_task_now("absent-task".into(), super::super::automation::allow_cron_owner()),
+                handle.run_cron_task_now_at("absent-task".into(), 1, super::super::automation::allow_cron_owner()),
             ).await.unwrap();
             assert!(absent.is_none());
             assert!(tokio::time::timeout(

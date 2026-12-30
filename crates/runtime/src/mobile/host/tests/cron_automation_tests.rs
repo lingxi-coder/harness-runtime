@@ -58,11 +58,12 @@ async fn claimed_test_run() -> (
     )
     .await
     .unwrap();
-    let request = cron::claim_automation_run_now(
+    let request = cron::claim_automation_run_now_at(
         fs.as_ref(),
         temp.path(),
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -244,11 +245,12 @@ async fn supervisor_reports_unknown_without_replaying_after_persistent_commit_fa
     assert_eq!(dto.session_mode.as_deref(), Some("code"));
     assert_eq!(dto.session_scope_key.as_deref(), Some("project.test"));
     std::fs::rename(saved_path, task_path).unwrap();
-    assert!(cron::claim_automation_run_now(
+    assert!(cron::claim_automation_run_now_at(
         fs.as_ref(),
         temp.path(),
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .is_none());
@@ -482,11 +484,12 @@ async fn mounted_workspace_scheduled_run_reuses_the_selected_host_transcript() {
     )
     .await
     .unwrap();
-    let request = cron::claim_automation_run_now(
+    let request = cron::claim_automation_run_now_at(
         host_fs.as_ref(),
         &workspace,
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -533,11 +536,12 @@ async fn mounted_workspace_scheduled_run_reuses_the_selected_host_transcript() {
     )
     .await
     .unwrap();
-    let guest_request = cron::claim_automation_run_now(
+    let guest_request = cron::claim_automation_run_now_at(
         host_fs.as_ref(),
         &workspace,
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -606,11 +610,12 @@ async fn mounted_workspace_scheduled_run_reuses_the_selected_host_transcript() {
     )
     .await
     .unwrap();
-    let guest_request = cron::claim_automation_run_now(
+    let guest_request = cron::claim_automation_run_now_at(
         host_fs.as_ref(),
         &workspace,
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -749,11 +754,12 @@ async fn global_selected_conversation_retains_exact_source_and_relocated_cwd() {
     )
     .await
     .unwrap();
-    let request = cron::claim_automation_run_now(
+    let request = cron::claim_automation_run_now_at(
         fs.as_ref(),
         &controller,
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -1087,11 +1093,12 @@ async fn busy_returns_retryable_dto_and_manual_retry_reuses_pending_run() {
     assert!(
         matches!(dto.status, CronFireStatusDto::Failed { message } if message.starts_with("busy:"))
     );
-    let retry = cron::claim_automation_run_now(
+    let retry = cron::claim_automation_run_now_at(
         fs.as_ref(),
         temp.path(),
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -1221,11 +1228,12 @@ async fn cancelled_claim_settles_after_foreign_runtime_is_destroyed_without_exec
                 async move {
                     let _ = claim_started.send(());
                     released.await.unwrap();
-                    cron::claim_automation_run_now(
+                    cron::claim_automation_run_now_at(
                         claim_fs.as_ref(),
                         &claim_root,
                         "d12345678",
                         std::time::SystemTime::now(),
+                        1,
                     )
                     .await
                 },
@@ -1263,11 +1271,12 @@ async fn cancelled_claim_settles_after_foreign_runtime_is_destroyed_without_exec
     .await
     .unwrap();
     assert!(!executed.load(std::sync::atomic::Ordering::Acquire));
-    assert!(cron::claim_automation_run_now(
+    assert!(cron::claim_automation_run_now_at(
         fs.as_ref(),
         temp.path(),
         "d12345678",
-        std::time::SystemTime::now()
+        std::time::SystemTime::now(),
+        2,
     )
     .await
     .is_some());
@@ -1319,11 +1328,12 @@ async fn dropping_host_future_finishes_claim_after_dropping_execution_and_releas
     })
     .await
     .unwrap();
-    let next = cron::claim_automation_run_now(
+    let next = cron::claim_automation_run_now_at(
         fs.as_ref(),
         temp.path(),
         "d12345678",
         std::time::SystemTime::now(),
+        2,
     )
     .await
     .unwrap();
@@ -1432,7 +1442,7 @@ fn completing_one_shot_retains_automation_configuration() {
 fn malformed_configuration_cannot_replace_a_saved_task() {
     assert!(decode_cron_automation("{}").is_err());
     assert!(decode_cron_automation(r#"{"version":2,"model":""}"#).is_err());
-    assert!(decode_cron_automation("").unwrap().is_none());
+    assert!(decode_cron_automation("").is_err());
 }
 #[tokio::test]
 async fn no_project_cron_allocates_brand_workspace_without_moving_its_claim_ledger() {
@@ -1461,11 +1471,12 @@ async fn no_project_cron_allocates_brand_workspace_without_moving_its_claim_ledg
     )
     .await
     .unwrap();
-    let request = cron::claim_automation_run_now(
+    let request = cron::claim_automation_run_now_at(
         fs.as_ref(),
         &controller,
         "d12345678",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();
@@ -1582,11 +1593,12 @@ async fn project_scope_at_scheduled_cwd_never_receives_scheduled_workspace() {
         )
         .await
         .unwrap();
-        let request = cron::claim_automation_run_now(
+        let request = cron::claim_automation_run_now_at(
             fs.as_ref(),
             &controller,
             "d12345678",
             std::time::SystemTime::now(),
+            1,
         )
         .await
         .unwrap();
@@ -1685,11 +1697,12 @@ async fn cancelled_automation_waits_for_non_abortable_cleanup_before_persisting(
         .unwrap();
     assert_ne!(run.status, cron::AutomationRunStatus::Cancelled);
     assert!(run.finished_at.is_none());
-    assert!(cron::claim_automation_run_now(
+    assert!(cron::claim_automation_run_now_at(
         fs.as_ref(),
         temp.path(),
         "d12345678",
-        std::time::SystemTime::now()
+        std::time::SystemTime::now(),
+        1,
     )
     .await
     .is_none());

@@ -46,7 +46,7 @@ pub(super) async fn capture_initial_mobile_session(
     if cfg.app_agent_host {
         return Err(fail("Local App Agent cannot mount a conversation".into()));
     }
-    let id = uuid::Uuid::parse_str(requested.strip_prefix("sess:").unwrap_or(requested))
+    let id = uuid::Uuid::parse_str(requested)
         .map_err(|error| fail(format!("invalid session UUID: {error}")))?;
     let id_text = id.to_string();
     let model_fs = platform.filesystem();

@@ -41,7 +41,7 @@ impl super::super::MobileCronOwnerAdmission for RejectBeforeCronClaim {
 }
 
 #[test]
-fn cron_owner_rejection_is_retryable_before_all_three_entrypoint_claims() {
+fn cron_owner_rejection_is_retryable_before_due_and_manual_claims() {
     fn snapshot_jsonl(root: &Path, files: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
         for entry in std::fs::read_dir(root).unwrap() {
             let path = entry.unwrap().path();
@@ -86,7 +86,7 @@ fn cron_owner_rejection_is_retryable_before_all_three_entrypoint_claims() {
         before_jsonl.sort_by(|a, b| a.0.cmp(&b.0));
         let begins = Arc::new(AtomicUsize::new(0));
 
-        for entrypoint in 0..3 {
+        for entrypoint in 0..2 {
             let admission =
                 super::super::MobileCronAdmission::new(Box::new(RejectBeforeCronClaim {
                     begins: begins.clone(),
@@ -97,14 +97,9 @@ fn cron_owner_rejection_is_retryable_before_all_three_entrypoint_claims() {
                         .run_cron_task_if_due("d12345678".into(), due_at, admission.clone())
                         .await
                 }
-                1 => {
-                    handle
-                        .run_cron_task_now_at("d12345678".into(), 1, admission.clone())
-                        .await
-                }
                 _ => {
                     handle
-                        .run_cron_task_now("d12345678".into(), admission.clone())
+                        .run_cron_task_now_at("d12345678".into(), 1, admission.clone())
                         .await
                 }
             }
@@ -132,7 +127,7 @@ fn cron_owner_rejection_is_retryable_before_all_three_entrypoint_claims() {
         // Re-delivery of the same terminal, interrupted or still-running
         // occurrence is not a fresh pre-claim rejection. The callback can
         // still refuse, but the public API must preserve claim's None result.
-        let mut calls = 3;
+        let mut calls = 2;
         for entrypoint in 0..2 {
             for status in [
                 cron::AutomationRunStatus::Succeeded,
@@ -273,7 +268,7 @@ fn cron_owner_rejection_is_retryable_before_all_three_entrypoint_claims() {
             begins: begins.clone(),
         }));
         let result = handle
-            .run_cron_task_now("d12345678".into(), admission.clone())
+            .run_cron_task_now_at("d12345678".into(), 1, admission.clone())
             .await
             .unwrap();
         admission.cancel_and_wait().await;
@@ -318,7 +313,7 @@ fn cron_owner_rejection_after_cancellation_does_not_retry_or_claim() {
         let child_admission = admission.clone();
         let fire = tokio::spawn(async move {
             child_handle
-                .run_cron_task_now("d12345678".into(), child_admission)
+                .run_cron_task_now_at("d12345678".into(), 1, child_admission)
                 .await
         });
         tokio::time::timeout(Duration::from_secs(5), started.notified())
@@ -435,6 +430,101 @@ pub(super) fn wait_for_session_release(home: &Path, id: &str) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn mobile_metadata_renames_live_and_cold_sessions_without_switching_owner() {
+    use super::super::workspace_commands::MobileSessionDiscoveryScope;
+    use client::protocol::listings::SessionModeDto;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (id, _) = seed_replay_valid_session(tmp.path());
+    let cfg = test_config(tmp.path());
+    let path = session::jsonl::session_path(&cfg.lingxi_home, &cfg.cwd.to_string_lossy(), &id);
+    let selected = path.display().to_string();
+    let (handle, _) = build_submit_handle_with_config(cfg.clone(), tmp.path());
+    let active = handle.workspace_state_snapshot();
+    handle.runtime().block_on(async {
+        assert!(handle
+            .capture_workspace_metadata(id.clone(), selected.clone(), SessionModeDto::Chat)
+            .await
+            .is_err());
+        assert!(handle
+            .capture_workspace_metadata(
+                id.clone(),
+                active.transcript_path.clone(),
+                SessionModeDto::Code
+            )
+            .await
+            .is_err());
+        let receipt = handle
+            .capture_workspace_metadata(id.clone(), selected.clone(), SessionModeDto::Code)
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(handle
+            .rename_workspace_session(receipt.clone(), "invalid\ntitle".into())
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        handle
+            .rename_workspace_session(receipt.clone(), "冷启动".into())
+            .await
+            .unwrap();
+        let rows = handle
+            .workspace_sessions(MobileSessionDiscoveryScope::Current, 100)
+            .await
+            .unwrap();
+        let row = rows.iter().find(|row| row.uuid == id).unwrap();
+        assert_eq!(row.title, "冷启动");
+        assert_eq!(row.user_title.as_deref(), Some("冷启动"));
+        assert_eq!(row.message_count, 2);
+        assert_eq!(handle.workspace_state_snapshot(), active);
+        let renamed = std::fs::read(&path).unwrap();
+        handle
+            .touch_workspace_session(receipt.clone())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), renamed);
+
+        // The same name, UUID, content and mode on a replacement file do not
+        // transfer an open dialog's authority.
+        std::fs::rename(&path, path.with_extension("previous")).unwrap();
+        std::fs::write(&path, &renamed).unwrap();
+        assert!(handle
+            .rename_workspace_session(receipt, "stale".into())
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), renamed);
+    });
+    let mut owner_cfg = cfg;
+    owner_cfg.initial_session_id = Some(id.clone());
+    owner_cfg.initial_session_transcript_path = Some(path);
+    let (owner, _) = build_submit_handle_with_config(owner_cfg, tmp.path());
+    handle.runtime().block_on(async {
+        assert!(handle
+            .capture_workspace_metadata(id.clone(), selected.clone(), SessionModeDto::Code)
+            .await
+            .is_err());
+    });
+    owner.runtime().block_on(async {
+        let receipt = owner
+            .capture_workspace_metadata(id.clone(), selected, SessionModeDto::Code)
+            .await
+            .unwrap();
+        owner
+            .rename_workspace_session(receipt, "In use".into())
+            .await
+            .unwrap();
+        let rows = owner
+            .workspace_sessions(MobileSessionDiscoveryScope::Current, 100)
+            .await
+            .unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.uuid == id && row.title == "In use"));
+        assert_eq!(owner.active_session_id(), id);
+    });
 }
 
 #[test]
@@ -681,7 +771,7 @@ fn idle_scheduled_run_borrows_the_live_owner_and_marks_it_for_reload() {
         let mut document = cron::ScheduledTasks::default();
         document.tasks.push(task);
         cron::tasks_file::write_automation_tasks_body(handle.fs.as_ref(), &root, &cron::serialize_tasks(&document)).await.unwrap();
-        let request = cron::claim_automation_run_now(handle.fs.as_ref(), &root, "d12345678", std::time::SystemTime::now()).await.unwrap();
+        let request = cron::claim_automation_run_now_at(handle.fs.as_ref(), &root, "d12345678", std::time::SystemTime::now(), 1).await.unwrap();
         let firer = super::super::MobileTurnFirer { cfg: handle.firer_cfg.clone(), platform: handle.firer_platform.clone() };
         let error = firer.fire_session_with_admission("scheduled".into(), request.task.automation.as_ref(), Some(&request), Some(super::super::automation::allow_cron_owner())).await.unwrap_err();
         // Invalid reasoning is checked after constructing the scheduled child;
@@ -733,11 +823,12 @@ fn scheduled_borrow_rejects_same_path_replaced_after_live_owner_capture() {
         )
         .await
         .unwrap();
-        let request = cron::claim_automation_run_now(
+        let request = cron::claim_automation_run_now_at(
             handle.fs.as_ref(),
             &root,
             "d12345678",
             std::time::SystemTime::now(),
+            1,
         )
         .await
         .unwrap();
@@ -807,7 +898,7 @@ fn run_now_can_target_its_own_idle_session() {
         handle.inner().session_writer.append_mobile_empty_session(&id, "Selected", &handle.session_cwd()).await.unwrap();
         let body = serde_json::json!({"tasks":[{"id":"d12345678","cron":"0 9 * * *","prompt":"brief","createdAt":1,"recurring":false,"automation":{"version":2,"status":"active","model":"anthropic/claude-sonnet-4-6","reasoning":{"type":"invalid-test-reasoning"},"runMode":"selected_session","targetSessionId":id,"targetSessionTranscriptPath":path,"targetSessionMode":"code","targetSessionScopeKey":"project.test","notificationPolicy":"all"}}]}).to_string();
         cron::tasks_file::write_automation_tasks_body(handle.fs.as_ref(), Path::new(&handle.session_cwd()), &body).await.unwrap();
-        let fired = handle.run_cron_task_now("d12345678".into(), super::super::automation::allow_cron_owner()).await.expect("task must be claimed");
+        let fired = handle.run_cron_task_now_at("d12345678".into(), 1, super::super::automation::allow_cron_owner()).await.expect("task must be claimed");
         let super::super::CronFireStatusDto::Failed { message } = fired.status else { panic!("invalid reasoning must fail") };
         assert!(!message.contains("busy:"), "self-targeted cron must not deadlock: {message}");
         assert!(!message.contains("configuration is unavailable"), "live owner must be borrowed: {message}");

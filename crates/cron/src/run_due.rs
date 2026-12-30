@@ -2254,12 +2254,12 @@ mod tests {
                 .await
                 .is_none()
         );
-        let request = crate::claim_automation_run_now(fs.as_ref(), root, "dv2", now)
+        let request = crate::claim_automation_run_now_at(fs.as_ref(), root, "dv2", now, NOW * 1000)
             .await
             .unwrap();
         assert!(request.run_id.contains("manual"));
         assert!(
-            crate::claim_automation_run_now(fs.as_ref(), root, "dv2", now)
+            crate::claim_automation_run_now_at(fs.as_ref(), root, "dv2", now, NOW * 1000)
                 .await
                 .is_none()
         );

@@ -290,6 +290,7 @@ pub(crate) struct DurableTurnCheckpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StoredTurnMetadata {
     session_id: String,
     turn_id: u64,
@@ -310,19 +311,13 @@ struct StoredTurnMetadata {
     original_client_turn_id: Option<u64>,
     queue_delivery: QueueDeliveryState,
     coalesced_batch: Option<CoalescedPromptBatch>,
-    #[serde(default)]
     revision: u64,
     state: Option<TurnRecoveryStateDto>,
-    #[serde(default)]
     first_sequence: u64,
-    #[serde(default)]
     last_sequence: u64,
-    #[serde(default)]
     safe_to_resume: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    events: Vec<DurableTurnEvent>,
 }
 
 #[derive(Debug, Clone)]
@@ -589,18 +584,11 @@ impl DurableTurnCheckpoint {
             last_sequence: self.last_sequence,
             safe_to_resume: self.safe_to_resume,
             reason: self.reason.clone(),
-            events: Vec::new(),
         }
     }
 
-    fn from_parts(metadata: StoredTurnMetadata, journal_events: Vec<DurableTurnEvent>) -> Self {
-        // Older metadata files embedded their retained events. If a process
-        // appends to one of those files, the new journal contains only the
-        // post-migration suffix, so recovery must merge both sources instead
-        // of silently discarding the legacy prefix.
+    fn from_parts(metadata: StoredTurnMetadata, mut events: Vec<DurableTurnEvent>) -> Self {
         let metadata_last_sequence = metadata.last_sequence;
-        let mut events = metadata.events;
-        events.extend(journal_events);
         events.sort_unstable_by_key(|event| event.sequence);
         events.dedup_by_key(|event| event.sequence);
 
@@ -2001,6 +1989,41 @@ impl DurableTurnStore {
             checkpoint.reason = Some("explicit_cancel".to_string());
             Ok(checkpoint.snapshot())
         })
+    }
+
+    /// Withdraw one composer prompt. Unlike explicit cancellation this never
+    /// unwinds an active executor or retires a coalesced group. A non-owner
+    /// member may still say Pending after its owner has committed the batch.
+    pub(crate) fn withdraw_single_prompt(
+        &self,
+        session_id: &str,
+        turn_id: u64,
+    ) -> Result<bool, DurableTurnStoreError> {
+        let mut cache = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        let checkpoints = self.read_session_checkpoints(&mut cache, session_id)?;
+        if !checkpoints.iter().any(|item| item.turn_id == turn_id)
+            || checkpoints.iter().any(|item| {
+                item.coalesced_batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.member_turn_ids.contains(&turn_id))
+            })
+        {
+            return Ok(false);
+        }
+        self.update_if_locked(&mut cache, session_id, turn_id, |checkpoint| {
+            if checkpoint.state.is_some()
+                || checkpoint.original_client_turn_id != Some(turn_id)
+                || checkpoint.queue_operation != QueueOperationKind::Prompt
+                || checkpoint.queue_delivery != QueueDeliveryState::Pending
+            {
+                return Ok(None);
+            }
+            checkpoint.queue_delivery = QueueDeliveryState::Cancelled;
+            checkpoint.safe_to_resume = false;
+            checkpoint.reason = Some("composer_withdrawal".into());
+            Ok(Some(()))
+        })
+        .map(|updated| updated.is_some())
     }
 
     /// Cancel only an unclaimed private queue entry. Stale cancellation for an
@@ -3766,6 +3789,10 @@ mod tests {
             .prepare_mid_turn_batch("session", &[first.turn_id, second.turn_id])
             .expect("prepare batch");
 
+        for id in [first.turn_id, second.turn_id] {
+            assert!(!store.withdraw_single_prompt("session", id).unwrap());
+        }
+
         assert_eq!(
             store
                 .cancel_pending("session", second.turn_id)
@@ -4127,57 +4154,6 @@ mod tests {
                 .state,
             TurnRecoveryStateDto::WaitingForUser
         );
-    }
-
-    #[test]
-    fn recovery_merges_metadata_prefix_with_journal_suffix() {
-        let metadata = StoredTurnMetadata {
-            session_id: "session-a".to_string(),
-            turn_id: 6,
-            prompt: Utf16JsonProjection::from("hello"),
-            prompt_identity: None,
-            skill_prompt: None,
-            prompt_mode: None,
-            images: Vec::new(),
-            queue_sequence: 0,
-            priority: None,
-            queue_operation: QueueOperationKind::Prompt,
-            bash_result: None,
-            bash_result_row_id: None,
-            bash_notice_identity: None,
-            bash_should_query: None,
-            original_client_turn_id: Some(6),
-            queue_delivery: QueueDeliveryState::Claimed,
-            coalesced_batch: None,
-            revision: 2,
-            state: Some(TurnRecoveryStateDto::Running),
-            first_sequence: 1,
-            last_sequence: 1,
-            safe_to_resume: true,
-            reason: None,
-            events: vec![DurableTurnEvent {
-                sequence: 1,
-                event_json: r#"{"type":"turn_started"}"#.to_string(),
-            }],
-        };
-        let checkpoint = DurableTurnCheckpoint::from_parts(
-            metadata,
-            vec![DurableTurnEvent {
-                sequence: 2,
-                event_json: r#"{"type":"text_delta"}"#.to_string(),
-            }],
-        );
-
-        assert_eq!(
-            checkpoint
-                .events
-                .iter()
-                .map(|event| event.sequence)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
-        );
-        assert_eq!(checkpoint.first_sequence, 1);
-        assert_eq!(checkpoint.last_sequence, 2);
     }
 
     #[test]

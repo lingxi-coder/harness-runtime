@@ -1626,7 +1626,7 @@ impl ModelRuntime {
         &self,
         profile: &str,
         operation_model: &str,
-        snapshot: lingxi_core::host::provider_accounts::AccountSnapshot,
+        mut snapshot: lingxi_core::host::provider_accounts::AccountSnapshot,
     ) -> Result<Option<crate::accounts::AttemptCoordinator>, LlmError> {
         let Some(pool) = self.account_pool.as_ref() else {
             return Ok(None);
@@ -1646,16 +1646,24 @@ impl ModelRuntime {
                 earliest_recovery_ms: None,
             });
         }
-        let binding = selected.map_or(profile, |account| account.execution_binding_id.as_str());
+        let binding = selected
+            .map_or(profile, |account| account.execution_binding_id.as_str())
+            .to_owned();
         let provider = selected
             .map(|account| account.provider_id.clone())
-            .or_else(|| self.logical_account_provider(&snapshot, binding));
+            .or_else(|| self.logical_account_provider(&snapshot, &binding));
         let Some(provider) = provider else {
             return Err(LlmError::AllAccountsUnavailable {
                 accounts: vec![],
                 earliest_recovery_ms: None,
             });
         };
+        // Apply the same provider + execution-binding projection as chat.
+        // An explicitly selected service account remains independently owned.
+        let explicit = selected.is_some();
+        if !explicit {
+            pool.apply_session_account(&mut snapshot, &provider, &binding);
+        }
         let allow_metered = snapshot
             .provider_policies
             .get(&provider)
@@ -1680,12 +1688,10 @@ impl ModelRuntime {
             let codex = entry.auth == AuthStrategy::ChatGptOAuth;
             let exact_binding = native
                 || (binding_check
-                    && (selected.is_some()
-                        || codex
-                        || original.auth == AuthStrategy::ChatGptOAuth));
+                    && (explicit || codex || original.auth == AuthStrategy::ChatGptOAuth));
             if exact_binding
                 && (account.execution_binding_id != binding
-                    || (selected.is_some() && name != profile)
+                    || (explicit && name != profile)
                     || entry.auth != original.auth)
             {
                 continue;

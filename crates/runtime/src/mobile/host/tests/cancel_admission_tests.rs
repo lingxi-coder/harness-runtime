@@ -948,8 +948,8 @@ fn cancel_admission_claimed_slash_keeps_same_owner_cron_busy() {
         cron::tasks_file::write_automation_tasks_body(
             handle.fs.as_ref(), &root, &cron::serialize_tasks(&document),
         ).await.unwrap();
-        let request = cron::claim_automation_run_now(
-            handle.fs.as_ref(), &root, "d12345678", std::time::SystemTime::now(),
+        let request = cron::claim_automation_run_now_at(
+            handle.fs.as_ref(), &root, "d12345678", std::time::SystemTime::now(), 1,
         ).await.unwrap();
         let gate = poll_gate(id);
         *handle.initial_event_test_gate.lock().unwrap() = Some(gate.clone());
@@ -1159,6 +1159,54 @@ fn mobile_follow_up_priorities_survive_rebuild_without_interrupting_a_new_owner(
                 .unwrap();
             assert_eq!(head.priority, priority);
         }
+        handle.release_unspawned_turn(&owner).await;
+    });
+}
+
+#[test]
+fn mobile_withdrawal_only_retires_an_unclaimed_prompt_in_its_own_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let (handle, _) = build_submit_handle(temp.path());
+    handle.runtime().block_on(async {
+        let session = handle.active_session_id();
+        let owner = handle.reserve_turn(Some(73000)).await.unwrap();
+        for id in [73124, 73125] {
+            handle
+                .submit_follow_up(send(id, None), 73000, "later".into())
+                .await
+                .unwrap();
+        }
+        for (expected_session, id, expected) in [
+            ("stale", 73124, false),
+            (session.as_str(), 73000, false),
+            (session.as_str(), 73124, true),
+            (session.as_str(), 73124, false),
+        ] {
+            assert_eq!(
+                handle
+                    .withdraw_queued_prompt(expected_session.to_owned(), id)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        assert!(!owner.cancel.is_cancelled());
+        let pending = handle.durable_turns.scan_pending(&session).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].turn_id, 73125);
+        super::super::rebuild_mobile_prompt_dispatch_cache(
+            &handle.message_queue,
+            &handle.durable_turns,
+            &session,
+        )
+        .await
+        .unwrap();
+        let queue = handle.message_queue.snapshot().await;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(
+            queue[0].uuid,
+            super::super::mobile_prompt_command_uuid(&session, 73125)
+        );
         handle.release_unspawned_turn(&owner).await;
     });
 }

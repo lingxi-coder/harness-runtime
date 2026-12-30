@@ -2293,6 +2293,8 @@ pub struct ConversationOrchestrator {
     /// `FileHistorySink` view via `ToolUseContext.file_history` so pre-edit
     /// content is backed up. `None` ⇒ no checkpointing (edits untracked).
     pub(crate) file_history: Option<Arc<session::FileHistory>>,
+    /// A live host may record committed writes without enabling CLI /rewind.
+    pub(crate) turn_file_history: Option<Arc<dyn lingxi_core::host::FileHistorySink>>,
     /// Forced permission decisions keyed by `tool_use_id`, consulted ONCE
     /// (removed on read) by the permission gate in
     /// [`crate::turn_loop::dispatch_tool_uses_tracked`]. Populated transiently by

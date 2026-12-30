@@ -117,11 +117,12 @@ async fn scheduled_startup_hooks_wait_for_confirmed_owner() {
     )
     .await
     .unwrap();
-    let request = cron::claim_automation_run_now(
+    let request = cron::claim_automation_run_now_at(
         fs.as_ref(),
         &cfg.cwd,
         "scheduled",
         std::time::SystemTime::now(),
+        1,
     )
     .await
     .unwrap();

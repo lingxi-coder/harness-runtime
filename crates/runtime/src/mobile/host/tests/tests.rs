@@ -4,6 +4,8 @@ include!("../model_preference_tests.rs");
 include!("../provider_region_tests.rs");
 #[path = "initial_profile_tests.rs"]
 mod initial_profile_tests;
+#[path = "session_controls_tests.rs"]
+mod session_controls_tests;
 #[path = "session_owner_tests.rs"]
 mod session_owner_tests;
 include!("../reasoning_preference_tests.rs");
@@ -1249,6 +1251,7 @@ async fn lightweight_cron_store_crud_and_due_occurrence_need_no_engine() {
             "hello".to_string(),
             false,
             automation.clone(),
+            None,
         )
         .await
         .expect("one-shot creation");
@@ -1260,6 +1263,7 @@ async fn lightweight_cron_store_crud_and_due_occurrence_need_no_engine() {
             "updated".to_string(),
             true,
             automation,
+            None,
         )
         .await
         .expect("recurring update");
@@ -1270,6 +1274,64 @@ async fn lightweight_cron_store_crud_and_due_occurrence_need_no_engine() {
     assert_eq!(created.id, due[0].task_id);
     assert!(store.delete(created.id).await);
     assert!(store.list().await.is_empty());
+}
+
+#[tokio::test]
+async fn lightweight_cron_store_expiry_round_trips_and_stops_due_occurrences() {
+    use platform_posix_minimal::{PosixClock, PosixFileSystem};
+
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temp.path().join(branding::DOT_DIR)).unwrap();
+    let store = MobileCronStoreHandle::new(
+        temp.path().to_path_buf(),
+        Arc::new(PosixFileSystem::new(temp.path().to_path_buf())),
+        Arc::new(PosixClock::new()),
+    );
+    let config = serde_json::json!({
+        "version": 2, "status": "active", "model": "anthropic/test",
+        "reasoning": {"type": "automatic"}, "runMode": "new_session",
+        "sessionMode": "code", "sessionScopeKey": "project.test"
+    })
+    .to_string();
+    let cron = "*/15 * * * *";
+    let end = 4_102_444_800_123;
+    let created = store
+        .create_configured(cron.into(), "one".into(), true, config.clone(), Some(end))
+        .await
+        .unwrap();
+    assert_eq!(created.expires_at_ms, Some(end));
+    let updated = store
+        .update_configured(
+            created.id.clone(),
+            cron.into(),
+            "two".into(),
+            true,
+            config.clone(),
+            Some(end),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.expires_at_ms, Some(end));
+    assert_eq!(store.due_occurrences(end - 1).await.len(), 1);
+    assert!(store.due_occurrences(end).await.is_empty());
+    assert!(store
+        .update_configured(
+            created.id.clone(),
+            cron.into(),
+            "ignored".into(),
+            true,
+            config.clone(),
+            Some(1),
+        )
+        .await
+        .is_err());
+    assert_eq!(store.list_strict().await.unwrap()[0].prompt, "two");
+    let cleared = store
+        .update_configured(created.id, cron.into(), "three".into(), true, config, None)
+        .await
+        .unwrap();
+    assert_eq!(cleared.expires_at_ms, None);
+    assert_eq!(store.list_strict().await.unwrap()[0].expires_at_ms, None);
 }
 
 /// In-memory encrypted store used to exercise post-boot provider credential
@@ -2917,6 +2979,33 @@ fn chat_mcp_listing_and_reload_keep_the_connected_server() {
 }
 
 #[test]
+fn mobile_composer_receives_discovered_skills_between_turns() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = test_config(tmp.path());
+    let skill = cfg.lingxi_home.join("skills").join("mentionable");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: mentionable\ndescription: available in the composer\n---\n\nhello\n",
+    )
+    .unwrap();
+    let (handle, listener) = build_submit_handle_with_config(cfg, tmp.path());
+    handle.runtime().block_on(async {
+        handle
+            .submit(ClientCommand::RefreshListings {
+                which: vec![client::protocol::commands::ListingKindDto::Skills],
+            })
+            .await
+            .unwrap();
+        assert!(drained(&listener).await.iter().any(|event| matches!(event,
+            Ev::Skills { skills } if skills.iter().any(|row|
+                row.name == "mentionable" && row.source_dir.ends_with("mentionable")
+            )
+        )));
+    });
+}
+
+#[test]
 fn chat_live_mcp_catalog_retires_removed_tools() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut cfg = test_config(tmp.path());
@@ -4180,6 +4269,65 @@ fn submit_attach_turn_preserves_terminal_state_when_replay_history_is_truncated(
                 "attach must not mutate a terminal checkpoint into waiting_for_user"
             );
         }
+    });
+}
+
+#[test]
+fn mobile_task_list_receipt_follows_rows_and_includes_empty_snapshots_when_idle() {
+    use lingxi_core::host::task_registry::{TaskCreateInput, TaskRegistryHandle};
+    let tmp = tempfile::tempdir().unwrap();
+    let (handle, listener) = build_submit_handle(tmp.path());
+    handle.runtime().block_on(async {
+        let registry = handle.inner.task_registry.as_ref();
+        for (request_id, count) in [("empty", 0), ("active", 1)] {
+            if count == 1 {
+                TaskRegistryHandle::create(
+                    registry,
+                    TaskCreateInput {
+                        task_type: "local_agent".into(),
+                        description: "pending task".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            listener.received.lock().await.clear();
+            handle
+                .submit(ClientCommand::TaskList {
+                    status_filter: None,
+                    request_id: Some(request_id.into()),
+                })
+                .await
+                .unwrap();
+            let events = listener.received.lock().await;
+            assert!(matches!(
+                events
+                    .iter()
+                    .rev()
+                    .find(|event| matches!(event, Ev::TaskRow { .. } | Ev::TaskListComplete { .. })),
+                Some(Ev::TaskListComplete { request_id: id, active_count, error: None })
+                    if id == request_id && *active_count == count
+            ));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Ev::TaskRow { .. }))
+                    .count() as u64,
+                count
+            );
+        }
+        listener.received.lock().await.clear();
+        handle
+            .submit(ClientCommand::TaskList {
+                status_filter: None,
+                request_id: None,
+            })
+            .await
+            .unwrap();
+        let events = listener.received.lock().await;
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, Ev::TaskListComplete { .. })));
     });
 }
 
@@ -10331,6 +10479,65 @@ fn submit_question_answer_bypasses_a_held_transition_lock() {
     });
 }
 
+#[test]
+fn mobile_ui_surface_is_scoped_idempotent_and_independent_of_turn_recovery() {
+    use client::protocol::commands::UiSurfaceDto;
+    use orchestrator::config::ModRenderSurface;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (handle, _) = build_submit_handle(tmp.path());
+    let roster = handle.inner.orchestrator.mod_surface_roster();
+    let attach = |id: &str, surface| ClientCommand::UiAttach {
+        client_id: id.into(),
+        surface,
+    };
+    let detach = |id: &str| ClientCommand::UiDetach {
+        client_id: id.into(),
+    };
+    handle.runtime().block_on(async {
+        let _transition = handle.loop_transition.lock().await;
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            assert!(roster.attachments().is_empty());
+            for invalid in [
+                attach("mobile:default", UiSurfaceDto::Mobile),
+                detach("mobile:default"),
+                attach("misrouted", UiSurfaceDto::Desktop),
+                attach("misrouted", UiSurfaceDto::Vscode),
+            ] {
+                assert!(matches!(
+                    handle.submit(invalid).await,
+                    Err(ClientError::Rejected { .. })
+                ));
+            }
+            assert!(roster.attachments().is_empty());
+            for client in ["foreground-a", "foreground-a", "foreground-b"] {
+                handle
+                    .submit(attach(client, UiSurfaceDto::Mobile))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(roster.surfaces(), [ModRenderSurface::Mobile]);
+            assert_eq!(roster.attachments().len(), 2);
+            for client in ["unknown", "foreground-a", "foreground-a"] {
+                handle.submit(detach(client)).await.unwrap();
+            }
+            assert_eq!(roster.attachments().len(), 1);
+            assert!(roster.contains("foreground-b"));
+        })
+        .await
+        .expect("surface lifecycle must not wait for a turn");
+    });
+    drop(handle);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !roster.attachments().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "orphaned UI attachment"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Mod UI control responses are session-bound but not turn-owned. They must
 /// remain correlated and answerable while an unrelated turn holds the normal
 /// command transition lock.
@@ -11747,39 +11954,6 @@ fn submit_resume_session_rehydrates_and_emits() {
             oh.current_session_id().await.as_uuid().to_string(),
             file_uuid,
             "resume must adopt the named session id on the live orchestrator"
-        );
-    });
-}
-
-/// Older Android builds persisted `SessionId::Display` (`sess:<uuid>`) in
-/// their Project session index. The mobile resume boundary accepts that
-/// legacy spelling once, but emits the canonical bare UUID so the client can
-/// rewrite its cache without carrying the prefix forward.
-#[test]
-fn submit_resume_session_accepts_legacy_display_prefix() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let (file_uuid, seeded_count) = seed_replay_valid_session(tmp.path());
-    let (handle, listener) = build_submit_handle(tmp.path());
-
-    handle.runtime().block_on(async {
-        handle
-            .resume_seeded_test_session(format!("sess:{file_uuid}"))
-            .await
-            .expect("legacy prefixed session id must resume");
-
-        let events = drained(&listener).await;
-        let resumed = events.iter().find_map(|event| match event {
-            Ev::SessionResumed {
-                session_id,
-                mode,
-                messages,
-            } => Some((session_id.clone(), *mode, messages.len())),
-            _ => None,
-        });
-        assert_eq!(
-            resumed,
-            Some((file_uuid, SessionModeDto::Code, seeded_count)),
-            "legacy input must be confirmed with a bare UUID"
         );
     });
 }

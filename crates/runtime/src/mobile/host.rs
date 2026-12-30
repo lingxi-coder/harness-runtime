@@ -43,8 +43,13 @@ mod list_agents;
 mod provider_services;
 mod restoration;
 mod scheduled_workspaces;
+mod session_account;
+mod session_metadata;
 mod side_chat;
 mod turn_admission;
+mod turn_files;
+mod ui_surface;
+pub use turn_files::MobileTurnFileSnapshot;
 
 #[cfg(test)]
 struct SubmitPollGate {
@@ -451,6 +456,8 @@ impl Drop for MobileSessionRetirement {
 /// runtime); F3-05 adds the async `submit` that drives the orchestrator and
 /// resolves the permission gate.
 pub struct MobileRuntime {
+    session_accounts: session_account::SessionAccounts,
+    turn_files: Option<Arc<session::file_history::turn::TurnSnapshots>>,
     /// Scheduled child lifecycle/tool recovery starts only after host owner confirmation.
     scheduled_startup: std::sync::Mutex<
         Option<
@@ -1696,6 +1703,9 @@ pub struct MobileEngineHandle {
     /// prompts enter at `Next` and are consumed inside the existing turn loop.
     message_queue: Arc<msgqueue::MessageQueueManager>,
     loop_transition: Arc<Mutex<()>>,
+    /// Surface callbacks may suspend. Serialize them independently of live turns.
+    ui_surface_gate: Mutex<()>,
+    metadata_receipts: Mutex<session_metadata::MetadataReceipts>,
     cancel_reason: orchestrator::prompt::mid_turn_input::CancelReasonFlag,
     /// Correlates interactive `AskUserQuestion` events with inbound answers.
     ask_user_question_broker: Arc<client::adapter::AskUserQuestionBroker>,
@@ -1755,8 +1765,7 @@ pub async fn wait_for_mobile_session_release(
     if lingxi_home.is_empty() {
         return false;
     }
-    let Ok(id) = uuid::Uuid::parse_str(session_id.strip_prefix("sess:").unwrap_or(&session_id))
-    else {
+    let Ok(id) = uuid::Uuid::parse_str(&session_id) else {
         return false;
     };
     let home = std::path::PathBuf::from(canonical_cwd_string(std::path::Path::new(&lingxi_home)));
@@ -1802,6 +1811,8 @@ impl MobileRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if previous_session_id != next_session_id {
+            // The orchestrator has already committed a new transcript owner.
+            self.session_accounts.replace(None);
             if let Some(pending) = self
                 .media_agent_handoffs
                 .clear_for_session(&previous_session_id)
@@ -1892,6 +1903,8 @@ impl MobileRuntime {
             .rebind_plan_directory_to_project_root(&self.session_cwd.project_root());
         // Keep the live session uuid in lockstep with the session on every
         // retarget (New/Resume/Clear).
+        self.session_accounts
+            .restore(home, session_id.as_uuid(), &self.session_cwd.project_root());
         let session_uuid = next_session_id;
         {
             let mut guard = self
@@ -2078,6 +2091,15 @@ impl Drop for MobileEngineHandle {
             }
             producer_orchestrator.shutdown_background_memory().await;
             producer_orchestrator.shutdown_idle_compaction().await;
+            // As on desktop, a disappearing connection can miss its explicit
+            // detach. Never wait for a Mod from a native UI executor.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                producer_orchestrator.mod_ui_detach_all(
+                    orchestrator::mod_surface_roster::ModSurfaceDetachReason::End,
+                ),
+            )
+            .await;
             let mut side_chat_retry = std::time::Duration::from_secs(1);
             loop {
                 match side_chats.shutdown().await {
@@ -2785,7 +2807,9 @@ impl MobileSessionAgentObserver {
         let durable = async {
             let writer = self.session_writer.as_ref()?;
             let root = self.transcript_root.as_ref()?;
-            let session = lingxi_core::types::SessionId::parse_prefixed(&bound.session_id)?;
+            let session = lingxi_core::types::SessionId::from_uuid(
+                uuid::Uuid::parse_str(&bound.session_id).ok()?,
+            );
             let source = writer.session_target_path(session)?;
             let dir = source.with_extension("").join("subagents");
             let path = find_session_agent_transcript_path(&dir, agent_id)
@@ -3536,11 +3560,11 @@ pub(super) async fn ensure_mobile_session_identity(
     session_writer: &session::jsonl::writer::JsonlWriter,
     session_id: &str,
 ) -> Result<(), ClientError> {
-    let session = lingxi_core::types::SessionId::parse_prefixed(session_id).ok_or_else(|| {
-        ClientError::Internal {
+    let session = uuid::Uuid::parse_str(session_id)
+        .map(lingxi_core::types::SessionId::from_uuid)
+        .map_err(|_| ClientError::Internal {
             message: "session transcript identity import failed: invalid session UUID".into(),
-        }
-    })?;
+        })?;
     let transcript_path = session_writer.active_path();
     // A directory change records an alias without moving the admitted source.
     // Its durable writer target, rather than the live cwd, owns the transcript.
@@ -4585,6 +4609,7 @@ async fn continue_media_agent_handoff(
 /// Mobile lifecycle guard around the foreign listener. It ensures that one
 /// terminal event closes a turn and ignores later live-turn events.
 struct TurnLifecycleListener {
+    turn_files: std::sync::OnceLock<turn_files::Observer>,
     inner: Arc<dyn ClientEventListener>,
     active_turn: Arc<Mutex<Option<Arc<ActiveTurn>>>>,
     durable_turns: Option<Arc<DurableTurnStore>>,
@@ -4612,6 +4637,7 @@ impl TurnLifecycleListener {
         active_turn: Arc<Mutex<Option<Arc<ActiveTurn>>>>,
     ) -> Self {
         Self {
+            turn_files: Default::default(),
             inner,
             active_turn,
             durable_turns: None,
@@ -4625,6 +4651,7 @@ impl TurnLifecycleListener {
         durable_turns: Arc<DurableTurnStore>,
     ) -> Self {
         Self {
+            turn_files: Default::default(),
             inner,
             active_turn,
             durable_turns: Some(durable_turns),
@@ -4639,6 +4666,7 @@ impl TurnLifecycleListener {
         media_agent_handoffs: Arc<MobileMediaAgentHandoffQueue>,
     ) -> Self {
         Self {
+            turn_files: Default::default(),
             inner,
             active_turn,
             durable_turns: Some(durable_turns),
@@ -4773,6 +4801,9 @@ impl ClientEventListener for TurnLifecycleListener {
         };
 
         if should_forward {
+            if let (Some(files), Some(turn)) = (self.turn_files.get(), active.as_ref()) {
+                files.observe(&event, &turn.session_id);
+            }
             let durable_identity = active
                 .as_ref()
                 .filter(|turn| !turn.is_quiescing())
@@ -5070,8 +5101,7 @@ impl MobileEngineHandle {
         &self,
         cfg: MobileConfig,
         task_id: String,
-        scheduled_at: Option<u64>,
-        manual_at: Option<u64>,
+        occurrence: CronAdmissionOccurrence,
         owner_admission: automation::MobileCronAdmissionLease,
     ) -> Option<FiredCronJobDto> {
         let firer = MobileTurnFirer {
@@ -5090,8 +5120,8 @@ impl MobileEngineHandle {
             cwd,
             clock,
             async move {
-                match (scheduled_at, manual_at) {
-                    (Some(at), _) => {
+                match occurrence {
+                    CronAdmissionOccurrence::Due(at) => {
                         cron::claim_automation_run(
                             claim_fs.as_ref(),
                             &claim_cwd,
@@ -5101,22 +5131,13 @@ impl MobileEngineHandle {
                         )
                         .await
                     }
-                    (None, Some(at)) => {
+                    CronAdmissionOccurrence::ManualAt(at) => {
                         cron::claim_automation_run_now_at(
                             claim_fs.as_ref(),
                             &claim_cwd,
                             &task_id,
                             claim_clock.now(),
                             at,
-                        )
-                        .await
-                    }
-                    (None, None) => {
-                        cron::claim_automation_run_now(
-                            claim_fs.as_ref(),
-                            &claim_cwd,
-                            &task_id,
-                            claim_clock.now(),
                         )
                         .await
                     }
@@ -5619,8 +5640,7 @@ impl MobileEngineHandle {
 
     #[cfg(test)]
     async fn resume_seeded_test_session(&self, session_id: String) -> Result<(), ClientError> {
-        let uuid = uuid::Uuid::parse_str(session_id.strip_prefix("sess:").unwrap_or(&session_id))
-            .map_err(|error| ClientError::Rejected {
+        let uuid = uuid::Uuid::parse_str(&session_id).map_err(|error| ClientError::Rejected {
             message: error.to_string(),
         })?;
         let id = lingxi_core::types::SessionId::from_uuid(uuid);
@@ -5650,11 +5670,9 @@ impl MobileEngineHandle {
             });
         }
 
-        let canonical_session_id = session_id.strip_prefix("sess:").unwrap_or(&session_id);
-        let uuid =
-            uuid::Uuid::parse_str(canonical_session_id).map_err(|error| ClientError::Rejected {
-                message: format!("resume: malformed session id {session_id:?}: {error}"),
-            })?;
+        let uuid = uuid::Uuid::parse_str(&session_id).map_err(|error| ClientError::Rejected {
+            message: format!("resume: malformed session id {session_id:?}: {error}"),
+        })?;
         let reservation = self
             .inner
             .transcript_sessions
@@ -8496,6 +8514,7 @@ impl MobileEngineHandle {
                         .account_runtime
                         .refresh(snapshot.clone())
                         .map_err(MobileEngineError::Internal)?;
+                    self.invalidate_session_account(&snapshot);
                     result.snapshot = Some(snapshot);
                 }
                 return serde_json::to_string(&result)
@@ -8518,6 +8537,7 @@ impl MobileEngineHandle {
             .account_runtime
             .refresh(result.clone())
             .map_err(MobileEngineError::Internal)?;
+        self.invalidate_session_account(&result);
         serde_json::to_string(&result)
             .map_err(|_| MobileEngineError::Internal("account snapshot encoding failed".into()))
     }
@@ -8883,10 +8903,7 @@ impl MobileEngineHandle {
         let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
         let current_id = handle.current_session_id().await.as_uuid().to_string();
         let gate_id = match &command {
-            ClientCommand::ResumeSession { session_id, .. } => session_id
-                .strip_prefix("sess:")
-                .unwrap_or(session_id)
-                .to_string(),
+            ClientCommand::ResumeSession { session_id, .. } => session_id.clone(),
             _ => current_id.clone(),
         };
         let gate = mobile_cron_session_gate(&self.session_cwd(), &gate_id);
@@ -9775,9 +9792,8 @@ impl MobileEngineHandle {
                         message: "cannot fork a session while a turn is in flight".into(),
                     });
                 }
-                let canonical = session_id.strip_prefix("sess:").unwrap_or(&session_id);
                 let source_uuid =
-                    uuid::Uuid::parse_str(canonical).map_err(|error| ClientError::Rejected {
+                    uuid::Uuid::parse_str(&session_id).map_err(|error| ClientError::Rejected {
                         message: format!("fork: malformed session id {session_id:?}: {error}"),
                     })?;
                 let target_mode = match target_mode {
@@ -10020,9 +10036,7 @@ impl MobileEngineHandle {
                 self.restore_preferred_reasoning_selection().await;
                 self.restore_preferred_fast_mode().await;
                 // Mobile clients persist this value as the resumable catalog key.
-                // `SessionId::Display` is presentation-oriented (`sess:<uuid>`),
-                // while the JSONL filename and ResumeSession contract use the
-                // bare UUID. Never leak the display prefix into persisted state.
+                // The catalog, JSONL filename and resume command share this UUID.
                 let session_id = new_session_id.as_uuid().to_string();
                 let started_mode = handle.conversation_mode().await;
                 self.event_sink
@@ -10048,7 +10062,10 @@ impl MobileEngineHandle {
             // Replies ride the pre-existing (previously emitter-less) DTOs:
             // one `TaskRow` per record, one `TaskOutputChunk`, one
             // `TaskStatusChanged` after a stop.
-            ClientCommand::TaskList { status_filter, .. } => {
+            ClientCommand::TaskList {
+                status_filter,
+                request_id,
+            } => {
                 let filter = lingxi_core::host::task_registry::TaskListFilter {
                     status: status_filter.map(|s| {
                         match s {
@@ -10067,15 +10084,47 @@ impl MobileEngineHandle {
                 };
                 let registry: &dyn lingxi_core::host::task_registry::TaskRegistryHandle =
                     &*self.inner.task_registry;
-                let records = registry
-                    .list(filter)
-                    .await
-                    .map_err(|e| ClientError::Internal {
-                        message: format!("task list failed: {e}"),
-                    })?;
-                for record in &records {
+                let records = match registry.list(filter).await {
+                    Ok(records) => records,
+                    Err(error) => {
+                        let message = format!("task list failed: {error}");
+                        let Some(request_id) = request_id else {
+                            return Err(ClientError::Internal { message });
+                        };
+                        self.connection_sink
+                            .emit(ClientEvent::TaskListComplete {
+                                request_id,
+                                active_count: 0,
+                                error: Some(message),
+                            })
+                            .await;
+                        return Ok(());
+                    }
+                };
+                let mut active_count = 0;
+                for record in records
+                    .iter()
+                    .filter(|task| task.task_type != "local_fusion")
+                {
+                    if !matches!(
+                        record.status.as_str(),
+                        "completed" | "failed" | "killed" | "cancelled"
+                    ) {
+                        active_count += 1;
+                    }
                     let task = client::adapter::lowering::lower_task_record(record);
-                    self.event_sink.emit(ClientEvent::TaskRow { task }).await;
+                    self.connection_sink
+                        .emit(ClientEvent::TaskRow { task })
+                        .await;
+                }
+                if let Some(request_id) = request_id {
+                    self.connection_sink
+                        .emit(ClientEvent::TaskListComplete {
+                            request_id,
+                            active_count,
+                            error: None,
+                        })
+                        .await;
                 }
                 Ok(())
             }
@@ -10200,6 +10249,39 @@ impl MobileEngineHandle {
             });
         }
         Ok(facts)
+    }
+
+    /// Return a positive receipt only if this exact session's composer prompt
+    /// was removed before delivery. Never use Cancel for this operation: a late
+    /// edit must not interrupt a turn that has already claimed the prompt.
+    pub async fn withdraw_queued_prompt(
+        &self,
+        expected_session_id: String,
+        turn_id: u64,
+    ) -> Result<bool, ClientError> {
+        let _transition = self.loop_transition.lock().await;
+        if turn_id == 0
+            || expected_session_id.is_empty()
+            || expected_session_id != self.active_session_id()
+        {
+            return Ok(false);
+        }
+        let active = self.active_cancel.lock().await;
+        if active
+            .as_ref()
+            .is_some_and(|turn| turn.turn_id == Some(turn_id))
+        {
+            return Ok(false);
+        }
+        let removed = self
+            .durable_turns
+            .withdraw_single_prompt(&expected_session_id, turn_id)
+            .map_err(Self::map_durable_turn_error)?;
+        if removed {
+            remove_mobile_prompt_dispatches(&self.message_queue, &expected_session_id, &[turn_id])
+                .await;
+        }
+        Ok(removed)
     }
 
     /// The tokio runtime [`tokio::runtime::Id`] (as a string token) this async
@@ -10370,6 +10452,12 @@ impl MobileEngineHandle {
             }
             ClientCommand::CancelAskUserQuestion { request_id } => {
                 self.resolve_ask_user_question(request_id, None).await
+            }
+            ClientCommand::UiAttach { surface, client_id } => {
+                self.set_mobile_ui_surface(&client_id, Some(surface)).await
+            }
+            ClientCommand::UiDetach { client_id } => {
+                self.set_mobile_ui_surface(&client_id, None).await
             }
             ClientCommand::UiRender {
                 request_id,
@@ -11200,9 +11288,8 @@ impl MobileEngineHandle {
 
     /// Pull a single listing kind and emit its listing event through the
     /// connection's event sink, reusing the shared `client::adapter::lowering`
-    /// parity fns (decision §0.2). Listing kinds with no engine handle on mobile
-    /// (`Sessions` / `Memory` / `Settings` / `Tasks`) are skipped. Slash
-    /// commands are the engine's authoritative skill catalog on mobile.
+    /// parity fns (decision §0.2). Skill mentions need the discovered source
+    /// directories in addition to the slash command names.
     async fn emit_listing(&self, kind: ProtocolListingKind) {
         use client::adapter::lowering::{
             lower_agent_info, lower_doctor_report, lower_hook_info, lower_mcp_server_info,
@@ -11287,6 +11374,12 @@ impl MobileEngineHandle {
                 let commands = self.slash_command_catalog_snapshot().await;
                 self.event_sink
                     .emit(ClientEvent::SlashCommandCatalog { commands })
+                    .await;
+            }
+            ProtocolListingKind::Skills => {
+                let skills = self.workspace_skill_listing();
+                self.connection_sink
+                    .emit(ClientEvent::Skills { skills })
                     .await;
             }
             ProtocolListingKind::Hooks => {
@@ -11588,8 +11681,13 @@ impl MobileEngineHandle {
                 .await
             }
         };
-        self.fire_automation_task(cfg, task_id, Some(scheduled_at_ms), None, owner_admission)
-            .await
+        self.fire_automation_task(
+            cfg,
+            task_id,
+            CronAdmissionOccurrence::Due(scheduled_at_ms),
+            owner_admission,
+        )
+        .await
     }
 
     /// Mark a retry-exhausted occurrence complete without running it again.
@@ -11696,72 +11794,13 @@ impl MobileEngineHandle {
                 .await
             }
         };
-        self.fire_automation_task(cfg, task_id, None, Some(scheduled_at_ms), owner_admission)
-            .await
-    }
-
-    /// Execute a task immediately without moving its recurring/one-shot anchor.
-    pub async fn run_cron_task_now(
-        &self,
-        task_id: String,
-        owner_admission: Arc<MobileCronAdmission>,
-    ) -> Option<FiredCronJobDto> {
-        let owner_admission = owner_admission.begin()?;
-        let transition = match self.loop_transition.try_lock() {
-            Ok(transition) => transition,
-            Err(_) => {
-                return self
-                    .cron_busy_during_transition(
-                        task_id,
-                        CronAdmissionOccurrence::Manual,
-                        owner_admission.admission(),
-                    )
-                    .await
-            }
-        };
-        let cfg = self.current_mobile_config().ok()?;
-        let cwd = cfg.logical_cwd.clone().unwrap_or_else(|| cfg.cwd.clone());
-        let fs = self.fs.clone();
-        let snapshot = match cron_admission_snapshot(fs.as_ref(), &cwd, &task_id, None).await {
-            Ok(Some(snapshot)) => snapshot,
-            Ok(None) => return None,
-            Err(_) => return Some(cron_admission_unknown_dto(task_id)),
-        };
-        let existing = &snapshot.task;
-        if existing.automation.is_none() {
-            return Some(fired_cron_dto(
-                existing,
-                Err("paused: Complete automation settings are required".into()),
-            ));
-        }
-        if mobile_cron_schedule_error(&existing.cron, existing.recurring.unwrap_or(false)).is_some()
-        {
-            return None;
-        }
-        drop(transition);
-        let admission = owner_admission.admission();
-        let owner_admission = match reserve_mobile_cron_owner(
+        self.fire_automation_task(
+            cfg,
+            task_id,
+            CronAdmissionOccurrence::ManualAt(scheduled_at_ms),
             owner_admission,
-            existing.automation.as_ref().expect("checked automation"),
         )
         .await
-        {
-            Ok(admission) => admission,
-            Err(error) => {
-                return cron_owner_reservation_failure_dto(
-                    fs.as_ref(),
-                    &cwd,
-                    &snapshot,
-                    CronAdmissionOccurrence::Manual,
-                    self.firer_platform.clock().now(),
-                    admission.as_ref(),
-                    error,
-                )
-                .await
-            }
-        };
-        self.fire_automation_task(cfg, task_id, None, None, owner_admission)
-            .await
     }
 }
 

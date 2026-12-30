@@ -44,10 +44,10 @@ use super::{
     mobile_typescript_lsp_mode, mobile_typescript_lsp_ready, model_listings, model_preference,
     model_visible_mobile_cwd, permission_preference, provider_catalog_from_profiles,
     provider_model_catalog_from_listings, rebuild_mobile_prompt_dispatch_cache,
-    resolve_default_model_ref, settings_commands, settle_mobile_loop_turn, ActiveTurn,
-    MobileBuildError, MobileConfig, MobileEngineError, MobileEngineHandle, MobileMcpReloadJob,
-    MobileMediaAgentHandoffQueue, MobileMsgQueueInput, MobileRuntime, MobileSessionAgentObserver,
-    MobileWakeupDelivery, TurnLifecycleListener, MOBILE_CRON_HANDLES,
+    resolve_default_model_ref, settle_mobile_loop_turn, ActiveTurn, MobileBuildError, MobileConfig,
+    MobileEngineError, MobileEngineHandle, MobileMcpReloadJob, MobileMediaAgentHandoffQueue,
+    MobileMsgQueueInput, MobileRuntime, MobileSessionAgentObserver, MobileWakeupDelivery,
+    TurnLifecycleListener, MOBILE_CRON_HANDLES,
 };
 
 // A fixed-mode default is a sibling of the projects mount, so do not re-root
@@ -583,24 +583,25 @@ pub(super) async fn build_mobile_inner_with_ask(
     cfg.cwd = std::path::PathBuf::from(super::canonical_cwd_string(&cfg.cwd));
     // Validate the selected identity, fixed mode and captured cwd before any
     // writer, startup connection, lifecycle hook or background task exists.
-    let initial_session =
-        match captured_initial_session {
-            Some(initial) => {
-                if cfg.initial_session_id.as_deref().and_then(|id| {
-                    uuid::Uuid::parse_str(id.strip_prefix("sess:").unwrap_or(id)).ok()
-                }) != Some(initial.id)
-                    || cfg.initial_session_transcript_path.as_deref()
-                        != Some(initial.selected_path.as_path())
-                    || cfg.session_mode != initial.mode
-                {
-                    return Err(MobileBuildError::Orchestrator(
-                        "captured session source no longer matches its configuration".into(),
-                    ));
-                }
-                Some(initial)
+    let initial_session = match captured_initial_session {
+        Some(initial) => {
+            if cfg
+                .initial_session_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                != Some(initial.id)
+                || cfg.initial_session_transcript_path.as_deref()
+                    != Some(initial.selected_path.as_path())
+                || cfg.session_mode != initial.mode
+            {
+                return Err(MobileBuildError::Orchestrator(
+                    "captured session source no longer matches its configuration".into(),
+                ));
             }
-            None => super::restoration::capture_initial_mobile_session(&cfg, &platform).await?,
-        };
+            Some(initial)
+        }
+        None => super::restoration::capture_initial_mobile_session(&cfg, &platform).await?,
+    };
     if let Some(initial) = &initial_session {
         cfg.cwd = initial.host_cwd.clone();
         cfg.logical_cwd = Some(initial.logical_cwd.clone());
@@ -749,9 +750,6 @@ pub(super) async fn build_mobile_inner_with_ask(
         .map_err(|error| MobileBuildError::Orchestrator(error.to_string()))?;
     }
     let _catalog_refresh = cfg.startup_catalog.as_ref().map(|source| source.prefetch());
-    settings_commands::prepare_mobile_mcp_storage(&cfg.lingxi_home).map_err(|error| {
-        MobileBuildError::Orchestrator(format!("MCP settings migration: {error}"))
-    })?;
     // Resolve all platform handles before constructing or connecting the MCP
     // registry. This is intentionally a preflight boundary: an OAuth config
     // must be rejected before any remote dial (or plaintext credential access)
@@ -1124,6 +1122,8 @@ pub(super) async fn build_mobile_inner_with_ask(
         Arc::new(composite),
         llm_transport.clone(),
     ));
+    let session_accounts =
+        super::session_account::SessionAccounts::bind(account_pool.clone(), fs.clone());
     let (client, account_runtime) =
         crate::account_pool_store::attach_mobile_account_runtime(client, account_pool);
     let llm_runtime = Arc::new(client);
@@ -2060,6 +2060,13 @@ pub(super) async fn build_mobile_inner_with_ask(
             session_cwd.restore_project_root(initial.project_root.clone());
         }
     }
+    if !cfg.app_agent_host && !cfg.scheduler_controller {
+        session_accounts.restore(
+            &cfg.lingxi_home,
+            main_session_id.as_uuid(),
+            &session_cwd.project_root(),
+        );
+    }
     let _ = live_session_cwd.set(session_cwd.clone());
     let gated_shell_ctx = gate_mobile_shell_ctx(
         cfg.mobile_shell().cloned(),
@@ -2245,7 +2252,8 @@ pub(super) async fn build_mobile_inner_with_ask(
     let subagent_active_session = active_session_uuid.clone();
     let subagents_dir_provider = Arc::new(move || {
         let session_uuid = subagent_active_session.lock().ok()?.clone();
-        let session = lingxi_core::types::SessionId::parse_prefixed(&session_uuid)?;
+        let session =
+            lingxi_core::types::SessionId::from_uuid(uuid::Uuid::parse_str(&session_uuid).ok()?);
         Some(
             subagent_transcript_writer
                 .session_target_path(session)?
@@ -3058,6 +3066,14 @@ pub(super) async fn build_mobile_inner_with_ask(
     // `.with_session_cwd(session_cwd)`; inert today — see the binding note
     // above).
     .with_session_cwd(session_cwd.clone());
+    let turn_files = (interactive_launch
+        && !cfg.app_agent_host
+        && !cfg.scheduler_controller
+        && initial_turn_queue.is_some())
+    .then(|| Arc::new(session::file_history::turn::TurnSnapshots::default()));
+    if let Some(history) = &turn_files {
+        orch_inner = orch_inner.with_turn_file_history(history.clone());
+    }
     // Keep the mobile request adapter and orchestrator on the same persisted
     // device preference. The adapter reads this flag when building the next
     // provider request; the handle exposes it to native controls.
@@ -3763,6 +3779,8 @@ pub(super) async fn build_mobile_inner_with_ask(
         .await
         .map_err(MobileBuildError::Orchestrator)?;
     Ok(MobileRuntime {
+        session_accounts,
+        turn_files,
         scheduled_startup: StdMutex::new(scheduled_startup),
         provider_account_catalog,
         session_cwd,
@@ -3972,13 +3990,12 @@ fn build_mobile_engine_on_worker(
     let message_queue = Arc::new(msgqueue::MessageQueueManager::new());
     let connection_sink = ListenerSink::arc(listener.clone());
     let media_agent_handoffs = Arc::new(MobileMediaAgentHandoffQueue::default());
-    let lifecycle_listener: Arc<dyn ClientEventListener> =
-        Arc::new(TurnLifecycleListener::new_durable_with_media_handoffs(
-            listener,
-            active_cancel.clone(),
-            durable_turns.clone(),
-            media_agent_handoffs.clone(),
-        ));
+    let lifecycle_listener = Arc::new(TurnLifecycleListener::new_durable_with_media_handoffs(
+        listener,
+        active_cancel.clone(),
+        durable_turns.clone(),
+        media_agent_handoffs.clone(),
+    ));
 
     // `build_mobile` is async; drive it on the owned runtime so any spawned work
     // it does is owned by this handle's runtime, not an ambient one.
@@ -3988,7 +4005,7 @@ fn build_mobile_engine_on_worker(
         .block_on(build_mobile_inner_with_ask(
             cfg,
             platform,
-            lifecycle_listener,
+            lifecycle_listener.clone(),
             permission_sink,
             streaming_override,
             Some(ask_user_question_tx.clone()),
@@ -4001,6 +4018,16 @@ fn build_mobile_engine_on_worker(
             false,
         ))
         .map_err(|e| MobileEngineError::Internal(e.to_string()))?;
+    if let Some(history) = &inner.turn_files {
+        let _ = lifecycle_listener
+            .turn_files
+            .set(super::turn_files::Observer {
+                history: history.clone(),
+                cwd: inner.session_cwd.clone(),
+                fs: fs.clone(),
+                session: inner.active_session_uuid.clone(),
+            });
+    }
     let mounted_cwd = inner.session_cwd.cwd();
     firer_cfg.cwd = fs
         .translate_model_path(&mounted_cwd.to_string_lossy(), false)
@@ -4116,8 +4143,6 @@ fn build_mobile_engine_on_worker(
         let session_uuid = inner.active_session_uuid.clone();
         let session_writer = inner.session_writer.clone();
         let durable_turns = durable_turns.clone();
-        let lingxi_home = lingxi_home.clone();
-        let session_cwd = inner.session_cwd.clone();
         let message_output = inner.message_output.clone();
         let sink = event_sink.clone();
         let active_cancel = active_cancel.clone();
@@ -4760,6 +4785,8 @@ fn build_mobile_engine_on_worker(
         queued_anchor_failure_for_test: Default::default(),
         message_queue,
         loop_transition,
+        ui_surface_gate: Mutex::new(()),
+        metadata_receipts: Default::default(),
         cancel_reason,
         ask_user_question_broker,
         durable_turns,

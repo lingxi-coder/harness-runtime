@@ -53,6 +53,7 @@ struct Journal {
 
 struct Turn {
     token: Uuid,
+    owner: Option<Uuid>,
     workspace: PathBuf,
     ids: BTreeSet<String>,
     files: BTreeMap<PathBuf, Edit>,
@@ -89,11 +90,43 @@ pub enum Outcome {
     Partial { paths: Vec<PathBuf> },
 }
 
+pub struct CompletedTurn {
+    pub token: Uuid,
+    pub files: Vec<PathBuf>,
+    pub action: Option<Action>,
+}
+
+// The mobile journal is RAM-only. A session switch must never create or
+// publish a CLI /rewind checkpoint in the previous session's backup directory.
+#[async_trait::async_trait]
+impl lingxi_core::host::FileHistorySink for TurnSnapshots {
+    async fn track_edit(&self, _: &str) {}
+
+    fn committed_edit(
+        &self,
+        id: &str,
+        path: &Path,
+        before: Option<Vec<u8>>,
+        after: Vec<u8>,
+        receipt: &fs::RootedWriteResult,
+    ) {
+        self.record(id, path, before, after, receipt);
+    }
+
+    fn track_completed_write(&self, _: &str, _: fs::RootedWriteParent) {}
+}
+
 impl TurnSnapshots {
-    /// Called only by a desktop owner. No retention in other hosts.
+    /// Desktop binds a journal to one immutable session.
     pub fn begin(&self, workspace: &Path) {
+        self.begin_owned(workspace, None);
+    }
+
+    /// Mobile handles can switch sessions without replacing the journal.
+    pub fn begin_owned(&self, workspace: &Path, owner: Option<Uuid>) {
         self.0.lock().unwrap().pending = Some(Turn {
             token: Uuid::new_v4(),
+            owner,
             workspace: workspace.to_path_buf(),
             ids: BTreeSet::new(),
             files: BTreeMap::new(),
@@ -128,6 +161,10 @@ impl TurnSnapshots {
         turn.ids.contains(id).then_some(turn.token)
     }
 
+    pub fn discard_pending(&self) {
+        self.0.lock().unwrap().pending = None;
+    }
+
     pub fn finish(&self) {
         let mut journal = self.0.lock().unwrap();
         let Some(turn) = journal.pending.take() else {
@@ -147,6 +184,55 @@ impl TurnSnapshots {
         {
             journal.history.pop_front();
         }
+    }
+
+    /// Only completed changes from this exact workspace and session. Return
+    /// relative display names; callers never supply filesystem paths.
+    pub fn completed(&self, owner: Uuid, workspace: &Path) -> Vec<CompletedTurn> {
+        self.0
+            .lock()
+            .unwrap()
+            .history
+            .iter()
+            .rev()
+            .filter(|turn| turn.owner == Some(owner) && turn.workspace == workspace)
+            .map(|turn| CompletedTurn {
+                token: turn.token,
+                files: turn
+                    .files
+                    .keys()
+                    .filter_map(|path| path.strip_prefix(workspace).ok().map(Path::to_owned))
+                    .collect(),
+                action: if !turn.partial.is_empty() {
+                    None
+                } else if turn.undone {
+                    Some(Action::Redo)
+                } else {
+                    Some(Action::Undo)
+                },
+            })
+            .collect()
+    }
+
+    /// A native client selects a complete turn by opaque token. Its original
+    /// tool ID set is looked up here, never reconstructed from rendered diffs.
+    pub fn request_owned(
+        &self,
+        owner: Uuid,
+        workspace: &Path,
+        token: Uuid,
+        action: Action,
+    ) -> Outcome {
+        let ids = {
+            let journal = self.0.lock().unwrap();
+            let Some(turn) = journal.history.iter().find(|turn| {
+                turn.token == token && turn.owner == Some(owner) && turn.workspace == workspace
+            }) else {
+                return Outcome::Unavailable;
+            };
+            turn.ids.iter().cloned().collect::<Vec<_>>()
+        };
+        self.request(token, &ids, action)
     }
 
     pub fn request(&self, token: Uuid, ids: &[String], action: Action) -> Outcome {
@@ -488,6 +574,56 @@ mod tests {
         .unwrap();
         store.record(id, &path, before, after.to_vec(), &result);
         store.token_for(id).unwrap()
+    }
+
+    #[test]
+    fn mobile_turns_bind_the_entire_change_to_the_session_and_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = TurnSnapshots::default();
+        let owner = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        disk::write(root.join("a"), b"initial").unwrap();
+        store.begin_owned(&root, Some(owner));
+        let token = commit(&store, &root, "a", "first", b"one");
+        assert_eq!(token, commit(&store, &root, "a", "second", b"two"));
+        assert_eq!(token, commit(&store, &root, "b", "third", b"new"));
+        assert!(store.completed(owner, &root).is_empty());
+        store.finish();
+        assert!(store.completed(other, &root).is_empty());
+        assert_eq!(
+            store.request_owned(other, &root, token, Action::Undo),
+            Outcome::Unavailable
+        );
+        assert_eq!(
+            store.request_owned(owner, &root.join("else"), token, Action::Undo),
+            Outcome::Unavailable
+        );
+        let latest = store.completed(owner, &root).pop().unwrap();
+        assert_eq!(latest.token, token);
+        assert_eq!(latest.files, vec![PathBuf::from("a"), PathBuf::from("b")]);
+        assert!(matches!(latest.action, Some(Action::Undo)));
+        assert_eq!(
+            store.request_owned(owner, &root, token, Action::Undo),
+            Outcome::Redo
+        );
+        assert_eq!(disk::read(root.join("a")).unwrap(), b"initial");
+        assert!(!root.join("b").exists());
+        assert!(matches!(
+            store.completed(owner, &root)[0].action,
+            Some(Action::Redo)
+        ));
+        assert_eq!(
+            store.request_owned(owner, &root, token, Action::Redo),
+            Outcome::Undo
+        );
+        disk::write(root.join("b"), b"later").unwrap();
+        assert_eq!(
+            store.request_owned(owner, &root, token, Action::Undo),
+            Outcome::Conflict
+        );
+        assert_eq!(disk::read(root.join("a")).unwrap(), b"two");
+        assert_eq!(disk::read(root.join("b")).unwrap(), b"later");
     }
 
     #[test]

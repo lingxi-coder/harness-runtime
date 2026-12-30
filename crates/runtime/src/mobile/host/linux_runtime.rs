@@ -110,9 +110,11 @@ pub(super) fn gate_mobile_shell_ctx(
     capability: Option<&MobileLinuxCapability>,
 ) -> Option<tool_api::MobileShellToolCtx> {
     let mut carrier = carrier?;
-    if capability.is_some_and(|cap| {
-        matches!(cap.mode, MobileLinuxRuntimeMode::MobileLinux) && !cap.available
-    }) {
+    if !carrier.force_platform_sandbox
+        || capability.is_some_and(|cap| {
+            !matches!(cap.mode, MobileLinuxRuntimeMode::MobileLinux) || !cap.available
+        })
+    {
         carrier.enabled = false;
     }
     Some(carrier)
@@ -124,7 +126,7 @@ pub(super) fn gate_mobile_git_ctx(
 ) -> Option<tool_api::MobileGitToolCtx> {
     let mut carrier = carrier?;
     if capability.is_some_and(|cap| {
-        matches!(cap.mode, MobileLinuxRuntimeMode::MobileLinux) && !cap.available
+        !matches!(cap.mode, MobileLinuxRuntimeMode::MobileLinux) || !cap.available
     }) {
         carrier.enabled = false;
     }
@@ -144,21 +146,16 @@ pub(super) fn build_mobile_runtime_environment(
         || enabled_shell.is_some_and(|ctx| ctx.force_platform_sandbox)
     {
         lingxi_core::host::MobileToolRuntime::MobileLinuxGuest
-    } else if enabled_shell.is_some() {
-        lingxi_core::host::MobileToolRuntime::AndroidLegacy
     } else {
         lingxi_core::host::MobileToolRuntime::Unavailable
     };
-    let network_policy = match tool_runtime {
-        lingxi_core::host::MobileToolRuntime::MobileLinuxGuest => {
-            lingxi_core::host::MobileNetworkPolicy::PermissionMediated
-        }
-        lingxi_core::host::MobileToolRuntime::AndroidLegacy => {
-            lingxi_core::host::MobileNetworkPolicy::DeniedByHost
-        }
-        lingxi_core::host::MobileToolRuntime::Unavailable => {
-            lingxi_core::host::MobileNetworkPolicy::DeniedByHost
-        }
+    let network_policy = if matches!(
+        tool_runtime,
+        lingxi_core::host::MobileToolRuntime::MobileLinuxGuest
+    ) {
+        lingxi_core::host::MobileNetworkPolicy::PermissionMediated
+    } else {
+        lingxi_core::host::MobileNetworkPolicy::DeniedByHost
     };
     let lifecycle_policy = match host_environment.launch_mode {
         lingxi_core::host::MobileLaunchMode::ScheduledHeadless => {

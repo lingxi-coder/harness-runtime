@@ -97,8 +97,8 @@ pub use host::{
     FiredCronJobDto, MediaAgentHandoffRequest, MediaConversationAttachment, MediaSessionContext,
     MobileBuildError, MobileConfig, MobileCronAdmission, MobileCronOwnerAdmission,
     MobileCronStoreHandle, MobileEngineError, MobileEngineHandle, MobileRuntime,
-    MobileSessionDiscoveryScope, MobileTurnAdmissionDto, ProviderCatalogEntryDto,
-    RealtimeAgentSessionIo,
+    MobileSessionDiscoveryScope, MobileTurnAdmissionDto, MobileTurnFileSnapshot,
+    ProviderCatalogEntryDto, RealtimeAgentSessionIo,
 };
 #[cfg(feature = "mobile")]
 pub use session::jsonl::SessionMode as MobileSessionMode;

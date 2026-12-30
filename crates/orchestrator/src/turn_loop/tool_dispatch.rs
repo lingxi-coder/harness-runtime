@@ -2585,7 +2585,8 @@ impl hooks::mods::ModSessionContext for ConversationOrchestrator {
             file_history: self
                 .file_history
                 .clone()
-                .map(|history| history as std::sync::Arc<dyn lingxi_core::host::FileHistorySink>),
+                .map(|history| history as std::sync::Arc<dyn lingxi_core::host::FileHistorySink>)
+                .or_else(|| self.turn_file_history.clone()),
         };
         let own = tool.check_permissions(&input, &context).await;
         match &own {
@@ -4676,7 +4677,8 @@ pub(crate) async fn streaming_tool_context_base(
         file_history: orch
             .file_history
             .clone()
-            .map(|fh| fh as std::sync::Arc<dyn lingxi_core::host::FileHistorySink>),
+            .map(|fh| fh as std::sync::Arc<dyn lingxi_core::host::FileHistorySink>)
+            .or_else(|| orch.turn_file_history.clone()),
     }
 }
 

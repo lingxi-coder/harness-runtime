@@ -213,7 +213,7 @@ pub(super) async fn reserve_mobile_cron_owner(
         cron::RunMode::NewSession => None,
     };
     let id = id
-        .map(|id| uuid::Uuid::parse_str(id.strip_prefix("sess:").unwrap_or(id)))
+        .map(uuid::Uuid::parse_str)
         .transpose()
         .map_err(|error| format!("paused: Invalid session: {error}"))?
         .unwrap_or_else(uuid::Uuid::new_v4);
@@ -352,6 +352,8 @@ pub struct CronTaskDto {
     pub mobile_supported: bool,
     /// Stable explanation when [`Self::mobile_supported`] is false.
     pub unsupported_reason: Option<String>,
+    /// Exclusive cutoff shared with Desktop, preserved to the millisecond.
+    pub expires_at_ms: Option<u64>,
 }
 
 /// One due task occurrence lowered for WorkManager dispatch.
@@ -508,7 +510,7 @@ where
         // Bounded: `finish_automation_run_checked` has deterministic failures
         // (an unparseable tasks file, a read-only volume) that no amount of
         // retrying repairs, and the FFI entry points await this task — an
-        // unbounded loop hangs `runCronTaskNow` on the client forever.
+        // unbounded loop hangs `runCronTaskNowAt` on the client forever.
         const PERSISTENCE_ATTEMPTS: usize = 8;
         let mut disposition = None;
         for attempt in 0..PERSISTENCE_ATTEMPTS {
@@ -884,8 +886,7 @@ impl MobileTurnFirer {
                 config.media_service = Some(child.service());
                 Some(child)
             }
-            // A raw facade has no trusted issuer/lifecycle. Keep legacy and
-            // non-native scheduled runtimes fail-closed rather than sharing it.
+            // Refuse media access without a trusted parent attachment.
             None => None,
         };
         Ok((config, cleanup))
@@ -1008,7 +1009,7 @@ impl MobileTurnFirer {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_else(|| canonical_cwd_string(&self.cfg.cwd));
         let target_uuid = target
-            .map(|id| uuid::Uuid::parse_str(id.strip_prefix("sess:").unwrap_or(id)))
+            .map(uuid::Uuid::parse_str)
             .transpose()
             .map_err(|e| format!("paused: Invalid session: {e}"))?;
         let selected_uuid = match owner_admission.as_ref() {
@@ -2089,19 +2090,6 @@ mod media_attachment_tests {
     }
 }
 
-pub(super) fn cron_legacy_turn_outcome(
-    outcome: orchestrator::ConversationOutcome,
-) -> Result<(), String> {
-    match outcome {
-        orchestrator::ConversationOutcome::EndTurn { .. } => Ok(()),
-        orchestrator::ConversationOutcome::StopHookPrevented { .. } => Err(format!(
-            "{}Scheduled run stopped by a hook",
-            cron::AUTOMATION_CANCELLED_PREFIX
-        )),
-        _ => Err("Scheduled run did not complete".into()),
-    }
-}
-
 pub(super) const MOBILE_MIN_RECURRING_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(15 * 60);
 
@@ -2173,6 +2161,10 @@ pub(super) fn mobile_cron_schedule_error(cron_expr: &str, recurring: bool) -> Op
 
 pub(super) fn cron_task_dto(task: cron::CronTask, now: std::time::SystemTime) -> CronTaskDto {
     let recurring = task.recurring.unwrap_or(false);
+    let now_ms = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let unsupported_reason = mobile_cron_schedule_error(&task.cron, recurring);
     CronTaskDto {
         automation_json: task
@@ -2180,7 +2172,8 @@ pub(super) fn cron_task_dto(task: cron::CronTask, now: std::time::SystemTime) ->
             .as_ref()
             .and_then(|value| serde_json::to_string(value).ok()),
         human: tool_cron::schedule_cron::cron_to_human(&task.cron),
-        next_fire_ms: if cron_task_active(&task) {
+        expires_at_ms: task.expires_at,
+        next_fire_ms: if cron_task_active(&task) && task.expires_at.is_none_or(|end| end > now_ms) {
             task.automation
                 .as_ref()
                 .and_then(|a| {
@@ -2190,6 +2183,7 @@ pub(super) fn cron_task_dto(task: cron::CronTask, now: std::time::SystemTime) ->
                         .map(|r| r.scheduled_at)
                 })
                 .or_else(|| cron::next_fire_epoch_ms_for_persisted_task(&task, now))
+                .filter(|at| task.expires_at.is_none_or(|end| *at < end))
         } else {
             None
         },
@@ -2325,9 +2319,8 @@ pub(super) async fn cron_admission_snapshot(
                 cron::can_claim_automation_run(&task, now, Some(at))
             }
             CronAdmissionOccurrence::ManualAt(at) => {
-                cron::can_claim_automation_run_now(&task, now, Some(at))
+                cron::can_claim_automation_run_now_at(&task, now, at)
             }
-            CronAdmissionOccurrence::Manual => cron::can_claim_automation_run_now(&task, now, None),
         });
         CronAdmissionSnapshot {
             task,
@@ -2341,7 +2334,6 @@ pub(super) async fn cron_admission_snapshot(
 pub(super) enum CronAdmissionOccurrence {
     Due(u64),
     ManualAt(u64),
-    Manual,
 }
 
 /// A rejected callback has not claimed a run itself. Recheck that this exact
@@ -2464,6 +2456,65 @@ pub(super) async fn read_cron_tasks_for_mutation(
     Ok(document)
 }
 
+/// A read-only model projection for scoped task editors. A scheduler controller
+/// deliberately rejects interactive commands and cannot emit a usable reply via
+/// its discarding listener. Never fall back to another project's catalog.
+#[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
+impl MobileEngineHandle {
+    pub async fn scheduled_model_catalog(&self) -> ClientEvent {
+        let handle: Arc<dyn OrchestratorHandle> = self.inner.orchestrator.clone();
+        let snapshot = handle.get_status_snapshot().await;
+        let mut seen = std::collections::HashSet::new();
+        let details: Vec<_> = self
+            .inner
+            .routable_listings
+            .iter()
+            .map(super::lower_model_details)
+            .filter(|entry| seen.insert(entry.reference.clone()))
+            .collect();
+        let mut models: Vec<_> = details
+            .iter()
+            .map(|entry| entry.reference.clone())
+            .collect();
+        let mut current = lingxi_core::host::qualified_model_ref(
+            &snapshot.model,
+            snapshot.model_profile.as_deref(),
+        );
+        if snapshot.model_profile.is_none() {
+            let mut matches = details
+                .iter()
+                .filter(|entry| entry.model_id == snapshot.model);
+            if let (Some(entry), None) = (matches.next(), matches.next()) {
+                current.clone_from(&entry.reference);
+            }
+        }
+        if let Some(index) = models.iter().position(|value| *value == current) {
+            models[..=index].rotate_right(1);
+        }
+        ClientEvent::ModelList {
+            models,
+            current,
+            current_model_source: super::lower_model_source(snapshot.model_source.as_ref()),
+            details,
+        }
+    }
+}
+
+fn validate_cron_expiry(
+    expires_at: Option<u64>,
+    status: cron::AutomationStatus,
+    now_ms: u64,
+) -> Result<(), MobileEngineError> {
+    if expires_at
+        .is_some_and(|end| end == 0 || (status == cron::AutomationStatus::Active && end <= now_ms))
+    {
+        return Err(MobileEngineError::Internal(
+            "Choose a future expiry date or no expiry".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Lightweight, credential-free scheduled-task store used by Android UI and
 /// reconciliation workers. It owns only the validated workspace root plus the
 /// platform filesystem/clock; constructing it never builds an LLM client.
@@ -2506,6 +2557,7 @@ impl MobileCronStoreHandle {
             .await
             .tasks
             .into_iter()
+            .filter(|task| configured_automation(task).is_ok())
             .map(|task| cron_task_dto(task, now))
             .collect()
     }
@@ -2585,20 +2637,21 @@ impl MobileCronStoreHandle {
         Ok(document
             .tasks
             .into_iter()
+            .filter(|task| configured_automation(task).is_ok())
             .map(|task| cron_task_dto(task, now))
             .collect())
     }
 
+    /// Create the task and its cutoff as one durable mutation.
     pub async fn create_configured(
         &self,
         cron_expr: String,
         prompt: String,
         recurring: bool,
         automation_json: String,
+        expires_at_ms: Option<u64>,
     ) -> Result<CronTaskDto, MobileEngineError> {
-        let mut automation = decode_cron_automation(&automation_json)?.ok_or_else(|| {
-            MobileEngineError::Internal("automation settings are required".into())
-        })?;
+        let mut automation = decode_cron_automation(&automation_json)?;
         automation.runs.clear();
         automation.owned_session_id = None;
         automation.owned_session_transcript_path = None;
@@ -2626,6 +2679,7 @@ impl MobileCronStoreHandle {
             .duration_since(std::time::SystemTime::UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
+        validate_cron_expiry(expires_at_ms, automation.status, now_ms)?;
         let task = cron::CronTask {
             creator: Default::default(),
             id: tool_cron::schedule_cron::generate_cron_task_id(),
@@ -2635,7 +2689,7 @@ impl MobileCronStoreHandle {
             last_fired_at: None,
             recurring: Some(recurring),
             permanent: None,
-            expires_at: None,
+            expires_at: expires_at_ms,
             session_id: None,
             automation: Some(automation),
         };
@@ -2652,6 +2706,7 @@ impl MobileCronStoreHandle {
         Ok(cron_task_dto(task, now))
     }
 
+    /// Replace the task and its cutoff in one write. None means no expiry.
     pub async fn update_configured(
         &self,
         id: String,
@@ -2659,10 +2714,9 @@ impl MobileCronStoreHandle {
         prompt: String,
         recurring: bool,
         automation_json: String,
+        expires_at_ms: Option<u64>,
     ) -> Result<CronTaskDto, MobileEngineError> {
-        let mut automation = decode_cron_automation(&automation_json)?.ok_or_else(|| {
-            MobileEngineError::Internal("automation settings are required".into())
-        })?;
+        let mut automation = decode_cron_automation(&automation_json)?;
         if let Some(error) = mobile_cron_schedule_error(&cron_expr, recurring) {
             return Err(MobileEngineError::Internal(error));
         }
@@ -2683,12 +2737,13 @@ impl MobileCronStoreHandle {
             .iter_mut()
             .find(|task| task.id == id)
             .ok_or(MobileEngineError::NotFound)?;
-        if let Some(previous) = &task.automation {
-            preserve_owned_automation(previous, &mut automation)?;
-        } else {
-            clear_owned_automation(&mut automation);
-        }
-        if automation.status != cron::AutomationStatus::Active {
+        // Extending an expired task starts a fresh schedule. A queued retry
+        // from before the cutoff must never run under the new deadline.
+        let expired_before_edit = task.expires_at.is_some_and(|end| end <= now_ms);
+        task.expires_at = expires_at_ms;
+        validate_cron_expiry(task.expires_at, automation.status, now_ms)?;
+        preserve_owned_automation(configured_automation(task)?, &mut automation)?;
+        if expired_before_edit || automation.status != cron::AutomationStatus::Active {
             automation
                 .runs
                 .retain(|run| run.status != cron::AutomationRunStatus::Queued);
@@ -2711,16 +2766,17 @@ impl MobileCronStoreHandle {
         })?;
         Ok(cron_task_dto(updated, now))
     }
+}
 
+#[cfg_attr(feature = "uniffi", uniffi::export(async_runtime = "tokio"))]
+impl MobileCronStoreHandle {
     /// Update only automation settings without resetting the schedule anchor.
     pub async fn update_automation(
         &self,
         id: String,
         automation_json: String,
     ) -> Result<CronTaskDto, MobileEngineError> {
-        let mut automation = decode_cron_automation(&automation_json)?.ok_or_else(|| {
-            MobileEngineError::Internal("automation settings are required".into())
-        })?;
+        let mut automation = decode_cron_automation(&automation_json)?;
         let _guard = cron::lock_cron_file().await;
         let _file = cron::tasks_file::lock_automation_tasks(self.fs.as_ref(), &self.cwd)
             .await
@@ -2731,21 +2787,27 @@ impl MobileCronStoreHandle {
             .iter_mut()
             .find(|t| t.id == id)
             .ok_or(MobileEngineError::NotFound)?;
-        if let Some(previous) = &task.automation {
-            preserve_owned_automation(previous, &mut automation)?;
-            if previous.status != cron::AutomationStatus::Active
-                && automation.status == cron::AutomationStatus::Active
-            {
-                task.last_fired_at = Some(
-                    self.clock
-                        .now()
-                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64,
-                );
-            }
-        } else {
-            clear_owned_automation(&mut automation);
+        validate_cron_expiry(
+            task.expires_at,
+            automation.status,
+            self.clock
+                .now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+        )?;
+        let previous = configured_automation(task)?;
+        preserve_owned_automation(previous, &mut automation)?;
+        if previous.status != cron::AutomationStatus::Active
+            && automation.status == cron::AutomationStatus::Active
+        {
+            task.last_fired_at = Some(
+                self.clock
+                    .now()
+                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+            );
         }
         if automation.status != cron::AutomationStatus::Active {
             automation
@@ -2777,7 +2839,9 @@ impl MobileCronStoreHandle {
             return false;
         };
         let previous_len = document.tasks.len();
-        document.tasks.retain(|task| task.id != id);
+        document
+            .tasks
+            .retain(|task| task.id != id || configured_automation(task).is_err());
         previous_len != document.tasks.len()
             && cron::tasks_file::write_automation_tasks_body(
                 self.fs.as_ref(),
@@ -2801,7 +2865,9 @@ impl MobileCronStoreHandle {
         self.list()
             .await
             .into_iter()
-            .filter(|task| task.mobile_supported)
+            .filter(|task| {
+                task.mobile_supported && task.expires_at_ms.is_none_or(|end| end > now_ms)
+            })
             .filter_map(|task| {
                 task.next_fire_ms
                     .filter(|scheduled_at_ms| *scheduled_at_ms <= now_ms)
@@ -2856,9 +2922,9 @@ impl MobileCronStoreHandle {
 }
 
 pub(super) fn cron_task_active(task: &cron::CronTask) -> bool {
-    task.automation
-        .as_ref()
-        .is_none_or(|automation| automation.status == cron::AutomationStatus::Active)
+    task.automation.as_ref().is_some_and(|automation| {
+        automation.version == 2 && automation.status == cron::AutomationStatus::Active
+    })
 }
 
 fn complete_or_empty_owner_source(
@@ -2870,7 +2936,7 @@ fn complete_or_empty_owner_source(
     match (id, path, mode, scope) {
         (None, None, None, None) => true,
         (Some(id), Some(path), Some(mode), Some(scope)) => {
-            lingxi_core::types::SessionId::parse_prefixed(id).is_some()
+            uuid::Uuid::parse_str(id).is_ok()
                 && std::path::Path::new(path).is_absolute()
                 && matches!(mode, "chat" | "code")
                 && !scope.trim().is_empty()
@@ -2880,12 +2946,15 @@ fn complete_or_empty_owner_source(
     }
 }
 
-fn clear_owned_automation(automation: &mut cron::CronAutomation) {
-    automation.runs.clear();
-    automation.owned_session_id = None;
-    automation.owned_session_transcript_path = None;
-    automation.owned_session_mode = None;
-    automation.owned_session_scope_key = None;
+fn configured_automation(
+    task: &cron::CronTask,
+) -> Result<&cron::CronAutomation, MobileEngineError> {
+    task.automation
+        .as_ref()
+        .filter(|value| value.version == 2)
+        .ok_or_else(|| {
+            MobileEngineError::Internal("current task automation settings are required".into())
+        })
 }
 
 fn preserve_owned_automation(
@@ -2921,10 +2990,7 @@ fn preserve_owned_automation(
 
 pub(super) fn decode_cron_automation(
     json: &str,
-) -> Result<Option<cron::CronAutomation>, MobileEngineError> {
-    if json.trim().is_empty() {
-        return Ok(None);
-    }
+) -> Result<cron::CronAutomation, MobileEngineError> {
     let value: cron::CronAutomation = serde_json::from_str(json).map_err(|error| {
         MobileEngineError::Internal(format!("invalid automation settings: {error}"))
     })?;
@@ -2934,7 +3000,7 @@ pub(super) fn decode_cron_automation(
         ));
     }
     cron::validate_automation_source(&value).map_err(MobileEngineError::Internal)?;
-    Ok(Some(value))
+    Ok(value)
 }
 
 pub(super) fn finalize_cron_occurrence(
@@ -2943,13 +3009,16 @@ pub(super) fn finalize_cron_occurrence(
     completed_at_ms: u64,
 ) {
     if let Some(task) = document.tasks.iter_mut().find(|task| task.id == task_id) {
+        let Some(automation) = task
+            .automation
+            .as_mut()
+            .filter(|config| config.version == 2)
+        else {
+            return;
+        };
         task.last_fired_at = Some(completed_at_ms);
         if !task.recurring.unwrap_or(false) {
-            if let Some(automation) = &mut task.automation {
-                automation.status = cron::AutomationStatus::Completed;
-            } else {
-                document.tasks.retain(|task| task.id != task_id);
-            }
+            automation.status = cron::AutomationStatus::Completed;
         }
     }
 }

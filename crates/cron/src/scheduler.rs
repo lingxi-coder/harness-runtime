@@ -4984,13 +4984,14 @@ mod scheduler_tick_tests {
     }
 
     #[tokio::test]
-    async fn manual_occurrences_without_a_token_are_not_adopted_by_token_requests() {
+    async fn queued_manual_occurrences_require_the_original_token() {
         let fs = review_automation_file();
         let root = Path::new("/proj");
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(NOW);
-        let request = crate::claim_automation_run_now(fs.as_ref(), root, "review-task", now)
-            .await
-            .unwrap();
+        let request =
+            crate::claim_automation_run_now_at(fs.as_ref(), root, "review-task", now, 122)
+                .await
+                .unwrap();
         crate::finish_automation_run_checked(
             fs.as_ref(),
             root,

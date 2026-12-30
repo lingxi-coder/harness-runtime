@@ -248,13 +248,13 @@ impl AutomationRunStatus {
 pub struct AutomationRun {
     pub id: String,
     pub task_id: String,
-    /// Owning process while running; absent for older records and pending work.
+    /// Owning process while running. Pending work has no owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_pid: Option<u32>,
     /// Monotonic claim identity; retries retain the run ID but replace its owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_generation: Option<u64>,
-    /// Stable host token, including adoption of pre-token manual run IDs.
+    /// Stable host token for manual occurrences only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_occurrence_at: Option<u64>,
     pub scheduled_at: u64,
@@ -518,10 +518,10 @@ pub fn can_claim_automation_run(
 /// Check a manual occurrence without changing the task. The caller must hold
 /// the scheduler locks if it needs a current answer.
 #[must_use]
-pub fn can_claim_automation_run_now(
+pub fn can_claim_automation_run_now_at(
     task: &CronTask,
     now: SystemTime,
-    scheduled_at: Option<u64>,
+    scheduled_at: u64,
 ) -> bool {
     let Some(config) = task.automation.as_ref() else {
         return false;
@@ -535,14 +535,12 @@ pub fn can_claim_automation_run_now(
     {
         return false;
     }
-    if let Some(at) = scheduled_at {
-        let stable_id = format!("{}-manual-at-{at}", task.id);
-        if config.runs.iter().any(|run| {
-            (run.id == stable_id || run.manual_occurrence_at == Some(at))
-                && run.status.is_terminal()
-        }) {
-            return false;
-        }
+    let stable_id = format!("{}-manual-at-{scheduled_at}", task.id);
+    if config.runs.iter().any(|run| {
+        (run.id == stable_id || run.manual_occurrence_at == Some(scheduled_at))
+            && run.status.is_terminal()
+    }) {
+        return false;
     }
     match config
         .runs
@@ -550,8 +548,8 @@ pub fn can_claim_automation_run_now(
         .find(|run| run.status == AutomationRunStatus::Queued)
     {
         Some(run) => {
-            run.id.starts_with(&format!("{}-manual-", task.id))
-                && scheduled_at.is_none_or(|at| run.manual_occurrence_at == Some(at))
+            run.id == stable_id
+                && run.manual_occurrence_at == Some(scheduled_at)
                 && run.claim_generation.unwrap_or(0).checked_add(1).is_some()
         }
         None => true,
@@ -1081,7 +1079,7 @@ mod tests {
 
         let token = 123;
         let cases = [
-            ("fresh manual", original.clone(), Some(token), true),
+            ("fresh manual", original.clone(), token, true),
             (
                 "completed manual",
                 with_run(run(
@@ -1090,7 +1088,7 @@ mod tests {
                     token,
                     Some(token),
                 )),
-                Some(token),
+                token,
                 false,
             ),
             (
@@ -1101,7 +1099,7 @@ mod tests {
                     token,
                     Some(token),
                 )),
-                Some(token),
+                token,
                 false,
             ),
             (
@@ -1112,7 +1110,7 @@ mod tests {
                     token,
                     Some(token),
                 )),
-                Some(token),
+                token,
                 false,
             ),
             (
@@ -1123,7 +1121,7 @@ mod tests {
                     token,
                     Some(token),
                 )),
-                Some(token),
+                token,
                 true,
             ),
             (
@@ -1134,7 +1132,7 @@ mod tests {
                     token - 1,
                     Some(token - 1),
                 )),
-                Some(token),
+                token,
                 false,
             ),
             (
@@ -1145,13 +1143,13 @@ mod tests {
                     due,
                     None,
                 )),
-                Some(token),
+                token,
                 false,
             ),
         ];
         for (label, task, token, expected) in cases {
             assert_eq!(
-                can_claim_automation_run_now(&task, now, token),
+                can_claim_automation_run_now_at(&task, now, token),
                 expected,
                 "{label}"
             );
@@ -1159,11 +1157,11 @@ mod tests {
         let mut expired = original.clone();
         expired.expires_at = Some(epoch(now));
         assert!(!can_claim_automation_run(&expired, now, Some(due)));
-        assert!(!can_claim_automation_run_now(&expired, now, Some(token)));
+        assert!(!can_claim_automation_run_now_at(&expired, now, token));
         let mut paused = original;
         paused.automation.as_mut().unwrap().status = AutomationStatus::Paused;
         assert!(!can_claim_automation_run(&paused, now, Some(due)));
-        assert!(!can_claim_automation_run_now(&paused, now, Some(token)));
+        assert!(!can_claim_automation_run_now_at(&paused, now, token));
     }
 
     #[test]
@@ -1547,17 +1545,6 @@ async fn bind_automation_run_session_inner(
     scope.validate(fs).await
 }
 
-/// Claim an explicit Run now request without advancing the automatic schedule.
-/// Active state and the single-running-or-pending rule still apply.
-pub async fn claim_automation_run_now(
-    fs: &dyn FileSystem,
-    root: &Path,
-    id: &str,
-    now: SystemTime,
-) -> Option<AutomationRunRequest> {
-    claim_manual_run(fs, root, id, now, None).await
-}
-
 /// Claim a stable host-provided manual occurrence. Repeated delivery of the
 /// same timestamp retries its queued attempt but never repeats a terminal run.
 pub async fn claim_automation_run_now_at(
@@ -1566,16 +1553,6 @@ pub async fn claim_automation_run_now_at(
     id: &str,
     now: SystemTime,
     scheduled_at: u64,
-) -> Option<AutomationRunRequest> {
-    claim_manual_run(fs, root, id, now, Some(scheduled_at)).await
-}
-
-async fn claim_manual_run(
-    fs: &dyn FileSystem,
-    root: &Path,
-    id: &str,
-    now: SystemTime,
-    scheduled_at: Option<u64>,
 ) -> Option<AutomationRunRequest> {
     let _guard = crate::lock_cron_file().await;
     let _file = crate::tasks_file::lock_automation_tasks(fs, root)
@@ -1588,13 +1565,12 @@ async fn claim_manual_run(
     )
     .ok()?;
     let task = doc.tasks.iter_mut().find(|task| task.id == id)?;
-    let claimable = can_claim_automation_run_now(task, now, scheduled_at);
+    let claimable = can_claim_automation_run_now_at(task, now, scheduled_at);
     let config = task.automation.as_mut()?;
     let now_ms = epoch(now);
     if !claimable {
         return None;
     }
-    let stable_id = scheduled_at.map(|at| format!("{id}-manual-at-{at}"));
     let run_id = if let Some(run) = config
         .runs
         .iter_mut()
@@ -1610,25 +1586,14 @@ async fn claim_manual_run(
         run.reasoning.clone_from(&config.reasoning);
         run.id.clone()
     } else {
-        let mut suffix = 0_u64;
-        let run_id = if let Some(stable_id) = stable_id {
-            stable_id
-        } else {
-            loop {
-                let candidate = format!("{id}-manual-{now_ms}-{suffix}");
-                if !config.runs.iter().any(|run| run.id == candidate) {
-                    break candidate;
-                }
-                suffix = suffix.checked_add(1)?;
-            }
-        };
+        let run_id = format!("{id}-manual-at-{scheduled_at}");
         config.runs.push(AutomationRun {
             id: run_id.clone(),
             task_id: id.into(),
             owner_pid: Some(std::process::id()),
             claim_generation: Some(1),
-            manual_occurrence_at: scheduled_at,
-            scheduled_at: scheduled_at.unwrap_or(now_ms),
+            manual_occurrence_at: Some(scheduled_at),
+            scheduled_at,
             started_at: Some(now_ms),
             finished_at: None,
             status: AutomationRunStatus::Running,

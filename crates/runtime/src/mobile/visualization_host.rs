@@ -126,11 +126,9 @@ impl VisualizationHost {
     }
 }
 
-/// A session id as the native clients send it: bare or prefixed UUID.
+/// A session UUID supplied by a native client.
 fn session_uuid(session_id: &str) -> Option<uuid::Uuid> {
-    lingxi_core::types::SessionId::parse_prefixed(session_id)
-        .map(|id| id.as_uuid())
-        .or_else(|| uuid::Uuid::parse_str(session_id).ok())
+    uuid::Uuid::parse_str(session_id).ok()
 }
 
 fn theme(theme: VisualizationThemeDto) -> Theme {

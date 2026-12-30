@@ -208,6 +208,7 @@ impl ConversationOrchestrator {
             repo_root_reloader: None,
             recap_runner: None,
             file_history: None,
+            turn_file_history: None,
             orphan_forced_decisions: Mutex::new(std::collections::HashMap::new()),
             mid_turn_input: std::sync::OnceLock::new(),
             cancel_reason: std::sync::OnceLock::new(),
@@ -1418,6 +1419,16 @@ impl ConversationOrchestrator {
     #[must_use]
     pub fn with_file_history(mut self, file_history: Arc<session::FileHistory>) -> Self {
         self.file_history = Some(file_history);
+        self
+    }
+
+    /// Capture only committed file edits in a connection-local journal.
+    #[must_use]
+    pub fn with_turn_file_history(
+        mut self,
+        history: Arc<dyn lingxi_core::host::FileHistorySink>,
+    ) -> Self {
+        self.turn_file_history = Some(history);
         self
     }
 

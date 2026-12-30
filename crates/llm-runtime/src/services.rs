@@ -746,6 +746,87 @@ mod account_tests {
     }
 
     #[tokio::test]
+    async fn session_account_is_shared_by_matching_services_but_not_explicit_audio_owners() {
+        use lingxi_core::host::provider_accounts::{
+            SessionAccountIdentity, SessionAccountSelection, SharedSessionAccountSelection,
+        };
+        let (services, pool, _, credentials) = account_fixture();
+        let runtime = services.credential_source.as_ref().unwrap();
+        let live = SharedSessionAccountSelection::default();
+        pool.bind_session_account(live.clone());
+        let pin = SessionAccountIdentity {
+            account_id: "b".into(),
+            identity_generation: 1,
+        };
+        let mut choice = SessionAccountSelection {
+            store_scope: "test".into(),
+            provider_id: "openai".into(),
+            execution_binding_id: "openai".into(),
+            pinned: Some(pin.clone()),
+            order: Vec::new(),
+        };
+        let candidates = |profile: &str, operation: &str| {
+            runtime
+                .service_account_coordinator(profile, operation)
+                .unwrap()
+                .unwrap()
+                .candidate_profiles()
+        };
+        *live.write().unwrap() = Some(choice.clone());
+        for operation in ["audio/binding", "web/search", "files/download"] {
+            assert_eq!(candidates("openai", operation), ["account.b"]);
+        }
+        assert_eq!(candidates("account.a", "audio/binding"), ["account.a"]);
+        let api = crate::ApiService::new(
+            Arc::new(runtime.clone()),
+            Arc::new(NoNetwork),
+            Default::default(),
+            Default::default(),
+            "test",
+            None,
+            None,
+        );
+        let scope = serde_json::to_string(&crate::accounts::AccountResourceScope {
+            store_scope: "test".into(),
+            account_id: "a".into(),
+            identity_generation: 1,
+        })
+        .unwrap();
+        assert!(
+            !api.audio_account_binding_is_current("openai", "account.a", &scope)
+                .await
+        );
+        assert!(
+            api.audio_account_binding_is_current("account.a", "account.a", &scope)
+                .await
+        );
+
+        choice.execution_binding_id = "other".into();
+        *live.write().unwrap() = Some(choice.clone());
+        assert_eq!(
+            candidates("openai", "audio/binding"),
+            ["account.a", "account.b"]
+        );
+        choice.execution_binding_id = "openai".into();
+        choice.provider_id = "other".into();
+        *live.write().unwrap() = Some(choice.clone());
+        assert_eq!(
+            candidates("openai", "audio/binding"),
+            ["account.a", "account.b"]
+        );
+        choice.provider_id = "openai".into();
+        choice.pinned = None;
+        choice.order = vec![pin];
+        *live.write().unwrap() = Some(choice);
+        assert_eq!(
+            candidates("openai", "audio/binding"),
+            ["account.b", "account.a"]
+        );
+        assert_eq!(pool.snapshot().accounts[0].user_priority, 0);
+        assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn audio_binding_rejects_account_disabled_during_route_rebind() {
         let (services, pool, _, credentials) = account_fixture();
         let base = services.credential_source.as_ref().unwrap().clone();

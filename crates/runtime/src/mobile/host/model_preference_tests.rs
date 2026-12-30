@@ -179,6 +179,19 @@ mod model_preference_tests {
         let (handle, _) = build_submit_handle_with_config(cfg, tmp.path());
         handle.runtime().block_on(async {
             assert_eq!(selected_model(&handle).await, "openai/gpt-5.6-sol");
+            let ClientEvent::ModelList {
+                models,
+                current,
+                details,
+                ..
+            } = handle.scheduled_model_catalog().await
+            else {
+                panic!("scheduler must return the project model catalog");
+            };
+            assert_eq!(current, "openai/gpt-5.6-sol");
+            assert_eq!(models.first(), Some(&current));
+            assert!(details.iter().any(|entry| entry.reference == current));
+            assert_eq!(models.len(), details.len());
             handle
                 .submit(ClientCommand::SetModel {
                     model: "openai/gpt-5.6-sol".into(),

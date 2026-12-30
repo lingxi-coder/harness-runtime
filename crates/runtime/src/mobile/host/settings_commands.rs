@@ -504,40 +504,6 @@ fn parse_settings_patch(
     }
 }
 
-/// Move the legacy mobile MCP map into its own storage domain exactly once.
-/// The canonical global-config writer serializes concurrent engine starts and
-/// publishes atomically; the marker prevents deleted servers being reimported.
-pub(super) fn prepare_mobile_mcp_storage(home: &std::path::Path) -> Result<(), String> {
-    let target = home.join("mcp-config.json");
-    if migrations::global_config::read_map(&target)
-        .map_err(|error| error.to_string())?
-        .contains_key("mobileSettingsMigrated")
-    {
-        return Ok(());
-    }
-    let legacy = migrations::global_config::read_map(&home.join("settings.json"))
-        .map_err(|error| error.to_string())?;
-    migrations::global_config::save_map(&target, |mut current| {
-        if current.contains_key("mobileSettingsMigrated") {
-            return current;
-        }
-        if current.is_empty() {
-            for key in ["mcpServers", "projects"] {
-                if let Some(value) = legacy.get(key) {
-                    current.insert(key.into(), value.clone());
-                }
-            }
-        }
-        current.insert(
-            "mobileSettingsMigrated".into(),
-            serde_json::Value::Bool(true),
-        );
-        current
-    })
-    .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,30 +529,6 @@ mod tests {
         assert_eq!(message.code_units, expected);
     }
 
-    #[test]
-    fn mcp_migration_preserves_settings_and_does_not_resurrect_deleted_servers() {
-        let root = tempfile::tempdir().unwrap();
-        let original = r#"{"outputStyle":"concise","mcpServers":{"test":{"command":"echo"}}}"#;
-        std::fs::write(root.path().join("settings.json"), original).unwrap();
-        prepare_mobile_mcp_storage(root.path()).unwrap();
-        let path = root.path().join("mcp-config.json");
-        let first = migrations::global_config::read_map(&path).unwrap();
-        assert!(first.contains_key("mcpServers"));
-        assert!(!first.contains_key("outputStyle"));
-        migrations::global_config::save_map(&path, |mut map| {
-            map.remove("mcpServers");
-            map
-        })
-        .unwrap();
-        prepare_mobile_mcp_storage(root.path()).unwrap();
-        assert!(!migrations::global_config::read_map(&path)
-            .unwrap()
-            .contains_key("mcpServers"));
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("settings.json")).unwrap(),
-            original
-        );
-    }
     #[test]
     fn settings_patch_requires_an_object_and_null_deletes() {
         assert!(parse_settings_patch("[]").is_err());

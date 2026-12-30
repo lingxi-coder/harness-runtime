@@ -151,10 +151,19 @@ impl MobileEngineHandle {
                 // The shared disk catalog includes Desktop builtins. Replace only that
                 // synthetic source; retain all real user/project/managed entries.
                 for index in 0..entry_count {
-                    let entry = catalog
+                    let mut entry = catalog
                         .subprojection(&format!("/entries/{index}"))
                         .map_err(|error| error.to_string())?;
                     if entry.string_at("/source") != Some("bundled") {
+                        // The administration directory remains the exact native
+                        // key. Only mention targets use the guest-visible path.
+                        if let Some(path) = entry.string_at("/directory").and_then(|directory| {
+                            self.logical_path_for_host(std::path::Path::new(directory))
+                        }) {
+                            entry
+                                .set_field("modelDirectory", source_string(path))
+                                .map_err(|error| error.to_string())?;
+                        }
                         entries.push(entry);
                     }
                 }
